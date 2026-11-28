@@ -36,7 +36,17 @@
     "clipboard": {
       "unavailable": "Die Zwischenablage ist nicht verfügbar."
     },
-    "unknown": "Ein unerwarteter Fehler ist aufgetreten."
+    "unknown": "Ein unerwarteter Fehler ist aufgetreten.",
+    "ssh": {
+      "host_key_changed": "Der Server-Schlüssel hat sich geändert. Verbindung blockiert.",
+      "host_key_rejected": "Der Server-Schlüssel wurde nicht akzeptiert.",
+      "auth_failed": "Anmeldung fehlgeschlagen.",
+      "no_auth_methods": "Der Server bietet keine Anmeldeart an, die dieses Programm unterstützt.",
+      "cancelled": "Anmeldung abgebrochen.",
+      "unreachable": "Der Server ist nicht erreichbar.",
+      "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
+      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust."
+    }
   },
   "welcome": {
     "title": "Willkommen bei RemoteManager",
@@ -99,7 +109,8 @@
     "favorite": "Favorit",
     "toggle_sidebar": "Seitenleiste anzeigen",
     "settings": "Einstellungen…",
-    "about": "Über RemoteManager"
+    "about": "Über RemoteManager",
+    "known_hosts": "Bekannte Hosts…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -115,7 +126,12 @@
   "status": {
     "lock_in": "Sperre in {{minutes}} min",
     "autolock_off": "Auto-Sperre aus",
-    "vault": "Tresor: {{name}}"
+    "vault": "Tresor: {{name}}",
+    "ssh": "SSH · {{target}}",
+    "host_key_ok": "Host-Key ✔",
+    "legacy": "⚠ Veraltete Algorithmen",
+    "disconnected": "Getrennt",
+    "connecting": "Verbinde…"
   },
   "settings": {
     "title": "Einstellungen",
@@ -162,7 +178,15 @@
     "advanced_later": "Protokoll-Einstellungen folgen in einer späteren Version.",
     "telnet_insecure": "Telnet ist unverschlüsselt. Jeder im Netzwerk kann alles mitlesen, auch Passwörter.",
     "required": "Pflichtfeld",
-    "port_range": "Der Port muss zwischen 1 und 65535 liegen."
+    "port_range": "Der Port muss zwischen 1 und 65535 liegen.",
+    "font_size": "Schriftgröße",
+    "theme": "Farbschema",
+    "theme_dark": "Dunkel",
+    "theme_light": "Hell",
+    "theme_solarized": "Solarized",
+    "charset": "Zeichensatz",
+    "legacy": "Veraltete Algorithmen erlauben",
+    "legacy_warning": "Nur für alte Geräte wie Switches. Schwächt die Verschlüsselung; der Tab zeigt eine Warnung."
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -182,5 +206,53 @@
   },
   "export": {
     "done": "Sicherungskopie gespeichert."
+  },
+  "terminal": {
+    "connecting": "Verbinde…",
+    "disconnected": "Getrennt",
+    "closed_by_server": "Der Server hat die Verbindung beendet.",
+    "closed_exit": "Der Server hat die Verbindung beendet (Exit-Code {{code}}).",
+    "network_lost": "Die Verbindung ist abgebrochen: {{message}}",
+    "reconnect": "Erneut verbinden",
+    "unlock_to_reconnect": "Zum erneuten Verbinden den Tresor entsperren.",
+    "search_placeholder": "Suchen…",
+    "search_next": "Weiter",
+    "search_previous": "Zurück",
+    "paste_title": "Mehrere Zeilen einfügen?",
+    "paste_text": "Du fügst gleich {{count}} Zeilen ein. Jede Zeile kann als Befehl ausgeführt werden.",
+    "paste_more": "… und {{count}} weitere Zeilen",
+    "paste": "Einfügen"
+  },
+  "hostkey": {
+    "title_unknown": "Unbekannter Server",
+    "text_unknown": "Die Identität von {{host}}:{{port}} kann noch nicht bestätigt werden. Vergleiche den Fingerabdruck mit dem des Server-Administrators, bevor du fortfährst.",
+    "other_known": "Für diesen Server ist bereits ein Schlüssel eines anderen Typs bekannt.",
+    "algorithm": "Schlüsseltyp",
+    "fingerprint": "Fingerabdruck",
+    "trust": "Vertrauen und verbinden",
+    "title_changed": "Warnung: Der Server-Schlüssel hat sich geändert",
+    "text_changed": "Der Schlüssel von {{host}}:{{port}} weicht vom gespeicherten ab. Möglicherweise wird die Verbindung abgefangen. Wurde der Server neu installiert, entferne den alten Schlüssel unter Extras → Bekannte Hosts und verbinde dich erneut.",
+    "old": "Gespeicherter Schlüssel",
+    "new": "Vorgelegter Schlüssel",
+    "open_known_hosts": "Bekannte Hosts öffnen…"
+  },
+  "credentials": {
+    "title_password": "Passwort",
+    "title_passphrase": "Schlüssel-Passphrase",
+    "title_interactive": "Anmeldung",
+    "attempt": "Versuch {{n}} von 3",
+    "save": "Passwort im Tresor speichern"
+  },
+  "knownhosts": {
+    "title": "Bekannte Hosts",
+    "host": "Host",
+    "port": "Port",
+    "type": "Typ",
+    "algorithm": "Schlüsseltyp",
+    "fingerprint": "Fingerabdruck",
+    "added": "Hinzugefügt",
+    "remove": "Entfernen",
+    "confirm_remove": "Gespeicherten Schlüssel von {{host}}:{{port}} entfernen? Beim nächsten Verbinden musst du den Schlüssel erneut bestätigen.",
+    "empty": "Noch keine bekannten Hosts."
   }
 }

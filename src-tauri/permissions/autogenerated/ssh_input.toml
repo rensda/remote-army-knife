@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ssh-input"
+description = "Enables the ssh_input command without any pre-configured scope."
+commands.allow = ["ssh_input"]
+
+[[permission]]
+identifier = "deny-ssh-input"
+description = "Denies the ssh_input command without any pre-configured scope."
+commands.deny = ["ssh_input"]

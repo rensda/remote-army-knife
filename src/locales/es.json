@@ -36,7 +36,17 @@
     "clipboard": {
       "unavailable": "El portapapeles no está disponible."
     },
-    "unknown": "Se ha producido un error inesperado."
+    "unknown": "Se ha producido un error inesperado.",
+    "ssh": {
+      "host_key_changed": "La clave del servidor ha cambiado. Conexión bloqueada.",
+      "host_key_rejected": "No se aceptó la clave del servidor.",
+      "auth_failed": "Error de inicio de sesión.",
+      "no_auth_methods": "El servidor no ofrece ningún método de inicio de sesión compatible.",
+      "cancelled": "Inicio de sesión cancelado.",
+      "unreachable": "No se puede contactar con el servidor.",
+      "protocol": "La conexión falló por un error de protocolo.",
+      "no_common_algorithm": "El servidor solo admite algoritmos obsoletos. Active «Permitir algoritmos obsoletos» en esta sesión si confía en la red."
+    }
   },
   "welcome": {
     "title": "Bienvenido a RemoteManager",
@@ -99,7 +109,8 @@
     "favorite": "Favorito",
     "toggle_sidebar": "Mostrar barra lateral",
     "settings": "Configuración…",
-    "about": "Acerca de RemoteManager"
+    "about": "Acerca de RemoteManager",
+    "known_hosts": "Hosts conocidos…"
   },
   "tree": {
     "search_placeholder": "Buscar o user@host …",
@@ -115,7 +126,12 @@
   "status": {
     "lock_in": "Bloqueo en {{minutes}} min",
     "autolock_off": "Bloqueo automático desactivado",
-    "vault": "Bóveda: {{name}}"
+    "vault": "Bóveda: {{name}}",
+    "ssh": "SSH · {{target}}",
+    "host_key_ok": "Clave de host ✔",
+    "legacy": "⚠ Algoritmos obsoletos",
+    "disconnected": "Desconectado",
+    "connecting": "Conectando…"
   },
   "settings": {
     "title": "Configuración",
@@ -162,7 +178,15 @@
     "advanced_later": "Los ajustes del protocolo llegarán en una versión posterior.",
     "telnet_insecure": "Telnet no está cifrado. Cualquiera en la red puede leerlo todo, incluidas las contraseñas.",
     "required": "Obligatorio",
-    "port_range": "El puerto debe estar entre 1 y 65535."
+    "port_range": "El puerto debe estar entre 1 y 65535.",
+    "font_size": "Tamaño de fuente",
+    "theme": "Esquema de colores",
+    "theme_dark": "Oscuro",
+    "theme_light": "Claro",
+    "theme_solarized": "Solarized",
+    "charset": "Juego de caracteres",
+    "legacy": "Permitir algoritmos obsoletos",
+    "legacy_warning": "Solo para dispositivos antiguos como switches. Debilita el cifrado; la pestaña muestra una advertencia."
   },
   "folder": {
     "new_title": "Nueva carpeta",
@@ -182,5 +206,53 @@
   },
   "export": {
     "done": "Copia de seguridad guardada."
+  },
+  "terminal": {
+    "connecting": "Conectando…",
+    "disconnected": "Desconectado",
+    "closed_by_server": "El servidor cerró la conexión.",
+    "closed_exit": "El servidor cerró la conexión (código de salida {{code}}).",
+    "network_lost": "Se perdió la conexión: {{message}}",
+    "reconnect": "Reconectar",
+    "unlock_to_reconnect": "Desbloquee la bóveda para reconectar.",
+    "search_placeholder": "Buscar…",
+    "search_next": "Siguiente",
+    "search_previous": "Anterior",
+    "paste_title": "¿Pegar varias líneas?",
+    "paste_text": "Va a pegar {{count}} líneas. Cada línea puede ejecutarse como un comando.",
+    "paste_more": "… y {{count}} líneas más",
+    "paste": "Pegar"
+  },
+  "hostkey": {
+    "title_unknown": "Servidor desconocido",
+    "text_unknown": "Aún no se puede verificar la identidad de {{host}}:{{port}}. Compare la huella con la que le dio el administrador del servidor antes de continuar.",
+    "other_known": "Ya se conoce una clave de otro tipo para este servidor.",
+    "algorithm": "Tipo de clave",
+    "fingerprint": "Huella",
+    "trust": "Confiar y conectar",
+    "title_changed": "Advertencia: la clave del servidor ha cambiado",
+    "text_changed": "La clave de {{host}}:{{port}} es distinta de la guardada. Es posible que alguien esté interceptando la conexión. Si el servidor se reinstaló, elimine la clave antigua en Herramientas → Hosts conocidos y vuelva a conectar.",
+    "old": "Clave guardada",
+    "new": "Clave presentada",
+    "open_known_hosts": "Abrir hosts conocidos…"
+  },
+  "credentials": {
+    "title_password": "Contraseña",
+    "title_passphrase": "Frase de contraseña de la clave",
+    "title_interactive": "Inicio de sesión",
+    "attempt": "Intento {{n}} de 3",
+    "save": "Guardar la contraseña en la bóveda"
+  },
+  "knownhosts": {
+    "title": "Hosts conocidos",
+    "host": "Host",
+    "port": "Puerto",
+    "type": "Tipo",
+    "algorithm": "Tipo de clave",
+    "fingerprint": "Huella",
+    "added": "Añadido",
+    "remove": "Eliminar",
+    "confirm_remove": "¿Eliminar la clave guardada de {{host}}:{{port}}? En la próxima conexión tendrá que confirmar la clave de nuevo.",
+    "empty": "Aún no hay hosts conocidos."
   }
 }

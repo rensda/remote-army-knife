@@ -36,7 +36,17 @@
     "clipboard": {
       "unavailable": "Gli appunti non sono disponibili."
     },
-    "unknown": "Si è verificato un errore imprevisto."
+    "unknown": "Si è verificato un errore imprevisto.",
+    "ssh": {
+      "host_key_changed": "La chiave del server è cambiata. Connessione bloccata.",
+      "host_key_rejected": "La chiave del server non è stata accettata.",
+      "auth_failed": "Accesso non riuscito.",
+      "no_auth_methods": "Il server non offre alcun metodo di accesso supportato.",
+      "cancelled": "Accesso annullato.",
+      "unreachable": "Il server non è raggiungibile.",
+      "protocol": "La connessione non è riuscita per un errore di protocollo.",
+      "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete."
+    }
   },
   "welcome": {
     "title": "Benvenuto in RemoteManager",
@@ -99,7 +109,8 @@
     "favorite": "Preferito",
     "toggle_sidebar": "Mostra barra laterale",
     "settings": "Impostazioni…",
-    "about": "Informazioni su RemoteManager"
+    "about": "Informazioni su RemoteManager",
+    "known_hosts": "Host noti…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -115,7 +126,12 @@
   "status": {
     "lock_in": "Blocco tra {{minutes}} min",
     "autolock_off": "Blocco automatico disattivato",
-    "vault": "Cassaforte: {{name}}"
+    "vault": "Cassaforte: {{name}}",
+    "ssh": "SSH · {{target}}",
+    "host_key_ok": "Chiave host ✔",
+    "legacy": "⚠ Algoritmi obsoleti",
+    "disconnected": "Disconnesso",
+    "connecting": "Connessione…"
   },
   "settings": {
     "title": "Impostazioni",
@@ -162,7 +178,15 @@
     "advanced_later": "Le impostazioni del protocollo arriveranno in una versione successiva.",
     "telnet_insecure": "Telnet non è cifrato. Chiunque nella rete può leggere tutto, password comprese.",
     "required": "Obbligatorio",
-    "port_range": "La porta deve essere compresa tra 1 e 65535."
+    "port_range": "La porta deve essere compresa tra 1 e 65535.",
+    "font_size": "Dimensione carattere",
+    "theme": "Schema colori",
+    "theme_dark": "Scuro",
+    "theme_light": "Chiaro",
+    "theme_solarized": "Solarized",
+    "charset": "Set di caratteri",
+    "legacy": "Consenti algoritmi obsoleti",
+    "legacy_warning": "Solo per dispositivi vecchi come gli switch. Indebolisce la cifratura; la scheda mostra un avviso."
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -182,5 +206,53 @@
   },
   "export": {
     "done": "Copia di backup salvata."
+  },
+  "terminal": {
+    "connecting": "Connessione…",
+    "disconnected": "Disconnesso",
+    "closed_by_server": "Il server ha chiuso la connessione.",
+    "closed_exit": "Il server ha chiuso la connessione (codice di uscita {{code}}).",
+    "network_lost": "La connessione si è interrotta: {{message}}",
+    "reconnect": "Riconnetti",
+    "unlock_to_reconnect": "Sblocca la cassaforte per riconnetterti.",
+    "search_placeholder": "Cerca…",
+    "search_next": "Successivo",
+    "search_previous": "Precedente",
+    "paste_title": "Incollare più righe?",
+    "paste_text": "Stai per incollare {{count}} righe. Ogni riga può essere eseguita come comando.",
+    "paste_more": "… e altre {{count}} righe",
+    "paste": "Incolla"
+  },
+  "hostkey": {
+    "title_unknown": "Server sconosciuto",
+    "text_unknown": "L’identità di {{host}}:{{port}} non può ancora essere verificata. Confronta l’impronta con quella fornita dall’amministratore del server prima di continuare.",
+    "other_known": "Per questo server è già nota una chiave di un altro tipo.",
+    "algorithm": "Tipo di chiave",
+    "fingerprint": "Impronta",
+    "trust": "Fidati e connetti",
+    "title_changed": "Attenzione: la chiave del server è cambiata",
+    "text_changed": "La chiave di {{host}}:{{port}} è diversa da quella salvata. Qualcuno potrebbe intercettare la connessione. Se il server è stato reinstallato, rimuovi la vecchia chiave in Strumenti → Host noti e riconnettiti.",
+    "old": "Chiave salvata",
+    "new": "Chiave presentata",
+    "open_known_hosts": "Apri host noti…"
+  },
+  "credentials": {
+    "title_password": "Password",
+    "title_passphrase": "Passphrase della chiave",
+    "title_interactive": "Accesso",
+    "attempt": "Tentativo {{n}} di 3",
+    "save": "Salva la password nella cassaforte"
+  },
+  "knownhosts": {
+    "title": "Host noti",
+    "host": "Host",
+    "port": "Porta",
+    "type": "Tipo",
+    "algorithm": "Tipo di chiave",
+    "fingerprint": "Impronta",
+    "added": "Aggiunto",
+    "remove": "Rimuovi",
+    "confirm_remove": "Rimuovere la chiave salvata di {{host}}:{{port}}? Alla prossima connessione dovrai confermare di nuovo la chiave.",
+    "empty": "Ancora nessun host noto."
   }
 }

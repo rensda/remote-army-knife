@@ -36,7 +36,17 @@
     "clipboard": {
       "unavailable": "The clipboard is not available."
     },
-    "unknown": "An unexpected error occurred."
+    "unknown": "An unexpected error occurred.",
+    "ssh": {
+      "host_key_changed": "The server key has changed. Connection blocked.",
+      "host_key_rejected": "The server key was not accepted.",
+      "auth_failed": "Login failed.",
+      "no_auth_methods": "The server offers no login method this program supports.",
+      "cancelled": "Login cancelled.",
+      "unreachable": "The server could not be reached.",
+      "protocol": "The connection failed because of a protocol error.",
+      "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network."
+    }
   },
   "welcome": {
     "title": "Welcome to RemoteManager",
@@ -99,7 +109,8 @@
     "favorite": "Favourite",
     "toggle_sidebar": "Show sidebar",
     "settings": "Settings…",
-    "about": "About RemoteManager"
+    "about": "About RemoteManager",
+    "known_hosts": "Known hosts…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -115,7 +126,12 @@
   "status": {
     "lock_in": "Locks in {{minutes}} min",
     "autolock_off": "Auto-lock off",
-    "vault": "Vault: {{name}}"
+    "vault": "Vault: {{name}}",
+    "ssh": "SSH · {{target}}",
+    "host_key_ok": "Host key ✔",
+    "legacy": "⚠ Outdated algorithms",
+    "disconnected": "Disconnected",
+    "connecting": "Connecting…"
   },
   "settings": {
     "title": "Settings",
@@ -162,7 +178,15 @@
     "advanced_later": "Protocol settings will follow in a later version.",
     "telnet_insecure": "Telnet is not encrypted. Anyone on the network can read everything, including passwords.",
     "required": "Required",
-    "port_range": "Port must be between 1 and 65535."
+    "port_range": "Port must be between 1 and 65535.",
+    "font_size": "Font size",
+    "theme": "Colour scheme",
+    "theme_dark": "Dark",
+    "theme_light": "Light",
+    "theme_solarized": "Solarized",
+    "charset": "Character set",
+    "legacy": "Allow outdated algorithms",
+    "legacy_warning": "Only for old devices such as switches. Weakens the encryption; the tab shows a warning."
   },
   "folder": {
     "new_title": "New folder",
@@ -182,5 +206,53 @@
   },
   "export": {
     "done": "Backup copy saved."
+  },
+  "terminal": {
+    "connecting": "Connecting…",
+    "disconnected": "Disconnected",
+    "closed_by_server": "The server closed the connection.",
+    "closed_exit": "The server closed the connection (exit code {{code}}).",
+    "network_lost": "The connection was lost: {{message}}",
+    "reconnect": "Reconnect",
+    "unlock_to_reconnect": "Unlock the vault to reconnect.",
+    "search_placeholder": "Search…",
+    "search_next": "Next",
+    "search_previous": "Previous",
+    "paste_title": "Paste several lines?",
+    "paste_text": "You are about to paste {{count}} lines. Each line may run as a command.",
+    "paste_more": "… and {{count}} more lines",
+    "paste": "Paste"
+  },
+  "hostkey": {
+    "title_unknown": "Unknown server",
+    "text_unknown": "The identity of {{host}}:{{port}} cannot be verified yet. Compare the fingerprint with the one from the server's administrator before you continue.",
+    "other_known": "A different type of key is already known for this server.",
+    "algorithm": "Key type",
+    "fingerprint": "Fingerprint",
+    "trust": "Trust and connect",
+    "title_changed": "Warning: the server key has changed",
+    "text_changed": "The key of {{host}}:{{port}} differs from the stored one. Someone may be intercepting the connection. If the server was reinstalled, remove the old key under Tools → Known hosts and connect again.",
+    "old": "Stored key",
+    "new": "Presented key",
+    "open_known_hosts": "Open known hosts…"
+  },
+  "credentials": {
+    "title_password": "Password",
+    "title_passphrase": "Key passphrase",
+    "title_interactive": "Login",
+    "attempt": "Attempt {{n}} of 3",
+    "save": "Save password in the vault"
+  },
+  "knownhosts": {
+    "title": "Known hosts",
+    "host": "Host",
+    "port": "Port",
+    "type": "Type",
+    "algorithm": "Key type",
+    "fingerprint": "Fingerprint",
+    "added": "Added",
+    "remove": "Remove",
+    "confirm_remove": "Remove the stored key of {{host}}:{{port}}? You will be asked to confirm the key again on the next connection.",
+    "empty": "No known hosts yet."
   }
 }

@@ -1,0 +1,172 @@
+//! `SshUi` for the real app: output and events go to the tab through two IPC channels,
+//! questions wait for `prompt_answer`.
+
+use async_trait::async_trait;
+use serde::Serialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager};
+use zeroize::Zeroizing;
+
+use super::client::{
+    CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
+};
+use crate::commands::AppState;
+use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptDto {
+    pub text: String,
+    pub echo: bool,
+}
+
+/// Events for one terminal tab (JSON, `type` tag, camelCase fields).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SshEvent {
+    Connecting,
+    HostKeyQuestion {
+        prompt_id: u64,
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint: String,
+        other_algorithms_known: bool,
+    },
+    HostKeyChanged {
+        host: String,
+        port: u16,
+        old_fingerprint: String,
+        new_fingerprint: String,
+    },
+    Credentials {
+        prompt_id: u64,
+        kind: &'static str,
+        name: Option<String>,
+        instructions: Option<String>,
+        prompts: Vec<PromptDto>,
+        attempt: u8,
+        can_save: bool,
+    },
+    Connected {
+        legacy: bool,
+    },
+    Closed {
+        reason: &'static str,
+        exit_status: Option<u32>,
+        message: Option<String>,
+    },
+    Error {
+        code: String,
+    },
+}
+
+pub struct TauriSshUi {
+    pub app: AppHandle,
+    pub tab: String,
+    pub session_id: Option<String>,
+    pub prompts: Prompts,
+    pub events: Channel<SshEvent>,
+    pub data: Channel<InvokeResponseBody>,
+}
+
+impl TauriSshUi {
+    pub fn send(&self, e: SshEvent) {
+        let _ = self.events.send(e);
+    }
+
+    /// Ask the user and wait (max. [`PROMPT_TIMEOUT`]); `None` on timeout or cancel.
+    async fn ask(&self, make: impl FnOnce(u64) -> SshEvent) -> Option<PromptAnswer> {
+        let (id, rx) = self.prompts.ask(&self.tab);
+        self.send(make(id));
+        match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
+            Ok(Ok(a)) => Some(a),
+            _ => {
+                self.prompts.forget(id);
+                None
+            }
+        }
+    }
+
+    /// Event for a failed connect.
+    pub fn report_error(&self, host: &str, port: u16, e: &SshError) {
+        match e {
+            SshError::HostKeyChanged { old, new } => self.send(SshEvent::HostKeyChanged {
+                host: host.to_string(),
+                port,
+                old_fingerprint: old.clone(),
+                new_fingerprint: new.clone(),
+            }),
+            other => self.send(SshEvent::Error { code: other.code().to_string() }),
+        }
+    }
+}
+
+#[async_trait]
+impl SshUi for TauriSshUi {
+    async fn host_key(&self, q: HostKeyQuestion) -> bool {
+        let a = self
+            .ask(|prompt_id| SshEvent::HostKeyQuestion {
+                prompt_id,
+                host: q.host.clone(),
+                port: q.port,
+                algorithm: q.algorithm.clone(),
+                fingerprint: q.fingerprint.clone(),
+                other_algorithms_known: q.other_algorithms_known,
+            })
+            .await;
+        matches!(a, Some(PromptAnswer::HostKey { trust: true }))
+    }
+
+    async fn credentials(&self, r: CredentialRequest) -> Option<CredentialReply> {
+        let (kind, name, instructions, prompts) = match &r.kind {
+            CredentialKind::Password => ("password", None, None, vec![PromptDto { text: String::new(), echo: false }]),
+            CredentialKind::Passphrase => ("passphrase", None, None, vec![PromptDto { text: String::new(), echo: false }]),
+            CredentialKind::Interactive { name, instructions, prompts } => (
+                "interactive",
+                Some(name.clone()),
+                Some(instructions.clone()),
+                prompts.iter().map(|(t, e)| PromptDto { text: t.clone(), echo: *e }).collect(),
+            ),
+        };
+        let a = self
+            .ask(|prompt_id| SshEvent::Credentials {
+                prompt_id,
+                kind,
+                name,
+                instructions,
+                prompts,
+                attempt: r.attempt,
+                can_save: r.can_save,
+            })
+            .await;
+        match a {
+            Some(PromptAnswer::Credentials { values, save }) => Some(CredentialReply { values, save }),
+            _ => None,
+        }
+    }
+
+    fn output(&self, utf8: Vec<u8>) {
+        let _ = self.data.send(InvokeResponseBody::Raw(utf8));
+    }
+
+    fn closed(&self, reason: DisconnectReason) {
+        let (reason, exit_status, message) = match reason {
+            DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
+            DisconnectReason::Network(m) => ("network", None, Some(m)),
+            DisconnectReason::UserClosed => ("user", None, None),
+        };
+        self.send(SshEvent::Closed { reason, exit_status, message });
+    }
+
+    fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) {
+        // Vault locked meanwhile: the connection proceeds, the key is just not remembered.
+        let _ = self.app.state::<AppState>().svc().known_host_trust(host, port, algorithm, fingerprint);
+    }
+
+    fn password_to_save(&self, password: Zeroizing<String>) {
+        if let Some(id) = &self.session_id {
+            let _ = self.app.state::<AppState>().svc().session_store_password(id, &password);
+        }
+    }
+}

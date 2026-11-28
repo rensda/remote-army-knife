@@ -24,6 +24,14 @@ const COMMANDS: &[&str] = &[
     "settings_set",
     "activity_ping",
     "autolock_remaining",
+    "ssh_connect",
+    "ssh_input",
+    "ssh_resize",
+    "ssh_ack",
+    "ssh_close",
+    "prompt_answer",
+    "known_hosts_list",
+    "known_host_delete",
 ];
 
 fn main() {

@@ -1,4 +1,12 @@
-import { DEFAULT_PORT, type AuthKind, type Protocol, type SessionDetail, type SessionInput } from "../types";
+import {
+  DEFAULT_OPTIONS,
+  DEFAULT_PORT,
+  type AuthKind,
+  type Protocol,
+  type SessionDetail,
+  type SessionInput,
+  type SessionOptions,
+} from "../types";
 
 /** Editor state. Secret fields: `null` = untouched (keep stored value), `""` = cleared. */
 export interface FormState {
@@ -15,6 +23,7 @@ export interface FormState {
   password: string | null;
   privateKey: string | null;
   passphrase: string | null;
+  options: SessionOptions;
 }
 
 export const KEY_CAPABLE: Protocol[] = ["ssh", "sftp"];
@@ -34,6 +43,7 @@ export function emptyForm(folderId: string | null): FormState {
     password: null,
     privateKey: null,
     passphrase: null,
+    options: { ...DEFAULT_OPTIONS },
   };
 }
 
@@ -52,6 +62,7 @@ export function fromDetail(d: SessionDetail): FormState {
     password: null,
     privateKey: null,
     passphrase: null,
+    options: { ...d.options },
   };
 }
 
@@ -60,7 +71,9 @@ export function onProtocolChange(form: FormState, p: Protocol): FormState {
   const port = form.port === DEFAULT_PORT[form.protocol] ? DEFAULT_PORT[p] : form.port;
   const keyAuth = form.authKind === "key" || form.authKind === "agent";
   const authKind = keyAuth && !KEY_CAPABLE.includes(p) ? "password" : form.authKind;
-  return { ...form, protocol: p, port, authKind };
+  // Outdated-algorithm switch only exists for SSH/SFTP.
+  const options = KEY_CAPABLE.includes(p) ? form.options : { ...form.options, legacyAlgorithms: false };
+  return { ...form, protocol: p, port, authKind, options };
 }
 
 export function toSessionInput(form: FormState): SessionInput {
@@ -80,6 +93,7 @@ export function toSessionInput(form: FormState): SessionInput {
       privateKey: form.privateKey,
       passphrase: form.passphrase,
     },
+    options: form.options,
   };
 }
 

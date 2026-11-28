@@ -9,7 +9,11 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
+import CredentialDialog from "../dialogs/CredentialDialog";
+import HostKeyDialog from "../dialogs/HostKeyDialog";
+import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
+import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
@@ -25,6 +29,8 @@ import TabBar from "./TabBar";
 interface Props {
   onNewVault: () => void;
   onOpenVault: (path: string) => void;
+  /** Vault locked: stay mounted (connections keep running) but take no input. */
+  locked?: boolean;
 }
 
 /** What the session editor (Task 11) should open: an existing session or a new one in a folder. */
@@ -36,6 +42,7 @@ type Dialog =
   | { kind: "settings" }
   | { kind: "about" }
   | { kind: "changepw" }
+  | { kind: "knownhosts" }
   | null;
 
 const SIDEBAR_KEY = "rm.sidebarWidth";
@@ -56,7 +63,7 @@ function newTabId(): string {
   return crypto.randomUUID();
 }
 
-export default function MainWindow({ onNewVault, onOpenVault }: Props) {
+export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
   const { t } = useTranslation();
   const { tree, status, lock, mutate } = useVault();
   const tabs = useTabs();
@@ -89,7 +96,8 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   const connect = (sessionId: string) => {
     const s = session(sessionId);
     if (!s) return;
-    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder" });
+    const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
+    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder", info: { target } });
   };
 
   const quickConnect = (q: QuickTarget) => {
@@ -101,6 +109,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       title,
       state: "placeholder",
       target: { host: q.host, port: q.port, user: q.user },
+      info: { target: `${title}:${q.port}` },
     });
   };
 
@@ -152,6 +161,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
         favorite: !d.favorite,
         notes: d.notes,
         auth: { kind: d.authKind, password: null, privateKey: null, passphrase: null },
+        options: d.options,
       }),
     );
   };
@@ -204,7 +214,13 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
         { label: `${sidebar ? "✓ " : ""}${t("menu.toggle_sidebar")}`, onSelect: () => setSidebar((v) => !v) },
       ],
     },
-    { key: "tools", items: [{ label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }) }] },
+    {
+      key: "tools",
+      items: [
+        { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
+        { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
+      ],
+    },
     { key: "help", items: [{ label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) }] },
   ];
 
@@ -235,8 +251,18 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
     setMenu({ x, y, items });
   };
 
+  // Locking closes everything that may hold secrets or act on the vault (spec 6.4).
+  useEffect(() => {
+    if (locked) {
+      setDialog(null);
+      setEditing(null);
+      setMenu(null);
+    }
+  }, [locked]);
+
   // Keyboard shortcuts.
   useEffect(() => {
+    if (locked) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey) return;
       const k = e.key.toLowerCase();
@@ -260,7 +286,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lock]);
+  }, [lock, locked]);
 
   // Sidebar resize.
   const startResize = (e: React.MouseEvent) => {
@@ -286,10 +312,11 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   };
 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
-  const Renderer = active ? tabRenderers[active.protocol] : null;
+  // Questions of the active tab (host key, login), oldest first.
+  const prompt = useSshPrompts((s) => (tabs.activeId ? s.byTab[tabs.activeId]?.[0] : undefined));
 
   return (
-    <div className="main-window">
+    <div className="main-window" inert={locked || undefined}>
       <MenuBar menus={menus} />
       {notice && (
         <div className="notice" role="status">
@@ -327,8 +354,17 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
               setTimeout(() => searchRef.current?.focus());
             }}
           />
-          <div className="tab-content" role="tabpanel">
-            {active && Renderer ? <Renderer tab={active} /> : <div className="empty-tabs muted">{vaultName(status.path ?? "")}</div>}
+          <div className="tab-content">
+            {/* All tabs stay mounted so their connections keep running; only the active one is visible. */}
+            {tabs.tabs.map((tb) => {
+              const R = tabRenderers[tb.protocol];
+              return (
+                <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
+                  <R tab={tb} />
+                </div>
+              );
+            })}
+            {!active && <div className="empty-tabs muted">{vaultName(status.path ?? "")}</div>}
           </div>
         </main>
       </div>
@@ -356,6 +392,20 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
+      {!locked && prompt && active && prompt.type === "credentials" && (
+        <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
+      )}
+      {!locked && prompt && active && prompt.type !== "credentials" && (
+        <HostKeyDialog
+          key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
+          event={prompt}
+          onDone={() => {
+            if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(active.id);
+          }}
+          onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
+        />
+      )}
+      {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
       )}

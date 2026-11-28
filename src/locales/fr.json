@@ -36,7 +36,17 @@
     "clipboard": {
       "unavailable": "Le presse-papiers n’est pas disponible."
     },
-    "unknown": "Une erreur inattendue s’est produite."
+    "unknown": "Une erreur inattendue s’est produite.",
+    "ssh": {
+      "host_key_changed": "La clé du serveur a changé. Connexion bloquée.",
+      "host_key_rejected": "La clé du serveur n’a pas été acceptée.",
+      "auth_failed": "Échec de la connexion.",
+      "no_auth_methods": "Le serveur ne propose aucune méthode de connexion prise en charge.",
+      "cancelled": "Connexion annulée.",
+      "unreachable": "Le serveur est injoignable.",
+      "protocol": "La connexion a échoué à cause d’une erreur de protocole.",
+      "no_common_algorithm": "Le serveur ne prend en charge que des algorithmes obsolètes. Activez « Autoriser les algorithmes obsolètes » pour cette session si vous faites confiance au réseau."
+    }
   },
   "welcome": {
     "title": "Bienvenue dans RemoteManager",
@@ -99,7 +109,8 @@
     "favorite": "Favori",
     "toggle_sidebar": "Afficher la barre latérale",
     "settings": "Paramètres…",
-    "about": "À propos de RemoteManager"
+    "about": "À propos de RemoteManager",
+    "known_hosts": "Hôtes connus…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -115,7 +126,12 @@
   "status": {
     "lock_in": "Verrouillage dans {{minutes}} min",
     "autolock_off": "Verrouillage auto désactivé",
-    "vault": "Coffre : {{name}}"
+    "vault": "Coffre : {{name}}",
+    "ssh": "SSH · {{target}}",
+    "host_key_ok": "Clé d’hôte ✔",
+    "legacy": "⚠ Algorithmes obsolètes",
+    "disconnected": "Déconnecté",
+    "connecting": "Connexion…"
   },
   "settings": {
     "title": "Paramètres",
@@ -162,7 +178,15 @@
     "advanced_later": "Les paramètres du protocole arriveront dans une version ultérieure.",
     "telnet_insecure": "Telnet n’est pas chiffré. Tout le monde sur le réseau peut tout lire, y compris les mots de passe.",
     "required": "Obligatoire",
-    "port_range": "Le port doit être compris entre 1 et 65535."
+    "port_range": "Le port doit être compris entre 1 et 65535.",
+    "font_size": "Taille de police",
+    "theme": "Jeu de couleurs",
+    "theme_dark": "Sombre",
+    "theme_light": "Clair",
+    "theme_solarized": "Solarized",
+    "charset": "Jeu de caractères",
+    "legacy": "Autoriser les algorithmes obsolètes",
+    "legacy_warning": "Uniquement pour d’anciens appareils comme des switchs. Affaiblit le chiffrement ; l’onglet affiche un avertissement."
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -182,5 +206,53 @@
   },
   "export": {
     "done": "Copie de sauvegarde enregistrée."
+  },
+  "terminal": {
+    "connecting": "Connexion…",
+    "disconnected": "Déconnecté",
+    "closed_by_server": "Le serveur a fermé la connexion.",
+    "closed_exit": "Le serveur a fermé la connexion (code de sortie {{code}}).",
+    "network_lost": "La connexion a été perdue : {{message}}",
+    "reconnect": "Se reconnecter",
+    "unlock_to_reconnect": "Déverrouillez le coffre pour vous reconnecter.",
+    "search_placeholder": "Rechercher…",
+    "search_next": "Suivant",
+    "search_previous": "Précédent",
+    "paste_title": "Coller plusieurs lignes ?",
+    "paste_text": "Vous allez coller {{count}} lignes. Chaque ligne peut s’exécuter comme une commande.",
+    "paste_more": "… et {{count}} lignes de plus",
+    "paste": "Coller"
+  },
+  "hostkey": {
+    "title_unknown": "Serveur inconnu",
+    "text_unknown": "L’identité de {{host}}:{{port}} ne peut pas encore être vérifiée. Comparez l’empreinte avec celle fournie par l’administrateur du serveur avant de continuer.",
+    "other_known": "Une clé d’un autre type est déjà connue pour ce serveur.",
+    "algorithm": "Type de clé",
+    "fingerprint": "Empreinte",
+    "trust": "Faire confiance et se connecter",
+    "title_changed": "Attention : la clé du serveur a changé",
+    "text_changed": "La clé de {{host}}:{{port}} diffère de celle enregistrée. Quelqu’un intercepte peut-être la connexion. Si le serveur a été réinstallé, supprimez l’ancienne clé dans Outils → Hôtes connus et reconnectez-vous.",
+    "old": "Clé enregistrée",
+    "new": "Clé présentée",
+    "open_known_hosts": "Ouvrir les hôtes connus…"
+  },
+  "credentials": {
+    "title_password": "Mot de passe",
+    "title_passphrase": "Phrase secrète de la clé",
+    "title_interactive": "Connexion",
+    "attempt": "Tentative {{n}} sur 3",
+    "save": "Enregistrer le mot de passe dans le coffre"
+  },
+  "knownhosts": {
+    "title": "Hôtes connus",
+    "host": "Hôte",
+    "port": "Port",
+    "type": "Type",
+    "algorithm": "Type de clé",
+    "fingerprint": "Empreinte",
+    "added": "Ajouté",
+    "remove": "Supprimer",
+    "confirm_remove": "Supprimer la clé enregistrée de {{host}}:{{port}} ? Vous devrez confirmer la clé à la prochaine connexion.",
+    "empty": "Aucun hôte connu pour l’instant."
   }
 }

@@ -4,7 +4,10 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { useVault } from "../stores/vault";
-import { PROTOCOLS, type FolderDto, type SecretField } from "../types";
+import { PROTOCOLS, type FolderDto, type Protocol, type SecretField, type SessionOptions } from "../types";
+
+/** Protocols that open a terminal and therefore have terminal options. */
+const TERMINAL_PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet"];
 import {
   emptyForm,
   fromDetail,
@@ -76,6 +79,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   }
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm({ ...form, [k]: v });
+  const setOpt = <K extends keyof SessionOptions>(k: K, v: SessionOptions[K]) =>
+    setForm({ ...form, options: { ...form.options, [k]: v } });
   const keyCapable = KEY_CAPABLE.includes(form.protocol);
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
@@ -299,7 +304,60 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           </>
         )}
 
-        {tab === "advanced" && <p className="muted">{t("editor.advanced_later")}</p>}
+        {tab === "advanced" && !TERMINAL_PROTOCOLS.includes(form.protocol) && (
+          <p className="muted">{t("editor.advanced_later")}</p>
+        )}
+        {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (
+          <>
+            <div className="row">
+              <label className="field grow">
+                <span>{t("editor.theme")}</span>
+                <select
+                  value={form.options.theme}
+                  onChange={(e) => setOpt("theme", e.target.value as SessionOptions["theme"])}
+                >
+                  <option value="dark">{t("editor.theme_dark")}</option>
+                  <option value="light">{t("editor.theme_light")}</option>
+                  <option value="solarized">{t("editor.theme_solarized")}</option>
+                </select>
+              </label>
+              <label className="field port">
+                <span>{t("editor.font_size")}</span>
+                <input
+                  type="number"
+                  min={8}
+                  max={32}
+                  value={form.options.fontSize}
+                  onChange={(e) => setOpt("fontSize", Math.min(32, Math.max(8, e.target.valueAsNumber || 14)))}
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>{t("editor.charset")}</span>
+              <select
+                value={form.options.charset}
+                onChange={(e) => setOpt("charset", e.target.value as SessionOptions["charset"])}
+              >
+                <option value="utf-8">UTF-8</option>
+                <option value="iso-8859-1">ISO-8859-1 (Latin-1)</option>
+                <option value="windows-1252">Windows-1252</option>
+              </select>
+            </label>
+            {keyCapable && (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={form.options.legacyAlgorithms}
+                    onChange={(e) => setOpt("legacyAlgorithms", e.target.checked)}
+                  />
+                  <span>{t("editor.legacy")}</span>
+                </label>
+                {form.options.legacyAlgorithms && <p className="warn-text">{t("editor.legacy_warning")}</p>}
+              </>
+            )}
+          </>
+        )}
 
         {tab === "notes" && (
           <label className="field">

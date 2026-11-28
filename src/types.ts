@@ -35,8 +35,26 @@ export interface SessionSummary {
   authKind: AuthKind;
 }
 
+export type TerminalTheme = "dark" | "light" | "solarized";
+export type Charset = "utf-8" | "iso-8859-1" | "windows-1252";
+
+export interface SessionOptions {
+  legacyAlgorithms: boolean;
+  fontSize: number;
+  theme: TerminalTheme;
+  charset: Charset;
+}
+
+export const DEFAULT_OPTIONS: SessionOptions = {
+  legacyAlgorithms: false,
+  fontSize: 14,
+  theme: "dark",
+  charset: "utf-8",
+};
+
 export interface SessionDetail extends SessionSummary {
   notes: string;
+  options: SessionOptions;
   hasPassword: boolean;
   hasPrivateKey: boolean;
   hasPassphrase: boolean;
@@ -72,6 +90,7 @@ export interface SessionInput {
   favorite: boolean;
   notes: string;
   auth: AuthInput;
+  options: SessionOptions;
 }
 
 export interface VaultStatus {
@@ -88,6 +107,31 @@ export interface LockHolder {
 export interface OpenResult {
   status: VaultStatus;
   lockHolder: LockHolder | null;
+}
+
+import type { PromptEvent } from "./stores/sshPrompts";
+
+/** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
+export type SshEvent =
+  | { type: "connecting" }
+  | PromptEvent
+  | { type: "connected"; legacy: boolean }
+  | { type: "closed"; reason: "server" | "network" | "user"; exitStatus?: number | null; message?: string | null }
+  | { type: "error"; code: string };
+
+export type PromptAnswer =
+  | { kind: "hostKey"; trust: boolean }
+  | { kind: "credentials"; values: string[]; save: boolean }
+  | { kind: "cancelled" };
+
+export interface KnownHost {
+  id: string;
+  host: string;
+  port: number;
+  kind: "ssh" | "rdp";
+  algorithm: string;
+  fingerprint: string;
+  addedMs: number;
 }
 
 export interface Settings {

@@ -1,5 +1,5 @@
 import { emptyForm, fromDetail, onProtocolChange, toSessionInput, validate } from "./sessionForm";
-import type { SessionDetail } from "../types";
+import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
 const detail: SessionDetail = {
   id: "s1",
@@ -15,6 +15,7 @@ const detail: SessionDetail = {
   hasPassword: true,
   hasPrivateKey: false,
   hasPassphrase: false,
+  options: DEFAULT_OPTIONS,
 };
 
 test("protocol change updates port only if port was still the old default", () => {
@@ -27,6 +28,17 @@ test("protocol change away from SSH drops key/agent auth", () => {
   const f = { ...emptyForm(null), authKind: "key" as const };
   expect(onProtocolChange(f, "rdp").authKind).toBe("password");
   expect(onProtocolChange(f, "sftp").authKind).toBe("key");
+});
+
+test("advanced options round-trip through the form", () => {
+  const d = { ...detail, options: { legacyAlgorithms: true, fontSize: 18, theme: "solarized" as const, charset: "iso-8859-1" as const } };
+  expect(toSessionInput(fromDetail(d)).options).toEqual(d.options);
+});
+
+test("legacy toggle cleared when switching to rdp", () => {
+  const f = { ...emptyForm(null), options: { ...DEFAULT_OPTIONS, legacyAlgorithms: true } };
+  expect(onProtocolChange(f, "rdp").options.legacyAlgorithms).toBe(false);
+  expect(onProtocolChange(f, "sftp").options.legacyAlgorithms).toBe(true);
 });
 
 test("untouched stored password is sent as null", () => {

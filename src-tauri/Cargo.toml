@@ -19,8 +19,13 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rm-vault = { path = "../crates/rm-vault" }
-zeroize = "1.9.2"
+zeroize = { version = "1.9.2", features = ["serde"] }
 arboard = { version = "3.7.0", default-features = false }
+encoding_rs = "0.8.44"
+async-trait = "0.1.92"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "flate2", "des"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tauri-plugin-opener = "2.7.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -32,4 +37,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+async-trait = "0.1.92"
+rm-vault = { path = "../crates/rm-vault" }
 tempfile = "3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }

@@ -12,6 +12,8 @@ export interface Tab {
   state: TabState;
   /** Quick-connect target, when `sessionId` is null. */
   target?: { host: string; port: number; user?: string };
+  /** Shown in the status bar / disconnect overlay. */
+  info?: { legacy?: boolean; message?: string; target?: string };
 }
 
 interface TabsStore {
@@ -21,6 +23,7 @@ interface TabsStore {
   close: (id: string) => void;
   activate: (id: string) => void;
   move: (from: number, to: number) => void;
+  update: (id: string, patch: Partial<Pick<Tab, "state" | "info">>) => void;
 }
 
 export const useTabs = create<TabsStore>((set) => ({
@@ -37,6 +40,10 @@ export const useTabs = create<TabsStore>((set) => ({
       return { tabs, activeId };
     }),
   activate: (id) => set({ activeId: id }),
+  update: (id, patch) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch, info: { ...t.info, ...patch.info } } : t)),
+    })),
   move: (from, to) =>
     set((s) => {
       const n = s.tabs.length;
