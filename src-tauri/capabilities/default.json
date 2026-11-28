@@ -26,6 +26,8 @@
     "allow-reveal-secret",
     "allow-copy-secret",
     "allow-settings-get",
-    "allow-settings-set"
+    "allow-settings-set",
+    "allow-activity-ping",
+    "allow-autolock-remaining"
   ]
 }

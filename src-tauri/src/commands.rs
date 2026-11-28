@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 use tauri::State;
 use zeroize::Zeroizing;
@@ -14,9 +15,22 @@ use crate::settings::Settings;
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
+    pub last_activity: Mutex<Instant>,
 }
 
 impl AppState {
+    pub fn new(svc: VaultService) -> Self {
+        AppState { svc: Mutex::new(svc), last_activity: Mutex::new(Instant::now()) }
+    }
+
+    pub fn last_activity(&self) -> Instant {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn touch(&self) {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
     pub fn svc(&self) -> MutexGuard<'_, VaultService> {
         // A panic while holding the lock must not brick the app; the service state
         // itself stays consistent because every mutation ends in an explicit save.
@@ -34,13 +48,34 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 #[tauri::command(async)]
 pub fn vault_create(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
-    state.svc().vault_create(&path, &password)
+    let r = state.svc().vault_create(&path, &password);
+    state.touch();
+    r
 }
 
 #[tauri::command(async)]
 pub fn vault_open(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
-    state.svc().vault_open(&path, &password)
+    let r = state.svc().vault_open(&path, &password);
+    state.touch();
+    r
+}
+
+#[tauri::command(async)]
+pub fn activity_ping(state: State<'_, AppState>) {
+    state.touch();
+}
+
+/// Seconds until auto-lock, `None` if auto-lock is off or the vault is locked.
+#[tauri::command(async)]
+pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
+    let svc = state.svc();
+    if !svc.vault_status().unlocked {
+        return None;
+    }
+    let minutes = svc.settings_get().autolock_minutes;
+    drop(svc);
+    crate::autolock::remaining_secs(state.last_activity(), Instant::now(), minutes)
 }
 
 #[tauri::command(async)]

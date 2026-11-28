@@ -1,10 +1,10 @@
+pub mod autolock;
 pub mod clipboard;
 pub mod commands;
 pub mod dto;
+pub mod platform;
 pub mod service;
 pub mod settings;
-
-use std::sync::Mutex;
 
 use commands::AppState;
 use service::VaultService;
@@ -13,7 +13,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 pub fn run() {
     let paths = AppPaths::from_environment();
-    let state = AppState { svc: Mutex::new(VaultService::new(paths.data_dir.clone(), None)) };
+    let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -39,6 +39,8 @@ pub fn run() {
             commands::copy_secret,
             commands::settings_get,
             commands::settings_set,
+            commands::activity_ping,
+            commands::autolock_remaining,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -49,6 +51,7 @@ pub fn run() {
                 // Keeps the WebView2 cache next to the exe in portable mode.
                 .data_directory(paths.webview_dir.clone())
                 .build()?;
+            autolock::spawn(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

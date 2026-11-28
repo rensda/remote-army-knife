@@ -21,6 +21,8 @@ const COMMANDS: &[&str] = &[
     "copy_secret",
     "settings_get",
     "settings_set",
+    "activity_ping",
+    "autolock_remaining",
 ];
 
 fn main() {
