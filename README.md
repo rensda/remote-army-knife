@@ -9,7 +9,9 @@ can carry it anywhere.
 - UI languages: English, Deutsch, Français, Español, Italiano
 - No telemetry, no account, no cloud
 
-> **Status:** early development – not ready for use yet.
+> **Status:** early development. Working: encrypted vault, session tree, tabs, **SSH terminal**
+> (host-key checking, password / keyboard-interactive / OpenSSH + PuTTY keys / agent).
+> Not yet: SFTP/SCP, Telnet, RDP, VNC, installer.
 
 ## Design
 
