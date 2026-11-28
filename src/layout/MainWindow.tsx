@@ -9,7 +9,11 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
+import CredentialDialog from "../dialogs/CredentialDialog";
+import HostKeyDialog from "../dialogs/HostKeyDialog";
+import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
+import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
@@ -36,6 +40,7 @@ type Dialog =
   | { kind: "settings" }
   | { kind: "about" }
   | { kind: "changepw" }
+  | { kind: "knownhosts" }
   | null;
 
 const SIDEBAR_KEY = "rm.sidebarWidth";
@@ -205,7 +210,13 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
         { label: `${sidebar ? "✓ " : ""}${t("menu.toggle_sidebar")}`, onSelect: () => setSidebar((v) => !v) },
       ],
     },
-    { key: "tools", items: [{ label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }) }] },
+    {
+      key: "tools",
+      items: [
+        { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
+        { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
+      ],
+    },
     { key: "help", items: [{ label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) }] },
   ];
 
@@ -287,6 +298,8 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   };
 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
+  // Questions of the active tab (host key, login), oldest first.
+  const prompt = useSshPrompts((s) => (tabs.activeId ? s.byTab[tabs.activeId]?.[0] : undefined));
 
   return (
     <div className="main-window">
@@ -365,6 +378,20 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
+      {prompt && active && prompt.type === "credentials" && (
+        <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
+      )}
+      {prompt && active && prompt.type !== "credentials" && (
+        <HostKeyDialog
+          key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
+          event={prompt}
+          onDone={() => {
+            if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(active.id);
+          }}
+          onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
+        />
+      )}
+      {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
       )}

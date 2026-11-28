@@ -519,6 +519,51 @@ button.danger.primary {
   user-select: text;
 }
 
+/* ---------- host keys ---------- */
+.fingerprints {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.fingerprints dt {
+  font-weight: 600;
+}
+
+.fingerprints dd {
+  margin: 0;
+  word-break: break-all;
+  user-select: text;
+}
+
+.table-wrap {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+table.known-hosts {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.known-hosts th,
+table.known-hosts td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+table.known-hosts td.mono {
+  word-break: break-all;
+  user-select: text;
+}
+
+button.danger {
+  color: var(--danger);
+}
+
 /* ---------- session editor ---------- */
 .editor-tabs {
   display: flex;

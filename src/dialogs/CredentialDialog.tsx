@@ -1,0 +1,77 @@
+import { useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { api } from "../api";
+import Modal from "../components/Modal";
+import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
+
+interface Props {
+  event: CredentialsEvent;
+  /** Which connection asks, e.g. "admin@web01". */
+  title: string;
+  onDone: () => void;
+}
+
+/** Password, key passphrase or the server's keyboard-interactive prompts. */
+export default function CredentialDialog({ event, title, onDone }: Props) {
+  const { t } = useTranslation();
+  const [values, setValues] = useState<string[]>(() => event.prompts.map(() => ""));
+  const [save, setSave] = useState(false);
+
+  const heading =
+    event.kind === "password"
+      ? t("credentials.title_password")
+      : event.kind === "passphrase"
+        ? t("credentials.title_passphrase")
+        : event.name || t("credentials.title_interactive");
+
+  const label = (text: string) =>
+    event.kind === "interactive" ? text.trim() : event.kind === "password" ? t("credentials.title_password") : t("credentials.title_passphrase");
+
+  const finish = (answer: Parameters<typeof api.promptAnswer>[1]) => {
+    api.promptAnswer(event.promptId, answer).catch(() => {});
+    useSshPrompts.getState().resolve(event.promptId);
+    setValues((v) => v.map(() => ""));
+    onDone();
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    finish({ kind: "credentials", values, save: save && event.canSave && event.kind === "password" });
+  };
+
+  return (
+    <Modal title={`${heading} – ${title}`} onClose={() => finish({ kind: "cancelled" })}>
+      <form className="dialog-form" onSubmit={submit}>
+        {event.instructions && <p>{event.instructions}</p>}
+        {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
+        {event.prompts.map((p, i) => (
+          <label className="field" key={i}>
+            <span>{label(p.text)}</span>
+            <input
+              type={p.echo ? "text" : "password"}
+              autoComplete="off"
+              spellCheck={false}
+              value={values[i]}
+              autoFocus={i === 0}
+              onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
+            />
+          </label>
+        ))}
+        {event.canSave && event.kind === "password" && (
+          <label className="check">
+            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+            <span>{t("credentials.save")}</span>
+          </label>
+        )}
+        <div className="actions">
+          <button type="button" onClick={() => finish({ kind: "cancelled" })}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" className="primary">
+            {t("common.ok")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
