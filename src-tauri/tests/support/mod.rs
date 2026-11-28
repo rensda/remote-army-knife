@@ -1,0 +1,263 @@
+//! In-process SSH server for the SSH client tests.
+#![allow(dead_code)]
+
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+
+use russh::keys::{PrivateKey, PublicKey};
+use russh::server::{Auth, Msg, Response, Server as _, Session};
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Preferred};
+use tokio::net::TcpListener;
+
+pub const USER: &str = "u";
+pub const PASSWORD: &str = "pw";
+pub const PPK_PASSPHRASE: &str = "123";
+
+pub fn openssh_key() -> String {
+    include_str!("id_ed25519").to_string()
+}
+
+pub fn ppk_key() -> String {
+    include_str!("ppk_ed25519_enc.ppk").to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Methods {
+    Password,
+    KeyboardInteractive,
+    PublicKey,
+}
+
+#[derive(Clone)]
+pub struct ServerOptions {
+    pub methods: Methods,
+    pub legacy_only: bool,
+}
+
+impl Default for ServerOptions {
+    fn default() -> Self {
+        ServerOptions { methods: Methods::Password, legacy_only: false }
+    }
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub pty_size: Mutex<Option<(u32, u32)>>,
+}
+
+pub struct TestServer {
+    pub port: u16,
+    pub host_key: PublicKey,
+    pub shared: Arc<Shared>,
+}
+
+#[derive(Clone)]
+struct Handler {
+    opts: ServerOptions,
+    allowed_keys: Arc<Vec<PublicKey>>,
+    shared: Arc<Shared>,
+}
+
+impl russh::server::Server for Handler {
+    type Handler = Self;
+    fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+        self.clone()
+    }
+}
+
+const BIG_LEN: usize = 10 * 1024 * 1024;
+
+/// Deterministic 10 MB payload; the client test compares against the same function.
+pub fn big_payload() -> Vec<u8> {
+    (0..BIG_LEN).map(|i| b'a' + (i % 23) as u8).collect()
+}
+
+impl Handler {
+    /// Like OpenSSH: a rejection lists the methods that may still be tried.
+    fn reject(&self) -> Auth {
+        Auth::Reject { proceed_with_methods: Some(methods_for(self.opts.methods)), partial_success: false }
+    }
+}
+
+fn methods_for(m: Methods) -> MethodSet {
+    match m {
+        Methods::Password => MethodSet::from(&[MethodKind::Password][..]),
+        Methods::KeyboardInteractive => MethodSet::from(&[MethodKind::KeyboardInteractive][..]),
+        Methods::PublicKey => MethodSet::from(&[MethodKind::PublicKey][..]),
+    }
+}
+
+impl russh::server::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if self.opts.methods == Methods::Password && user == USER && password == PASSWORD {
+            Ok(Auth::Accept)
+        } else {
+            Ok(self.reject())
+        }
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &mut self,
+        user: &str,
+        _submethods: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        if self.opts.methods != Methods::KeyboardInteractive {
+            return Ok(self.reject());
+        }
+        match response {
+            None => Ok(Auth::Partial {
+                name: Cow::Borrowed("login"),
+                instructions: Cow::Borrowed(""),
+                prompts: Cow::Owned(vec![(Cow::Borrowed("Password: "), false)]),
+            }),
+            Some(mut r) => {
+                let answer = r.next().map(|b| b.to_vec()).unwrap_or_default();
+                if user == USER && answer == PASSWORD.as_bytes() {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(self.reject())
+                }
+            }
+        }
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let ok = self.opts.methods == Methods::PublicKey
+            && user == USER
+            && self.allowed_keys.iter().any(|k| k.key_data() == key.public_key.key_data());
+        Ok(if ok { Auth::Accept } else { self.reject() })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn pty_request(
+        &mut self,
+        _channel: ChannelId,
+        _term: &str,
+        cols: u32,
+        rows: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.shared.pty_size.lock().unwrap() = Some((cols, rows));
+        Ok(())
+    }
+
+    async fn shell_request(&mut self, _channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        cols: u32,
+        rows: u32,
+        _pw: u32,
+        _ph: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.shared.pty_size.lock().unwrap() = Some((cols, rows));
+        Ok(())
+    }
+
+    /// Echo, plus a few commands: `big` (10 MB), `utf8` (ü split in two packets),
+    /// `size` (report PTY size), `bye` (exit status 3 and close).
+    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        let text = String::from_utf8_lossy(data);
+        let handle = session.handle();
+        match text.trim() {
+            "big" => {
+                tokio::spawn(async move {
+                    for chunk in big_payload().chunks(32 * 1024) {
+                        if handle.data(channel, chunk.to_vec()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            "utf8" => {
+                tokio::spawn(async move {
+                    let _ = handle.data(channel, vec![0xc3u8]).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let _ = handle.data(channel, vec![0xbcu8]).await;
+                });
+            }
+            "size" => {
+                let s = *self.shared.pty_size.lock().unwrap();
+                let (c, r) = s.unwrap_or((0, 0));
+                session.data(channel, format!("SIZE {c} {r}\r\n").into_bytes())?;
+            }
+            "bye" => {
+                session.exit_status_request(channel, 3)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            }
+            _ => session.data(channel, data.to_vec())?,
+        }
+        Ok(())
+    }
+}
+
+/// Host key of the test server (fixed file, so tests are deterministic).
+pub fn host_private_key() -> PrivateKey {
+    russh::keys::decode_secret_key(include_str!("host_ed25519"), None).unwrap()
+}
+
+/// Start a server on 127.0.0.1 with the test host key.
+pub async fn start(opts: ServerOptions) -> TestServer {
+    let host = host_private_key();
+    let host_key = host.public_key().clone();
+    let mut allowed = vec![PublicKey::from_openssh(include_str!("id_ed25519.pub")).unwrap()];
+    allowed.push(russh::keys::decode_secret_key(&ppk_key(), Some(PPK_PASSPHRASE)).unwrap().public_key().clone());
+
+    let mut preferred = Preferred::default();
+    if opts.legacy_only {
+        preferred.kex = Cow::Owned(vec![russh::kex::DH_G14_SHA1]);
+    }
+    let methods = match opts.methods {
+        Methods::Password => MethodSet::from(&[MethodKind::Password][..]),
+        Methods::KeyboardInteractive => MethodSet::from(&[MethodKind::KeyboardInteractive][..]),
+        Methods::PublicKey => MethodSet::from(&[MethodKind::PublicKey][..]),
+    };
+    let config = Arc::new(russh::server::Config {
+        keys: vec![host],
+        preferred,
+        methods,
+        auth_rejection_time: std::time::Duration::from_millis(10),
+        auth_rejection_time_initial: Some(std::time::Duration::from_millis(0)),
+        inactivity_timeout: Some(std::time::Duration::from_secs(60)),
+        ..Default::default()
+    });
+    let shared = Arc::new(Shared::default());
+    let mut handler = Handler { opts, allowed_keys: Arc::new(allowed), shared: shared.clone() };
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = handler.run_on_socket(config, &socket).await;
+    });
+    TestServer { port, host_key, shared }
+}
+
+/// A port with nothing listening on it.
+pub async fn closed_port() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap().port()
+}

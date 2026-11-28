@@ -37,5 +37,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+async-trait = "0.1.92"
+rm-vault = { path = "../crates/rm-vault" }
 tempfile = "3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }
