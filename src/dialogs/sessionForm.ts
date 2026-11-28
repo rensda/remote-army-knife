@@ -1,0 +1,94 @@
+import { DEFAULT_PORT, type AuthKind, type Protocol, type SessionDetail, type SessionInput } from "../types";
+
+/** Editor state. Secret fields: `null` = untouched (keep stored value), `""` = cleared. */
+export interface FormState {
+  id: string | null;
+  folderId: string | null;
+  name: string;
+  protocol: Protocol;
+  host: string;
+  port: number;
+  username: string;
+  favorite: boolean;
+  notes: string;
+  authKind: AuthKind;
+  password: string | null;
+  privateKey: string | null;
+  passphrase: string | null;
+}
+
+export const KEY_CAPABLE: Protocol[] = ["ssh", "sftp"];
+
+export function emptyForm(folderId: string | null): FormState {
+  return {
+    id: null,
+    folderId,
+    name: "",
+    protocol: "ssh",
+    host: "",
+    port: DEFAULT_PORT.ssh,
+    username: "",
+    favorite: false,
+    notes: "",
+    authKind: "password",
+    password: null,
+    privateKey: null,
+    passphrase: null,
+  };
+}
+
+export function fromDetail(d: SessionDetail): FormState {
+  return {
+    id: d.id,
+    folderId: d.folderId,
+    name: d.name,
+    protocol: d.protocol,
+    host: d.host,
+    port: d.port,
+    username: d.username ?? "",
+    favorite: d.favorite,
+    notes: d.notes,
+    authKind: d.authKind,
+    password: null,
+    privateKey: null,
+    passphrase: null,
+  };
+}
+
+/** Keep a custom port; follow the default port if the user never changed it. */
+export function onProtocolChange(form: FormState, p: Protocol): FormState {
+  const port = form.port === DEFAULT_PORT[form.protocol] ? DEFAULT_PORT[p] : form.port;
+  const keyAuth = form.authKind === "key" || form.authKind === "agent";
+  const authKind = keyAuth && !KEY_CAPABLE.includes(p) ? "password" : form.authKind;
+  return { ...form, protocol: p, port, authKind };
+}
+
+export function toSessionInput(form: FormState): SessionInput {
+  return {
+    id: form.id,
+    folderId: form.folderId,
+    name: form.name.trim(),
+    protocol: form.protocol,
+    host: form.host.trim(),
+    port: form.port,
+    username: form.username.trim() || null,
+    favorite: form.favorite,
+    notes: form.notes,
+    auth: {
+      kind: form.authKind,
+      password: form.password,
+      privateKey: form.privateKey,
+      passphrase: form.passphrase,
+    },
+  };
+}
+
+export type FormErrors = Partial<Record<"name" | "host" | "port", "required" | "port_range">>;
+
+export function validate(form: FormState): FormErrors {
+  const e: FormErrors = {};
+  if (!form.name.trim()) e.name = "required";
+  if (!form.host.trim()) e.host = "required";
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
+  return e;
+}

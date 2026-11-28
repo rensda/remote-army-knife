@@ -445,3 +445,71 @@ button.danger.primary {
   background: var(--danger);
   border-color: var(--danger);
 }
+
+/* ---------- session editor ---------- */
+.editor-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 6px 12px;
+}
+
+.editor-tabs button.active {
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 300px;
+}
+
+.field.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.field.port {
+  width: 100px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+textarea.masked {
+  -webkit-text-security: disc;
+}
+
+.row > textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+
+.small {
+  font-size: 11px;
+}
+
+.file-button {
+  align-self: flex-start;
+}
+
+.button-like {
+  display: inline-block;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  cursor: pointer;
+}

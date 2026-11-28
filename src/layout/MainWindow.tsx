@@ -9,6 +9,7 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
+import SessionEditor from "../dialogs/SessionEditor";
 import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
@@ -64,7 +65,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   const [selection, setSelection] = useState<Selection>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [, setEditing] = useState<EditTarget>(null);
+  const [editing, setEditing] = useState<EditTarget>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sidebar, setSidebar] = useState(true);
   const [width, setWidth] = useState(loadSidebarWidth);
@@ -333,6 +334,14 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       <StatusBar />
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {editing && (
+        <SessionEditor
+          target={editing}
+          folders={tree.folders}
+          onClose={() => setEditing(null)}
+          onSaved={(id) => setSelection({ kind: "session", id })}
+        />
+      )}
       {dialog?.kind === "folder" && (
         <FolderDialog
           title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
