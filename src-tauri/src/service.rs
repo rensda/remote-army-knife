@@ -10,7 +10,9 @@ use rm_vault::{
 };
 
 use crate::dto::*;
+use crate::hostkeys::{self, HostKeyStatus};
 use crate::settings::Settings;
+use rm_vault::{KnownHost, TrustKind};
 
 type Res<T> = Result<T, CommandError>;
 
@@ -430,6 +432,66 @@ impl VaultService {
         found.filter(|s| !s.is_empty()).cloned().ok_or_else(CommandError::invalid)
     }
 
+    // ----- known hosts -------------------------------------------------------------------
+
+    pub fn known_host_check(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Res<HostKeyStatus> {
+        Ok(hostkeys::check(&self.vault()?.data.known_hosts, host, port, algorithm, fingerprint))
+    }
+
+    /// Remember a host key the user confirmed. Never replaces a different key for the same
+    /// host/port/algorithm — that one must be deleted explicitly first.
+    pub fn known_host_trust(&mut self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Res<()> {
+        match self.known_host_check(host, port, algorithm, fingerprint)? {
+            HostKeyStatus::Trusted => return Ok(()),
+            HostKeyStatus::Changed { .. } => return Err(CommandError::invalid()),
+            HostKeyStatus::Unknown { .. } => {}
+        }
+        let before = self.snapshot()?;
+        self.vault_mut()?.data.known_hosts.push(KnownHost {
+            id: Uuid::new_v4(),
+            host: hostkeys::normalize_host(host),
+            port,
+            kind: TrustKind::SshHostKey,
+            algorithm: algorithm.to_string(),
+            fingerprint_sha256: fingerprint.to_string(),
+            added_ms: now_ms(),
+        });
+        self.commit(before)
+    }
+
+    pub fn known_hosts_list(&self) -> Res<Vec<KnownHostDto>> {
+        let mut v: Vec<KnownHostDto> = self
+            .vault()?
+            .data
+            .known_hosts
+            .iter()
+            .map(|k| KnownHostDto {
+                id: k.id.to_string(),
+                host: k.host.clone(),
+                port: k.port,
+                kind: match k.kind {
+                    TrustKind::SshHostKey => "ssh".into(),
+                    TrustKind::RdpCert => "rdp".into(),
+                },
+                algorithm: k.algorithm.clone(),
+                fingerprint: k.fingerprint_sha256.clone(),
+                added_ms: k.added_ms,
+            })
+            .collect();
+        v.sort_by(|a, b| (a.host.as_str(), a.port).cmp(&(b.host.as_str(), b.port)));
+        Ok(v)
+    }
+
+    pub fn known_host_delete(&mut self, id: &str) -> Res<()> {
+        let id = parse_id(id)?;
+        if !self.vault()?.data.known_hosts.iter().any(|k| k.id == id) {
+            return Err(CommandError::invalid());
+        }
+        let before = self.snapshot()?;
+        self.vault_mut()?.data.known_hosts.retain(|k| k.id != id);
+        self.commit(before)
+    }
+
     // ----- settings ----------------------------------------------------------------------
 
     pub fn settings_get(&self) -> Settings {
@@ -496,6 +558,27 @@ mod tests {
 
     fn keep(kind: AuthKind) -> AuthInput {
         AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn trust_is_persisted_and_does_not_overwrite_changed_key() {
+        use crate::hostkeys::HostKeyStatus;
+        let mut f = unlocked();
+        f.svc.known_host_trust("Web01", 22, "ssh-ed25519", "SHA256:a").unwrap();
+        assert_eq!(f.svc.known_host_check("web01", 22, "ssh-ed25519", "SHA256:a").unwrap(), HostKeyStatus::Trusted);
+        assert_eq!(
+            f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:b").unwrap_err().code,
+            "input.invalid"
+        );
+        let list = f.svc.known_hosts_list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].host, "web01");
+        assert_eq!(list[0].fingerprint, "SHA256:a");
+        // persisted
+        let p = f.vault_dir.join("main.rmvault");
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.known_hosts.len(), 1);
+        f.svc.known_host_delete(&list[0].id).unwrap();
+        assert!(f.svc.known_hosts_list().unwrap().is_empty());
     }
 
     #[test]

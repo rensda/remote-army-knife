@@ -160,6 +160,19 @@ pub struct OpenResult {
     pub lock_holder: Option<LockHolderDto>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownHostDto {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    /// "ssh" or "rdp"
+    pub kind: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub added_ms: i64,
+}
+
 /// Error returned to the UI: only a stable code that the UI translates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandError {
