@@ -1,0 +1,181 @@
+{
+  "app": {
+    "title": "RemoteManager"
+  },
+  "common": {
+    "ok": "Aceptar",
+    "cancel": "Cancelar",
+    "close": "Cerrar",
+    "save": "Guardar",
+    "yes": "Sí",
+    "no": "No"
+  },
+  "errors": {
+    "vault": {
+      "wrong_password": "Contraseña maestra incorrecta o el archivo está dañado.",
+      "corrupt": "El archivo de la bóveda está dañado o ha sido manipulado.",
+      "unsupported_version": "Esta bóveda se creó con una versión más reciente de RemoteManager. Actualice el programa.",
+      "unsupported_kdf": "Esta bóveda usa ajustes de seguridad que esta versión no acepta.",
+      "empty_password": "La contraseña maestra no puede estar vacía.",
+      "conflict": "El archivo de la bóveda se modificó en otro lugar desde que lo abrió.",
+      "io": "No se pudo leer ni escribir el archivo. Compruebe que no sea de solo lectura ni esté en uso.",
+      "serialization": "No se pudo leer el contenido de la bóveda.",
+      "locked": "La bóveda está bloqueada."
+    },
+    "session": {
+      "not_found": "La sesión ya no existe."
+    },
+    "folder": {
+      "not_found": "La carpeta ya no existe."
+    },
+    "input": {
+      "invalid": "Revise los datos introducidos."
+    },
+    "clipboard": {
+      "unavailable": "El portapapeles no está disponible."
+    },
+    "unknown": "Se ha producido un error inesperado."
+  },
+  "welcome": {
+    "title": "Bienvenido a RemoteManager",
+    "subtitle": "Todas sus conexiones en un único archivo cifrado que puede llevar a cualquier parte.",
+    "create": "Crear nueva bóveda…",
+    "open": "Abrir bóveda existente…"
+  },
+  "unlock": {
+    "title": "Desbloquear bóveda",
+    "password": "Contraseña maestra",
+    "unlock": "Desbloquear",
+    "unlocking": "Desbloqueando…",
+    "other": "Abrir otra bóveda…",
+    "new": "Crear nueva bóveda…",
+    "recent": "Bóvedas recientes",
+    "in_use_by": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}). Los cambios simultáneos en dos lugares pueden entrar en conflicto."
+  },
+  "create": {
+    "title": "Crear nueva bóveda",
+    "location": "Archivo",
+    "choose": "Elegir…",
+    "password": "Contraseña maestra",
+    "repeat": "Repetir contraseña maestra",
+    "mismatch": "Las contraseñas no coinciden.",
+    "strength": "Seguridad",
+    "weak": "Esta contraseña es débil. Quien obtenga el archivo podría adivinarla.",
+    "no_recovery_ack": "Entiendo: sin la contraseña maestra todos los datos se pierden para siempre. No hay forma de recuperarlos.",
+    "create": "Crear bóveda",
+    "creating": "Creando…"
+  },
+  "conflict": {
+    "title": "Bóveda modificada en otro lugar",
+    "text": "Otro programa u ordenador modificó el archivo de la bóveda. Su último cambio no se guardó.",
+    "reload": "Recargar (descartar mis cambios)",
+    "save_copy": "Guardar mi versión como copia…",
+    "password": "Contraseña maestra"
+  },
+  "menu": {
+    "file": "Archivo",
+    "session": "Sesión",
+    "view": "Ver",
+    "tools": "Herramientas",
+    "help": "Ayuda",
+    "new_vault": "Nueva bóveda…",
+    "open_vault": "Abrir bóveda…",
+    "export": "Exportar copia de seguridad…",
+    "change_password": "Cambiar contraseña maestra…",
+    "lock": "Bloquear",
+    "quit": "Salir",
+    "new_session": "Nueva sesión…",
+    "new_folder": "Nueva carpeta…",
+    "connect": "Conectar",
+    "edit": "Editar…",
+    "rename": "Cambiar nombre…",
+    "duplicate": "Duplicar",
+    "delete": "Eliminar",
+    "favorite": "Favorito",
+    "toggle_sidebar": "Mostrar barra lateral",
+    "settings": "Configuración…",
+    "about": "Acerca de RemoteManager"
+  },
+  "tree": {
+    "search_placeholder": "Buscar o user@host …",
+    "empty": "Aún no hay sesiones. Use Sesión → Nueva sesión.",
+    "no_results": "Sin resultados. Pulse Intro para conectar con «{{query}}».",
+    "root": "Nivel superior"
+  },
+  "tabs": {
+    "not_implemented": "Las conexiones {{protocol}} aún no están disponibles en esta versión.",
+    "new": "Nueva conexión",
+    "close": "Cerrar pestaña"
+  },
+  "status": {
+    "lock_in": "Bloqueo en {{minutes}} min",
+    "autolock_off": "Bloqueo automático desactivado",
+    "vault": "Bóveda: {{name}}"
+  },
+  "settings": {
+    "title": "Configuración",
+    "language": "Idioma",
+    "language_system": "Igual que el sistema",
+    "autolock": "Bloquear automáticamente tras inactividad",
+    "autolock_never": "Nunca",
+    "minutes": "{{count}} minutos",
+    "copy_on_select": "Copiar automáticamente el texto seleccionado del terminal"
+  },
+  "about": {
+    "title": "Acerca de RemoteManager",
+    "version": "Versión {{version}}",
+    "license": "Libre y de código abierto bajo la licencia MIT o Apache-2.0."
+  },
+  "editor": {
+    "title_new": "Nueva sesión",
+    "title_edit": "Editar sesión",
+    "tab_general": "General",
+    "tab_auth": "Inicio de sesión",
+    "tab_advanced": "Avanzado",
+    "tab_notes": "Notas",
+    "name": "Nombre",
+    "protocol": "Protocolo",
+    "host": "Host",
+    "port": "Puerto",
+    "folder": "Carpeta",
+    "favorite": "Favorito",
+    "username": "Nombre de usuario",
+    "auth_kind": "Método de inicio de sesión",
+    "auth_none": "Ninguno / preguntar",
+    "auth_password": "Contraseña",
+    "auth_key": "Clave SSH",
+    "auth_agent": "Agente SSH",
+    "password": "Contraseña",
+    "stored_placeholder": "•••••• (guardada)",
+    "show": "Mostrar",
+    "hide": "Ocultar",
+    "copy": "Copiar",
+    "copied": "Copiado. El portapapeles se vaciará en 30 segundos.",
+    "private_key": "Clave privada",
+    "load_key_file": "Cargar desde archivo…",
+    "passphrase": "Frase de contraseña de la clave",
+    "advanced_later": "Los ajustes del protocolo llegarán en una versión posterior.",
+    "telnet_insecure": "Telnet no está cifrado. Cualquiera en la red puede leerlo todo, incluidas las contraseñas.",
+    "required": "Obligatorio",
+    "port_range": "El puerto debe estar entre 1 y 65535."
+  },
+  "folder": {
+    "new_title": "Nueva carpeta",
+    "rename_title": "Cambiar nombre de la carpeta",
+    "name": "Nombre de la carpeta"
+  },
+  "confirm": {
+    "delete_session": "¿Eliminar la sesión «{{name}}»?",
+    "delete_folder": "¿Eliminar la carpeta «{{name}}»? Su contenido sube un nivel."
+  },
+  "changepw": {
+    "title": "Cambiar contraseña maestra",
+    "old": "Contraseña maestra actual",
+    "new": "Nueva contraseña maestra",
+    "repeat": "Repetir nueva contraseña maestra",
+    "done": "Se ha cambiado la contraseña maestra."
+  },
+  "export": {
+    "done": "Copia de seguridad guardada."
+  }
+}

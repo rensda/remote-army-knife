@@ -1,0 +1,181 @@
+{
+  "app": {
+    "title": "RemoteManager"
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Annulla",
+    "close": "Chiudi",
+    "save": "Salva",
+    "yes": "Sì",
+    "no": "No"
+  },
+  "errors": {
+    "vault": {
+      "wrong_password": "Password principale errata oppure il file è danneggiato.",
+      "corrupt": "Il file della cassaforte è danneggiato o è stato manomesso.",
+      "unsupported_version": "Questa cassaforte è stata creata con una versione più recente di RemoteManager. Aggiorna il programma.",
+      "unsupported_kdf": "Questa cassaforte usa impostazioni di sicurezza che questa versione non accetta.",
+      "empty_password": "La password principale non può essere vuota.",
+      "conflict": "Il file della cassaforte è stato modificato altrove da quando è stato aperto.",
+      "io": "Impossibile leggere o scrivere il file. Verifica che non sia di sola lettura o in uso.",
+      "serialization": "Impossibile leggere il contenuto della cassaforte.",
+      "locked": "La cassaforte è bloccata."
+    },
+    "session": {
+      "not_found": "La sessione non esiste più."
+    },
+    "folder": {
+      "not_found": "La cartella non esiste più."
+    },
+    "input": {
+      "invalid": "Controlla i dati inseriti."
+    },
+    "clipboard": {
+      "unavailable": "Gli appunti non sono disponibili."
+    },
+    "unknown": "Si è verificato un errore imprevisto."
+  },
+  "welcome": {
+    "title": "Benvenuto in RemoteManager",
+    "subtitle": "Tutte le tue connessioni in un unico file cifrato da portare ovunque.",
+    "create": "Crea nuova cassaforte…",
+    "open": "Apri cassaforte esistente…"
+  },
+  "unlock": {
+    "title": "Sblocca cassaforte",
+    "password": "Password principale",
+    "unlock": "Sblocca",
+    "unlocking": "Sblocco in corso…",
+    "other": "Apri un’altra cassaforte…",
+    "new": "Crea nuova cassaforte…",
+    "recent": "Casseforti recenti",
+    "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto."
+  },
+  "create": {
+    "title": "Crea nuova cassaforte",
+    "location": "File",
+    "choose": "Scegli…",
+    "password": "Password principale",
+    "repeat": "Ripeti password principale",
+    "mismatch": "Le password non coincidono.",
+    "strength": "Robustezza",
+    "weak": "Questa password è debole. Chi ottiene il file potrebbe indovinarla.",
+    "no_recovery_ack": "Ho capito: senza la password principale tutti i dati sono persi per sempre. Non è possibile recuperarli.",
+    "create": "Crea cassaforte",
+    "creating": "Creazione in corso…"
+  },
+  "conflict": {
+    "title": "Cassaforte modificata altrove",
+    "text": "Il file della cassaforte è stato modificato da un altro programma o computer. L’ultima modifica non è stata salvata.",
+    "reload": "Ricarica (scarta le mie modifiche)",
+    "save_copy": "Salva la mia versione come copia…",
+    "password": "Password principale"
+  },
+  "menu": {
+    "file": "File",
+    "session": "Sessione",
+    "view": "Visualizza",
+    "tools": "Strumenti",
+    "help": "Aiuto",
+    "new_vault": "Nuova cassaforte…",
+    "open_vault": "Apri cassaforte…",
+    "export": "Esporta copia di backup…",
+    "change_password": "Cambia password principale…",
+    "lock": "Blocca",
+    "quit": "Esci",
+    "new_session": "Nuova sessione…",
+    "new_folder": "Nuova cartella…",
+    "connect": "Connetti",
+    "edit": "Modifica…",
+    "rename": "Rinomina…",
+    "duplicate": "Duplica",
+    "delete": "Elimina",
+    "favorite": "Preferito",
+    "toggle_sidebar": "Mostra barra laterale",
+    "settings": "Impostazioni…",
+    "about": "Informazioni su RemoteManager"
+  },
+  "tree": {
+    "search_placeholder": "Cerca o user@host …",
+    "empty": "Nessuna sessione. Usa Sessione → Nuova sessione.",
+    "no_results": "Nessun risultato. Premi Invio per connetterti a «{{query}}».",
+    "root": "Livello principale"
+  },
+  "tabs": {
+    "not_implemented": "Le connessioni {{protocol}} non sono ancora disponibili in questa versione.",
+    "new": "Nuova connessione",
+    "close": "Chiudi scheda"
+  },
+  "status": {
+    "lock_in": "Blocco tra {{minutes}} min",
+    "autolock_off": "Blocco automatico disattivato",
+    "vault": "Cassaforte: {{name}}"
+  },
+  "settings": {
+    "title": "Impostazioni",
+    "language": "Lingua",
+    "language_system": "Come il sistema",
+    "autolock": "Blocca automaticamente dopo inattività",
+    "autolock_never": "Mai",
+    "minutes": "{{count}} minuti",
+    "copy_on_select": "Copia automaticamente il testo selezionato nel terminale"
+  },
+  "about": {
+    "title": "Informazioni su RemoteManager",
+    "version": "Versione {{version}}",
+    "license": "Libero e open source con licenza MIT o Apache-2.0."
+  },
+  "editor": {
+    "title_new": "Nuova sessione",
+    "title_edit": "Modifica sessione",
+    "tab_general": "Generale",
+    "tab_auth": "Accesso",
+    "tab_advanced": "Avanzate",
+    "tab_notes": "Note",
+    "name": "Nome",
+    "protocol": "Protocollo",
+    "host": "Host",
+    "port": "Porta",
+    "folder": "Cartella",
+    "favorite": "Preferito",
+    "username": "Nome utente",
+    "auth_kind": "Metodo di accesso",
+    "auth_none": "Nessuno / chiedi",
+    "auth_password": "Password",
+    "auth_key": "Chiave SSH",
+    "auth_agent": "Agente SSH",
+    "password": "Password",
+    "stored_placeholder": "•••••• (salvata)",
+    "show": "Mostra",
+    "hide": "Nascondi",
+    "copy": "Copia",
+    "copied": "Copiato. Gli appunti verranno svuotati tra 30 secondi.",
+    "private_key": "Chiave privata",
+    "load_key_file": "Carica da file…",
+    "passphrase": "Passphrase della chiave",
+    "advanced_later": "Le impostazioni del protocollo arriveranno in una versione successiva.",
+    "telnet_insecure": "Telnet non è cifrato. Chiunque nella rete può leggere tutto, password comprese.",
+    "required": "Obbligatorio",
+    "port_range": "La porta deve essere compresa tra 1 e 65535."
+  },
+  "folder": {
+    "new_title": "Nuova cartella",
+    "rename_title": "Rinomina cartella",
+    "name": "Nome cartella"
+  },
+  "confirm": {
+    "delete_session": "Eliminare la sessione «{{name}}»?",
+    "delete_folder": "Eliminare la cartella «{{name}}»? Il contenuto sale di un livello."
+  },
+  "changepw": {
+    "title": "Cambia password principale",
+    "old": "Password principale attuale",
+    "new": "Nuova password principale",
+    "repeat": "Ripeti nuova password principale",
+    "done": "La password principale è stata cambiata."
+  },
+  "export": {
+    "done": "Copia di backup salvata."
+  }
+}

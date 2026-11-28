@@ -1,0 +1,79 @@
+// The only module that talks to the Rust core.
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  OpenResult,
+  SecretField,
+  SessionDetail,
+  SessionInput,
+  Settings,
+  TreeDto,
+  VaultStatus,
+} from "./types";
+
+/** Error from the core; `code` is translated via `errors.<code>`. */
+export class ApiError extends Error {
+  constructor(public readonly code: string) {
+    super(code);
+    this.name = "ApiError";
+  }
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    const code =
+      typeof e === "object" && e !== null && typeof (e as { code?: unknown }).code === "string"
+        ? (e as { code: string }).code
+        : "unknown";
+    throw new ApiError(code);
+  }
+}
+
+export const api = {
+  vaultStatus: () => call<VaultStatus>("vault_status"),
+  vaultCreate: (path: string, password: string) =>
+    call<VaultStatus>("vault_create", { path, password }),
+  vaultOpen: (path: string, password: string) => call<OpenResult>("vault_open", { path, password }),
+  vaultLock: () => call<void>("vault_lock"),
+  vaultChangePassword: (old: string, newPassword: string) =>
+    call<void>("vault_change_password", { old, new: newPassword }),
+  vaultExport: (dest: string) => call<void>("vault_export", { dest }),
+  vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
+  vaultReload: (password: string) => call<void>("vault_reload", { password }),
+
+  tree: () => call<TreeDto>("tree"),
+  sessionGet: (id: string) => call<SessionDetail>("session_get", { id }),
+  sessionSave: (input: SessionInput) => call<string>("session_save", { input }),
+  sessionDelete: (id: string) => call<void>("session_delete", { id }),
+  sessionDuplicate: (id: string) => call<string>("session_duplicate", { id }),
+  sessionMove: (id: string, folderId: string | null) =>
+    call<void>("session_move", { id, folderId }),
+  folderSave: (id: string | null, parentId: string | null, name: string) =>
+    call<string>("folder_save", { id, parentId, name }),
+  folderDelete: (id: string) => call<void>("folder_delete", { id }),
+  revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
+  copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
+
+  settingsGet: () => call<Settings>("settings_get"),
+  settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),
+  activityPing: () => call<void>("activity_ping"),
+  autolockRemaining: () => call<number | null>("autolock_remaining"),
+};
+
+const PING_INTERVAL_MS = 30_000;
+
+/** Tell the core about user activity (for auto-lock), at most every 30 s. */
+export function installActivityTracking(target: EventTarget = window): () => void {
+  let last = 0;
+  const onActivity = () => {
+    const now = Date.now();
+    if (now - last >= PING_INTERVAL_MS) {
+      last = now;
+      api.activityPing().catch(() => {});
+    }
+  };
+  const events = ["keydown", "mousedown", "wheel", "touchstart"];
+  events.forEach((e) => target.addEventListener(e, onActivity, { passive: true }));
+  return () => events.forEach((e) => target.removeEventListener(e, onActivity));
+}

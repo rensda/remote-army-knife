@@ -1,0 +1,138 @@
+:root {
+  color-scheme: light;
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --panel-2: #eceef1;
+  --border: #d9dce1;
+  --fg: #1c1f24;
+  --muted: #6b7280;
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --selected: #dbe7ff;
+  --danger: #dc2626;
+  --warn: #b45309;
+  --ok: #15803d;
+  --term-bg: #0f1115;
+  --term-fg: #c9d1d9;
+
+  --proto-ssh: #22c55e;
+  --proto-rdp: #60a5fa;
+  --proto-vnc: #c084fc;
+  --proto-telnet: #f59e0b;
+  --proto-sftp: #2dd4bf;
+
+  --radius: 6px;
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Mono", Consolas, "SF Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #1a1d22;
+    --panel: #1e2127;
+    --panel-2: #262a31;
+    --border: #111317;
+    --fg: #d7dae0;
+    --muted: #8b919c;
+    --accent: #3b82f6;
+    --selected: #2d4a7a;
+    --danger: #f87171;
+    --warn: #fbbf24;
+    --ok: #4ade80;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 var(--font);
+  overflow: hidden;
+  user-select: none;
+}
+
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea,
+select {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  user-select: text;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.badge {
+  display: inline-block;
+  min-width: 28px;
+  padding: 0 4px;
+  margin-right: 6px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  color: #111;
+}
+.badge.ssh { background: var(--proto-ssh); }
+.badge.rdp { background: var(--proto-rdp); }
+.badge.vnc { background: var(--proto-vnc); }
+.badge.telnet { background: var(--proto-telnet); }
+.badge.sftp { background: var(--proto-sftp); }
+
+.error-text {
+  color: var(--danger);
+}
+
+.warn-text {
+  color: var(--warn);
+}
+
+.muted {
+  color: var(--muted);
+}

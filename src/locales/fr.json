@@ -1,0 +1,181 @@
+{
+  "app": {
+    "title": "RemoteManager"
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "save": "Enregistrer",
+    "yes": "Oui",
+    "no": "Non"
+  },
+  "errors": {
+    "vault": {
+      "wrong_password": "Mot de passe maître incorrect, ou le fichier est endommagé.",
+      "corrupt": "Le fichier du coffre est endommagé ou a été modifié.",
+      "unsupported_version": "Ce coffre a été créé avec une version plus récente de RemoteManager. Veuillez mettre à jour.",
+      "unsupported_kdf": "Ce coffre utilise des paramètres de sécurité que cette version n’accepte pas.",
+      "empty_password": "Le mot de passe maître ne doit pas être vide.",
+      "conflict": "Le fichier du coffre a été modifié ailleurs depuis son ouverture.",
+      "io": "Impossible de lire ou d’écrire le fichier. Vérifiez qu’il n’est pas en lecture seule ou utilisé.",
+      "serialization": "Le contenu du coffre n’a pas pu être lu.",
+      "locked": "Le coffre est verrouillé."
+    },
+    "session": {
+      "not_found": "La session n’existe plus."
+    },
+    "folder": {
+      "not_found": "Le dossier n’existe plus."
+    },
+    "input": {
+      "invalid": "Veuillez vérifier votre saisie."
+    },
+    "clipboard": {
+      "unavailable": "Le presse-papiers n’est pas disponible."
+    },
+    "unknown": "Une erreur inattendue s’est produite."
+  },
+  "welcome": {
+    "title": "Bienvenue dans RemoteManager",
+    "subtitle": "Toutes vos connexions dans un seul fichier chiffré, à emporter partout.",
+    "create": "Créer un nouveau coffre…",
+    "open": "Ouvrir un coffre existant…"
+  },
+  "unlock": {
+    "title": "Déverrouiller le coffre",
+    "password": "Mot de passe maître",
+    "unlock": "Déverrouiller",
+    "unlocking": "Déverrouillage…",
+    "other": "Ouvrir un autre coffre…",
+    "new": "Créer un nouveau coffre…",
+    "recent": "Coffres récents",
+    "in_use_by": "Ce coffre est aussi ouvert sur {{host}} (processus {{pid}}). Des modifications simultanées peuvent entrer en conflit."
+  },
+  "create": {
+    "title": "Créer un nouveau coffre",
+    "location": "Fichier",
+    "choose": "Choisir…",
+    "password": "Mot de passe maître",
+    "repeat": "Répéter le mot de passe maître",
+    "mismatch": "Les mots de passe ne correspondent pas.",
+    "strength": "Robustesse",
+    "weak": "Ce mot de passe est faible. Quiconque obtient le fichier pourrait le deviner.",
+    "no_recovery_ack": "J’ai compris : sans le mot de passe maître, toutes les données sont définitivement perdues. Aucune récupération n’est possible.",
+    "create": "Créer le coffre",
+    "creating": "Création…"
+  },
+  "conflict": {
+    "title": "Coffre modifié ailleurs",
+    "text": "Le fichier du coffre a été modifié par un autre programme ou ordinateur. Votre dernière modification n’a pas été enregistrée.",
+    "reload": "Recharger (abandonner mes modifications)",
+    "save_copy": "Enregistrer ma version comme copie…",
+    "password": "Mot de passe maître"
+  },
+  "menu": {
+    "file": "Fichier",
+    "session": "Session",
+    "view": "Affichage",
+    "tools": "Outils",
+    "help": "Aide",
+    "new_vault": "Nouveau coffre…",
+    "open_vault": "Ouvrir un coffre…",
+    "export": "Exporter une copie de sauvegarde…",
+    "change_password": "Changer le mot de passe maître…",
+    "lock": "Verrouiller",
+    "quit": "Quitter",
+    "new_session": "Nouvelle session…",
+    "new_folder": "Nouveau dossier…",
+    "connect": "Se connecter",
+    "edit": "Modifier…",
+    "rename": "Renommer…",
+    "duplicate": "Dupliquer",
+    "delete": "Supprimer",
+    "favorite": "Favori",
+    "toggle_sidebar": "Afficher la barre latérale",
+    "settings": "Paramètres…",
+    "about": "À propos de RemoteManager"
+  },
+  "tree": {
+    "search_placeholder": "Rechercher ou user@host …",
+    "empty": "Aucune session. Utilisez Session → Nouvelle session.",
+    "no_results": "Aucun résultat. Appuyez sur Entrée pour vous connecter à « {{query}} ».",
+    "root": "Niveau supérieur"
+  },
+  "tabs": {
+    "not_implemented": "Les connexions {{protocol}} ne sont pas encore disponibles dans cette version.",
+    "new": "Nouvelle connexion",
+    "close": "Fermer l’onglet"
+  },
+  "status": {
+    "lock_in": "Verrouillage dans {{minutes}} min",
+    "autolock_off": "Verrouillage auto désactivé",
+    "vault": "Coffre : {{name}}"
+  },
+  "settings": {
+    "title": "Paramètres",
+    "language": "Langue",
+    "language_system": "Comme le système",
+    "autolock": "Verrouiller automatiquement après inactivité",
+    "autolock_never": "Jamais",
+    "minutes": "{{count}} minutes",
+    "copy_on_select": "Copier automatiquement le texte sélectionné du terminal"
+  },
+  "about": {
+    "title": "À propos de RemoteManager",
+    "version": "Version {{version}}",
+    "license": "Libre et open source sous licence MIT ou Apache-2.0."
+  },
+  "editor": {
+    "title_new": "Nouvelle session",
+    "title_edit": "Modifier la session",
+    "tab_general": "Général",
+    "tab_auth": "Connexion",
+    "tab_advanced": "Avancé",
+    "tab_notes": "Notes",
+    "name": "Nom",
+    "protocol": "Protocole",
+    "host": "Hôte",
+    "port": "Port",
+    "folder": "Dossier",
+    "favorite": "Favori",
+    "username": "Nom d’utilisateur",
+    "auth_kind": "Méthode de connexion",
+    "auth_none": "Aucune / demander",
+    "auth_password": "Mot de passe",
+    "auth_key": "Clé SSH",
+    "auth_agent": "Agent SSH",
+    "password": "Mot de passe",
+    "stored_placeholder": "•••••• (enregistré)",
+    "show": "Afficher",
+    "hide": "Masquer",
+    "copy": "Copier",
+    "copied": "Copié. Le presse-papiers sera vidé dans 30 secondes.",
+    "private_key": "Clé privée",
+    "load_key_file": "Charger depuis un fichier…",
+    "passphrase": "Phrase secrète de la clé",
+    "advanced_later": "Les paramètres du protocole arriveront dans une version ultérieure.",
+    "telnet_insecure": "Telnet n’est pas chiffré. Tout le monde sur le réseau peut tout lire, y compris les mots de passe.",
+    "required": "Obligatoire",
+    "port_range": "Le port doit être compris entre 1 et 65535."
+  },
+  "folder": {
+    "new_title": "Nouveau dossier",
+    "rename_title": "Renommer le dossier",
+    "name": "Nom du dossier"
+  },
+  "confirm": {
+    "delete_session": "Supprimer la session « {{name}} » ?",
+    "delete_folder": "Supprimer le dossier « {{name}} » ? Son contenu remonte d’un niveau."
+  },
+  "changepw": {
+    "title": "Changer le mot de passe maître",
+    "old": "Mot de passe maître actuel",
+    "new": "Nouveau mot de passe maître",
+    "repeat": "Répéter le nouveau mot de passe maître",
+    "done": "Le mot de passe maître a été changé."
+  },
+  "export": {
+    "done": "Copie de sauvegarde enregistrée."
+  }
+}
