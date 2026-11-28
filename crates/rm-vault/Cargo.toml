@@ -1,0 +1,9 @@
+[package]
+name = "rm-vault"
+description = "Encrypted session vault for RemoteManager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
