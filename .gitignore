@@ -1,0 +1,7 @@
+target/
+node_modules/
+dist/
+.superpowers/
+*.rmvault
+*.rmvault.*
+src-tauri/gen/schemas/
