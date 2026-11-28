@@ -1,0 +1,253 @@
+//! Plain data stored inside the encrypted vault.
+//!
+//! Every entry carries a UUID and a modification timestamp so that a real merge of
+//! concurrently edited vaults can be added later without changing the format.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+pub use uuid::Uuid;
+
+use crate::Secret;
+
+/// Current schema of [`VaultData`].
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Ssh,
+    Telnet,
+    Sftp,
+    Rdp,
+    Vnc,
+}
+
+impl Protocol {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Protocol::Ssh | Protocol::Sftp => 22,
+            Protocol::Telnet => 23,
+            Protocol::Rdp => 3389,
+            Protocol::Vnc => 5900,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Auth {
+    None,
+    Password {
+        password: Secret,
+    },
+    Key {
+        private_key: Secret,
+        passphrase: Option<Secret>,
+    },
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: Uuid,
+    pub parent: Option<Uuid>,
+    pub name: String,
+    pub modified_ms: i64,
+}
+
+/// Protocol specific options. Empty for now; later plans add fields, always with
+/// `#[serde(default)]` so older vaults keep loading.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionOptions {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: Uuid,
+    pub folder: Option<Uuid>,
+    pub name: String,
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub auth: Auth,
+    pub favorite: bool,
+    pub notes: String,
+    #[serde(default)]
+    pub options: SessionOptions,
+    pub modified_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustKind {
+    SshHostKey,
+    RdpCert,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownHost {
+    pub id: Uuid,
+    pub host: String,
+    pub port: u16,
+    pub kind: TrustKind,
+    pub algorithm: String,
+    pub fingerprint_sha256: String,
+    pub added_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultData {
+    pub schema: u32,
+    pub folders: Vec<Folder>,
+    pub sessions: Vec<Session>,
+    pub known_hosts: Vec<KnownHost>,
+}
+
+impl Default for VaultData {
+    fn default() -> Self {
+        VaultData {
+            schema: SCHEMA_VERSION,
+            folders: Vec::new(),
+            sessions: Vec::new(),
+            known_hosts: Vec::new(),
+        }
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session_with_password(pw: &str) -> Session {
+        Session {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "web01".into(),
+            protocol: Protocol::Ssh,
+            host: "web01.example".into(),
+            port: 22,
+            username: Some("admin".into()),
+            auth: Auth::Password { password: Secret::new(pw.into()) },
+            favorite: false,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: now_ms(),
+        }
+    }
+
+    #[test]
+    fn default_ports() {
+        assert_eq!(Protocol::Ssh.default_port(), 22);
+        assert_eq!(Protocol::Telnet.default_port(), 23);
+        assert_eq!(Protocol::Sftp.default_port(), 22);
+        assert_eq!(Protocol::Rdp.default_port(), 3389);
+        assert_eq!(Protocol::Vnc.default_port(), 5900);
+    }
+
+    #[test]
+    fn vault_data_default_schema_is_1() {
+        assert_eq!(VaultData::default().schema, 1);
+    }
+
+    #[test]
+    fn vault_data_msgpack_roundtrip() {
+        let mut d = VaultData::default();
+        d.sessions.push(sample_session_with_password("pw1"));
+        let bytes = rmp_serde::to_vec_named(&d).unwrap();
+        let back: VaultData = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(back.sessions[0].name, d.sessions[0].name);
+        match &back.sessions[0].auth {
+            Auth::Password { password } => assert_eq!(password.expose(), "pw1"),
+            other => panic!("unexpected auth {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_debug_does_not_leak_password() {
+        let s = sample_session_with_password("Canary-pw-42");
+        assert!(!format!("{s:?}").contains("Canary-pw-42"));
+    }
+
+    /// A session written by a newer version may carry option fields we don't know yet,
+    /// and one written by an older version may lack `options` entirely.
+    #[test]
+    fn unknown_session_option_fields_are_ignored_and_missing_default() {
+        #[derive(serde::Serialize)]
+        struct FutureOptions {
+            some_future_flag: bool,
+        }
+        #[derive(serde::Serialize)]
+        struct FutureSession<'a> {
+            id: Uuid,
+            folder: Option<Uuid>,
+            name: &'a str,
+            protocol: Protocol,
+            host: &'a str,
+            port: u16,
+            username: Option<&'a str>,
+            auth: Auth,
+            favorite: bool,
+            notes: &'a str,
+            options: FutureOptions,
+            modified_ms: i64,
+        }
+        let future = FutureSession {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "n",
+            protocol: Protocol::Rdp,
+            host: "h",
+            port: 3389,
+            username: None,
+            auth: Auth::None,
+            favorite: true,
+            notes: "",
+            options: FutureOptions { some_future_flag: true },
+            modified_ms: 1,
+        };
+        let bytes = rmp_serde::to_vec_named(&future).unwrap();
+        let s: Session = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(s.favorite);
+
+        #[derive(serde::Serialize)]
+        struct OldSession<'a> {
+            id: Uuid,
+            folder: Option<Uuid>,
+            name: &'a str,
+            protocol: Protocol,
+            host: &'a str,
+            port: u16,
+            username: Option<&'a str>,
+            auth: Auth,
+            favorite: bool,
+            notes: &'a str,
+            modified_ms: i64,
+        }
+        let old = OldSession {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "n",
+            protocol: Protocol::Vnc,
+            host: "h",
+            port: 5900,
+            username: None,
+            auth: Auth::None,
+            favorite: false,
+            notes: "",
+            modified_ms: 1,
+        };
+        let bytes = rmp_serde::to_vec_named(&old).unwrap();
+        let s: Session = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(s.options, SessionOptions::default());
+    }
+}

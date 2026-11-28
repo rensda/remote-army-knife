@@ -7,3 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+rmp-serde = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["zeroize_derive"] }
