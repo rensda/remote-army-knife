@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "rm-vault"
 description = "Encrypted session vault for RemoteManager"
 version.workspace = true
@@ -11,3 +11,7 @@ serde = { version = "1", features = ["derive"] }
 rmp-serde = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["zeroize_derive"] }
+argon2 = "0.6.0"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+getrandom = "0.4.3"
+unicode-normalization = "0.1.26"
