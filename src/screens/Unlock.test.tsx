@@ -1,0 +1,58 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+import Unlock from "./Unlock";
+import LockHolderNotice from "../components/LockHolderNotice";
+import { api, ApiError } from "../api";
+
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  return { ...real, api: { ...real.api, vaultOpen: vi.fn() } };
+});
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn() }));
+
+function setup() {
+  const onUnlocked = vi.fn();
+  render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={["C:\\v\\firma.rmvault", "D:\\stick\\home.rmvault"]}
+      onUnlocked={onUnlocked}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  return { onUnlocked, user: userEvent.setup() };
+}
+
+test("shows the vault name", () => {
+  setup();
+  expect(screen.getByText("firma")).toBeInTheDocument();
+});
+
+test("wrong password shows translated error and clears field", async () => {
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(new ApiError("vault.wrong_password"));
+  const { onUnlocked, user } = setup();
+  const field = screen.getByLabelText("Master password");
+  await user.type(field, "nope{Enter}");
+  expect(await screen.findByText(/Wrong master password/)).toBeInTheDocument();
+  expect(field).toHaveValue("");
+  expect(onUnlocked).not.toHaveBeenCalled();
+});
+
+test("enter unlocks and passes the result on", async () => {
+  const result = {
+    status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma" },
+    lockHolder: null,
+  };
+  vi.mocked(api.vaultOpen).mockResolvedValueOnce(result);
+  const { onUnlocked, user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  expect(api.vaultOpen).toHaveBeenCalledWith("C:\\v\\firma.rmvault", "secret");
+  expect(onUnlocked).toHaveBeenCalledWith(result);
+});
+
+test("lock holder hint is shown", () => {
+  render(<LockHolderNotice holder={{ host: "OFFICE-PC", pid: 4242 }} onDismiss={() => {}} />);
+  expect(screen.getByText(/OFFICE-PC/)).toHaveTextContent("process 4242");
+});

@@ -1,0 +1,179 @@
+/* ---------- start screens ---------- */
+.screen {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+}
+
+.screen-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px;
+  width: 100%;
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 8px 30px rgb(0 0 0 / 0.12);
+}
+
+.screen-card h1 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.screen-card p {
+  margin: 0;
+}
+
+.vault-name .path {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field > span {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+  gap: 6px;
+}
+
+.row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  line-height: 1.35;
+}
+
+.check input {
+  margin-top: 2px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.actions.column {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.actions.secondary {
+  justify-content: flex-start;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.recent ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--accent);
+}
+
+/* ---------- password strength ---------- */
+.strength {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strength-label {
+  font-size: 11px;
+}
+
+.strength-bar {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+
+.strength-bar span {
+  height: 5px;
+  border-radius: 2px;
+  background: var(--panel-2);
+}
+
+/* ---------- modal ---------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 100;
+}
+
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.modal p {
+  margin: 0;
+}
+
+/* ---------- notices ---------- */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.notice span {
+  flex: 1;
+}
+
+.notice.warn {
+  background: color-mix(in srgb, var(--warn) 18%, var(--panel));
+}
+
+.notice button {
+  padding: 0 6px;
+  background: none;
+  border: none;
+}
