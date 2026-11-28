@@ -1,7 +1,10 @@
 // The only module that talks to the Rust core.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
+  KnownHost,
   OpenResult,
+  PromptAnswer,
+  SshEvent,
   SecretField,
   SessionDetail,
   SessionInput,
@@ -55,6 +58,22 @@ export const api = {
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
+
+  sshConnect: (args: {
+    tabId: string;
+    sessionId: string | null;
+    quick: { host: string; port: number; user: string | null } | null;
+    cols: number;
+    rows: number;
+    data: Channel<ArrayBuffer>;
+    events: Channel<SshEvent>;
+  }) => call<void>("ssh_connect", { ...args }),
+  sshInput: (tabId: string, data: string) => call<void>("ssh_input", { tabId, data }),
+  sshResize: (tabId: string, cols: number, rows: number) => call<void>("ssh_resize", { tabId, cols, rows }),
+  sshClose: (tabId: string) => call<void>("ssh_close", { tabId }),
+  promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
+  knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
+  knownHostDelete: (id: string) => call<void>("known_host_delete", { id }),
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),

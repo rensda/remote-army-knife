@@ -109,6 +109,31 @@ export interface OpenResult {
   lockHolder: LockHolder | null;
 }
 
+import type { PromptEvent } from "./stores/sshPrompts";
+
+/** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
+export type SshEvent =
+  | { type: "connecting" }
+  | PromptEvent
+  | { type: "connected"; legacy: boolean }
+  | { type: "closed"; reason: "server" | "network" | "user"; exitStatus?: number | null; message?: string | null }
+  | { type: "error"; code: string };
+
+export type PromptAnswer =
+  | { kind: "hostKey"; trust: boolean }
+  | { kind: "credentials"; values: string[]; save: boolean }
+  | { kind: "cancelled" };
+
+export interface KnownHost {
+  id: string;
+  host: string;
+  port: number;
+  kind: "ssh" | "rdp";
+  algorithm: string;
+  fingerprint: string;
+  addedMs: number;
+}
+
 export interface Settings {
   language: string | null;
   recentVaults: string[];

@@ -1,0 +1,279 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Channel } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import "@xterm/xterm/css/xterm.css";
+import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
+import { errorKey } from "../i18n";
+import { useSshPrompts } from "../stores/sshPrompts";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import { DEFAULT_OPTIONS, type SessionOptions, type SshEvent } from "../types";
+import { terminalShortcut } from "./terminal/keys";
+import { needsPasteConfirm, pastePreview } from "./terminal/paste";
+import { xtermTheme } from "./terminal/themes";
+
+const RESIZE_DELAY_MS = 100;
+
+/** SSH terminal of one tab. Stays mounted while the tab exists (also when hidden/locked). */
+export default function TerminalTab({ tab }: { tab: Tab }) {
+  const { t } = useTranslation();
+  const host = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal | null>(null);
+  const fit = useRef<FitAddon | null>(null);
+  const search = useRef<SearchAddon | null>(null);
+  const [options, setOptions] = useState<SessionOptions | null>(tab.sessionId ? null : DEFAULT_OPTIONS);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pasteText, setPasteText] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const unlocked = useVault((s) => s.status.unlocked);
+  const copyOnSelect = useVault((s) => s.settings?.copyOnSelect ?? true);
+  const update = useTabs((s) => s.update);
+
+  // Session options (font, theme) — no secrets involved.
+  useEffect(() => {
+    if (!tab.sessionId) return;
+    api
+      .sessionGet(tab.sessionId)
+      .then((d) => setOptions(d.options))
+      .catch(() => setOptions(DEFAULT_OPTIONS));
+  }, [tab.sessionId]);
+
+  const connect = useCallback(() => {
+    const tm = term.current;
+    if (!tm) return;
+    setFailure(null);
+    const data = new Channel<ArrayBuffer>();
+    data.onmessage = (buf) => tm.write(new Uint8Array(buf));
+    const events = new Channel<SshEvent>();
+    const prompts = useSshPrompts.getState();
+    events.onmessage = (e) => {
+      switch (e.type) {
+        case "connecting":
+          update(tab.id, { state: "connecting", info: { message: undefined } });
+          break;
+        case "hostKeyQuestion":
+        case "credentials":
+          prompts.push(tab.id, e);
+          break;
+        case "hostKeyChanged":
+          prompts.push(tab.id, e);
+          update(tab.id, { state: "disconnected" });
+          setFailure("ssh.host_key_changed");
+          break;
+        case "connected":
+          update(tab.id, { state: "connected", info: { legacy: e.legacy } });
+          tm.focus();
+          break;
+        case "closed": {
+          useSshPrompts.getState().clearTab(tab.id);
+          const message =
+            e.reason === "network"
+              ? t("terminal.network_lost", { message: e.message ?? "" })
+              : e.exitStatus != null
+                ? t("terminal.closed_exit", { code: e.exitStatus })
+                : t("terminal.closed_by_server");
+          update(tab.id, { state: "disconnected", info: { message } });
+          break;
+        }
+        case "error":
+          useSshPrompts.getState().clearTab(tab.id);
+          update(tab.id, { state: "disconnected" });
+          setFailure(e.code);
+          break;
+      }
+    };
+    api
+      .sshConnect({
+        tabId: tab.id,
+        sessionId: tab.sessionId,
+        quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: tab.target.user ?? null } : null,
+        cols: tm.cols,
+        rows: tm.rows,
+        data,
+        events,
+      })
+      .catch((err) => {
+        update(tab.id, { state: "disconnected" });
+        setFailure(err instanceof ApiError ? err.code : "unknown");
+      });
+  }, [tab.id, tab.sessionId, tab.target, update, t]);
+
+  const doPaste = useCallback(async () => {
+    const text = await navigator.clipboard.readText().catch(() => "");
+    if (!text) return;
+    if (needsPasteConfirm(text)) setPasteText(text);
+    else term.current?.paste(text);
+  }, []);
+
+  // Create the terminal once options are known; connect right away.
+  useEffect(() => {
+    if (!options || !host.current || term.current) return;
+    const tm = new Terminal({
+      fontFamily: '"Cascadia Mono", Consolas, "SF Mono", monospace',
+      fontSize: options.fontSize,
+      theme: xtermTheme(options.theme),
+      scrollback: 10_000,
+      cursorBlink: true,
+      allowProposedApi: false,
+    });
+    const fa = new FitAddon();
+    const sa = new SearchAddon();
+    tm.loadAddon(fa);
+    tm.loadAddon(sa);
+    // Links only with Ctrl+click and only http(s) — never file: or custom schemes.
+    tm.loadAddon(
+      new WebLinksAddon((event, uri) => {
+        if (event.ctrlKey && /^https?:\/\//i.test(uri)) openUrl(uri).catch(() => {});
+      }),
+    );
+    tm.open(host.current);
+    fa.fit();
+    term.current = tm;
+    fit.current = fa;
+    search.current = sa;
+
+    tm.onData((d) => {
+      api.sshInput(tab.id, d).catch(() => {});
+    });
+    tm.onResize(({ cols, rows }) => {
+      api.sshResize(tab.id, cols, rows).catch(() => {});
+    });
+    tm.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      const s = terminalShortcut(e);
+      if (s === "copy") {
+        if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
+        return false;
+      }
+      if (s === "paste") {
+        doPaste();
+        return false;
+      }
+      if (s === "search") {
+        setSearchOpen(true);
+        return false;
+      }
+      return true;
+    });
+
+    let timer: number | undefined;
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        // Hidden tabs have no size; fitting them would shrink the remote PTY to nothing.
+        if (host.current && host.current.offsetWidth > 0 && host.current.offsetHeight > 0) fa.fit();
+      }, RESIZE_DELAY_MS);
+    });
+    ro.observe(host.current);
+
+    connect();
+
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+      api.sshClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      tm.dispose();
+      term.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options]);
+
+  // Copy on select (setting). Terminal text is not a vault secret.
+  useEffect(() => {
+    const tm = term.current;
+    if (!tm || !copyOnSelect) return;
+    const d = tm.onSelectionChange(() => {
+      if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
+    });
+    return () => d.dispose();
+  }, [copyOnSelect, options]);
+
+  const preview = pasteText ? pastePreview(pasteText) : null;
+
+  return (
+    <div className="terminal-tab">
+      {searchOpen && (
+        <div className="terminal-search">
+          <input
+            autoFocus
+            value={query}
+            placeholder={t("terminal.search_placeholder")}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              search.current?.findNext(e.target.value, { incremental: true });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                if (e.shiftKey) search.current?.findPrevious(query);
+                else search.current?.findNext(query);
+              }
+              if (e.key === "Escape") {
+                setSearchOpen(false);
+                search.current?.clearDecorations();
+                term.current?.focus();
+              }
+            }}
+          />
+          <button onClick={() => search.current?.findPrevious(query)}>{t("terminal.search_previous")}</button>
+          <button onClick={() => search.current?.findNext(query)}>{t("terminal.search_next")}</button>
+          <button onClick={() => setSearchOpen(false)} aria-label={t("common.close")}>
+            ✕
+          </button>
+        </div>
+      )}
+      <div
+        ref={host}
+        className="terminal-host"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          doPaste();
+        }}
+      />
+      {tab.state === "disconnected" && (
+        <div className="terminal-overlay">
+          <p>
+            {failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}
+          </p>
+          {unlocked ? (
+            <button className="primary" onClick={connect}>
+              {t("terminal.reconnect")}
+            </button>
+          ) : (
+            <p className="muted">{t("terminal.unlock_to_reconnect")}</p>
+          )}
+        </div>
+      )}
+      {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {preview && pasteText && (
+        <Modal title={t("terminal.paste_title")} onClose={() => setPasteText(null)}>
+          <p>{t("terminal.paste_text", { count: preview.lines.length + preview.more })}</p>
+          <pre className="paste-preview">{preview.lines.join("\n")}</pre>
+          {preview.more > 0 && <p className="muted">{t("terminal.paste_more", { count: preview.more })}</p>}
+          <div className="actions">
+            <button onClick={() => setPasteText(null)} autoFocus>
+              {t("common.cancel")}
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                term.current?.paste(pasteText);
+                setPasteText(null);
+                term.current?.focus();
+              }}
+            >
+              {t("terminal.paste")}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

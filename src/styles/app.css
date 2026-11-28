@@ -446,6 +446,79 @@ button.danger.primary {
   border-color: var(--danger);
 }
 
+/* ---------- terminal ---------- */
+.tab-pane {
+  position: absolute;
+  inset: 0;
+}
+
+.tab-pane[hidden] {
+  display: none;
+}
+
+.terminal-tab {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 0 0 6px;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.terminal-search {
+  display: flex;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.terminal-search input {
+  flex: 1;
+  min-width: 0;
+}
+
+.terminal-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+  background: rgb(15 17 21 / 0.82);
+  color: #fff;
+}
+
+.terminal-connecting {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+}
+
+.paste-preview {
+  max-height: 160px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+  user-select: text;
+}
+
 /* ---------- session editor ---------- */
 .editor-tabs {
   display: flex;

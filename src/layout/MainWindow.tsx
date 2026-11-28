@@ -287,7 +287,6 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   };
 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
-  const Renderer = active ? tabRenderers[active.protocol] : null;
 
   return (
     <div className="main-window">
@@ -328,8 +327,17 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
               setTimeout(() => searchRef.current?.focus());
             }}
           />
-          <div className="tab-content" role="tabpanel">
-            {active && Renderer ? <Renderer tab={active} /> : <div className="empty-tabs muted">{vaultName(status.path ?? "")}</div>}
+          <div className="tab-content">
+            {/* All tabs stay mounted so their connections keep running; only the active one is visible. */}
+            {tabs.tabs.map((tb) => {
+              const R = tabRenderers[tb.protocol];
+              return (
+                <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
+                  <R tab={tb} />
+                </div>
+              );
+            })}
+            {!active && <div className="empty-tabs muted">{vaultName(status.path ?? "")}</div>}
           </div>
         </main>
       </div>
