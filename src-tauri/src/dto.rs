@@ -2,7 +2,7 @@
 //! except the explicit return value of `reveal_secret`. Input types that contain
 //! secrets typed by the user wipe them on drop and have no `Debug`.
 
-use rm_vault::{Protocol, VaultError};
+use rm_vault::{Charset, Protocol, SessionOptions, TerminalTheme, VaultError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -37,12 +37,54 @@ pub struct SessionSummary {
     pub auth_kind: AuthKind,
 }
 
+/// Per-session options as the UI sees them (camelCase); stored as
+/// `rm_vault::SessionOptions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionOptionsDto {
+    pub legacy_algorithms: bool,
+    pub font_size: u16,
+    pub theme: TerminalTheme,
+    pub charset: Charset,
+}
+
+impl Default for SessionOptionsDto {
+    fn default() -> Self {
+        SessionOptions::default().into()
+    }
+}
+
+impl From<SessionOptions> for SessionOptionsDto {
+    fn from(o: SessionOptions) -> Self {
+        SessionOptionsDto {
+            legacy_algorithms: o.legacy_algorithms,
+            font_size: o.font_size,
+            theme: o.theme,
+            charset: o.charset,
+        }
+    }
+}
+
+impl From<SessionOptionsDto> for SessionOptions {
+    fn from(o: SessionOptionsDto) -> Self {
+        SessionOptions {
+            legacy_algorithms: o.legacy_algorithms,
+            font_size: o.font_size,
+            theme: o.theme,
+            charset: o.charset,
+        }
+    }
+}
+
+pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 8..=32;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetail {
     #[serde(flatten)]
     pub summary: SessionSummary,
     pub notes: String,
+    pub options: SessionOptionsDto,
     pub has_password: bool,
     pub has_private_key: bool,
     pub has_passphrase: bool,
@@ -94,6 +136,8 @@ pub struct SessionInput {
     pub favorite: bool,
     pub notes: String,
     pub auth: AuthInput,
+    #[serde(default)]
+    pub options: SessionOptionsDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

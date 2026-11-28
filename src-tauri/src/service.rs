@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use rm_vault::lockfile;
 use rm_vault::{
-    now_ms, Auth, Folder, KdfParams, Protocol, Secret, Session, SessionOptions, UnlockedVault,
-    Uuid, VaultData, VaultError,
+    now_ms, Auth, Folder, KdfParams, Protocol, Secret, Session, UnlockedVault, Uuid, VaultData,
+    VaultError,
 };
 
 use crate::dto::*;
@@ -261,6 +261,7 @@ impl VaultService {
         Ok(SessionDetail {
             summary: summary(s),
             notes: s.notes.clone(),
+            options: s.options.clone().into(),
             has_password,
             has_private_key,
             has_passphrase,
@@ -275,6 +276,8 @@ impl VaultService {
         let valid = !input.name.trim().is_empty()
             && !input.host.trim().is_empty()
             && input.port != 0
+            && FONT_SIZE_RANGE.contains(&input.options.font_size)
+            && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent));
         if !valid {
             return Err(CommandError::invalid());
@@ -298,7 +301,7 @@ impl VaultService {
             auth: build_auth(&input.auth, prev.as_ref().map(|p| &p.auth)),
             favorite: input.favorite,
             notes: input.notes.clone(),
-            options: prev.map(|p| p.options).unwrap_or_else(SessionOptions::default),
+            options: input.options.clone().into(),
             modified_ms: now_ms(),
         };
         let new_id = session.id.to_string();
@@ -483,6 +486,7 @@ mod tests {
             favorite: false,
             notes: "my notes".into(),
             auth,
+            options: SessionOptionsDto::default(),
         }
     }
 
@@ -492,6 +496,27 @@ mod tests {
 
     fn keep(kind: AuthKind) -> AuthInput {
         AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn session_options_are_saved_and_validated() {
+        let mut f = unlocked();
+        let mut i = input("a", Protocol::Ssh, keep(AuthKind::None));
+        i.options = SessionOptionsDto {
+            legacy_algorithms: true,
+            font_size: 18,
+            theme: rm_vault::TerminalTheme::Solarized,
+            charset: rm_vault::Charset::Latin1,
+        };
+        let id = f.svc.session_save(i).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert!(d.options.legacy_algorithms);
+        assert_eq!(d.options.font_size, 18);
+        assert_eq!(d.options.charset, rm_vault::Charset::Latin1);
+
+        let mut bad = input("b", Protocol::Ssh, keep(AuthKind::None));
+        bad.options.font_size = 99;
+        assert_eq!(f.svc.session_save(bad).unwrap_err().code, "input.invalid");
     }
 
     #[test]

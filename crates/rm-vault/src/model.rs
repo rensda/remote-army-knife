@@ -56,11 +56,56 @@ pub struct Folder {
     pub modified_ms: i64,
 }
 
-/// Protocol specific options. Empty for now; later plans add fields, always with
-/// `#[serde(default)]` so older vaults keep loading.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalTheme {
+    #[default]
+    Dark,
+    Light,
+    Solarized,
+}
+
+/// Character set the remote side speaks (terminal protocols).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Charset {
+    #[default]
+    #[serde(rename = "utf-8")]
+    Utf8,
+    #[serde(rename = "iso-8859-1")]
+    Latin1,
+    #[serde(rename = "windows-1252")]
+    Windows1252,
+}
+
+pub const DEFAULT_FONT_SIZE: u16 = 14;
+
+fn default_font_size() -> u16 {
+    DEFAULT_FONT_SIZE
+}
+
+/// Protocol specific options. New fields always get `#[serde(default)]` so older vaults
+/// keep loading and unknown fields from newer versions are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SessionOptions {}
+pub struct SessionOptions {
+    /// Allow outdated SSH algorithms (old switches/routers). Shown as a warning on the tab.
+    pub legacy_algorithms: bool,
+    #[serde(default = "default_font_size")]
+    pub font_size: u16,
+    pub theme: TerminalTheme,
+    pub charset: Charset,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        SessionOptions {
+            legacy_algorithms: false,
+            font_size: DEFAULT_FONT_SIZE,
+            theme: TerminalTheme::default(),
+            charset: Charset::default(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -143,6 +188,59 @@ mod tests {
             options: SessionOptions::default(),
             modified_ms: now_ms(),
         }
+    }
+
+    #[test]
+    fn old_session_without_new_option_fields_gets_defaults() {
+        #[derive(serde::Serialize)]
+        struct Empty {}
+        #[derive(serde::Serialize)]
+        struct OldSession<'a> {
+            id: Uuid,
+            folder: Option<Uuid>,
+            name: &'a str,
+            protocol: Protocol,
+            host: &'a str,
+            port: u16,
+            username: Option<&'a str>,
+            auth: Auth,
+            favorite: bool,
+            notes: &'a str,
+            options: Empty,
+            modified_ms: i64,
+        }
+        let old = OldSession {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "n",
+            protocol: Protocol::Ssh,
+            host: "h",
+            port: 22,
+            username: None,
+            auth: Auth::None,
+            favorite: false,
+            notes: "",
+            options: Empty {},
+            modified_ms: 1,
+        };
+        let s: Session = rmp_serde::from_slice(&rmp_serde::to_vec_named(&old).unwrap()).unwrap();
+        assert!(!s.options.legacy_algorithms);
+        assert_eq!(s.options.font_size, 14);
+        assert_eq!(s.options.theme, TerminalTheme::Dark);
+        assert_eq!(s.options.charset, Charset::Utf8);
+    }
+
+    #[test]
+    fn charset_serializes_as_iana_names() {
+        let json = |c: Charset| serde_json_like(&c);
+        assert_eq!(json(Charset::Utf8), "utf-8");
+        assert_eq!(json(Charset::Latin1), "iso-8859-1");
+        assert_eq!(json(Charset::Windows1252), "windows-1252");
+    }
+
+    /// Serialize a unit enum through msgpack and read back the string.
+    fn serde_json_like<T: serde::Serialize>(v: &T) -> String {
+        rmp_serde::from_slice::<String>(&rmp_serde::to_vec(v).unwrap()).unwrap()
     }
 
     #[test]

@@ -152,6 +152,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
         favorite: !d.favorite,
         notes: d.notes,
         auth: { kind: d.authKind, password: null, privateKey: null, passphrase: null },
+        options: d.options,
       }),
     );
   };

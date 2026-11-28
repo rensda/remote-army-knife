@@ -1,5 +1,5 @@
 import { emptyForm, fromDetail, onProtocolChange, toSessionInput, validate } from "./sessionForm";
-import type { SessionDetail } from "../types";
+import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
 const detail: SessionDetail = {
   id: "s1",
@@ -15,6 +15,7 @@ const detail: SessionDetail = {
   hasPassword: true,
   hasPrivateKey: false,
   hasPassphrase: false,
+  options: DEFAULT_OPTIONS,
 };
 
 test("protocol change updates port only if port was still the old default", () => {

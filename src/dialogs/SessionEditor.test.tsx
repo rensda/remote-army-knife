@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import SessionEditor from "./SessionEditor";
 import { api } from "../api";
-import type { SessionDetail } from "../types";
+import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -35,6 +35,7 @@ const detail: SessionDetail = {
   hasPassword: true,
   hasPrivateKey: false,
   hasPassphrase: false,
+  options: DEFAULT_OPTIONS,
 };
 
 beforeEach(() => vi.clearAllMocks());

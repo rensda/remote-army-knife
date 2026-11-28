@@ -5,6 +5,7 @@ pub mod dto;
 pub mod platform;
 pub mod service;
 pub mod settings;
+pub mod ssh;
 
 use commands::AppState;
 use service::VaultService;
