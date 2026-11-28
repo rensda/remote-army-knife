@@ -1,21 +1,354 @@
-// Replaced by the full layout A in Task 10.
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, ApiError } from "../api";
+import {
+  AboutDialog,
+  ChangePasswordDialog,
+  ConfirmDialog,
+  FolderDialog,
+  SettingsDialog,
+} from "../dialogs/SimpleDialogs";
+import { errorKey } from "../i18n";
+import type { QuickTarget } from "../lib/quickConnect";
+import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
+import { useTabs } from "../stores/tabs";
 import { useVault } from "../stores/vault";
+import { tabRenderers } from "../tabs/registry";
+import ContextMenu, { type MenuItem } from "./ContextMenu";
+import MenuBar, { type MenuDef } from "./MenuBar";
+import SessionTree, { type Selection } from "./SessionTree";
+import StatusBar from "./StatusBar";
+import TabBar from "./TabBar";
 
 interface Props {
   onNewVault: () => void;
   onOpenVault: (path: string) => void;
 }
 
-export default function MainWindow(_props: Props) {
+/** What the session editor (Task 11) should open: an existing session or a new one in a folder. */
+export type EditTarget = { sessionId: string | null; folderId: string | null } | null;
+
+type Dialog =
+  | { kind: "folder"; id: string | null; parentId: string | null; name: string }
+  | { kind: "confirm"; text: string; onConfirm: () => void }
+  | { kind: "settings" }
+  | { kind: "about" }
+  | { kind: "changepw" }
+  | null;
+
+const SIDEBAR_KEY = "rm.sidebarWidth";
+const SIDEBAR_MIN = 160;
+const SIDEBAR_MAX = 480;
+
+function loadSidebarWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(SIDEBAR_KEY));
+    if (v >= SIDEBAR_MIN && v <= SIDEBAR_MAX) return v;
+  } catch {
+    /* storage unavailable */
+  }
+  return 240;
+}
+
+function newTabId(): string {
+  return crypto.randomUUID();
+}
+
+export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   const { t } = useTranslation();
-  const { status, lock } = useVault();
+  const { tree, status, lock, mutate } = useVault();
+  const tabs = useTabs();
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const [selection, setSelection] = useState<Selection>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [, setEditing] = useState<EditTarget>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sidebar, setSidebar] = useState(true);
+  const [width, setWidth] = useState(loadSidebarWidth);
+
+  const run = useCallback(
+    async (fn: () => Promise<unknown>) => {
+      try {
+        await mutate(fn);
+      } catch (e) {
+        const code = e instanceof ApiError ? e.code : "unknown";
+        if (code !== "vault.conflict") setNotice(t(errorKey(code)));
+      }
+    },
+    [mutate, t],
+  );
+
+  const session = (id: string) => tree.sessions.find((s) => s.id === id);
+  const folder = (id: string) => tree.folders.find((f) => f.id === id);
+
+  const connect = (sessionId: string) => {
+    const s = session(sessionId);
+    if (!s) return;
+    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder" });
+  };
+
+  const quickConnect = (q: QuickTarget) => {
+    const title = `${q.user ? q.user + "@" : ""}${q.host}`;
+    tabs.open({
+      id: newTabId(),
+      sessionId: null,
+      protocol: q.protocol,
+      title,
+      state: "placeholder",
+      target: { host: q.host, port: q.port, user: q.user },
+    });
+  };
+
+  const folderOfSelection = () =>
+    selection?.kind === "folder" ? selection.id : selection ? (session(selection.id)?.folderId ?? null) : null;
+
+  const newSession = () => setEditing({ sessionId: null, folderId: folderOfSelection() });
+  const newFolder = () => setDialog({ kind: "folder", id: null, parentId: folderOfSelection(), name: "" });
+
+  const editSelected = () => {
+    if (selection?.kind === "session") setEditing({ sessionId: selection.id, folderId: null });
+    if (selection?.kind === "folder") {
+      const f = folder(selection.id);
+      if (f) setDialog({ kind: "folder", id: f.id, parentId: f.parentId, name: f.name });
+    }
+  };
+
+  const deleteSelected = () => {
+    if (selection?.kind === "session") {
+      const s = session(selection.id);
+      if (s)
+        setDialog({
+          kind: "confirm",
+          text: t("confirm.delete_session", { name: s.name }),
+          onConfirm: () => run(() => api.sessionDelete(s.id)).then(() => setSelection(null)),
+        });
+    } else if (selection?.kind === "folder") {
+      const f = folder(selection.id);
+      if (f)
+        setDialog({
+          kind: "confirm",
+          text: t("confirm.delete_folder", { name: f.name }),
+          onConfirm: () => run(() => api.folderDelete(f.id)).then(() => setSelection(null)),
+        });
+    }
+  };
+
+  const toggleFavorite = async (id: string) => {
+    const d = await api.sessionGet(id);
+    await run(() =>
+      api.sessionSave({
+        id: d.id,
+        folderId: d.folderId,
+        name: d.name,
+        protocol: d.protocol,
+        host: d.host,
+        port: d.port,
+        username: d.username,
+        favorite: !d.favorite,
+        notes: d.notes,
+        auth: { kind: d.authKind, password: null, privateKey: null, passphrase: null },
+      }),
+    );
+  };
+
+  const exportBackup = async () => {
+    const dest = await pickNewVaultLocation(`${status.name ?? "vault"}-backup.rmvault`);
+    if (!dest) return;
+    try {
+      await api.vaultExport(dest);
+      setNotice(t("export.done"));
+    } catch (e) {
+      setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown")));
+    }
+  };
+
+  const openVault = async () => {
+    const p = await pickExistingVault();
+    if (p) onOpenVault(p);
+  };
+
+  const menus: MenuDef[] = [
+    {
+      key: "file",
+      items: [
+        { label: t("menu.new_vault"), onSelect: onNewVault },
+        { label: t("menu.open_vault"), onSelect: openVault },
+        { label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
+        { label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
+        { label: t("menu.lock"), onSelect: () => lock(), shortcut: "Ctrl+L", separatorBefore: true },
+        { label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
+      ],
+    },
+    {
+      key: "session",
+      items: [
+        { label: t("menu.new_session"), onSelect: newSession },
+        { label: t("menu.new_folder"), onSelect: newFolder },
+        { label: t("menu.edit"), onSelect: editSelected, disabled: !selection, separatorBefore: true },
+        {
+          label: t("menu.duplicate"),
+          onSelect: () => selection && run(() => api.sessionDuplicate(selection.id)),
+          disabled: selection?.kind !== "session",
+        },
+        { label: t("menu.delete"), onSelect: deleteSelected, disabled: !selection, danger: true },
+      ],
+    },
+    {
+      key: "view",
+      items: [
+        { label: `${sidebar ? "✓ " : ""}${t("menu.toggle_sidebar")}`, onSelect: () => setSidebar((v) => !v) },
+      ],
+    },
+    { key: "tools", items: [{ label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }) }] },
+    { key: "help", items: [{ label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) }] },
+  ];
+
+  const openContextMenu = (sel: Selection, x: number, y: number) => {
+    let items: MenuItem[];
+    if (sel?.kind === "session") {
+      const s = session(sel.id);
+      items = [
+        { label: t("menu.connect"), onSelect: () => connect(sel.id) },
+        { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
+        { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
+        { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
+        { label: t("menu.delete"), onSelect: deleteSelected, danger: true, separatorBefore: true },
+      ];
+    } else if (sel?.kind === "folder") {
+      items = [
+        { label: t("menu.new_session"), onSelect: () => setEditing({ sessionId: null, folderId: sel.id }) },
+        { label: t("menu.new_folder"), onSelect: () => setDialog({ kind: "folder", id: null, parentId: sel.id, name: "" }) },
+        { label: t("menu.rename"), onSelect: editSelected, separatorBefore: true },
+        { label: t("menu.delete"), onSelect: deleteSelected, danger: true },
+      ];
+    } else {
+      items = [
+        { label: t("menu.new_session"), onSelect: () => setEditing({ sessionId: null, folderId: null }) },
+        { label: t("menu.new_folder"), onSelect: () => setDialog({ kind: "folder", id: null, parentId: null, name: "" }) },
+      ];
+    }
+    setMenu({ x, y, items });
+  };
+
+  // Keyboard shortcuts.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey) return;
+      const k = e.key.toLowerCase();
+      const st = useTabs.getState();
+      if (k === "l") {
+        e.preventDefault();
+        lock();
+      } else if (k === "t") {
+        e.preventDefault();
+        setSidebar(true);
+        setTimeout(() => searchRef.current?.focus());
+      } else if (k === "w" && st.activeId) {
+        e.preventDefault();
+        st.close(st.activeId);
+      } else if (e.key === "Tab" && st.tabs.length > 1) {
+        e.preventDefault();
+        const i = st.tabs.findIndex((x) => x.id === st.activeId);
+        const n = st.tabs.length;
+        st.activate(st.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lock]);
+
+  // Sidebar resize.
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const onMove = (m: MouseEvent) =>
+      setWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW + m.clientX - startX)));
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setWidth((w) => {
+        try {
+          localStorage.setItem(SIDEBAR_KEY, String(w));
+        } catch {
+          /* storage unavailable */
+        }
+        return w;
+      });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const active = tabs.tabs.find((x) => x.id === tabs.activeId);
+  const Renderer = active ? tabRenderers[active.protocol] : null;
+
   return (
-    <div className="screen">
-      <div className="screen-card">
-        <h1>{status.name}</h1>
-        <button onClick={() => lock()}>{t("menu.lock")}</button>
+    <div className="main-window">
+      <MenuBar menus={menus} />
+      {notice && (
+        <div className="notice" role="status">
+          <span>{notice}</span>
+          <button onClick={() => setNotice(null)} aria-label={t("common.close")}>
+            ✕
+          </button>
+        </div>
+      )}
+      <div className="main-body">
+        {sidebar && (
+          <>
+            <div style={{ width }} className="sidebar-wrap">
+              <SessionTree
+                searchRef={searchRef}
+                selection={selection}
+                onSelect={setSelection}
+                onConnect={connect}
+                onQuickConnect={quickConnect}
+                onContextMenu={openContextMenu}
+                onMoveSession={(id, folderId) => run(() => api.sessionMove(id, folderId))}
+                onMoveFolder={(id, parentId) => {
+                  const f = folder(id);
+                  if (f) run(() => api.folderSave(id, parentId, f.name));
+                }}
+              />
+            </div>
+            <div className="splitter" onMouseDown={startResize} role="separator" aria-orientation="vertical" />
+          </>
+        )}
+        <main className="tab-area">
+          <TabBar
+            onNewTab={() => {
+              setSidebar(true);
+              setTimeout(() => searchRef.current?.focus());
+            }}
+          />
+          <div className="tab-content" role="tabpanel">
+            {active && Renderer ? <Renderer tab={active} /> : <div className="empty-tabs muted">{vaultName(status.path ?? "")}</div>}
+          </div>
+        </main>
       </div>
+      <StatusBar />
+
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {dialog?.kind === "folder" && (
+        <FolderDialog
+          title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
+          initial={dialog.name}
+          onSubmit={(name) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name)).then(() => {})}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "confirm" && (
+        <ConfirmDialog text={dialog.text} onConfirm={dialog.onConfirm} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "changepw" && (
+        <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
+      )}
     </div>
   );
 }

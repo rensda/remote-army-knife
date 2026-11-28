@@ -1,0 +1,229 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { getVersion } from "@tauri-apps/api/app";
+import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
+import PasswordStrength from "../components/PasswordStrength";
+import { errorKey, LANGUAGE_NAMES, LANGUAGES } from "../i18n";
+import i18n, { detectLanguage } from "../i18n";
+import { useVault } from "../stores/vault";
+
+/** Ask for a folder name (new folder or rename). */
+export function FolderDialog({
+  title,
+  initial,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  initial: string;
+  onSubmit: (name: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    try {
+      await onSubmit(name.trim());
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    }
+  };
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form onSubmit={submit} className="dialog-form">
+        <label className="field">
+          <span>{t("folder.name")}</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </label>
+        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="actions">
+          <button type="button" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" className="primary" disabled={!name.trim()}>
+            {t("common.ok")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function ConfirmDialog({
+  text,
+  onConfirm,
+  onClose,
+}: {
+  text: string;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Modal title={t("menu.delete")} onClose={onClose} width={380}>
+      <p>{text}</p>
+      <div className="actions">
+        <button onClick={onClose} autoFocus>
+          {t("common.no")}
+        </button>
+        <button
+          className="primary danger"
+          onClick={() => {
+            onClose();
+            onConfirm();
+          }}
+        >
+          {t("common.yes")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+const AUTOLOCK_CHOICES = [5, 10, 15, 30, 60];
+
+export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const { settings, saveSettings } = useVault();
+  const [language, setLanguage] = useState<string>(settings?.language ?? "");
+  const [autolock, setAutolock] = useState<number>(settings?.autolockMinutes ?? 0);
+  const [copyOnSelect, setCopyOnSelect] = useState(settings?.copyOnSelect ?? true);
+  if (!settings) return null;
+
+  const save = async () => {
+    await saveSettings({
+      ...settings,
+      language: language || null,
+      autolockMinutes: autolock || null,
+      copyOnSelect,
+    });
+    await i18n.changeLanguage(detectLanguage(navigator.language, language || null));
+    document.documentElement.lang = i18n.language;
+    onClose();
+  };
+
+  return (
+    <Modal title={t("settings.title")} onClose={onClose}>
+      <label className="field">
+        <span>{t("settings.language")}</span>
+        <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+          <option value="">{t("settings.language_system")}</option>
+          {LANGUAGES.map((l) => (
+            <option key={l} value={l}>
+              {LANGUAGE_NAMES[l]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span>{t("settings.autolock")}</span>
+        <select value={autolock} onChange={(e) => setAutolock(Number(e.target.value))}>
+          {AUTOLOCK_CHOICES.map((m) => (
+            <option key={m} value={m}>
+              {t("settings.minutes", { count: m })}
+            </option>
+          ))}
+          <option value={0}>{t("settings.autolock_never")}</option>
+        </select>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={copyOnSelect} onChange={(e) => setCopyOnSelect(e.target.checked)} />
+        <span>{t("settings.copy_on_select")}</span>
+      </label>
+      <div className="actions">
+        <button onClick={onClose}>{t("common.cancel")}</button>
+        <button className="primary" onClick={save}>
+          {t("common.save")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function AboutDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    getVersion().then(setVersion).catch(() => setVersion("?"));
+  }, []);
+  return (
+    <Modal title={t("about.title")} onClose={onClose} width={380}>
+      <p>
+        <strong>RemoteManager</strong>
+      </p>
+      <p>{t("about.version", { version })}</p>
+      <p className="muted">{t("about.license")}</p>
+      <div className="actions">
+        <button className="primary" onClick={onClose} autoFocus>
+          {t("common.close")}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { t } = useTranslation();
+  const [old, setOld] = useState("");
+  const [next, setNext] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ok = old.length > 0 && next.length > 0 && next === repeat && !busy;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await useVault.getState().mutate(() => api.vaultChangePassword(old, next));
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={t("changepw.title")} onClose={onClose}>
+      <form onSubmit={submit} className="dialog-form">
+        <label className="field">
+          <span>{t("changepw.old")}</span>
+          <input type="password" value={old} onChange={(e) => setOld(e.target.value)} autoFocus />
+        </label>
+        <label className="field">
+          <span>{t("changepw.new")}</span>
+          <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+        </label>
+        <PasswordStrength password={next} />
+        <label className="field">
+          <span>{t("changepw.repeat")}</span>
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={repeat}
+            onChange={(e) => setRepeat(e.target.value)}
+          />
+        </label>
+        {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
+        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="actions">
+          <button type="button" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" className="primary" disabled={!ok}>
+            {t("common.ok")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
