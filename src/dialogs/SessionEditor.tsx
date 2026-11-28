@@ -1,0 +1,322 @@
+import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
+import { errorKey } from "../i18n";
+import { useVault } from "../stores/vault";
+import { PROTOCOLS, type FolderDto, type SecretField } from "../types";
+import {
+  emptyForm,
+  fromDetail,
+  KEY_CAPABLE,
+  onProtocolChange,
+  toSessionInput,
+  validate,
+  type FormErrors,
+  type FormState,
+} from "./sessionForm";
+
+interface Props {
+  target: { sessionId: string | null; folderId: string | null };
+  folders: FolderDto[];
+  onClose: () => void;
+  onSaved?: (id: string) => void;
+}
+
+type EditorTab = "general" | "auth" | "advanced" | "notes";
+const TABS: EditorTab[] = ["general", "auth", "advanced", "notes"];
+
+const PROTOCOL_LABEL = { ssh: "SSH", sftp: "SCP / SFTP", telnet: "Telnet", rdp: "RDP", vnc: "VNC" } as const;
+
+/** Folder paths like "Kunde Müller / Server" for the folder picker. */
+function folderOptions(folders: FolderDto[]): { id: string; label: string }[] {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const path = (f: FolderDto): string => {
+    const names = [f.name];
+    let p = f.parentId ? byId.get(f.parentId) : undefined;
+    for (let guard = 0; p && guard < 64; guard++) {
+      names.unshift(p.name);
+      p = p.parentId ? byId.get(p.parentId) : undefined;
+    }
+    return names.join(" / ");
+  };
+  return folders.map((f) => ({ id: f.id, label: path(f) })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export default function SessionEditor({ target, folders, onClose, onSaved }: Props) {
+  const { t } = useTranslation();
+  // New sessions get their id up front, so retrying a failed save never creates a duplicate.
+  const [form, setForm] = useState<FormState | null>(() =>
+    target.sessionId ? null : { ...emptyForm(target.folderId), id: crypto.randomUUID() },
+  );
+  const [stored, setStored] = useState({ password: false, privateKey: false, passphrase: false });
+  const [tab, setTab] = useState<EditorTab>("general");
+  const [errors, setErrors] = useState<FormErrors>({});
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<Partial<Record<SecretField, boolean>>>({});
+
+  useEffect(() => {
+    if (!target.sessionId) return;
+    api
+      .sessionGet(target.sessionId)
+      .then((d) => {
+        setForm(fromDetail(d));
+        setStored({ password: d.hasPassword, privateKey: d.hasPrivateKey, passphrase: d.hasPassphrase });
+      })
+      .catch((e) => setError(e instanceof ApiError ? e.code : "unknown"));
+  }, [target.sessionId]);
+
+  if (!form) {
+    return (
+      <Modal title={t("editor.title_edit")} onClose={onClose} width={560}>
+        {error ? <p className="error-text">{t(errorKey(error))}</p> : <p className="muted">…</p>}
+      </Modal>
+    );
+  }
+
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm({ ...form, [k]: v });
+  const keyCapable = KEY_CAPABLE.includes(form.protocol);
+  // Stored secrets only apply while the auth kind is the one they were stored under.
+  const original = target.sessionId !== null;
+
+  const save = async () => {
+    const e = validate(form);
+    setErrors(e);
+    if (Object.keys(e).length) {
+      setTab("general");
+      return;
+    }
+    try {
+      const id = await useVault.getState().mutate(() => api.sessionSave(toSessionInput(form)));
+      onSaved?.(id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    }
+  };
+
+  const reveal = async (field: SecretField) => {
+    if (!form.id) return;
+    try {
+      const v = await api.revealSecret(form.id, field);
+      setForm((f) => (f ? { ...f, [field]: v } : f));
+      setRevealed((r) => ({ ...r, [field]: true }));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    }
+  };
+
+  const copy = async (field: SecretField) => {
+    if (!form.id) return;
+    try {
+      await api.copySecret(form.id, field);
+      setInfo(t("editor.copied"));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    }
+  };
+
+  const loadKeyFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => set("privateKey", String(reader.result ?? ""));
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const secretInput = (field: SecretField, label: string, multiline = false): ReactNode => {
+    const value = form[field];
+    const hasStored = original && stored[field] && value === null;
+    const common = {
+      "aria-label": label,
+      value: value ?? "",
+      placeholder: hasStored ? t("editor.stored_placeholder") : "",
+      autoComplete: "off",
+      spellCheck: false,
+    };
+    return (
+      <label className="field">
+        <span>{label}</span>
+        <div className="row">
+          {multiline ? (
+            <textarea
+              {...common}
+              rows={5}
+              className={`mono${revealed[field] || !hasStored ? "" : " masked"}`}
+              onChange={(e) => set(field, e.target.value)}
+            />
+          ) : (
+            <input
+              {...common}
+              type={revealed[field] ? "text" : "password"}
+              onChange={(e) => set(field, e.target.value)}
+            />
+          )}
+          {original && stored[field] && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  revealed[field]
+                    ? setRevealed((r) => ({ ...r, [field]: false }))
+                    : value === null
+                      ? reveal(field)
+                      : setRevealed((r) => ({ ...r, [field]: true }))
+                }
+              >
+                {revealed[field] ? t("editor.hide") : t("editor.show")}
+              </button>
+              <button type="button" onClick={() => copy(field)}>
+                {t("editor.copy")}
+              </button>
+            </>
+          )}
+        </div>
+      </label>
+    );
+  };
+
+  const fieldError = (k: keyof FormErrors) =>
+    errors[k] && <span className="error-text small">{t(`editor.${errors[k]}`)}</span>;
+
+  return (
+    <Modal title={original ? t("editor.title_edit") : t("editor.title_new")} onClose={onClose} width={560}>
+      <div className="editor-tabs" role="tablist">
+        {TABS.map((k) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={tab === k}
+            className={tab === k ? "active" : undefined}
+            onClick={() => setTab(k)}
+          >
+            {t(`editor.tab_${k}`)}
+          </button>
+        ))}
+      </div>
+
+      <div className="editor-body">
+        {tab === "general" && (
+          <>
+            <label className="field">
+              <span>{t("editor.name")}</span>
+              <input value={form.name} onChange={(e) => set("name", e.target.value)} autoComplete="off" autoFocus />
+              {fieldError("name")}
+            </label>
+            <label className="field">
+              <span>{t("editor.protocol")}</span>
+              <select
+                aria-label={t("editor.protocol")}
+                value={form.protocol}
+                onChange={(e) => setForm(onProtocolChange(form, e.target.value as FormState["protocol"]))}
+              >
+                {PROTOCOLS.map((p) => (
+                  <option key={p} value={p}>
+                    {PROTOCOL_LABEL[p]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {form.protocol === "telnet" && <p className="warn-text">{t("editor.telnet_insecure")}</p>}
+            <div className="row">
+              <label className="field grow">
+                <span>{t("editor.host")}</span>
+                <input
+                  value={form.host}
+                  onChange={(e) => set("host", e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {fieldError("host")}
+              </label>
+              <label className="field port">
+                <span>{t("editor.port")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={Number.isNaN(form.port) ? "" : form.port}
+                  onChange={(e) => set("port", e.target.valueAsNumber)}
+                />
+                {fieldError("port")}
+              </label>
+            </div>
+            <label className="field">
+              <span>{t("editor.folder")}</span>
+              <select value={form.folderId ?? ""} onChange={(e) => set("folderId", e.target.value || null)}>
+                <option value="">{t("tree.root")}</option>
+                {folderOptions(folders).map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={form.favorite} onChange={(e) => set("favorite", e.target.checked)} />
+              <span>{t("editor.favorite")}</span>
+            </label>
+          </>
+        )}
+
+        {tab === "auth" && (
+          <>
+            <label className="field">
+              <span>{t("editor.username")}</span>
+              <input
+                value={form.username}
+                onChange={(e) => set("username", e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>{t("editor.auth_kind")}</span>
+              <select
+                aria-label={t("editor.auth_kind")}
+                value={form.authKind}
+                onChange={(e) => set("authKind", e.target.value as FormState["authKind"])}
+              >
+                <option value="none">{t("editor.auth_none")}</option>
+                <option value="password">{t("editor.auth_password")}</option>
+                {keyCapable && <option value="key">{t("editor.auth_key")}</option>}
+                {keyCapable && <option value="agent">{t("editor.auth_agent")}</option>}
+              </select>
+            </label>
+            {form.authKind === "password" && secretInput("password", t("editor.password"))}
+            {form.authKind === "key" && (
+              <>
+                {secretInput("privateKey", t("editor.private_key"), true)}
+                <label className="file-button">
+                  <input type="file" onChange={loadKeyFile} hidden />
+                  <span className="button-like">{t("editor.load_key_file")}</span>
+                </label>
+                {secretInput("passphrase", t("editor.passphrase"))}
+              </>
+            )}
+          </>
+        )}
+
+        {tab === "advanced" && <p className="muted">{t("editor.advanced_later")}</p>}
+
+        {tab === "notes" && (
+          <label className="field">
+            <span>{t("editor.tab_notes")}</span>
+            <textarea rows={8} value={form.notes} onChange={(e) => set("notes", e.target.value)} />
+          </label>
+        )}
+      </div>
+
+      {info && <p className="muted">{info}</p>}
+      {error && <p className="error-text">{t(errorKey(error))}</p>}
+      <div className="actions">
+        <button onClick={onClose}>{t("common.cancel")}</button>
+        <button className="primary" onClick={save}>
+          {t("common.save")}
+        </button>
+      </div>
+    </Modal>
+  );
+}

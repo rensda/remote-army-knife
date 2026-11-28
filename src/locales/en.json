@@ -1,0 +1,186 @@
+{
+  "app": {
+    "title": "RemoteManager"
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Cancel",
+    "close": "Close",
+    "save": "Save",
+    "yes": "Yes",
+    "no": "No"
+  },
+  "errors": {
+    "vault": {
+      "wrong_password": "Wrong master password, or the file has been damaged.",
+      "corrupt": "The vault file is damaged or has been tampered with.",
+      "unsupported_version": "This vault was created by a newer version of RemoteManager. Please update.",
+      "unsupported_kdf": "This vault uses security settings this version does not accept.",
+      "empty_password": "The master password must not be empty.",
+      "conflict": "The vault file was changed elsewhere since you opened it.",
+      "missing": "The vault file could not be found. Was the drive removed?",
+      "backup_not_rotated": "The master password was changed, but the old backup file (.bak) is in use and could not be replaced. It still opens with the old password; delete it once it is free.",
+      "io": "The file could not be read or written. Check that it is not read-only or in use.",
+      "serialization": "The vault contents could not be read.",
+      "locked": "The vault is locked."
+    },
+    "session": {
+      "not_found": "The session no longer exists."
+    },
+    "folder": {
+      "not_found": "The folder no longer exists."
+    },
+    "input": {
+      "invalid": "Please check your input."
+    },
+    "clipboard": {
+      "unavailable": "The clipboard is not available."
+    },
+    "unknown": "An unexpected error occurred."
+  },
+  "welcome": {
+    "title": "Welcome to RemoteManager",
+    "subtitle": "All your connections in one encrypted file you can take anywhere.",
+    "create": "Create new vault…",
+    "open": "Open existing vault…"
+  },
+  "unlock": {
+    "title": "Unlock vault",
+    "password": "Master password",
+    "unlock": "Unlock",
+    "unlocking": "Unlocking…",
+    "other": "Open other vault…",
+    "new": "Create new vault…",
+    "recent": "Recent vaults",
+    "in_use_by": "This vault is also open on {{host}} (process {{pid}}). Changes made in two places at once can conflict."
+  },
+  "create": {
+    "title": "Create new vault",
+    "location": "File",
+    "choose": "Choose…",
+    "password": "Master password",
+    "repeat": "Repeat master password",
+    "mismatch": "The passwords do not match.",
+    "strength": "Strength",
+    "weak": "This password is weak. Anyone who gets hold of the file could guess it.",
+    "no_recovery_ack": "I understand: without the master password all data is lost for good. There is no recovery.",
+    "create": "Create vault",
+    "creating": "Creating…"
+  },
+  "conflict": {
+    "title": "Vault changed elsewhere",
+    "text": "The vault file was changed by another program or computer. Your latest change was not saved.",
+    "reload": "Reload (discard my changes)",
+    "save_copy": "Save my version as a copy…",
+    "password": "Master password",
+    "missing_title": "Vault file not found",
+    "missing_text": "The vault file could not be found, for example because the USB drive was removed. Your changes are still here. Reconnect the drive and try again, or save them as a copy.",
+    "retry": "Try again"
+  },
+  "menu": {
+    "file": "File",
+    "session": "Session",
+    "view": "View",
+    "tools": "Tools",
+    "help": "Help",
+    "new_vault": "New vault…",
+    "open_vault": "Open vault…",
+    "export": "Export backup copy…",
+    "change_password": "Change master password…",
+    "lock": "Lock",
+    "quit": "Exit",
+    "new_session": "New session…",
+    "new_folder": "New folder…",
+    "connect": "Connect",
+    "edit": "Edit…",
+    "rename": "Rename…",
+    "duplicate": "Duplicate",
+    "delete": "Delete",
+    "favorite": "Favourite",
+    "toggle_sidebar": "Show sidebar",
+    "settings": "Settings…",
+    "about": "About RemoteManager"
+  },
+  "tree": {
+    "search_placeholder": "Search or user@host …",
+    "empty": "No sessions yet. Use Session → New session.",
+    "no_results": "No matches. Press Enter to connect to “{{query}}”.",
+    "root": "Top level"
+  },
+  "tabs": {
+    "not_implemented": "{{protocol}} connections are not available in this version yet.",
+    "new": "New connection",
+    "close": "Close tab"
+  },
+  "status": {
+    "lock_in": "Locks in {{minutes}} min",
+    "autolock_off": "Auto-lock off",
+    "vault": "Vault: {{name}}"
+  },
+  "settings": {
+    "title": "Settings",
+    "language": "Language",
+    "language_system": "Same as system",
+    "autolock": "Lock automatically after inactivity",
+    "autolock_never": "Never",
+    "minutes": "{{count}} minutes",
+    "copy_on_select": "Copy selected terminal text automatically"
+  },
+  "about": {
+    "title": "About RemoteManager",
+    "version": "Version {{version}}",
+    "license": "Free and open source under the MIT or Apache-2.0 licence."
+  },
+  "editor": {
+    "title_new": "New session",
+    "title_edit": "Edit session",
+    "tab_general": "General",
+    "tab_auth": "Login",
+    "tab_advanced": "Advanced",
+    "tab_notes": "Notes",
+    "name": "Name",
+    "protocol": "Protocol",
+    "host": "Host",
+    "port": "Port",
+    "folder": "Folder",
+    "favorite": "Favourite",
+    "username": "User name",
+    "auth_kind": "Login method",
+    "auth_none": "None / ask",
+    "auth_password": "Password",
+    "auth_key": "SSH key",
+    "auth_agent": "SSH agent",
+    "password": "Password",
+    "stored_placeholder": "•••••• (stored)",
+    "show": "Show",
+    "hide": "Hide",
+    "copy": "Copy",
+    "copied": "Copied. The clipboard is cleared in 30 seconds.",
+    "private_key": "Private key",
+    "load_key_file": "Load from file…",
+    "passphrase": "Key passphrase",
+    "advanced_later": "Protocol settings will follow in a later version.",
+    "telnet_insecure": "Telnet is not encrypted. Anyone on the network can read everything, including passwords.",
+    "required": "Required",
+    "port_range": "Port must be between 1 and 65535."
+  },
+  "folder": {
+    "new_title": "New folder",
+    "rename_title": "Rename folder",
+    "name": "Folder name"
+  },
+  "confirm": {
+    "delete_session": "Delete session “{{name}}”?",
+    "delete_folder": "Delete folder “{{name}}”? Its contents move up one level."
+  },
+  "changepw": {
+    "title": "Change master password",
+    "old": "Current master password",
+    "new": "New master password",
+    "repeat": "Repeat new master password",
+    "done": "The master password has been changed."
+  },
+  "export": {
+    "done": "Backup copy saved."
+  }
+}

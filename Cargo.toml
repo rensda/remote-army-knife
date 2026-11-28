@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/rm-vault", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Argon2 is unusably slow without optimisation; keep it fast even in debug builds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

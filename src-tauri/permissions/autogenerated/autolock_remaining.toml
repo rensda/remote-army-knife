@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-autolock-remaining"
+description = "Enables the autolock_remaining command without any pre-configured scope."
+commands.allow = ["autolock_remaining"]
+
+[[permission]]
+identifier = "deny-autolock-remaining"
+description = "Denies the autolock_remaining command without any pre-configured scope."
+commands.deny = ["autolock_remaining"]

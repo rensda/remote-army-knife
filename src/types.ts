@@ -1,0 +1,98 @@
+// Mirrors src-tauri/src/dto.rs and settings.rs (serde camelCase).
+
+export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc";
+export type AuthKind = "none" | "password" | "key" | "agent";
+export type SecretField = "password" | "privateKey" | "passphrase";
+
+export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc"];
+
+export const DEFAULT_PORT: Record<Protocol, number> = {
+  ssh: 22,
+  sftp: 22,
+  telnet: 23,
+  rdp: 3389,
+  vnc: 5900,
+};
+
+/** Short protocol labels used in the tree and on tabs. */
+export const PROTOCOL_BADGE: Record<Protocol, string> = {
+  ssh: "SSH",
+  sftp: "SCP",
+  telnet: "TEL",
+  rdp: "RDP",
+  vnc: "VNC",
+};
+
+export interface SessionSummary {
+  id: string;
+  folderId: string | null;
+  name: string;
+  protocol: Protocol;
+  host: string;
+  port: number;
+  username: string | null;
+  favorite: boolean;
+  authKind: AuthKind;
+}
+
+export interface SessionDetail extends SessionSummary {
+  notes: string;
+  hasPassword: boolean;
+  hasPrivateKey: boolean;
+  hasPassphrase: boolean;
+}
+
+export interface FolderDto {
+  id: string;
+  parentId: string | null;
+  name: string;
+}
+
+export interface TreeDto {
+  folders: FolderDto[];
+  sessions: SessionSummary[];
+}
+
+/** `null` = keep the stored value, `""` = clear it. */
+export interface AuthInput {
+  kind: AuthKind;
+  password: string | null;
+  privateKey: string | null;
+  passphrase: string | null;
+}
+
+export interface SessionInput {
+  id: string | null;
+  folderId: string | null;
+  name: string;
+  protocol: Protocol;
+  host: string;
+  port: number;
+  username: string | null;
+  favorite: boolean;
+  notes: string;
+  auth: AuthInput;
+}
+
+export interface VaultStatus {
+  unlocked: boolean;
+  path: string | null;
+  name: string | null;
+}
+
+export interface LockHolder {
+  host: string;
+  pid: number;
+}
+
+export interface OpenResult {
+  status: VaultStatus;
+  lockHolder: LockHolder | null;
+}
+
+export interface Settings {
+  language: string | null;
+  recentVaults: string[];
+  autolockMinutes: number | null;
+  copyOnSelect: boolean;
+}

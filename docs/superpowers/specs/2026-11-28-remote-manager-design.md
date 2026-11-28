@@ -40,7 +40,7 @@ Ein eigener Verbindungsmanager ähnlich SecureCRT für SSH, Telnet, SCP/SFTP, RD
 
 ## 3. Rahmenbedingungen
 - **Open Source** (Entscheidung des Auftraggebers), Quellcode öffentlich. Lizenz: **MIT OR Apache-2.0** (Doppellizenz, üblich im Rust-Umfeld) *(meine Wahl)*.
-- Erlaubte Lizenzen für Abhängigkeiten (per `cargo deny` erzwungen): MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode, MPL-2.0. **Kein GPL/AGPL/LGPL**, damit die freizügige Lizenz haltbar bleibt.
+- Erlaubte Lizenzen für Abhängigkeiten (per `cargo deny` erzwungen): MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode, MPL-2.0, BSL-1.0 (Boost, freizügig; nachgetragen in der Umsetzung von Plan 1). **Kein GPL/AGPL/LGPL**, damit die freizügige Lizenz haltbar bleibt.
 - Kostenlose Build-Werkzeuge.
 - **RDP-Umfang V1** (Entscheidung des Auftraggebers): Standard-Windows-RDP. Gemeint sind einzelne Windows-Server/PCs, TLS + NLA mit Benutzer/Passwort, auch Domänen-Konten (`DOMÄNE\user`, NTLM), Bild, Maus/Tastatur, Text-Zwischenablage und dynamische Auflösung. **Nicht in V1:** RD-Gateway, Smartcard, reines Kerberos, Multimonitor, Laufwerks-, Drucker- und Audio-Umleitung.
 - Kein Code-Signing-Zertifikat zum Start → Windows zeigt eine SmartScreen-Warnung. Ausgleich: veröffentlichte SHA-256-Prüfsummen. Zertifikat später nachrüstbar.

@@ -1,0 +1,71 @@
+import en from "../locales/en.json";
+import de from "../locales/de.json";
+import fr from "../locales/fr.json";
+import es from "../locales/es.json";
+import it from "../locales/it.json";
+import { detectLanguage } from "./index";
+
+type Tree = { [k: string]: string | Tree };
+
+function flatKeys(o: Tree, prefix = ""): string[] {
+  return Object.entries(o).flatMap(([k, v]) =>
+    typeof v === "string" ? [prefix + k] : flatKeys(v, `${prefix}${k}.`),
+  );
+}
+
+function lookup(o: Tree, path: string): unknown {
+  return path.split(".").reduce<unknown>((acc, k) => (acc as Tree | undefined)?.[k], o);
+}
+
+test("all locales have exactly the keys of en", () => {
+  const base = flatKeys(en).sort();
+  for (const [name, l] of Object.entries({ de, fr, es, it })) {
+    expect(flatKeys(l).sort(), name).toEqual(base);
+  }
+});
+
+test("no locale has empty strings", () => {
+  for (const l of [en, de, fr, es, it]) {
+    for (const k of flatKeys(l)) expect(lookup(l, k), k).not.toBe("");
+  }
+});
+
+test("interpolation placeholders match en in every locale", () => {
+  const vars = (s: string) => (s.match(/\{\{\w+\}\}/g) ?? []).sort();
+  for (const l of [de, fr, es, it]) {
+    for (const k of flatKeys(en)) {
+      expect(vars(lookup(l, k) as string), k).toEqual(vars(lookup(en, k) as string));
+    }
+  }
+});
+
+test("detectLanguage", () => {
+  expect(detectLanguage("de-AT", null)).toBe("de");
+  expect(detectLanguage("pt-BR", null)).toBe("en");
+  expect(detectLanguage("de-DE", "it")).toBe("it");
+  expect(detectLanguage("FR", null)).toBe("fr");
+  expect(detectLanguage("es-ES", "xx")).toBe("es");
+});
+
+test("every core error code has a translation", () => {
+  for (const c of [
+    "vault.wrong_password",
+    "vault.corrupt",
+    "vault.unsupported_version",
+    "vault.unsupported_kdf",
+    "vault.empty_password",
+    "vault.conflict",
+    "vault.missing",
+    "vault.backup_not_rotated",
+    "vault.io",
+    "vault.serialization",
+    "vault.locked",
+    "session.not_found",
+    "folder.not_found",
+    "input.invalid",
+    "clipboard.unavailable",
+    "unknown",
+  ]) {
+    expect(lookup(en, `errors.${c}`), c).toBeTruthy();
+  }
+});

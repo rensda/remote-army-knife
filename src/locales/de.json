@@ -1,0 +1,186 @@
+{
+  "app": {
+    "title": "RemoteManager"
+  },
+  "common": {
+    "ok": "OK",
+    "cancel": "Abbrechen",
+    "close": "Schließen",
+    "save": "Speichern",
+    "yes": "Ja",
+    "no": "Nein"
+  },
+  "errors": {
+    "vault": {
+      "wrong_password": "Falsches Master-Passwort oder die Datei ist beschädigt.",
+      "corrupt": "Die Tresor-Datei ist beschädigt oder wurde manipuliert.",
+      "unsupported_version": "Dieser Tresor wurde mit einer neueren Version von RemoteManager erstellt. Bitte aktualisieren.",
+      "unsupported_kdf": "Dieser Tresor verwendet Sicherheitseinstellungen, die diese Version nicht akzeptiert.",
+      "empty_password": "Das Master-Passwort darf nicht leer sein.",
+      "conflict": "Die Tresor-Datei wurde seit dem Öffnen an anderer Stelle geändert.",
+      "missing": "Die Tresor-Datei wurde nicht gefunden. Wurde das Laufwerk entfernt?",
+      "backup_not_rotated": "Das Master-Passwort wurde geändert, aber die alte Sicherungsdatei (.bak) ist in Benutzung und konnte nicht ersetzt werden. Sie öffnet sich noch mit dem alten Passwort; bitte löschen, sobald sie frei ist.",
+      "io": "Die Datei konnte nicht gelesen oder geschrieben werden. Ist sie schreibgeschützt oder in Benutzung?",
+      "serialization": "Der Inhalt des Tresors konnte nicht gelesen werden.",
+      "locked": "Der Tresor ist gesperrt."
+    },
+    "session": {
+      "not_found": "Die Sitzung existiert nicht mehr."
+    },
+    "folder": {
+      "not_found": "Der Ordner existiert nicht mehr."
+    },
+    "input": {
+      "invalid": "Bitte die Eingaben prüfen."
+    },
+    "clipboard": {
+      "unavailable": "Die Zwischenablage ist nicht verfügbar."
+    },
+    "unknown": "Ein unerwarteter Fehler ist aufgetreten."
+  },
+  "welcome": {
+    "title": "Willkommen bei RemoteManager",
+    "subtitle": "Alle Verbindungen in einer verschlüsselten Datei, die du überallhin mitnehmen kannst.",
+    "create": "Neuen Tresor anlegen…",
+    "open": "Vorhandenen Tresor öffnen…"
+  },
+  "unlock": {
+    "title": "Tresor entsperren",
+    "password": "Master-Passwort",
+    "unlock": "Entsperren",
+    "unlocking": "Wird entsperrt…",
+    "other": "Anderen Tresor öffnen…",
+    "new": "Neuen Tresor anlegen…",
+    "recent": "Zuletzt verwendet",
+    "in_use_by": "Dieser Tresor ist auch auf {{host}} geöffnet (Prozess {{pid}}). Gleichzeitige Änderungen an zwei Stellen können zu Konflikten führen."
+  },
+  "create": {
+    "title": "Neuen Tresor anlegen",
+    "location": "Datei",
+    "choose": "Auswählen…",
+    "password": "Master-Passwort",
+    "repeat": "Master-Passwort wiederholen",
+    "mismatch": "Die Passwörter stimmen nicht überein.",
+    "strength": "Stärke",
+    "weak": "Dieses Passwort ist schwach. Wer die Datei in die Hände bekommt, könnte es erraten.",
+    "no_recovery_ack": "Ich verstehe: Ohne Master-Passwort sind alle Daten unwiederbringlich verloren. Es gibt keine Wiederherstellung.",
+    "create": "Tresor anlegen",
+    "creating": "Wird angelegt…"
+  },
+  "conflict": {
+    "title": "Tresor wurde anderswo geändert",
+    "text": "Die Tresor-Datei wurde von einem anderen Programm oder Rechner geändert. Deine letzte Änderung wurde nicht gespeichert.",
+    "reload": "Neu laden (eigene Änderungen verwerfen)",
+    "save_copy": "Meine Version als Kopie speichern…",
+    "password": "Master-Passwort",
+    "missing_title": "Tresor-Datei nicht gefunden",
+    "missing_text": "Die Tresor-Datei wurde nicht gefunden, zum Beispiel weil der USB-Stick abgezogen wurde. Deine Änderungen sind noch da. Laufwerk wieder anschließen und erneut versuchen, oder als Kopie speichern.",
+    "retry": "Erneut versuchen"
+  },
+  "menu": {
+    "file": "Datei",
+    "session": "Sitzung",
+    "view": "Ansicht",
+    "tools": "Extras",
+    "help": "Hilfe",
+    "new_vault": "Neuer Tresor…",
+    "open_vault": "Tresor öffnen…",
+    "export": "Sicherungskopie exportieren…",
+    "change_password": "Master-Passwort ändern…",
+    "lock": "Sperren",
+    "quit": "Beenden",
+    "new_session": "Neue Sitzung…",
+    "new_folder": "Neuer Ordner…",
+    "connect": "Verbinden",
+    "edit": "Bearbeiten…",
+    "rename": "Umbenennen…",
+    "duplicate": "Duplizieren",
+    "delete": "Löschen",
+    "favorite": "Favorit",
+    "toggle_sidebar": "Seitenleiste anzeigen",
+    "settings": "Einstellungen…",
+    "about": "Über RemoteManager"
+  },
+  "tree": {
+    "search_placeholder": "Suchen oder user@host …",
+    "empty": "Noch keine Sitzungen. Sitzung → Neue Sitzung.",
+    "no_results": "Keine Treffer. Enter verbindet mit „{{query}}“.",
+    "root": "Oberste Ebene"
+  },
+  "tabs": {
+    "not_implemented": "{{protocol}}-Verbindungen sind in dieser Version noch nicht verfügbar.",
+    "new": "Neue Verbindung",
+    "close": "Tab schließen"
+  },
+  "status": {
+    "lock_in": "Sperre in {{minutes}} min",
+    "autolock_off": "Auto-Sperre aus",
+    "vault": "Tresor: {{name}}"
+  },
+  "settings": {
+    "title": "Einstellungen",
+    "language": "Sprache",
+    "language_system": "Wie System",
+    "autolock": "Nach Inaktivität automatisch sperren",
+    "autolock_never": "Nie",
+    "minutes": "{{count}} Minuten",
+    "copy_on_select": "Markierten Terminal-Text automatisch kopieren"
+  },
+  "about": {
+    "title": "Über RemoteManager",
+    "version": "Version {{version}}",
+    "license": "Frei und quelloffen unter der MIT- oder Apache-2.0-Lizenz."
+  },
+  "editor": {
+    "title_new": "Neue Sitzung",
+    "title_edit": "Sitzung bearbeiten",
+    "tab_general": "Allgemein",
+    "tab_auth": "Anmeldung",
+    "tab_advanced": "Erweitert",
+    "tab_notes": "Notizen",
+    "name": "Name",
+    "protocol": "Protokoll",
+    "host": "Host",
+    "port": "Port",
+    "folder": "Ordner",
+    "favorite": "Favorit",
+    "username": "Benutzername",
+    "auth_kind": "Anmeldeart",
+    "auth_none": "Keine / nachfragen",
+    "auth_password": "Passwort",
+    "auth_key": "SSH-Schlüssel",
+    "auth_agent": "SSH-Agent",
+    "password": "Passwort",
+    "stored_placeholder": "•••••• (gespeichert)",
+    "show": "Anzeigen",
+    "hide": "Verbergen",
+    "copy": "Kopieren",
+    "copied": "Kopiert. Die Zwischenablage wird in 30 Sekunden geleert.",
+    "private_key": "Privater Schlüssel",
+    "load_key_file": "Aus Datei laden…",
+    "passphrase": "Schlüssel-Passphrase",
+    "advanced_later": "Protokoll-Einstellungen folgen in einer späteren Version.",
+    "telnet_insecure": "Telnet ist unverschlüsselt. Jeder im Netzwerk kann alles mitlesen, auch Passwörter.",
+    "required": "Pflichtfeld",
+    "port_range": "Der Port muss zwischen 1 und 65535 liegen."
+  },
+  "folder": {
+    "new_title": "Neuer Ordner",
+    "rename_title": "Ordner umbenennen",
+    "name": "Ordnername"
+  },
+  "confirm": {
+    "delete_session": "Sitzung „{{name}}“ löschen?",
+    "delete_folder": "Ordner „{{name}}“ löschen? Der Inhalt wandert eine Ebene nach oben."
+  },
+  "changepw": {
+    "title": "Master-Passwort ändern",
+    "old": "Aktuelles Master-Passwort",
+    "new": "Neues Master-Passwort",
+    "repeat": "Neues Master-Passwort wiederholen",
+    "done": "Das Master-Passwort wurde geändert."
+  },
+  "export": {
+    "done": "Sicherungskopie gespeichert."
+  }
+}

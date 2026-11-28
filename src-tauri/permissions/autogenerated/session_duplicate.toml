@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-duplicate"
+description = "Enables the session_duplicate command without any pre-configured scope."
+commands.allow = ["session_duplicate"]
+
+[[permission]]
+identifier = "deny-session-duplicate"
+description = "Denies the session_duplicate command without any pre-configured scope."
+commands.deny = ["session_duplicate"]

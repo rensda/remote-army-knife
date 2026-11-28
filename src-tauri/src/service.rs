@@ -1,0 +1,816 @@
+//! All vault logic behind the Tauri commands, testable without a window.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rm_vault::lockfile;
+use rm_vault::{
+    now_ms, Auth, Folder, KdfParams, Protocol, Secret, Session, SessionOptions, UnlockedVault,
+    Uuid, VaultData, VaultError,
+};
+
+use crate::dto::*;
+use crate::settings::Settings;
+
+type Res<T> = Result<T, CommandError>;
+
+/// Delay before an unlock attempt after `failures` wrong passwords in a row:
+/// 0, 250 ms, 500 ms, 1 s, … capped at 8 s.
+pub fn backoff(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let ms = 250u64.saturating_mul(1u64 << (failures - 1).min(20));
+    Duration::from_millis(ms.min(8_000))
+}
+
+pub struct VaultService {
+    data_dir: PathBuf,
+    settings: Settings,
+    vault: Option<UnlockedVault>,
+    failed_attempts: u32,
+    /// Fixed KDF parameters (tests); `None` = calibrate on this machine.
+    kdf_override: Option<KdfParams>,
+}
+
+fn parse_id(s: &str) -> Res<Uuid> {
+    Uuid::parse_str(s).map_err(|_| CommandError::invalid())
+}
+
+fn opt_id(s: &Option<String>) -> Res<Option<Uuid>> {
+    s.as_deref().map(parse_id).transpose()
+}
+
+fn auth_kind(a: &Auth) -> AuthKind {
+    match a {
+        Auth::None => AuthKind::None,
+        Auth::Password { .. } => AuthKind::Password,
+        Auth::Key { .. } => AuthKind::Key,
+        Auth::Agent => AuthKind::Agent,
+    }
+}
+
+fn summary(s: &Session) -> SessionSummary {
+    SessionSummary {
+        id: s.id.to_string(),
+        folder_id: s.folder.map(|f| f.to_string()),
+        name: s.name.clone(),
+        protocol: s.protocol,
+        host: s.host.clone(),
+        port: s.port,
+        username: s.username.clone(),
+        favorite: s.favorite,
+        auth_kind: auth_kind(&s.auth),
+    }
+}
+
+fn non_empty(s: &Option<Secret>) -> bool {
+    s.as_ref().is_some_and(|x| !x.is_empty())
+}
+
+/// Merge what the user entered with what is stored. See [`AuthInput`] for the rules.
+fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
+    let secret = |new: &Option<String>, old: Option<&Secret>| match new {
+        Some(v) => Secret::new(v.clone()),
+        None => old.cloned().unwrap_or_else(|| Secret::new(String::new())),
+    };
+    match input.kind {
+        AuthKind::None => Auth::None,
+        AuthKind::Agent => Auth::Agent,
+        AuthKind::Password => {
+            let old = match prev {
+                Some(Auth::Password { password }) => Some(password),
+                _ => None,
+            };
+            Auth::Password { password: secret(&input.password, old) }
+        }
+        AuthKind::Key => {
+            let (old_key, old_pass) = match prev {
+                Some(Auth::Key { private_key, passphrase }) => (Some(private_key), passphrase.as_ref()),
+                _ => (None, None),
+            };
+            let passphrase = match &input.passphrase {
+                Some(v) if v.is_empty() => None,
+                Some(v) => Some(Secret::new(v.clone())),
+                None => old_pass.cloned(),
+            };
+            Auth::Key { private_key: secret(&input.private_key, old_key), passphrase }
+        }
+    }
+}
+
+impl VaultService {
+    pub fn new(data_dir: PathBuf, kdf_override: Option<KdfParams>) -> Self {
+        let settings = Settings::load(&data_dir);
+        VaultService { data_dir, settings, vault: None, failed_attempts: 0, kdf_override }
+    }
+
+    fn kdf(&self) -> KdfParams {
+        self.kdf_override.unwrap_or_else(|| KdfParams::calibrate(Duration::from_millis(1000)))
+    }
+
+    fn vault(&self) -> Res<&UnlockedVault> {
+        self.vault.as_ref().ok_or_else(CommandError::locked)
+    }
+
+    fn vault_mut(&mut self) -> Res<&mut UnlockedVault> {
+        self.vault.as_mut().ok_or_else(CommandError::locked)
+    }
+
+    /// State before a change, to undo it if saving fails.
+    fn snapshot(&self) -> Res<VaultData> {
+        Ok(self.vault()?.data.clone())
+    }
+
+    /// Persist the in-memory change. If the file changed elsewhere or is gone, the change
+    /// stays in memory so the user can save it as a copy or retry. Any other failure
+    /// (file locked, read-only, disk full) undoes it, so a retry never applies it twice.
+    fn commit(&mut self, before: VaultData) -> Res<()> {
+        let v = self.vault_mut()?;
+        match v.save() {
+            Ok(()) => Ok(()),
+            Err(e @ (VaultError::Conflict | VaultError::Missing)) => Err(e.into()),
+            Err(e) => {
+                v.data = before;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Save the current in-memory state again (retry after `vault.missing`).
+    pub fn vault_save(&mut self) -> Res<()> {
+        self.vault_mut()?.save().map_err(Into::into)
+    }
+
+    fn remember(&mut self, path: &Path) {
+        self.settings.push_recent(path.to_path_buf());
+        let _ = self.settings.save(&self.data_dir);
+    }
+
+    pub fn failed_attempts(&self) -> u32 {
+        self.failed_attempts
+    }
+
+    // ----- vault lifecycle -------------------------------------------------------------
+
+    pub fn vault_status(&self) -> VaultStatus {
+        match &self.vault {
+            Some(v) => VaultStatus {
+                unlocked: true,
+                path: Some(v.path().to_string_lossy().into_owned()),
+                name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
+            },
+            None => VaultStatus { unlocked: false, path: None, name: None },
+        }
+    }
+
+    pub fn vault_create(&mut self, path: &Path, password: &str) -> Res<VaultStatus> {
+        self.vault_lock();
+        let v = UnlockedVault::create(path, password, self.kdf())?;
+        let _ = lockfile::write(v.path());
+        self.vault = Some(v);
+        self.failed_attempts = 0;
+        self.remember(path);
+        Ok(self.vault_status())
+    }
+
+    pub fn vault_open(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
+        self.vault_lock();
+        std::thread::sleep(backoff(self.failed_attempts));
+        let v = match UnlockedVault::open(path, password) {
+            Ok(v) => v,
+            Err(e) => {
+                self.failed_attempts = self.failed_attempts.saturating_add(1);
+                return Err(e.into());
+            }
+        };
+        self.failed_attempts = 0;
+        let lock_holder =
+            lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
+        let _ = lockfile::write(path);
+        self.vault = Some(v);
+        self.remember(path);
+        Ok(OpenResult { status: self.vault_status(), lock_holder })
+    }
+
+    /// Forget the decrypted vault (the data key is wiped on drop).
+    pub fn vault_lock(&mut self) {
+        if let Some(v) = self.vault.take() {
+            lockfile::remove(v.path());
+        }
+    }
+
+    pub fn vault_change_password(&mut self, old: &str, new: &str) -> Res<()> {
+        let path = self.vault()?.path().to_path_buf();
+        UnlockedVault::open(&path, old)?;
+        let kdf = self.kdf();
+        self.vault_mut()?.change_password(new, kdf)?;
+        Ok(())
+    }
+
+    pub fn vault_export(&self, dest: &Path) -> Res<()> {
+        self.vault()?.export_backup(dest).map_err(Into::into)
+    }
+
+    pub fn vault_save_as_copy(&self, dest: &Path) -> Res<()> {
+        self.vault()?.save_as_copy(dest).map_err(Into::into)
+    }
+
+    /// Discard unsaved changes and re-read the file (after a conflict).
+    pub fn vault_reload(&mut self, password: &str) -> Res<()> {
+        let path = self.vault()?.path().to_path_buf();
+        let fresh = UnlockedVault::open(&path, password)?;
+        self.vault = Some(fresh);
+        Ok(())
+    }
+
+    // ----- tree --------------------------------------------------------------------------
+
+    pub fn tree(&self) -> Res<TreeDto> {
+        let d = &self.vault()?.data;
+        Ok(TreeDto {
+            folders: d
+                .folders
+                .iter()
+                .map(|f| FolderDto {
+                    id: f.id.to_string(),
+                    parent_id: f.parent.map(|p| p.to_string()),
+                    name: f.name.clone(),
+                })
+                .collect(),
+            sessions: d.sessions.iter().map(summary).collect(),
+        })
+    }
+
+    fn session(&self, id: &str) -> Res<&Session> {
+        let id = parse_id(id)?;
+        self.vault()?.data.sessions.iter().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)
+    }
+
+    fn folder_exists(&self, id: Uuid) -> Res<bool> {
+        Ok(self.vault()?.data.folders.iter().any(|f| f.id == id))
+    }
+
+    pub fn session_get(&self, id: &str) -> Res<SessionDetail> {
+        let s = self.session(id)?;
+        let (has_password, has_private_key, has_passphrase) = match &s.auth {
+            Auth::Password { password } => (!password.is_empty(), false, false),
+            Auth::Key { private_key, passphrase } => (false, !private_key.is_empty(), non_empty(passphrase)),
+            _ => (false, false, false),
+        };
+        Ok(SessionDetail {
+            summary: summary(s),
+            notes: s.notes.clone(),
+            has_password,
+            has_private_key,
+            has_passphrase,
+        })
+    }
+
+    pub fn session_save(&mut self, input: SessionInput) -> Res<String> {
+        self.vault()?;
+        let id = opt_id(&input.id)?;
+        let folder = opt_id(&input.folder_id)?;
+        let key_capable = matches!(input.protocol, Protocol::Ssh | Protocol::Sftp);
+        let valid = !input.name.trim().is_empty()
+            && !input.host.trim().is_empty()
+            && input.port != 0
+            && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent));
+        if !valid {
+            return Err(CommandError::invalid());
+        }
+        if let Some(f) = folder {
+            if !self.folder_exists(f)? {
+                return Err(CommandError::invalid());
+            }
+        }
+        // An id that does not exist yet is a create with a client-chosen id, so retrying
+        // a create never makes a second session.
+        let prev = id.and_then(|id| self.vault().ok()?.data.sessions.iter().find(|s| s.id == id).cloned());
+        let session = Session {
+            id: id.unwrap_or_else(Uuid::new_v4),
+            folder,
+            name: input.name.trim().to_string(),
+            protocol: input.protocol,
+            host: input.host.trim().to_string(),
+            port: input.port,
+            username: input.username.clone().filter(|u| !u.is_empty()),
+            auth: build_auth(&input.auth, prev.as_ref().map(|p| &p.auth)),
+            favorite: input.favorite,
+            notes: input.notes.clone(),
+            options: prev.map(|p| p.options).unwrap_or_else(SessionOptions::default),
+            modified_ms: now_ms(),
+        };
+        let new_id = session.id.to_string();
+        let before = self.snapshot()?;
+        let sessions = &mut self.vault_mut()?.data.sessions;
+        match sessions.iter_mut().find(|s| s.id == session.id) {
+            Some(slot) => *slot = session,
+            None => sessions.push(session),
+        }
+        self.commit(before)?;
+        Ok(new_id)
+    }
+
+    pub fn session_delete(&mut self, id: &str) -> Res<()> {
+        let id = self.session(id)?.id;
+        let before = self.snapshot()?;
+        self.vault_mut()?.data.sessions.retain(|s| s.id != id);
+        self.commit(before)
+    }
+
+    pub fn session_duplicate(&mut self, id: &str) -> Res<String> {
+        let mut copy = self.session(id)?.clone();
+        copy.id = Uuid::new_v4();
+        copy.name = format!("{} (2)", copy.name);
+        copy.modified_ms = now_ms();
+        let new_id = copy.id.to_string();
+        let before = self.snapshot()?;
+        self.vault_mut()?.data.sessions.push(copy);
+        self.commit(before)?;
+        Ok(new_id)
+    }
+
+    pub fn session_move(&mut self, id: &str, folder_id: Option<String>) -> Res<()> {
+        let id = self.session(id)?.id;
+        let folder = opt_id(&folder_id)?;
+        if let Some(f) = folder {
+            if !self.folder_exists(f)? {
+                return Err(CommandError::folder_not_found());
+            }
+        }
+        let before = self.snapshot()?;
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.folder = folder;
+        s.modified_ms = now_ms();
+        self.commit(before)
+    }
+
+    /// Create (`id = None`) or rename/move a folder.
+    pub fn folder_save(&mut self, id: Option<String>, parent_id: Option<String>, name: String) -> Res<String> {
+        let id = opt_id(&id)?;
+        let parent = opt_id(&parent_id)?;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(CommandError::invalid());
+        }
+        let folders = &self.vault()?.data.folders;
+        if let Some(p) = parent {
+            if !folders.iter().any(|f| f.id == p) {
+                return Err(CommandError::invalid());
+            }
+            // Walk up from the new parent; meeting `id` would create a cycle.
+            if let Some(me) = id {
+                let mut cur = Some(p);
+                while let Some(c) = cur {
+                    if c == me {
+                        return Err(CommandError::invalid());
+                    }
+                    cur = folders.iter().find(|f| f.id == c).and_then(|f| f.parent);
+                }
+            }
+        }
+        let before = self.snapshot()?;
+        let result_id = match id {
+            Some(me) => {
+                let f = self
+                    .vault_mut()?
+                    .data
+                    .folders
+                    .iter_mut()
+                    .find(|f| f.id == me)
+                    .ok_or_else(CommandError::folder_not_found)?;
+                f.name = name;
+                f.parent = parent;
+                f.modified_ms = now_ms();
+                me
+            }
+            None => {
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms() };
+                let new_id = f.id;
+                self.vault_mut()?.data.folders.push(f);
+                new_id
+            }
+        };
+        self.commit(before)?;
+        Ok(result_id.to_string())
+    }
+
+    /// Delete a folder; its sub-folders and sessions move up to its parent.
+    pub fn folder_delete(&mut self, id: &str) -> Res<()> {
+        let id = parse_id(id)?;
+        let before = self.snapshot()?;
+        let data = &mut self.vault_mut()?.data;
+        let parent = data.folders.iter().find(|f| f.id == id).ok_or_else(CommandError::folder_not_found)?.parent;
+        let now = now_ms();
+        for f in data.folders.iter_mut().filter(|f| f.parent == Some(id)) {
+            f.parent = parent;
+            f.modified_ms = now;
+        }
+        for s in data.sessions.iter_mut().filter(|s| s.folder == Some(id)) {
+            s.folder = parent;
+            s.modified_ms = now;
+        }
+        data.folders.retain(|f| f.id != id);
+        self.commit(before)
+    }
+
+    /// The only way a stored secret leaves the core; only called on explicit user action.
+    pub fn reveal_secret(&self, id: &str, field: SecretField) -> Res<Secret> {
+        let s = self.session(id)?;
+        let found = match (&s.auth, field) {
+            (Auth::Password { password }, SecretField::Password) => Some(password),
+            (Auth::Key { private_key, .. }, SecretField::PrivateKey) => Some(private_key),
+            (Auth::Key { passphrase: Some(p), .. }, SecretField::Passphrase) => Some(p),
+            _ => None,
+        };
+        found.filter(|s| !s.is_empty()).cloned().ok_or_else(CommandError::invalid)
+    }
+
+    // ----- settings ----------------------------------------------------------------------
+
+    pub fn settings_get(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    pub fn settings_set(&mut self, settings: Settings) -> Res<()> {
+        settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
+        self.settings = settings;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rm_vault::Protocol;
+    use std::fs;
+    use std::path::Path;
+    use std::time::Duration;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        data_dir: PathBuf,
+        vault_dir: PathBuf,
+        svc: VaultService,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let vault_dir = dir.path().join("vaults");
+        fs::create_dir_all(&vault_dir).unwrap();
+        let svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
+        Fixture { _dir: dir, data_dir, vault_dir, svc }
+    }
+
+    fn unlocked() -> Fixture {
+        let mut f = fixture();
+        let p = f.vault_dir.join("main.rmvault");
+        f.svc.vault_create(&p, "master").unwrap();
+        f
+    }
+
+    fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionInput {
+        SessionInput {
+            id: None,
+            folder_id: None,
+            name: name.into(),
+            protocol,
+            host: "host.example".into(),
+            port: protocol.default_port(),
+            username: Some("admin".into()),
+            favorite: false,
+            notes: "my notes".into(),
+            auth,
+        }
+    }
+
+    fn pw(p: &str) -> AuthInput {
+        AuthInput { kind: AuthKind::Password, password: Some(p.into()), private_key: None, passphrase: None }
+    }
+
+    fn keep(kind: AuthKind) -> AuthInput {
+        AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn create_reports_status_and_remembers_vault() {
+        let f = unlocked();
+        let st = f.svc.vault_status();
+        assert!(st.unlocked);
+        assert_eq!(st.name.as_deref(), Some("main"));
+        assert_eq!(f.svc.settings_get().recent_vaults.len(), 1);
+        assert!(lockfile::read(&f.vault_dir.join("main.rmvault")).is_some());
+    }
+
+    #[test]
+    fn tree_json_never_contains_secrets() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, pw("PwXyz!"))).unwrap();
+        let key = AuthInput {
+            kind: AuthKind::Key,
+            password: None,
+            private_key: Some("-----BEGIN KEY-----".into()),
+            passphrase: Some("PpQ".into()),
+        };
+        let id2 = f.svc.session_save(input("b", Protocol::Ssh, key)).unwrap();
+        let json = serde_json::to_string(&f.svc.tree().unwrap()).unwrap()
+            + &serde_json::to_string(&f.svc.session_get(&id).unwrap()).unwrap()
+            + &serde_json::to_string(&f.svc.session_get(&id2).unwrap()).unwrap();
+        for s in ["PwXyz!", "-----BEGIN KEY-----", "PpQ"] {
+            assert!(!json.contains(s), "{s} leaked");
+        }
+        let d = f.svc.session_get(&id2).unwrap();
+        assert!(d.has_private_key && d.has_passphrase && !d.has_password);
+        assert_eq!(d.summary.auth_kind, AuthKind::Key);
+        assert_eq!(d.notes, "my notes");
+    }
+
+    #[test]
+    fn save_with_unchanged_password_keeps_it() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, pw("old-pw"))).unwrap();
+        let mut edit = input("renamed", Protocol::Ssh, keep(AuthKind::Password));
+        edit.id = Some(id.clone());
+        f.svc.session_save(edit).unwrap();
+        assert_eq!(f.svc.reveal_secret(&id, SecretField::Password).unwrap().expose(), "old-pw");
+        assert_eq!(f.svc.session_get(&id).unwrap().summary.name, "renamed");
+    }
+
+    #[test]
+    fn empty_string_clears_password() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, pw("old-pw"))).unwrap();
+        let mut edit = input("a", Protocol::Ssh, pw(""));
+        edit.id = Some(id.clone());
+        f.svc.session_save(edit).unwrap();
+        assert!(!f.svc.session_get(&id).unwrap().has_password);
+        assert_eq!(f.svc.reveal_secret(&id, SecretField::Password).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn switching_auth_kind_drops_old_secret() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, pw("old-pw"))).unwrap();
+        let mut edit = input("a", Protocol::Ssh, keep(AuthKind::Agent));
+        edit.id = Some(id.clone());
+        f.svc.session_save(edit).unwrap();
+        assert_eq!(f.svc.reveal_secret(&id, SecretField::Password).unwrap_err().code, "input.invalid");
+        // and switching back without a new value does not resurrect it
+        let mut back = input("a", Protocol::Ssh, keep(AuthKind::Password));
+        back.id = Some(id.clone());
+        f.svc.session_save(back).unwrap();
+        assert!(!f.svc.session_get(&id).unwrap().has_password);
+    }
+
+    #[test]
+    fn invalid_input_is_rejected() {
+        let mut f = unlocked();
+        let mut bad_port = input("a", Protocol::Ssh, keep(AuthKind::None));
+        bad_port.port = 0;
+        let mut no_host = input("a", Protocol::Ssh, keep(AuthKind::None));
+        no_host.host = "  ".into();
+        let no_name = input(" ", Protocol::Ssh, keep(AuthKind::None));
+        let key_for_rdp = input("a", Protocol::Rdp, keep(AuthKind::Key));
+        let agent_for_vnc = input("a", Protocol::Vnc, keep(AuthKind::Agent));
+        let mut unknown_folder = input("a", Protocol::Ssh, keep(AuthKind::None));
+        unknown_folder.folder_id = Some(Uuid::new_v4().to_string());
+        for i in [bad_port, no_host, no_name, key_for_rdp, agent_for_vnc, unknown_folder] {
+            assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid");
+        }
+    }
+
+    #[test]
+    fn changes_are_persisted_immediately() {
+        let mut f = unlocked();
+        f.svc.session_save(input("a", Protocol::Rdp, pw("x"))).unwrap();
+        let p = f.vault_dir.join("main.rmvault");
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert_eq!(v.data.sessions.len(), 1);
+    }
+
+    #[test]
+    fn folder_delete_moves_children_to_parent() {
+        let mut f = unlocked();
+        let top = f.svc.folder_save(None, None, "Top".into()).unwrap();
+        let mid = f.svc.folder_save(None, Some(top.clone()), "Mid".into()).unwrap();
+        let low = f.svc.folder_save(None, Some(mid.clone()), "Low".into()).unwrap();
+        let mut s = input("a", Protocol::Ssh, keep(AuthKind::None));
+        s.folder_id = Some(mid.clone());
+        let sid = f.svc.session_save(s).unwrap();
+        f.svc.folder_delete(&mid).unwrap();
+        let t = f.svc.tree().unwrap();
+        assert!(t.folders.iter().all(|x| x.id != mid));
+        assert_eq!(t.folders.iter().find(|x| x.id == low).unwrap().parent_id.as_deref(), Some(top.as_str()));
+        assert_eq!(t.sessions.iter().find(|x| x.id == sid).unwrap().folder_id.as_deref(), Some(top.as_str()));
+    }
+
+    #[test]
+    fn folder_cannot_become_its_own_descendant() {
+        let mut f = unlocked();
+        let a = f.svc.folder_save(None, None, "A".into()).unwrap();
+        let b = f.svc.folder_save(None, Some(a.clone()), "B".into()).unwrap();
+        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(b), "A".into()).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(a), "A".into()).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn session_move_and_delete() {
+        let mut f = unlocked();
+        let folder = f.svc.folder_save(None, None, "F".into()).unwrap();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        f.svc.session_move(&id, Some(folder.clone())).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().summary.folder_id, Some(folder));
+        f.svc.session_delete(&id).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap_err().code, "session.not_found");
+    }
+
+    #[test]
+    fn duplicate_copies_credentials_with_new_id() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("web", Protocol::Ssh, pw("dup-pw"))).unwrap();
+        let copy = f.svc.session_duplicate(&id).unwrap();
+        assert_ne!(copy, id);
+        assert_eq!(f.svc.session_get(&copy).unwrap().summary.name, "web (2)");
+        assert_eq!(f.svc.reveal_secret(&copy, SecretField::Password).unwrap().expose(), "dup-pw");
+    }
+
+    #[test]
+    fn operations_when_locked_return_vault_locked() {
+        let mut f = unlocked();
+        f.svc.vault_lock();
+        assert!(!f.svc.vault_status().unlocked);
+        assert_eq!(f.svc.tree().unwrap_err().code, "vault.locked");
+        assert_eq!(
+            f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err().code,
+            "vault.locked"
+        );
+        assert!(lockfile::read(&f.vault_dir.join("main.rmvault")).is_none());
+    }
+
+    #[test]
+    fn opening_second_vault_locks_first() {
+        let mut f = unlocked();
+        let a = f.vault_dir.join("main.rmvault");
+        let b = f.vault_dir.join("second.rmvault");
+        f.svc.vault_create(&b, "other").unwrap();
+        f.svc.vault_open(&a, "master").unwrap();
+        f.svc.vault_open(&b, "other").unwrap();
+        assert!(lockfile::read(&a).is_none());
+        assert_eq!(f.svc.vault_status().path.as_deref(), Some(b.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn open_reports_foreign_lock_holder() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        f.svc.vault_lock();
+        fs::write(lockfile::lock_path(&p), "OTHER-PC\n4242\n").unwrap();
+        let r = f.svc.vault_open(&p, "master").unwrap();
+        let h = r.lock_holder.unwrap();
+        assert_eq!((h.host.as_str(), h.pid), ("OTHER-PC", 4242));
+    }
+
+    #[test]
+    fn wrong_password_counts_failures_and_success_resets() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        f.svc.vault_lock();
+        assert_eq!(f.svc.vault_open(&p, "wrong").unwrap_err().code, "vault.wrong_password");
+        assert_eq!(f.svc.failed_attempts(), 1);
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.failed_attempts(), 0);
+    }
+
+    #[test]
+    fn backoff_delays() {
+        let ms = Duration::from_millis;
+        assert_eq!(backoff(0), Duration::ZERO);
+        assert_eq!(backoff(1), ms(250));
+        assert_eq!(backoff(2), ms(500));
+        assert_eq!(backoff(3), ms(1000));
+        assert_eq!(backoff(10), Duration::from_secs(8));
+        assert_eq!(backoff(u32::MAX), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn change_password_requires_old_password() {
+        let mut f = unlocked();
+        assert_eq!(f.svc.vault_change_password("wrong", "neu").unwrap_err().code, "vault.wrong_password");
+        f.svc.vault_change_password("master", "neu").unwrap();
+        let p = f.vault_dir.join("main.rmvault");
+        assert!(UnlockedVault::open(&p, "neu").is_ok());
+    }
+
+    #[test]
+    fn conflict_then_save_as_copy_keeps_unsaved_changes() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        // someone else writes the file
+        let mut other = UnlockedVault::open(&p, "master").unwrap();
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.save().unwrap();
+        let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.conflict");
+        let copy = f.vault_dir.join("copy.rmvault");
+        f.svc.vault_save_as_copy(&copy).unwrap();
+        assert_eq!(UnlockedVault::open(&copy, "master").unwrap().data.sessions[0].name, "mine");
+        // reload discards our change and shows theirs
+        f.svc.vault_reload("master").unwrap();
+        let t = f.svc.tree().unwrap();
+        assert!(t.sessions.is_empty());
+        assert_eq!(t.folders.len(), 1);
+    }
+
+    fn set_readonly(p: &Path, ro: bool) {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(ro);
+        fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn failed_save_rolls_back_so_retry_does_not_duplicate() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        set_readonly(&p, true);
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.io");
+        assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
+        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        assert_eq!(folder_err.code, "vault.io");
+        set_readonly(&p, false);
+        f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        let t = f.svc.tree().unwrap();
+        assert_eq!(t.sessions.len(), 1);
+        assert!(t.folders.is_empty());
+    }
+
+    #[test]
+    fn create_with_client_id_is_idempotent() {
+        let mut f = unlocked();
+        let id = Uuid::new_v4().to_string();
+        let mut i = input("a", Protocol::Ssh, keep(AuthKind::None));
+        i.id = Some(id.clone());
+        assert_eq!(f.svc.session_save(i).unwrap(), id);
+        let mut again = input("a", Protocol::Ssh, keep(AuthKind::None));
+        again.id = Some(id.clone());
+        f.svc.session_save(again).unwrap();
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    fn missing_file_is_reported_and_retry_saves_once_it_is_back() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        let parked = f.vault_dir.join("parked");
+        fs::rename(&p, &parked).unwrap(); // USB stick pulled
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.missing");
+        // kept in memory (like a conflict) so it can be saved as a copy or retried
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+        fs::rename(&parked, &p).unwrap(); // stick is back
+        f.svc.vault_save().unwrap();
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 1);
+    }
+
+    fn file_contains(path: &Path, needle: &[u8]) -> bool {
+        fs::read(path).map(|b| b.windows(needle.len()).any(|w| w == needle)).unwrap_or(false)
+    }
+
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out)
+                } else {
+                    out.push(p)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_secret_reaches_data_dir() {
+        let mut f = unlocked();
+        let canary = "Canary-7f3a";
+        let id = f.svc.session_save(input("a", Protocol::Ssh, pw(canary))).unwrap();
+        f.svc.session_duplicate(&id).unwrap();
+        f.svc.vault_change_password("master", "master2").unwrap();
+        f.svc.vault_export(&f.vault_dir.join("export.rmvault")).unwrap();
+        f.svc.vault_lock();
+        f.svc.settings_set(f.svc.settings_get()).unwrap();
+
+        let utf16: Vec<u8> = canary.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let mut files = Vec::new();
+        walk(&f.data_dir, &mut files);
+        walk(&f.vault_dir, &mut files);
+        assert!(files.len() >= 3, "{files:?}");
+        for file in files {
+            assert!(!file_contains(&file, canary.as_bytes()), "{file:?}");
+            assert!(!file_contains(&file, &utf16), "{file:?}");
+        }
+    }
+}
