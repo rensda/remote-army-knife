@@ -11,6 +11,7 @@ use rm_vault::{
 
 use crate::dto::*;
 use crate::hostkeys::{self, HostKeyStatus};
+use crate::ssh::client::ConnectParams;
 use crate::settings::Settings;
 use rm_vault::{KnownHost, TrustKind};
 
@@ -33,6 +34,11 @@ pub struct VaultService {
     failed_attempts: u32,
     /// Fixed KDF parameters (tests); `None` = calibrate on this machine.
     kdf_override: Option<KdfParams>,
+}
+
+/// User name of the logged-in OS user (like OpenSSH when no user is given).
+fn os_user() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "root".into())
 }
 
 fn parse_id(s: &str) -> Res<Uuid> {
@@ -432,6 +438,59 @@ impl VaultService {
         found.filter(|s| !s.is_empty()).cloned().ok_or_else(CommandError::invalid)
     }
 
+    // ----- connecting --------------------------------------------------------------------
+
+    /// Connection parameters for a stored SSH session, with the connection's own copy of
+    /// the credentials (spec 6.4).
+    pub fn connect_params(&self, session_id: &str, cols: u16, rows: u16) -> Res<ConnectParams> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Ssh {
+            return Err(CommandError::invalid());
+        }
+        Ok(ConnectParams {
+            host: s.host.clone(),
+            port: s.port,
+            username: s.username.clone().filter(|u| !u.is_empty()).unwrap_or_else(os_user),
+            auth: s.auth.clone(),
+            legacy: s.options.legacy_algorithms,
+            charset: s.options.charset,
+            cols,
+            rows,
+            can_save: true,
+        })
+    }
+
+    /// Parameters for a quick-connect target: no stored credentials, nothing to save.
+    pub fn quick_params(&self, host: &str, port: u16, user: Option<String>, cols: u16, rows: u16) -> Res<ConnectParams> {
+        self.vault()?;
+        Ok(ConnectParams {
+            host: host.to_string(),
+            port,
+            username: user.filter(|u| !u.is_empty()).unwrap_or_else(os_user),
+            auth: Auth::None,
+            legacy: false,
+            charset: rm_vault::Charset::Utf8,
+            cols,
+            rows,
+            can_save: false,
+        })
+    }
+
+    /// Known hosts for the host-key check while connecting.
+    pub fn known_hosts_raw(&self) -> Res<Vec<KnownHost>> {
+        Ok(self.vault()?.data.known_hosts.clone())
+    }
+
+    /// Save a password the user typed at the prompt and ticked "save".
+    pub fn session_store_password(&mut self, session_id: &str, password: &str) -> Res<()> {
+        let id = self.session(session_id)?.id;
+        let before = self.snapshot()?;
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.auth = Auth::Password { password: Secret::new(password.to_string()) };
+        s.modified_ms = now_ms();
+        self.commit(before)
+    }
+
     // ----- known hosts -------------------------------------------------------------------
 
     pub fn known_host_check(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Res<HostKeyStatus> {
@@ -558,6 +617,59 @@ mod tests {
 
     fn keep(kind: AuthKind) -> AuthInput {
         AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn connect_params_requires_unlocked_and_ssh_protocol() {
+        let mut f = unlocked();
+        let rdp = f.svc.session_save(input("dc", Protocol::Rdp, pw("x"))).unwrap();
+        assert_eq!(f.svc.connect_params(&rdp, 80, 24).unwrap_err().code, "input.invalid");
+        let ssh = f.svc.session_save(input("web", Protocol::Ssh, pw("x"))).unwrap();
+        assert!(f.svc.connect_params(&ssh, 80, 24).is_ok());
+        f.svc.vault_lock();
+        assert_eq!(f.svc.connect_params(&ssh, 80, 24).unwrap_err().code, "vault.locked");
+        assert_eq!(f.svc.quick_params("h", 22, None, 80, 24).unwrap_err().code, "vault.locked");
+    }
+
+    #[test]
+    fn connect_params_copies_credentials() {
+        let mut f = unlocked();
+        let mut i = input("web", Protocol::Ssh, pw("pw"));
+        i.options.legacy_algorithms = true;
+        i.options.charset = rm_vault::Charset::Latin1;
+        let id = f.svc.session_save(i).unwrap();
+        let p = f.svc.connect_params(&id, 100, 30).unwrap();
+        assert_eq!((p.host.as_str(), p.port, p.username.as_str()), ("host.example", 22, "admin"));
+        assert_eq!((p.cols, p.rows), (100, 30));
+        assert!(p.legacy && p.can_save);
+        assert_eq!(p.charset, rm_vault::Charset::Latin1);
+        match &p.auth {
+            Auth::Password { password } => assert_eq!(password.expose(), "pw"),
+            _ => panic!(),
+        }
+        // the copy is independent of the vault
+        f.svc.vault_lock();
+        drop(p);
+    }
+
+    #[test]
+    fn quick_params_have_no_credentials_and_cannot_save() {
+        let f = unlocked();
+        let p = f.svc.quick_params("Web01", 2222, Some("root".into()), 80, 24).unwrap();
+        assert!(matches!(p.auth, Auth::None));
+        assert!(!p.can_save);
+        assert_eq!((p.host.as_str(), p.port, p.username.as_str()), ("Web01", 2222, "root"));
+        let p = f.svc.quick_params("h", 22, None, 80, 24).unwrap();
+        assert!(!p.username.is_empty(), "falls back to the OS user name");
+    }
+
+    #[test]
+    fn store_password_switches_auth_to_password() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        f.svc.session_store_password(&id, "new-pw").unwrap();
+        assert_eq!(f.svc.reveal_secret(&id, SecretField::Password).unwrap().expose(), "new-pw");
+        assert_eq!(f.svc.session_get(&id).unwrap().summary.auth_kind, AuthKind::Password);
     }
 
     #[test]

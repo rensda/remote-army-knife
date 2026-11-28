@@ -20,6 +20,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
@@ -45,6 +46,13 @@ pub fn run() {
             commands::settings_set,
             commands::activity_ping,
             commands::autolock_remaining,
+            commands::ssh_connect,
+            commands::ssh_input,
+            commands::ssh_resize,
+            commands::ssh_close,
+            commands::prompt_answer,
+            commands::known_hosts_list,
+            commands::known_host_delete,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -65,7 +73,8 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            // Wipe keys, remove our lock file and any copied secret on a normal exit.
+            // Close sessions, wipe keys, remove our lock file and any copied secret.
+            handle.state::<AppState>().ssh.close_all();
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }

@@ -8,19 +8,34 @@ use std::time::Instant;
 use tauri::State;
 use zeroize::Zeroizing;
 
+use std::sync::Arc;
+
+use serde::Deserialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::AppHandle;
+
 use crate::clipboard;
 use crate::dto::*;
+use crate::prompts::{PromptAnswer, Prompts};
 use crate::service::VaultService;
 use crate::settings::Settings;
+use crate::ssh::client::connect;
+use crate::ssh::manager::SshManager;
+use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
     pub last_activity: Mutex<Instant>,
+    pub ssh: SshManager,
 }
 
 impl AppState {
     pub fn new(svc: VaultService) -> Self {
-        AppState { svc: Mutex::new(svc), last_activity: Mutex::new(Instant::now()) }
+        AppState {
+            svc: Mutex::new(svc),
+            last_activity: Mutex::new(Instant::now()),
+            ssh: SshManager::new(Prompts::default()),
+        }
     }
 
     pub fn last_activity(&self) -> Instant {
@@ -176,4 +191,94 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 #[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> Res<()> {
     state.svc().settings_set(settings)
+}
+
+// ----- SSH ------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickTargetDto {
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+}
+
+/// Open (or re-open) the SSH connection of a tab. Progress, questions and errors arrive
+/// on `events`, terminal output as raw UTF-8 on `data`. Needs an unlocked vault.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn ssh_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: Option<String>,
+    quick: Option<QuickTargetDto>,
+    cols: u16,
+    rows: u16,
+    data: Channel<InvokeResponseBody>,
+    events: Channel<SshEvent>,
+) -> Res<()> {
+    let (params, known) = {
+        let svc = state.svc();
+        let params = match (&session_id, quick) {
+            (Some(id), _) => svc.connect_params(id, cols, rows)?,
+            (None, Some(q)) => svc.quick_params(&q.host, q.port, q.user, cols, rows)?,
+            (None, None) => return Err(CommandError::invalid()),
+        };
+        (params, svc.known_hosts_raw()?)
+    };
+    let ui = Arc::new(TauriSshUi {
+        app,
+        tab: tab_id.clone(),
+        session_id,
+        prompts: state.ssh.prompts().clone(),
+        events,
+        data,
+    });
+    ui.send(SshEvent::Connecting);
+    let (host, port) = (params.host.clone(), params.port);
+    let ui2 = ui.clone();
+    state.ssh.start(
+        tab_id,
+        async move {
+            let r = connect(params, known, ui.clone()).await;
+            if let Ok(c) = &r {
+                ui.send(SshEvent::Connected { legacy: c.info().legacy });
+            }
+            r
+        },
+        move |e| ui2.report_error(&host, port, &e),
+    );
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn ssh_input(state: State<'_, AppState>, tab_id: String, data: String) {
+    state.touch();
+    state.ssh.input(&tab_id, data.into_bytes());
+}
+
+#[tauri::command(async)]
+pub fn ssh_resize(state: State<'_, AppState>, tab_id: String, cols: u16, rows: u16) {
+    state.ssh.resize(&tab_id, cols, rows);
+}
+
+#[tauri::command(async)]
+pub fn ssh_close(state: State<'_, AppState>, tab_id: String) {
+    state.ssh.close(&tab_id);
+}
+
+#[tauri::command(async)]
+pub fn prompt_answer(state: State<'_, AppState>, prompt_id: u64, answer: PromptAnswer) -> bool {
+    state.ssh.prompts().answer(prompt_id, answer)
+}
+
+#[tauri::command(async)]
+pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
+    state.svc().known_hosts_list()
+}
+
+#[tauri::command(async)]
+pub fn known_host_delete(state: State<'_, AppState>, id: String) -> Res<()> {
+    state.svc().known_host_delete(&id)
 }
