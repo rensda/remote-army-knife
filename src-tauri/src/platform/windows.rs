@@ -1,17 +1,21 @@
 //! Windows: a hidden message-only window receives session-lock and power notifications.
+//!
+//! Message-only windows get no broadcasts, so `WM_POWERBROADCAST` has to be requested
+//! explicitly with `RegisterSuspendResumeNotification`.
 
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-    TranslateMessage, HWND_MESSAGE, MSG, PBT_APMSUSPEND, WM_POWERBROADCAST,
-    WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_SESSION_LOCK,
+    TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMSUSPEND, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_SESSION_LOCK,
 };
 
 use super::PlatformEvent;
@@ -31,7 +35,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_LOCK as WPARAM => {
             send(PlatformEvent::SessionLocked)
         }
-        WM_POWERBROADCAST if wparam == PBT_APMSUSPEND as WPARAM => send(PlatformEvent::Suspending),
+        // Resume is a fallback in case the suspend notice was missed.
+        WM_POWERBROADCAST
+            if wparam == PBT_APMSUSPEND as WPARAM || wparam == PBT_APMRESUMEAUTOMATIC as WPARAM =>
+        {
+            send(PlatformEvent::Suspending)
+        }
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -70,7 +79,12 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
         if hwnd.is_null() {
             return;
         }
-        WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+            eprintln!("RemoteManager: session lock notifications unavailable");
+        }
+        if RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) == 0 {
+            eprintln!("RemoteManager: suspend notifications unavailable");
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

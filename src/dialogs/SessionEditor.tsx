@@ -45,7 +45,10 @@ function folderOptions(folders: FolderDto[]): { id: string; label: string }[] {
 
 export default function SessionEditor({ target, folders, onClose, onSaved }: Props) {
   const { t } = useTranslation();
-  const [form, setForm] = useState<FormState | null>(target.sessionId ? null : emptyForm(target.folderId));
+  // New sessions get their id up front, so retrying a failed save never creates a duplicate.
+  const [form, setForm] = useState<FormState | null>(() =>
+    target.sessionId ? null : { ...emptyForm(target.folderId), id: crypto.randomUUID() },
+  );
   const [stored, setStored] = useState({ password: false, privateKey: false, passphrase: false });
   const [tab, setTab] = useState<EditorTab>("general");
   const [errors, setErrors] = useState<FormErrors>({});
@@ -199,7 +202,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           <>
             <label className="field">
               <span>{t("editor.name")}</span>
-              <input value={form.name} onChange={(e) => set("name", e.target.value)} autoFocus />
+              <input value={form.name} onChange={(e) => set("name", e.target.value)} autoComplete="off" autoFocus />
               {fieldError("name")}
             </label>
             <label className="field">
@@ -220,7 +223,12 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             <div className="row">
               <label className="field grow">
                 <span>{t("editor.host")}</span>
-                <input value={form.host} onChange={(e) => set("host", e.target.value)} spellCheck={false} />
+                <input
+                  value={form.host}
+                  onChange={(e) => set("host", e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
                 {fieldError("host")}
               </label>
               <label className="field port">
@@ -257,7 +265,12 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           <>
             <label className="field">
               <span>{t("editor.username")}</span>
-              <input value={form.username} onChange={(e) => set("username", e.target.value)} spellCheck={false} />
+              <input
+                value={form.username}
+                onChange={(e) => set("username", e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
             </label>
             <label className="field">
               <span>{t("editor.auth_kind")}</span>

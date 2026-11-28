@@ -80,7 +80,13 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 
 #[tauri::command(async)]
 pub fn vault_lock(state: State<'_, AppState>) {
-    state.svc().vault_lock()
+    state.svc().vault_lock();
+    clipboard::clear_pending();
+}
+
+#[tauri::command(async)]
+pub fn vault_save(state: State<'_, AppState>) -> Res<()> {
+    state.svc().vault_save()
 }
 
 #[tauri::command(async)]

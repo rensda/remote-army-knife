@@ -27,6 +27,7 @@ pub fn run() {
             commands::vault_export,
             commands::vault_save_as_copy,
             commands::vault_reload,
+            commands::vault_save,
             commands::tree,
             commands::session_get,
             commands::session_save,
@@ -50,6 +51,8 @@ pub fn run() {
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
                 .data_directory(paths.webview_dir.clone())
+                // Needed for HTML5 drag & drop (session tree) on Windows.
+                .disable_drag_drop_handler()
                 .build()?;
             autolock::spawn(app.handle().clone());
             Ok(())
@@ -59,8 +62,9 @@ pub fn run() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            // Wipe keys and remove our lock file on a normal exit.
+            // Wipe keys, remove our lock file and any copied secret on a normal exit.
             handle.state::<AppState>().svc().vault_lock();
+            clipboard::clear_pending();
         }
     });
 }

@@ -14,7 +14,7 @@ import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
 import { useTabs } from "../stores/tabs";
-import { useVault } from "../stores/vault";
+import { saveProblemOf, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import MenuBar, { type MenuDef } from "./MenuBar";
@@ -76,7 +76,8 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
         await mutate(fn);
       } catch (e) {
         const code = e instanceof ApiError ? e.code : "unknown";
-        if (code !== "vault.conflict") setNotice(t(errorKey(code)));
+        // conflict / missing file are handled by the save-problem dialog
+        if (!saveProblemOf(code)) setNotice(t(errorKey(code)));
       }
     },
     [mutate, t],

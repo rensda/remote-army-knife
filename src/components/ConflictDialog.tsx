@@ -6,15 +6,25 @@ import { pickNewVaultLocation } from "../lib/vaultFiles";
 import { useVault } from "../stores/vault";
 import Modal from "./Modal";
 
-/** Shown whenever a save hit `vault.conflict`. */
+/**
+ * Shown when a save could not reach the file: changed elsewhere (`conflict`) or gone,
+ * e.g. USB stick unplugged (`missing`). Unsaved changes stay in memory meanwhile.
+ */
 export default function ConflictDialog() {
   const { t } = useTranslation();
-  const { conflict, setConflict, refresh } = useVault();
+  const { saveProblem, setSaveProblem, refresh } = useVault();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  if (!conflict) return null;
+  if (!saveProblem) return null;
+
+  const close = () => {
+    setPassword("");
+    setError(null);
+    setCopied(false);
+    setSaveProblem(null);
+  };
 
   const run = async (fn: () => Promise<void>) => {
     setError(null);
@@ -28,8 +38,14 @@ export default function ConflictDialog() {
   const reload = () =>
     run(async () => {
       await api.vaultReload(password);
-      setPassword("");
-      setConflict(false);
+      close();
+      await refresh();
+    });
+
+  const retry = () =>
+    run(async () => {
+      await api.vaultSave();
+      close();
       await refresh();
     });
 
@@ -41,20 +57,31 @@ export default function ConflictDialog() {
       setCopied(true);
     });
 
+  const missing = saveProblem === "missing";
+
   return (
-    <Modal title={t("conflict.title")}>
-      <p>{t("conflict.text")}</p>
-      <label className="field">
-        <span>{t("conflict.password")}</span>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-      </label>
+    <Modal title={missing ? t("conflict.missing_title") : t("conflict.title")} onClose={close}>
+      <p>{missing ? t("conflict.missing_text") : t("conflict.text")}</p>
+      {!missing && (
+        <label className="field">
+          <span>{t("conflict.password")}</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+      )}
       {copied && <p className="muted">{t("export.done")}</p>}
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
+        <button onClick={close}>{t("common.close")}</button>
         <button onClick={saveCopy}>{t("conflict.save_copy")}</button>
-        <button className="primary" onClick={reload} disabled={!password}>
-          {t("conflict.reload")}
-        </button>
+        {missing ? (
+          <button className="primary" onClick={retry}>
+            {t("conflict.retry")}
+          </button>
+        ) : (
+          <button className="primary" onClick={reload} disabled={!password}>
+            {t("conflict.reload")}
+          </button>
+        )}
       </div>
     </Modal>
   );

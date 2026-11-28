@@ -155,13 +155,71 @@ fn save_failure_keeps_original() {
 }
 
 #[test]
-fn save_after_file_deleted_reports_conflict_and_copy_works() {
+fn change_password_with_readonly_bak_never_leaves_old_password_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "alt", kdf()).unwrap();
+    v.data.sessions.push(session("a"));
+    v.save().unwrap();
+    v.save().unwrap();
+    let bak = dir.path().join("test.rmvault.bak");
+    let mut perm = fs::metadata(&bak).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&bak, perm).unwrap();
+
+    let res = v.change_password("neu", kdf());
+
+    if let Ok(m) = fs::metadata(&bak) {
+        let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&bak, perm).unwrap();
+    }
+    match res {
+        // .bak was re-encrypted or removed
+        Ok(()) => assert!(UnlockedVault::open(&bak, "alt").is_err()),
+        Err(VaultError::BackupNotRotated) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(UnlockedVault::open(&p, "neu").is_ok());
+}
+
+/// OneDrive/AV holding the `.bak` open: neither rewrite nor delete is possible.
+#[cfg(windows)]
+#[test]
+fn change_password_with_locked_bak_keeps_memory_consistent() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "alt", kdf()).unwrap();
+    v.data.sessions.push(session("a"));
+    v.save().unwrap();
+    v.save().unwrap();
+    let bak = dir.path().join("test.rmvault.bak");
+    let holder = fs::OpenOptions::new().read(true).share_mode(0).open(&bak).unwrap();
+
+    let res = v.change_password("neu", kdf());
+    drop(holder);
+
+    assert!(matches!(res, Err(VaultError::BackupNotRotated)), "{res:?}");
+    // main file already uses the new password ...
+    assert!(UnlockedVault::open(&p, "neu").is_ok());
+    // ... and the in-memory vault knows it: no false conflict, copies use the new key
+    v.data.sessions.push(session("b"));
+    v.save().unwrap();
+    let copy = dir.path().join("copy.rmvault");
+    v.save_as_copy(&copy).unwrap();
+    assert!(UnlockedVault::open(&copy, "neu").is_ok());
+}
+
+#[test]
+fn save_after_file_deleted_reports_missing_and_copy_works() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
     let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
     v.data.sessions.push(session("a"));
     fs::remove_file(&p).unwrap();
-    assert!(matches!(v.save(), Err(VaultError::Conflict)));
+    assert!(matches!(v.save(), Err(VaultError::Missing)));
     let copy = dir.path().join("copy.rmvault");
     v.save_as_copy(&copy).unwrap();
     assert_eq!(UnlockedVault::open(&copy, "pw").unwrap().data.sessions.len(), 1);

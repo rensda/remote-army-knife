@@ -18,6 +18,8 @@
       "unsupported_kdf": "Questa cassaforte usa impostazioni di sicurezza che questa versione non accetta.",
       "empty_password": "La password principale non può essere vuota.",
       "conflict": "Il file della cassaforte è stato modificato altrove da quando è stato aperto.",
+      "missing": "Il file della cassaforte non è stato trovato. L’unità è stata rimossa?",
+      "backup_not_rotated": "La password principale è stata cambiata, ma il vecchio file di backup (.bak) è in uso e non è stato possibile sostituirlo. Si apre ancora con la vecchia password; eliminalo appena è libero.",
       "io": "Impossibile leggere o scrivere il file. Verifica che non sia di sola lettura o in uso.",
       "serialization": "Impossibile leggere il contenuto della cassaforte.",
       "locked": "La cassaforte è bloccata."
@@ -70,7 +72,10 @@
     "text": "Il file della cassaforte è stato modificato da un altro programma o computer. L’ultima modifica non è stata salvata.",
     "reload": "Ricarica (scarta le mie modifiche)",
     "save_copy": "Salva la mia versione come copia…",
-    "password": "Password principale"
+    "password": "Password principale",
+    "missing_title": "File della cassaforte non trovato",
+    "missing_text": "Il file della cassaforte non è stato trovato, ad esempio perché la chiavetta USB è stata rimossa. Le tue modifiche sono ancora qui. Ricollega l’unità e riprova, oppure salvale come copia.",
+    "retry": "Riprova"
   },
   "menu": {
     "file": "File",

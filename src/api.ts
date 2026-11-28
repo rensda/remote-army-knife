@@ -41,6 +41,7 @@ export const api = {
   vaultExport: (dest: string) => call<void>("vault_export", { dest }),
   vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
   vaultReload: (password: string) => call<void>("vault_reload", { password }),
+  vaultSave: () => call<void>("vault_save"),
 
   tree: () => call<TreeDto>("tree"),
   sessionGet: (id: string) => call<SessionDetail>("session_get", { id }),

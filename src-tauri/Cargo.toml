@@ -26,6 +26,7 @@ arboard = { version = "3.7.0", default-features = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_System_LibraryLoader",
+  "Win32_System_Power",
   "Win32_System_RemoteDesktop",
   "Win32_UI_WindowsAndMessaging",
 ] }

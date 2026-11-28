@@ -1,0 +1,47 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+import ConflictDialog from "./ConflictDialog";
+import { api } from "../api";
+import { useVault } from "../stores/vault";
+
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      vaultSave: vi.fn(async () => {}),
+      vaultReload: vi.fn(async () => {}),
+      vaultStatus: vi.fn(async () => ({ unlocked: true, path: "p", name: "n" })),
+      tree: vi.fn(async () => ({ folders: [], sessions: [] })),
+    },
+  };
+});
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => null), open: vi.fn() }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useVault.setState({ saveProblem: null });
+});
+
+test("missing file: explains it, retry saves and closes", async () => {
+  useVault.setState({ saveProblem: "missing" });
+  const user = userEvent.setup();
+  render(<ConflictDialog />);
+  expect(screen.getByText(/could not be found/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Reload/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(api.vaultSave).toHaveBeenCalled();
+  expect(useVault.getState().saveProblem).toBeNull();
+});
+
+test("conflict: offers reload and can be closed", async () => {
+  useVault.setState({ saveProblem: "conflict" });
+  const user = userEvent.setup();
+  render(<ConflictDialog />);
+  expect(screen.getByText(/changed by another program/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Reload/ })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(useVault.getState().saveProblem).toBeNull();
+});

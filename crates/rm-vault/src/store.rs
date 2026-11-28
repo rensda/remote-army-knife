@@ -121,11 +121,12 @@ impl UnlockedVault {
         UnlockedVault::open(&self.path, password)
     }
 
-    /// Fails with [`VaultError::Conflict`] if the file changed or vanished since we read it.
+    /// Fails with [`VaultError::Conflict`] if the file changed since we read it, or
+    /// [`VaultError::Missing`] if it is gone.
     fn current_file_unchanged(&self) -> Result<Vec<u8>, VaultError> {
         let on_disk = match fs::read(&self.path) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(VaultError::Conflict),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(VaultError::Missing),
             Err(e) => return Err(e.into()),
         };
         if sha256(&on_disk) != self.loaded_hash {
@@ -154,18 +155,29 @@ impl UnlockedVault {
     }
 
     /// New salt, new data key, everything re-encrypted. The `.bak` is rewritten with the
-    /// new key too, so the old password opens nothing any more.
+    /// new key too, so the old password opens nothing any more. If the `.bak` cannot be
+    /// rewritten it is deleted; if even that fails, [`VaultError::BackupNotRotated`] is
+    /// returned — the main file and this vault already use the new password then.
     pub fn change_password(&mut self, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
         self.current_file_unchanged()?;
         let (mut header, dek) = new_header(new_password, kdf)?;
         header.revision = self.header.revision + 1;
         let bytes = encode(&header, &dek, &self.data)?;
         write_atomic(&self.path, &bytes)?;
-        let bak = encode(&header, &dek, &self.data)?;
-        write_atomic(&bak_path(&self.path), &bak)?;
+        // From here on the file on disk uses the new key: keep memory in step first.
         self.header = header;
         self.dek = dek;
         self.loaded_hash = sha256(&bytes);
+
+        let bak_file = bak_path(&self.path);
+        let bak = encode(&self.header, &self.dek, &self.data)?;
+        if write_atomic(&bak_file, &bak).is_err() {
+            match fs::remove_file(&bak_file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(VaultError::BackupNotRotated),
+            }
+        }
         Ok(())
     }
 

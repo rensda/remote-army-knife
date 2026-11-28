@@ -18,6 +18,8 @@
       "unsupported_kdf": "Ce coffre utilise des paramètres de sécurité que cette version n’accepte pas.",
       "empty_password": "Le mot de passe maître ne doit pas être vide.",
       "conflict": "Le fichier du coffre a été modifié ailleurs depuis son ouverture.",
+      "missing": "Le fichier du coffre est introuvable. Le lecteur a-t-il été retiré ?",
+      "backup_not_rotated": "Le mot de passe maître a été changé, mais l’ancien fichier de sauvegarde (.bak) est utilisé et n’a pas pu être remplacé. Il s’ouvre encore avec l’ancien mot de passe ; supprimez-le dès qu’il est libre.",
       "io": "Impossible de lire ou d’écrire le fichier. Vérifiez qu’il n’est pas en lecture seule ou utilisé.",
       "serialization": "Le contenu du coffre n’a pas pu être lu.",
       "locked": "Le coffre est verrouillé."
@@ -70,7 +72,10 @@
     "text": "Le fichier du coffre a été modifié par un autre programme ou ordinateur. Votre dernière modification n’a pas été enregistrée.",
     "reload": "Recharger (abandonner mes modifications)",
     "save_copy": "Enregistrer ma version comme copie…",
-    "password": "Mot de passe maître"
+    "password": "Mot de passe maître",
+    "missing_title": "Fichier du coffre introuvable",
+    "missing_text": "Le fichier du coffre est introuvable, par exemple parce que la clé USB a été retirée. Vos modifications sont conservées. Rebranchez le lecteur et réessayez, ou enregistrez-les comme copie.",
+    "retry": "Réessayer"
   },
   "menu": {
     "file": "Fichier",

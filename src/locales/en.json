@@ -18,6 +18,8 @@
       "unsupported_kdf": "This vault uses security settings this version does not accept.",
       "empty_password": "The master password must not be empty.",
       "conflict": "The vault file was changed elsewhere since you opened it.",
+      "missing": "The vault file could not be found. Was the drive removed?",
+      "backup_not_rotated": "The master password was changed, but the old backup file (.bak) is in use and could not be replaced. It still opens with the old password; delete it once it is free.",
       "io": "The file could not be read or written. Check that it is not read-only or in use.",
       "serialization": "The vault contents could not be read.",
       "locked": "The vault is locked."
@@ -70,7 +72,10 @@
     "text": "The vault file was changed by another program or computer. Your latest change was not saved.",
     "reload": "Reload (discard my changes)",
     "save_copy": "Save my version as a copy…",
-    "password": "Master password"
+    "password": "Master password",
+    "missing_title": "Vault file not found",
+    "missing_text": "The vault file could not be found, for example because the USB drive was removed. Your changes are still here. Reconnect the drive and try again, or save them as a copy.",
+    "retry": "Try again"
   },
   "menu": {
     "file": "File",

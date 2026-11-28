@@ -55,6 +55,8 @@ test("every core error code has a translation", () => {
     "vault.unsupported_kdf",
     "vault.empty_password",
     "vault.conflict",
+    "vault.missing",
+    "vault.backup_not_rotated",
     "vault.io",
     "vault.serialization",
     "vault.locked",

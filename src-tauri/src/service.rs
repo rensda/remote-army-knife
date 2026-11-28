@@ -6,7 +6,7 @@ use std::time::Duration;
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Folder, KdfParams, Protocol, Secret, Session, SessionOptions, UnlockedVault,
-    Uuid,
+    Uuid, VaultData, VaultError,
 };
 
 use crate::dto::*;
@@ -117,9 +117,28 @@ impl VaultService {
         self.vault.as_mut().ok_or_else(CommandError::locked)
     }
 
-    /// Persist the in-memory change. On error the change stays in memory, so the UI can
-    /// offer "save as copy" after a conflict.
-    fn commit(&mut self) -> Res<()> {
+    /// State before a change, to undo it if saving fails.
+    fn snapshot(&self) -> Res<VaultData> {
+        Ok(self.vault()?.data.clone())
+    }
+
+    /// Persist the in-memory change. If the file changed elsewhere or is gone, the change
+    /// stays in memory so the user can save it as a copy or retry. Any other failure
+    /// (file locked, read-only, disk full) undoes it, so a retry never applies it twice.
+    fn commit(&mut self, before: VaultData) -> Res<()> {
+        let v = self.vault_mut()?;
+        match v.save() {
+            Ok(()) => Ok(()),
+            Err(e @ (VaultError::Conflict | VaultError::Missing)) => Err(e.into()),
+            Err(e) => {
+                v.data = before;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Save the current in-memory state again (retry after `vault.missing`).
+    pub fn vault_save(&mut self) -> Res<()> {
         self.vault_mut()?.save().map_err(Into::into)
     }
 
@@ -265,10 +284,9 @@ impl VaultService {
                 return Err(CommandError::invalid());
             }
         }
-        let prev = match id {
-            Some(id) => Some(self.session(&id.to_string())?.clone()),
-            None => None,
-        };
+        // An id that does not exist yet is a create with a client-chosen id, so retrying
+        // a create never makes a second session.
+        let prev = id.and_then(|id| self.vault().ok()?.data.sessions.iter().find(|s| s.id == id).cloned());
         let session = Session {
             id: id.unwrap_or_else(Uuid::new_v4),
             folder,
@@ -284,19 +302,21 @@ impl VaultService {
             modified_ms: now_ms(),
         };
         let new_id = session.id.to_string();
+        let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
             Some(slot) => *slot = session,
             None => sessions.push(session),
         }
-        self.commit()?;
+        self.commit(before)?;
         Ok(new_id)
     }
 
     pub fn session_delete(&mut self, id: &str) -> Res<()> {
         let id = self.session(id)?.id;
+        let before = self.snapshot()?;
         self.vault_mut()?.data.sessions.retain(|s| s.id != id);
-        self.commit()
+        self.commit(before)
     }
 
     pub fn session_duplicate(&mut self, id: &str) -> Res<String> {
@@ -305,8 +325,9 @@ impl VaultService {
         copy.name = format!("{} (2)", copy.name);
         copy.modified_ms = now_ms();
         let new_id = copy.id.to_string();
+        let before = self.snapshot()?;
         self.vault_mut()?.data.sessions.push(copy);
-        self.commit()?;
+        self.commit(before)?;
         Ok(new_id)
     }
 
@@ -318,10 +339,11 @@ impl VaultService {
                 return Err(CommandError::folder_not_found());
             }
         }
+        let before = self.snapshot()?;
         let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
         s.folder = folder;
         s.modified_ms = now_ms();
-        self.commit()
+        self.commit(before)
     }
 
     /// Create (`id = None`) or rename/move a folder.
@@ -348,6 +370,7 @@ impl VaultService {
                 }
             }
         }
+        let before = self.snapshot()?;
         let result_id = match id {
             Some(me) => {
                 let f = self
@@ -369,13 +392,14 @@ impl VaultService {
                 new_id
             }
         };
-        self.commit()?;
+        self.commit(before)?;
         Ok(result_id.to_string())
     }
 
     /// Delete a folder; its sub-folders and sessions move up to its parent.
     pub fn folder_delete(&mut self, id: &str) -> Res<()> {
         let id = parse_id(id)?;
+        let before = self.snapshot()?;
         let data = &mut self.vault_mut()?.data;
         let parent = data.folders.iter().find(|f| f.id == id).ok_or_else(CommandError::folder_not_found)?.parent;
         let now = now_ms();
@@ -388,7 +412,7 @@ impl VaultService {
             s.modified_ms = now;
         }
         data.folders.retain(|f| f.id != id);
-        self.commit()
+        self.commit(before)
     }
 
     /// The only way a stored secret leaves the core; only called on explicit user action.
@@ -697,6 +721,58 @@ mod tests {
         let t = f.svc.tree().unwrap();
         assert!(t.sessions.is_empty());
         assert_eq!(t.folders.len(), 1);
+    }
+
+    fn set_readonly(p: &Path, ro: bool) {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(ro);
+        fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn failed_save_rolls_back_so_retry_does_not_duplicate() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        set_readonly(&p, true);
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.io");
+        assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
+        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        assert_eq!(folder_err.code, "vault.io");
+        set_readonly(&p, false);
+        f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        let t = f.svc.tree().unwrap();
+        assert_eq!(t.sessions.len(), 1);
+        assert!(t.folders.is_empty());
+    }
+
+    #[test]
+    fn create_with_client_id_is_idempotent() {
+        let mut f = unlocked();
+        let id = Uuid::new_v4().to_string();
+        let mut i = input("a", Protocol::Ssh, keep(AuthKind::None));
+        i.id = Some(id.clone());
+        assert_eq!(f.svc.session_save(i).unwrap(), id);
+        let mut again = input("a", Protocol::Ssh, keep(AuthKind::None));
+        again.id = Some(id.clone());
+        f.svc.session_save(again).unwrap();
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    fn missing_file_is_reported_and_retry_saves_once_it_is_back() {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        let parked = f.vault_dir.join("parked");
+        fs::rename(&p, &parked).unwrap(); // USB stick pulled
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.missing");
+        // kept in memory (like a conflict) so it can be saved as a copy or retried
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+        fs::rename(&parked, &p).unwrap(); // stick is back
+        f.svc.vault_save().unwrap();
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 1);
     }
 
     fn file_contains(path: &Path, needle: &[u8]) -> bool {

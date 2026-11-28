@@ -13,8 +13,13 @@ pub enum VaultError {
     /// KDF algorithm or parameters outside the accepted range.
     UnsupportedKdfParams,
     EmptyPassword,
-    /// The file on disk changed (or vanished) since it was loaded.
+    /// The file on disk was changed by someone else since it was loaded.
     Conflict,
+    /// The vault file is gone (deleted, USB stick removed). Data is still in memory.
+    Missing,
+    /// The password was changed, but the old `.bak` could neither be re-encrypted nor
+    /// removed, so it may still open with the old password.
+    BackupNotRotated,
     Io(std::io::Error),
     Serialization,
 }
@@ -29,6 +34,8 @@ impl VaultError {
             VaultError::UnsupportedKdfParams => "vault.unsupported_kdf",
             VaultError::EmptyPassword => "vault.empty_password",
             VaultError::Conflict => "vault.conflict",
+            VaultError::Missing => "vault.missing",
+            VaultError::BackupNotRotated => "vault.backup_not_rotated",
             VaultError::Io(_) => "vault.io",
             VaultError::Serialization => "vault.serialization",
         }

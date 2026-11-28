@@ -85,6 +85,20 @@ test("save sends untouched password as null and closes", async () => {
   expect(onClose).toHaveBeenCalled();
 });
 
+test("retrying a failed create sends the same id", async () => {
+  vi.mocked(api.sessionSave).mockRejectedValueOnce(new (await import("../api")).ApiError("vault.io"));
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "new");
+  await user.type(screen.getByLabelText("Host"), "h");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const ids = vi.mocked(api.sessionSave).mock.calls.map((c) => c[0].id);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(ids[1]).toBe(ids[0]);
+});
+
 test("save is blocked while required fields are empty", async () => {
   const user = userEvent.setup();
   render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);

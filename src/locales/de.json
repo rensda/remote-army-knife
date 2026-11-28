@@ -18,6 +18,8 @@
       "unsupported_kdf": "Dieser Tresor verwendet Sicherheitseinstellungen, die diese Version nicht akzeptiert.",
       "empty_password": "Das Master-Passwort darf nicht leer sein.",
       "conflict": "Die Tresor-Datei wurde seit dem Öffnen an anderer Stelle geändert.",
+      "missing": "Die Tresor-Datei wurde nicht gefunden. Wurde das Laufwerk entfernt?",
+      "backup_not_rotated": "Das Master-Passwort wurde geändert, aber die alte Sicherungsdatei (.bak) ist in Benutzung und konnte nicht ersetzt werden. Sie öffnet sich noch mit dem alten Passwort; bitte löschen, sobald sie frei ist.",
       "io": "Die Datei konnte nicht gelesen oder geschrieben werden. Ist sie schreibgeschützt oder in Benutzung?",
       "serialization": "Der Inhalt des Tresors konnte nicht gelesen werden.",
       "locked": "Der Tresor ist gesperrt."
@@ -70,7 +72,10 @@
     "text": "Die Tresor-Datei wurde von einem anderen Programm oder Rechner geändert. Deine letzte Änderung wurde nicht gespeichert.",
     "reload": "Neu laden (eigene Änderungen verwerfen)",
     "save_copy": "Meine Version als Kopie speichern…",
-    "password": "Master-Passwort"
+    "password": "Master-Passwort",
+    "missing_title": "Tresor-Datei nicht gefunden",
+    "missing_text": "Die Tresor-Datei wurde nicht gefunden, zum Beispiel weil der USB-Stick abgezogen wurde. Deine Änderungen sind noch da. Laufwerk wieder anschließen und erneut versuchen, oder als Kopie speichern.",
+    "retry": "Erneut versuchen"
   },
   "menu": {
     "file": "Datei",

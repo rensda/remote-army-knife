@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "vault_export",
     "vault_save_as_copy",
     "vault_reload",
+    "vault_save",
     "tree",
     "session_get",
     "session_save",
