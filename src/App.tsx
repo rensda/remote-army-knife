@@ -6,6 +6,7 @@ import MainWindow from "./layout/MainWindow";
 import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
+import { useTabs } from "./stores/tabs";
 import { listenForAutoLock, useVault } from "./stores/vault";
 import type { LockHolder } from "./types";
 
@@ -13,6 +14,7 @@ type Screen = { kind: "auto" } | { kind: "create" } | { kind: "unlock"; path: st
 
 export default function App() {
   const { status, settings, refresh, loadSettings } = useVault();
+  const hasTabs = useTabs((s) => s.tabs.length > 0);
   const [screen, setScreen] = useState<Screen>({ kind: "auto" });
   const [lockHolder, setLockHolder] = useState<LockHolder | null>(null);
 
@@ -33,24 +35,22 @@ export default function App() {
     await Promise.all([refresh(), loadSettings()]);
   };
 
-  let content;
-  if (status.unlocked) {
-    content = (
-      <>
-        {lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => setLockHolder(null)} />}
-        <MainWindow
-          onNewVault={() => setScreen({ kind: "create" })}
-          onOpenVault={(path) => setScreen({ kind: "unlock", path })}
-        />
-      </>
-    );
-  } else {
+  // Opening/creating another vault while one is unlocked: lock first, then show the screen.
+  useEffect(() => {
+    if (status.unlocked && screen.kind !== "auto") {
+      useVault.getState().lock().catch(() => {});
+    }
+  }, [status.unlocked, screen.kind]);
+
+  const locked = !status.unlocked;
+
+  let lockScreen = null;
+  if (locked) {
     const recent = settings?.recentVaults ?? [];
     const target = screen.kind === "unlock" ? screen.path : recent[0];
+    let content;
     if (screen.kind === "create") {
-      content = (
-        <CreateVault onCreated={() => afterUnlock(null)} onCancel={() => setScreen({ kind: "auto" })} />
-      );
+      content = <CreateVault onCreated={() => afterUnlock(null)} onCancel={() => setScreen({ kind: "auto" })} />;
     } else if (target) {
       content = (
         <Unlock
@@ -70,20 +70,27 @@ export default function App() {
         />
       );
     }
-    content = <div className="screen">{content}</div>;
+    lockScreen = <div className="screen">{content}</div>;
   }
 
-  // Opening/creating another vault while one is unlocked: lock first, then show the screen.
-  useEffect(() => {
-    if (status.unlocked && screen.kind !== "auto") {
-      useVault.getState().lock().catch(() => {});
-    }
-  }, [status.unlocked, screen.kind]);
+  // Open tabs keep their connections while locked: the main window stays mounted, but
+  // invisible and inert behind the lock screen (spec 6.4).
+  const main = (!locked || hasTabs) && (
+    <div className={locked ? "locked-background" : "main-wrap"}>
+      {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => setLockHolder(null)} />}
+      <MainWindow
+        locked={locked}
+        onNewVault={() => setScreen({ kind: "create" })}
+        onOpenVault={(path) => setScreen({ kind: "unlock", path })}
+      />
+    </div>
+  );
 
   return (
     <>
-      {content}
-      <ConflictDialog />
+      {main}
+      {lockScreen}
+      {!locked && <ConflictDialog />}
     </>
   );
 }

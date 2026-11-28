@@ -71,7 +71,9 @@ export function onProtocolChange(form: FormState, p: Protocol): FormState {
   const port = form.port === DEFAULT_PORT[form.protocol] ? DEFAULT_PORT[p] : form.port;
   const keyAuth = form.authKind === "key" || form.authKind === "agent";
   const authKind = keyAuth && !KEY_CAPABLE.includes(p) ? "password" : form.authKind;
-  return { ...form, protocol: p, port, authKind };
+  // Outdated-algorithm switch only exists for SSH/SFTP.
+  const options = KEY_CAPABLE.includes(p) ? form.options : { ...form.options, legacyAlgorithms: false };
+  return { ...form, protocol: p, port, authKind, options };
 }
 
 export function toSessionInput(form: FormState): SessionInput {

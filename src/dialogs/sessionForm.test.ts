@@ -30,6 +30,17 @@ test("protocol change away from SSH drops key/agent auth", () => {
   expect(onProtocolChange(f, "sftp").authKind).toBe("key");
 });
 
+test("advanced options round-trip through the form", () => {
+  const d = { ...detail, options: { legacyAlgorithms: true, fontSize: 18, theme: "solarized" as const, charset: "iso-8859-1" as const } };
+  expect(toSessionInput(fromDetail(d)).options).toEqual(d.options);
+});
+
+test("legacy toggle cleared when switching to rdp", () => {
+  const f = { ...emptyForm(null), options: { ...DEFAULT_OPTIONS, legacyAlgorithms: true } };
+  expect(onProtocolChange(f, "rdp").options.legacyAlgorithms).toBe(false);
+  expect(onProtocolChange(f, "sftp").options.legacyAlgorithms).toBe(true);
+});
+
 test("untouched stored password is sent as null", () => {
   const input = toSessionInput({ ...fromDetail(detail), name: "renamed" });
   expect(input.auth).toEqual({ kind: "password", password: null, privateKey: null, passphrase: null });

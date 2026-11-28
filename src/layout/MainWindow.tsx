@@ -29,6 +29,8 @@ import TabBar from "./TabBar";
 interface Props {
   onNewVault: () => void;
   onOpenVault: (path: string) => void;
+  /** Vault locked: stay mounted (connections keep running) but take no input. */
+  locked?: boolean;
 }
 
 /** What the session editor (Task 11) should open: an existing session or a new one in a folder. */
@@ -61,7 +63,7 @@ function newTabId(): string {
   return crypto.randomUUID();
 }
 
-export default function MainWindow({ onNewVault, onOpenVault }: Props) {
+export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
   const { t } = useTranslation();
   const { tree, status, lock, mutate } = useVault();
   const tabs = useTabs();
@@ -94,7 +96,8 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   const connect = (sessionId: string) => {
     const s = session(sessionId);
     if (!s) return;
-    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder" });
+    const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
+    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder", info: { target } });
   };
 
   const quickConnect = (q: QuickTarget) => {
@@ -106,6 +109,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       title,
       state: "placeholder",
       target: { host: q.host, port: q.port, user: q.user },
+      info: { target: `${title}:${q.port}` },
     });
   };
 
@@ -249,6 +253,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
 
   // Keyboard shortcuts.
   useEffect(() => {
+    if (locked) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey) return;
       const k = e.key.toLowerCase();
@@ -272,7 +277,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lock]);
+  }, [lock, locked]);
 
   // Sidebar resize.
   const startResize = (e: React.MouseEvent) => {
@@ -302,7 +307,7 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
   const prompt = useSshPrompts((s) => (tabs.activeId ? s.byTab[tabs.activeId]?.[0] : undefined));
 
   return (
-    <div className="main-window">
+    <div className="main-window" inert={locked || undefined}>
       <MenuBar menus={menus} />
       {notice && (
         <div className="notice" role="status">
@@ -378,10 +383,10 @@ export default function MainWindow({ onNewVault, onOpenVault }: Props) {
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
-      {prompt && active && prompt.type === "credentials" && (
+      {!locked && prompt && active && prompt.type === "credentials" && (
         <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
       )}
-      {prompt && active && prompt.type !== "credentials" && (
+      {!locked && prompt && active && prompt.type !== "credentials" && (
         <HostKeyDialog
           key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
           event={prompt}

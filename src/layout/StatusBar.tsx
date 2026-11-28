@@ -33,9 +33,24 @@ export default function StatusBar() {
     };
   }, []);
 
+  let left = activeTab ? activeTab.title : "";
+  let warn: string | null = null;
+  if (activeTab?.protocol === "ssh") {
+    const base = t("status.ssh", { target: activeTab.info?.target ?? activeTab.title });
+    if (activeTab.state === "connected") {
+      left = `${base} · ${t("status.host_key_ok")}`;
+      if (activeTab.info?.legacy) warn = t("status.legacy");
+    } else if (activeTab.state === "connecting") {
+      left = `${base} · ${t("status.connecting")}`;
+    } else if (activeTab.state === "disconnected") {
+      left = `${base} · ${t("status.disconnected")}`;
+    }
+  }
+
   return (
     <footer className="statusbar">
-      <span>{activeTab ? activeTab.title : ""}</span>
+      <span>{left}</span>
+      {warn && <span className="warn-text">{warn}</span>}
       <span className="spacer" />
       <span>{t("status.vault", { name: status.name ?? "" })}</span>
       <span>
