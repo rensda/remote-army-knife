@@ -25,22 +25,25 @@ pub fn fingerprint(key: &russh::keys::PublicKey) -> String {
     key.fingerprint(russh::keys::HashAlg::Sha256).to_string()
 }
 
-/// Compare a presented host key with what we know. Same host, port and algorithm with a
-/// different fingerprint is `Changed` (an attack until proven otherwise).
+/// Compare a presented host key with what we know. A known host presenting a different
+/// key — of the same type or of a type we have not seen from it — is `Changed` and
+/// blocked: we ask the server for the known types first, so a legitimate server presents
+/// the stored key, and anything else is an attack until proven otherwise.
 pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, fingerprint: &str) -> HostKeyStatus {
     let host = normalize_host(host);
-    let mut other = false;
-    for k in known.iter().filter(|k| k.kind == TrustKind::SshHostKey && k.port == port && k.host == host) {
-        if k.algorithm == algorithm {
-            return if k.fingerprint_sha256 == fingerprint {
-                HostKeyStatus::Trusted
-            } else {
-                HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone() }
-            };
-        }
-        other = true;
+    let entries: Vec<&KnownHost> =
+        known.iter().filter(|k| k.kind == TrustKind::SshHostKey && k.port == port && k.host == host).collect();
+    if let Some(k) = entries.iter().find(|k| k.algorithm == algorithm) {
+        return if k.fingerprint_sha256 == fingerprint {
+            HostKeyStatus::Trusted
+        } else {
+            HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone() }
+        };
     }
-    HostKeyStatus::Unknown { other_algorithms_known: other }
+    match entries.first() {
+        Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone() },
+        None => HostKeyStatus::Unknown { other_algorithms_known: false },
+    }
 }
 
 #[cfg(test)]
@@ -85,7 +88,11 @@ mod tests {
             check(&k, "h", 22, "ssh-ed25519", "SHA256:b"),
             HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into() }
         );
-        assert_eq!(check(&k, "h", 22, "rsa-sha2-512", "SHA256:c"), HostKeyStatus::Unknown { other_algorithms_known: true });
+        // A known host suddenly presenting a key of another type is blocked like a changed key.
+        assert_eq!(
+            check(&k, "h", 22, "rsa-sha2-512", "SHA256:c"),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into() }
+        );
     }
 
     #[test]

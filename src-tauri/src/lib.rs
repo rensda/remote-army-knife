@@ -49,6 +49,7 @@ pub fn run() {
             commands::ssh_connect,
             commands::ssh_input,
             commands::ssh_resize,
+            commands::ssh_ack,
             commands::ssh_close,
             commands::prompt_answer,
             commands::known_hosts_list,

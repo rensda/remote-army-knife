@@ -32,17 +32,20 @@ pub enum Methods {
 pub struct ServerOptions {
     pub methods: Methods,
     pub legacy_only: bool,
+    pub echo: bool,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { methods: Methods::Password, legacy_only: false }
+        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true }
     }
 }
 
 #[derive(Default)]
 pub struct Shared {
     pub pty_size: Mutex<Option<(u32, u32)>>,
+    /// Bytes received on the shell channel (any input).
+    pub received: std::sync::atomic::AtomicUsize,
 }
 
 pub struct TestServer {
@@ -56,6 +59,9 @@ struct Handler {
     opts: ServerOptions,
     allowed_keys: Arc<Vec<PublicKey>>,
     shared: Arc<Shared>,
+    /// Echo queue: like a real sshd, output is sent by a separate writer that waits for
+    /// the client's window instead of blocking the receive path.
+    echo: Option<tokio::sync::mpsc::UnboundedSender<(ChannelId, Vec<u8>)>>,
 }
 
 impl russh::server::Server for Handler {
@@ -181,6 +187,10 @@ impl russh::server::Handler for Handler {
     /// Echo, plus a few commands: `big` (10 MB), `utf8` (ü split in two packets),
     /// `size` (report PTY size), `bye` (exit status 3 and close).
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        self.shared.received.fetch_add(data.len(), std::sync::atomic::Ordering::SeqCst);
+        if !self.opts.echo {
+            return Ok(());
+        }
         let text = String::from_utf8_lossy(data);
         let handle = session.handle();
         match text.trim() {
@@ -210,7 +220,21 @@ impl russh::server::Handler for Handler {
                 session.eof(channel)?;
                 session.close(channel)?;
             }
-            _ => session.data(channel, data.to_vec())?,
+            _ => {
+                if self.echo.is_none() {
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(ChannelId, Vec<u8>)>();
+                    let h = session.handle();
+                    tokio::spawn(async move {
+                        while let Some((ch, d)) = rx.recv().await {
+                            if h.data(ch, d).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    self.echo = Some(tx);
+                }
+                let _ = self.echo.as_ref().unwrap().send((channel, data.to_vec()));
+            }
         }
         Ok(())
     }
@@ -247,7 +271,7 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         ..Default::default()
     });
     let shared = Arc::new(Shared::default());
-    let mut handler = Handler { opts, allowed_keys: Arc::new(allowed), shared: shared.clone() };
+    let mut handler = Handler { opts, allowed_keys: Arc::new(allowed), shared: shared.clone(), echo: None };
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
     tokio::spawn(async move {

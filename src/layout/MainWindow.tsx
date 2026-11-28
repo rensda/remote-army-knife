@@ -251,6 +251,15 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     setMenu({ x, y, items });
   };
 
+  // Locking closes everything that may hold secrets or act on the vault (spec 6.4).
+  useEffect(() => {
+    if (locked) {
+      setDialog(null);
+      setEditing(null);
+      setMenu(null);
+    }
+  }, [locked]);
+
   // Keyboard shortcuts.
   useEffect(() => {
     if (locked) return;

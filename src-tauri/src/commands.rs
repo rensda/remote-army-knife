@@ -238,6 +238,8 @@ pub fn ssh_connect(
     ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
     let ui2 = ui.clone();
+    let prompts = state.ssh.prompts().clone();
+    let tab_for_error = tab_id.clone();
     state.ssh.start(
         tab_id,
         async move {
@@ -247,14 +249,19 @@ pub fn ssh_connect(
             }
             r
         },
-        move |e| ui2.report_error(&host, port, &e),
+        move |e| {
+            // A failed connect must never leave a question open.
+            prompts.cancel_tab(&tab_for_error);
+            ui2.report_error(&host, port, &e);
+        },
     );
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn ssh_input(state: State<'_, AppState>, tab_id: String, data: String) {
-    state.touch();
+    // No touch(): xterm also sends automatic replies (cursor reports, focus events);
+    // only real keyboard/mouse activity in the UI resets the auto-lock timer.
     state.ssh.input(&tab_id, data.into_bytes());
 }
 
@@ -281,4 +288,9 @@ pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
 #[tauri::command(async)]
 pub fn known_host_delete(state: State<'_, AppState>, id: String) -> Res<()> {
     state.svc().known_host_delete(&id)
+}
+
+#[tauri::command(async)]
+pub fn ssh_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.ssh.ack(&tab_id, bytes);
 }

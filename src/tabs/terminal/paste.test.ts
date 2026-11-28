@@ -17,3 +17,11 @@ test("pastePreview shows the first five lines and how many more", () => {
   const text = Array.from({ length: 8 }, (_, i) => `line${i + 1}`).join("\n");
   expect(pastePreview(text)).toEqual({ lines: ["line1", "line2", "line3", "line4", "line5"], more: 3 });
 });
+
+test("sanitizePaste strips escape and control characters but keeps tab and line breaks", async () => {
+  const { sanitizePaste } = await import("./paste");
+  expect(sanitizePaste("ls\x1b[201~rm -rf /\r")).toBe("ls[201~rm -rf /\r");
+  expect(sanitizePaste("a\tb\nc\r\nd")).toBe("a\tb\nc\r\nd");
+  expect(sanitizePaste("x\x00\x07\x08\x7fy\x9b")).toBe("xy");
+  expect(sanitizePaste("Grüße €")).toBe("Grüße €");
+});

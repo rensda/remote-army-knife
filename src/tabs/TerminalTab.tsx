@@ -15,7 +15,8 @@ import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionOptions, type SshEvent } from "../types";
 import { terminalShortcut } from "./terminal/keys";
-import { needsPasteConfirm, pastePreview } from "./terminal/paste";
+import { activateLink } from "./terminal/links";
+import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
 
 const RESIZE_DELAY_MS = 100;
@@ -50,7 +51,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (!tm) return;
     setFailure(null);
     const data = new Channel<ArrayBuffer>();
-    data.onmessage = (buf) => tm.write(new Uint8Array(buf));
+    // Flow control: acknowledge output once xterm has processed it; the core pauses
+    // reading from the server while too much is unacknowledged.
+    data.onmessage = (buf) => {
+      const bytes = new Uint8Array(buf);
+      tm.write(bytes, () => {
+        api.sshAck(tab.id, bytes.length).catch(() => {});
+      });
+    };
     const events = new Channel<SshEvent>();
     const prompts = useSshPrompts.getState();
     events.onmessage = (e) => {
@@ -106,7 +114,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   }, [tab.id, tab.sessionId, tab.target, update, t]);
 
   const doPaste = useCallback(async () => {
-    const text = await navigator.clipboard.readText().catch(() => "");
+    const text = sanitizePaste(await navigator.clipboard.readText().catch(() => ""));
     if (!text) return;
     if (needsPasteConfirm(text)) setPasteText(text);
     else term.current?.paste(text);
@@ -122,17 +130,18 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       scrollback: 10_000,
       cursorBlink: true,
       allowProposedApi: false,
+      // OSC 8 hyperlinks from the server: same rule as plain-text links.
+      linkHandler: {
+        activate: (event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {})),
+        allowNonHttpProtocols: false,
+      },
     });
     const fa = new FitAddon();
     const sa = new SearchAddon();
     tm.loadAddon(fa);
     tm.loadAddon(sa);
     // Links only with Ctrl+click and only http(s) — never file: or custom schemes.
-    tm.loadAddon(
-      new WebLinksAddon((event, uri) => {
-        if (event.ctrlKey && /^https?:\/\//i.test(uri)) openUrl(uri).catch(() => {});
-      }),
-    );
+    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {}))));
     tm.open(host.current);
     fa.fit();
     term.current = tm;

@@ -70,6 +70,7 @@ export const api = {
   }) => call<void>("ssh_connect", { ...args }),
   sshInput: (tabId: string, data: string) => call<void>("ssh_input", { tabId, data }),
   sshResize: (tabId: string, cols: number, rows: number) => call<void>("ssh_resize", { tabId, cols, rows }),
+  sshAck: (tabId: string, bytes: number) => call<void>("ssh_ack", { tabId, bytes }),
   sshClose: (tabId: string) => call<void>("ssh_close", { tabId }),
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
@@ -94,6 +95,7 @@ export function installActivityTracking(target: EventTarget = window): () => voi
     }
   };
   const events = ["keydown", "mousedown", "wheel", "touchstart"];
-  events.forEach((e) => target.addEventListener(e, onActivity, { passive: true }));
-  return () => events.forEach((e) => target.removeEventListener(e, onActivity));
+  // Capture phase: the terminal stops propagation of keys it handles.
+  events.forEach((e) => target.addEventListener(e, onActivity, { passive: true, capture: true }));
+  return () => events.forEach((e) => target.removeEventListener(e, onActivity, { capture: true }));
 }

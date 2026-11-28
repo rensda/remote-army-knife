@@ -94,6 +94,12 @@ impl SshManager {
         }
     }
 
+    pub fn ack(&self, tab: &str, bytes: usize) {
+        if let Some(Entry::Connected { conn, .. }) = self.lock().tabs.get(tab) {
+            conn.ack(bytes);
+        }
+    }
+
     pub fn resize(&self, tab: &str, cols: u16, rows: u16) {
         if let Some(Entry::Connected { conn, .. }) = self.lock().tabs.get(tab) {
             conn.resize(cols, rows);

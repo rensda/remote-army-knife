@@ -456,7 +456,9 @@ impl VaultService {
             charset: s.options.charset,
             cols,
             rows,
-            can_save: true,
+            // Only offer "save password" where it cannot replace a key or agent setup.
+            can_save: matches!(s.auth, Auth::Password { .. } | Auth::None),
+            connect_timeout: crate::ssh::client::CONNECT_TIMEOUT,
         })
     }
 
@@ -473,6 +475,7 @@ impl VaultService {
             cols,
             rows,
             can_save: false,
+            connect_timeout: crate::ssh::client::CONNECT_TIMEOUT,
         })
     }
 
@@ -483,7 +486,11 @@ impl VaultService {
 
     /// Save a password the user typed at the prompt and ticked "save".
     pub fn session_store_password(&mut self, session_id: &str, password: &str) -> Res<()> {
-        let id = self.session(session_id)?.id;
+        let current = self.session(session_id)?;
+        if !matches!(current.auth, Auth::Password { .. } | Auth::None) {
+            return Err(CommandError::invalid());
+        }
+        let id = current.id;
         let before = self.snapshot()?;
         let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
         s.auth = Auth::Password { password: Secret::new(password.to_string()) };
@@ -661,6 +668,24 @@ mod tests {
         assert_eq!((p.host.as_str(), p.port, p.username.as_str()), ("Web01", 2222, "root"));
         let p = f.svc.quick_params("h", 22, None, 80, 24).unwrap();
         assert!(!p.username.is_empty(), "falls back to the OS user name");
+    }
+
+    #[test]
+    fn password_saving_is_never_offered_for_key_or_agent_sessions() {
+        let mut f = unlocked();
+        let key = AuthInput {
+            kind: AuthKind::Key,
+            password: None,
+            private_key: Some("-----BEGIN KEY-----".into()),
+            passphrase: None,
+        };
+        let k = f.svc.session_save(input("k", Protocol::Ssh, key)).unwrap();
+        let a = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+        assert!(!f.svc.connect_params(&k, 80, 24).unwrap().can_save);
+        assert!(!f.svc.connect_params(&a, 80, 24).unwrap().can_save);
+        assert_eq!(f.svc.session_store_password(&k, "pw").unwrap_err().code, "input.invalid");
+        // the key is still there
+        assert_eq!(f.svc.reveal_secret(&k, SecretField::PrivateKey).unwrap().expose(), "-----BEGIN KEY-----");
     }
 
     #[test]

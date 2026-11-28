@@ -36,6 +36,7 @@
     "allow-ssh-connect",
     "allow-ssh-input",
     "allow-ssh-resize",
+    "allow-ssh-ack",
     "allow-ssh-close",
     "allow-prompt-answer",
     "allow-known-hosts-list",

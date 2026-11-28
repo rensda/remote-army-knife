@@ -60,21 +60,37 @@ fn list<T: Clone>(modern: &[T], legacy: &[T], with_legacy: bool) -> Vec<T> {
     v
 }
 
-pub fn preferred(legacy: bool) -> Preferred {
+/// Name a stored host key is filed under (`ssh-rsa` for every RSA signature variant).
+fn key_type(a: &Algorithm) -> String {
+    match a {
+        Algorithm::Rsa { .. } => "ssh-rsa".to_string(),
+        other => other.as_str().to_string(),
+    }
+}
+
+/// Host-key algorithms with the types already known for this host moved to the front.
+fn prioritized_host_keys(legacy: bool, known_types: &[String]) -> Vec<Algorithm> {
+    let (mut first, rest): (Vec<Algorithm>, Vec<Algorithm>) =
+        host_key_algorithms(legacy).into_iter().partition(|a| known_types.contains(&key_type(a)));
+    first.extend(rest);
+    first
+}
+
+pub fn preferred(legacy: bool, known_types: &[String]) -> Preferred {
     let mut kex = list(MODERN_KEX, LEGACY_KEX, legacy);
     kex.extend_from_slice(KEX_EXTENSIONS);
     Preferred {
         kex: Cow::Owned(kex),
-        key: Cow::Owned(host_key_algorithms(legacy)),
+        key: Cow::Owned(prioritized_host_keys(legacy, known_types)),
         cipher: Cow::Owned(list(MODERN_CIPHERS, LEGACY_CIPHERS, legacy)),
         mac: Cow::Owned(list(MODERN_MACS, LEGACY_MACS, legacy)),
         ..Preferred::DEFAULT
     }
 }
 
-pub fn client_config(legacy: bool) -> Arc<russh::client::Config> {
+pub fn client_config(legacy: bool, known_types: &[String]) -> Arc<russh::client::Config> {
     Arc::new(russh::client::Config {
-        preferred: preferred(legacy),
+        preferred: preferred(legacy, known_types),
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         inactivity_timeout: None,
@@ -88,7 +104,7 @@ mod tests {
 
     #[test]
     fn modern_list_has_no_sha1_or_cbc() {
-        let p = preferred(false);
+        let p = preferred(false, &[]);
         let names: Vec<String> = p.kex.iter().map(|k| k.as_ref().to_string()).collect();
         assert!(!names.iter().any(|n| n.contains("sha1")), "{names:?}");
         assert!(names.contains(&"kex-strict-c-v00@openssh.com".to_string()));
@@ -99,9 +115,24 @@ mod tests {
 
     #[test]
     fn legacy_list_adds_old_algorithms() {
-        let p = preferred(true);
+        let p = preferred(true, &[]);
         assert!(p.kex.iter().any(|k| k.as_ref() == "diffie-hellman-group14-sha1"));
         assert!(p.cipher.iter().any(|c| c.as_ref() == "3des-cbc"));
         assert!(p.key.contains(&Algorithm::Rsa { hash: None }));
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn known_key_types_come_first() {
+        let p = preferred(false, &["ecdsa-sha2-nistp256".to_string()]);
+        assert_eq!(p.key[0], Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 });
+        let p = preferred(false, &["ssh-rsa".to_string()]);
+        assert_eq!(p.key[0], Algorithm::Rsa { hash: Some(HashAlg::Sha512) });
+        assert_eq!(p.key[1], Algorithm::Rsa { hash: Some(HashAlg::Sha256) });
+        assert_eq!(preferred(false, &[]).key[0], Algorithm::Ed25519);
     }
 }

@@ -2,6 +2,7 @@
 //! per-connection task that shuttles bytes between server and UI.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use super::config::client_config;
 use crate::hostkeys::{self, HostKeyStatus};
 
 /// Time allowed for TCP connect + key exchange.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15); // default for ConnectParams::connect_timeout
 
 /// Everything needed to connect. Holds the connection's own copy of the credentials
 /// (wiped on drop), so it can keep running while the vault is locked. `Debug` is safe:
@@ -37,7 +38,15 @@ pub struct ConnectParams {
     pub rows: u16,
     /// Stored session: a prompted password may be saved to the vault.
     pub can_save: bool,
+    /// Budget for TCP connect + key exchange. Time the user spends on the host-key
+    /// question does not count.
+    pub connect_timeout: Duration,
 }
+
+/// Flow control: stop reading from the server while this much output is not yet
+/// acknowledged by the terminal; resume below the low-water mark.
+pub const FLOW_HIGH_WATER: usize = 1024 * 1024;
+pub const FLOW_LOW_WATER: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKeyQuestion {
@@ -130,6 +139,15 @@ pub struct ConnectionInfo {
 enum Cmd {
     Input(Vec<u8>),
     Resize(u16, u16),
+    /// The terminal has rendered this many output bytes.
+    Ack(usize),
+    Close,
+}
+
+/// Commands for the writer task (input never blocks reading output).
+enum WriteCmd {
+    Data(Vec<u8>),
+    Resize(u16, u16),
     Close,
 }
 
@@ -152,6 +170,10 @@ impl SshConnection {
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.tx.send(Cmd::Resize(cols, rows));
     }
+    /// The terminal has rendered `bytes` of output (flow control).
+    pub fn ack(&self, bytes: usize) {
+        let _ = self.tx.send(Cmd::Ack(bytes));
+    }
     pub fn close(&self) {
         let _ = self.tx.send(Cmd::Close);
     }
@@ -169,6 +191,8 @@ pub(crate) struct ClientHandler {
     refusal: Arc<Mutex<Option<SshError>>>,
     /// Last transport error, for the disconnect reason.
     net_error: Arc<Mutex<Option<String>>>,
+    /// Set while the user is looking at the host-key question (pauses the timeout).
+    asking: Arc<AtomicBool>,
 }
 
 impl client::Handler for ClientHandler {
@@ -196,7 +220,10 @@ impl client::Handler for ClientHandler {
                     fingerprint: fp.clone(),
                     other_algorithms_known,
                 };
-                if self.ui.host_key(q).await {
+                self.asking.store(true, Ordering::SeqCst);
+                let trusted = self.ui.host_key(q).await;
+                self.asking.store(false, Ordering::SeqCst);
+                if trusted {
                     self.ui.host_key_trusted(&hostkeys::normalize_host(&self.host), self.port, &algorithm, &fp);
                     Ok(true)
                 } else {
@@ -231,10 +258,44 @@ fn proto(e: russh::Error) -> SshError {
     SshError::Protocol(e.to_string())
 }
 
+/// Run `fut` with a time budget that does not tick while `paused` is set (the user is
+/// looking at the host-key question).
+async fn with_pausable_timeout<T>(
+    budget: Duration,
+    paused: &AtomicBool,
+    fut: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    const TICK: Duration = Duration::from_millis(100);
+    let mut left = budget;
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            r = &mut fut => return Some(r),
+            _ = tokio::time::sleep(TICK) => {
+                if !paused.load(Ordering::SeqCst) {
+                    left = left.saturating_sub(TICK);
+                    if left.is_zero() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Connect, verify the host key, authenticate and start a PTY shell.
 pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<SshConnection, SshError> {
     let refusal = Arc::new(Mutex::new(None));
     let net_error = Arc::new(Mutex::new(None));
+    let asking = Arc::new(AtomicBool::new(false));
+    // Ask the server for the key types we already know for this host first, so a
+    // legitimate server presents the stored key (like OpenSSH).
+    let host = hostkeys::normalize_host(&p.host);
+    let known_types: Vec<String> = known
+        .iter()
+        .filter(|k| k.kind == rm_vault::TrustKind::SshHostKey && k.host == host && k.port == p.port)
+        .map(|k| k.algorithm.clone())
+        .collect();
     let handler = ClientHandler {
         host: p.host.clone(),
         port: p.port,
@@ -242,13 +303,14 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
         ui: ui.clone(),
         refusal: refusal.clone(),
         net_error: net_error.clone(),
+        asking: asking.clone(),
     };
     let addr = (p.host.clone(), p.port);
-    let connecting = client::connect(client_config(p.legacy), addr, handler);
-    let mut handle: Handle<ClientHandler> = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-        Err(_) => return Err(SshError::Unreachable("timeout".into())),
-        Ok(Err(e)) => return Err(refusal.lock().unwrap().take().unwrap_or_else(|| map_connect_error(e))),
-        Ok(Ok(h)) => h,
+    let connecting = client::connect(client_config(p.legacy, &known_types), addr, handler);
+    let mut handle: Handle<ClientHandler> = match with_pausable_timeout(p.connect_timeout, &asking, connecting).await {
+        None => return Err(SshError::Unreachable("timeout".into())),
+        Some(Err(e)) => return Err(refusal.lock().unwrap().take().unwrap_or_else(|| map_connect_error(e))),
+        Some(Ok(h)) => h,
     };
 
     auth::authenticate(&mut handle, &p, ui.as_ref()).await?;
@@ -263,29 +325,73 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     let (mut read, write) = channel.split();
     let charset = p.charset;
+
+    // Writer task: a large paste waiting for the server's window must never stop us
+    // from reading output (the server's window adjustments arrive on that path).
+    let (wtx, mut wrx) = mpsc::unbounded_channel::<WriteCmd>();
+    let write_failed = Arc::new(AtomicBool::new(false));
+    let write_failed2 = write_failed.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = wrx.recv().await {
+            match cmd {
+                WriteCmd::Data(b) => {
+                    if write.data(&b[..]).await.is_err() {
+                        write_failed2.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+                WriteCmd::Resize(c, r) => {
+                    let _ = write.window_change(u32::from(c), u32::from(r), 0, 0).await;
+                }
+                WriteCmd::Close => {
+                    let _ = write.close().await;
+                    return;
+                }
+            }
+        }
+    });
+
     tokio::spawn(async move {
         let mut decoder = Decoder::new(charset);
         let mut exit_status = None;
+        // Output handed to the UI but not yet rendered by the terminal.
+        let mut unacked: usize = 0;
+        let mut paused = false;
         let reason = loop {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(Cmd::Input(b)) => {
-                        let bytes = charset::encode(charset, &b);
-                        if write.data(&bytes[..]).await.is_err() {
+                        if wtx.send(WriteCmd::Data(charset::encode(charset, &b))).is_err()
+                            || write_failed.load(Ordering::SeqCst)
+                        {
                             break DisconnectReason::Network(net_error.lock().unwrap().take().unwrap_or_default());
                         }
                     }
                     Some(Cmd::Resize(c, r)) => {
-                        let _ = write.window_change(u32::from(c), u32::from(r), 0, 0).await;
+                        let _ = wtx.send(WriteCmd::Resize(c, r));
+                    }
+                    Some(Cmd::Ack(n)) => {
+                        unacked = unacked.saturating_sub(n);
+                        if paused && unacked <= FLOW_LOW_WATER {
+                            paused = false;
+                        }
                     }
                     Some(Cmd::Close) | None => {
-                        let _ = write.close().await;
+                        let _ = wtx.send(WriteCmd::Close);
                         break DisconnectReason::UserClosed;
                     }
                 },
-                msg = read.wait() => match msg {
-                    Some(ChannelMsg::Data { data }) => ui.output(decoder.decode(&data)),
-                    Some(ChannelMsg::ExtendedData { data, .. }) => ui.output(decoder.decode(&data)),
+                // While paused we stop reading; russh then stops widening the window
+                // and the server waits.
+                msg = read.wait(), if !paused => match msg {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        let out = decoder.decode(&data);
+                        unacked += out.len();
+                        ui.output(out);
+                        if unacked >= FLOW_HIGH_WATER {
+                            paused = true;
+                        }
+                    }
                     Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
                     Some(_) => {}
                     None => {
