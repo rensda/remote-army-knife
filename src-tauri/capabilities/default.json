@@ -6,6 +6,26 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
-    "dialog:allow-save"
+    "dialog:allow-save",
+    "allow-vault-status",
+    "allow-vault-create",
+    "allow-vault-open",
+    "allow-vault-lock",
+    "allow-vault-change-password",
+    "allow-vault-export",
+    "allow-vault-save-as-copy",
+    "allow-vault-reload",
+    "allow-tree",
+    "allow-session-get",
+    "allow-session-save",
+    "allow-session-delete",
+    "allow-session-duplicate",
+    "allow-session-move",
+    "allow-folder-save",
+    "allow-folder-delete",
+    "allow-reveal-secret",
+    "allow-copy-secret",
+    "allow-settings-get",
+    "allow-settings-set"
   ]
 }

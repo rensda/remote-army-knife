@@ -1,13 +1,45 @@
+pub mod clipboard;
+pub mod commands;
+pub mod dto;
+pub mod service;
 pub mod settings;
 
+use std::sync::Mutex;
+
+use commands::AppState;
+use service::VaultService;
 use settings::AppPaths;
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 pub fn run() {
     let paths = AppPaths::from_environment();
+    let state = AppState { svc: Mutex::new(VaultService::new(paths.data_dir.clone(), None)) };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            commands::vault_status,
+            commands::vault_create,
+            commands::vault_open,
+            commands::vault_lock,
+            commands::vault_change_password,
+            commands::vault_export,
+            commands::vault_save_as_copy,
+            commands::vault_reload,
+            commands::tree,
+            commands::session_get,
+            commands::session_save,
+            commands::session_delete,
+            commands::session_duplicate,
+            commands::session_move,
+            commands::folder_save,
+            commands::folder_delete,
+            commands::reveal_secret,
+            commands::copy_secret,
+            commands::settings_get,
+            commands::settings_set,
+        ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
@@ -19,6 +51,13 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running RemoteManager");
+        .build(tauri::generate_context!())
+        .expect("error while building RemoteManager");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            // Wipe keys and remove our lock file on a normal exit.
+            handle.state::<AppState>().svc().vault_lock();
+        }
+    });
 }

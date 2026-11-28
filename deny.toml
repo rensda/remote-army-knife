@@ -22,6 +22,8 @@ allow = [
   "Unicode-3.0",
   "Unicode-DFS-2016",
   "MPL-2.0",
+  # Boost: permissive, no copyleft (used by clipboard-win via arboard).
+  "BSL-1.0",
 ]
 
 [bans]
