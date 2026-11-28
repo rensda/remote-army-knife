@@ -433,3 +433,35 @@ async fn large_paste_reaches_server() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// Interop check against a real OpenSSH server (no login): key exchange works and the
+/// host key question shows the server's fingerprint.
+/// Run: REAL_SSH_PORT=22 REAL_SSH_FP=SHA256:... cargo test --test ssh real_openssh -- --ignored
+#[ignore = "needs a local OpenSSH server"]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_openssh_host_key_interop() {
+    struct Capture(Mutex<Option<HostKeyQuestion>>);
+    #[async_trait::async_trait]
+    impl SshUi for Capture {
+        async fn host_key(&self, q: HostKeyQuestion) -> bool {
+            *self.0.lock().unwrap() = Some(q);
+            false
+        }
+        async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
+            None
+        }
+        fn output(&self, _: Vec<u8>) {}
+        fn closed(&self, _: DisconnectReason) {}
+        fn host_key_trusted(&self, _: &str, _: u16, _: &str, _: &str) {}
+        fn password_to_save(&self, _: Zeroizing<String>) {}
+    }
+    let port: u16 = std::env::var("REAL_SSH_PORT").unwrap_or("22".into()).parse().unwrap();
+    let ui = Arc::new(Capture(Mutex::new(None)));
+    let err = connect(params(port, Auth::None), vec![], ui.clone()).await.unwrap_err();
+    assert!(matches!(err, SshError::HostKeyRejected), "{err:?}");
+    let q = ui.0.lock().unwrap().clone().expect("host key question");
+    println!("negotiated host key: {} {}", q.algorithm, q.fingerprint);
+    if let Ok(fp) = std::env::var("REAL_SSH_FP") {
+        assert_eq!(q.fingerprint, fp);
+    }
+}
