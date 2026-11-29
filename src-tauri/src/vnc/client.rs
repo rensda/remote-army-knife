@@ -211,7 +211,13 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         w.write_all(&vnc_response(pw, &challenge)).await?;
     }
     if use_auth || version == Version::V3_8 {
-        if let Err(reason) = rd.parse(|b| parse_security_result(b, version)).await? {
+        let result = match rd.parse(|b| parse_security_result(b, version)).await {
+            Ok(r) => r,
+            // Some 3.8 servers send "failed" and close without the reason string.
+            Err(VncError::Disconnected) if rd.buf.len() >= 4 && rd.buf[..4] != [0; 4] => Err(String::new()),
+            Err(e) => return Err(e),
+        };
+        if let Err(reason) = result {
             return if use_auth { Ok(Attempt::AuthFailed) } else { Err(VncError::Refused(reason)) };
         }
     }
@@ -872,6 +878,28 @@ mod tests {
         crate::clipboard::set_pending_for_test(None);
         assert_eq!(out, None);
         assert_eq!(last, None, "not remembered either");
+    }
+
+    /// RFB 3.8 server with VNC auth that answers "failed" and closes without a reason.
+    async fn server_failing_without_reason(mut s: tokio::io::DuplexStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 16];
+        s.write_all(b"RFB 003.008\n").await.unwrap();
+        s.read_exact(&mut buf[..12]).await.unwrap();
+        s.write_all(&[1, 2]).await.unwrap();
+        s.read_exact(&mut buf[..1]).await.unwrap();
+        s.write_all(&[7; 16]).await.unwrap();
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&[0, 0, 0, 1]).await.unwrap();
+        // closes here: no reason string
+    }
+
+    #[tokio::test]
+    async fn v38_failure_without_reason_is_a_wrong_password() {
+        let (client, server) = tokio::io::duplex(1024);
+        tokio::spawn(server_failing_without_reason(server));
+        let r = handshake(client, None, Some("wrong"), PixelFormat::high()).await;
+        assert!(matches!(r, Ok(Attempt::AuthFailed)), "{:?}", r.err());
     }
 
     #[test]
