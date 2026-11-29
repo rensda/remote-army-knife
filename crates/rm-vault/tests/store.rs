@@ -516,6 +516,37 @@ fn legacy_vault_without_id_still_reports_conflict() {
 }
 
 #[test]
+fn legacy_change_on_a_file_a_colleague_converted_is_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut setup = UnlockedVault::create(&p, "pw", kdf()).unwrap(); // as RAK 1.1 left it
+    let (s1, s2) = (session("s1"), session("s2"));
+    let (id1, id2) = (s1.id, s2.id);
+    setup.data.sessions.extend([s1, s2]);
+    setup.save().unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut c = opened_by(&p, "c@pc3");
+    // Rollout day: A converts the vault (with a change); C, who said "Nein", still has the
+    // old vault in memory and changes another session.
+    let team_id = Uuid::new_v4();
+    a.data.vault_id = Some(team_id);
+    find_mut(&mut a, id1).host = "from-a.example".into();
+    a.save().unwrap();
+    assert_eq!(version_byte(&p), 3);
+    find_mut(&mut c, id2).host = "from-c.example".into();
+
+    let out = c.save().unwrap();
+
+    assert_eq!(out.merged_from.as_deref(), Some("a@pc1"));
+    assert_eq!(c.data.vault_id, Some(team_id), "C's vault is the team vault now");
+    let d = on_disk(&p, "pw");
+    assert_eq!(d.vault_id, Some(team_id));
+    assert_eq!(find(&d, id1).host, "from-a.example");
+    assert_eq!(find(&d, id2).host, "from-c.example");
+    assert_eq!(version_byte(&p), 3, "still a team vault");
+}
+
+#[test]
 fn password_changed_elsewhere_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let (p, s1, s2) = team_vault(dir.path());

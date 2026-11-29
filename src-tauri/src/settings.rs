@@ -172,6 +172,24 @@ impl Settings {
     pub fn personal_session_mut(&mut self, vault: Uuid, session: Uuid) -> &mut PersonalSession {
         self.personal.entry(vault.to_string()).or_default().entry(session.to_string()).or_default()
     }
+
+    /// The own values kept for the team vault `from` now belong to `to` (a save merged with
+    /// a colleague's conversion and took over its `vault_id`). Values set under `from` win.
+    /// Returns whether anything moved.
+    pub fn move_personal(&mut self, from: Uuid, to: Uuid) -> bool {
+        if from == to {
+            return false;
+        }
+        let Some(moved) = self.personal.remove(&from.to_string()) else { return false };
+        let target = self.personal.entry(to.to_string()).or_default();
+        for (session, p) in moved {
+            let t = target.entry(session).or_default();
+            t.favorite = p.favorite.or(t.favorite);
+            t.font_size = p.font_size.or(t.font_size);
+            t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
+        }
+        true
+    }
 }
 
 #[cfg(test)]

@@ -44,6 +44,19 @@ pub struct WriteLock {
     content: Vec<u8>,
 }
 
+impl WriteLock {
+    /// Whether the lock file still holds our content. A writer that hung for longer than
+    /// [`STALE_AFTER`] may have lost it to a colleague: [`VaultError::Busy`] names the
+    /// holder now (`"?"` if the lock is gone or unreadable).
+    pub fn check_held(&self) -> Result<(), VaultError> {
+        match fs::read(&self.path) {
+            Ok(c) if c == self.content => Ok(()),
+            Ok(c) => Err(VaultError::Busy { holder: holder_of(&c) }),
+            Err(_) => Err(VaultError::Busy { holder: holder_of(&[]) }),
+        }
+    }
+}
+
 impl Drop for WriteLock {
     fn drop(&mut self) {
         if fs::read(&self.path).is_ok_and(|c| c == self.content) {

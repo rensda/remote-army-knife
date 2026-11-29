@@ -304,11 +304,13 @@ impl VaultService {
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
         self.upgrade_pending = false;
+        let id_before = v.data.vault_id;
         match v.save_with(picks) {
             Ok(outcome) => {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.conflicts.clear();
+                self.follow_vault_id(id_before);
                 Ok(())
             }
             Err(e) => {
@@ -320,6 +322,16 @@ impl VaultService {
                 }
                 Err((error, kept))
             }
+        }
+    }
+
+    /// A merge took over a colleague's `vault_id` (they converted the vault first, rollout
+    /// day): the own values kept under the one the vault had `before` move along.
+    fn follow_vault_id(&mut self, before: Option<Uuid>) {
+        let now = self.vault.as_ref().and_then(|v| v.data.vault_id);
+        let (Some(from), Some(to)) = (before, now) else { return };
+        if self.settings.move_personal(from, to) {
+            let _ = self.settings.save(&self.data_dir);
         }
     }
 
@@ -376,10 +388,12 @@ impl VaultService {
         let personal = take_personal_out(v);
         v.data.vault_id = Some(vault_id);
         let result = self.commit(before);
-        // Unless the save failed and undid the upgrade (then it is asked again).
-        if self.vault()?.data.vault_id == Some(vault_id) {
+        // Kept under the `vault_id` the vault ends up with: a colleague's, should they have
+        // converted it first and the save merged with that (rollout day). None: the save
+        // failed and undid the upgrade (then it is asked again).
+        if let Some(id) = self.vault()?.data.vault_id {
             for (session, p) in personal {
-                *self.settings.personal_session_mut(vault_id, session) = p;
+                *self.settings.personal_session_mut(id, session) = p;
             }
             let _ = self.settings.save(&self.data_dir);
         }
@@ -590,8 +604,10 @@ impl VaultService {
     /// that conflict, `vault.merge_conflict` lists the records (`vault_conflicts`).
     pub fn vault_reopen(&mut self, password: &str) -> Res<()> {
         let v = self.vault_mut()?;
+        let id_before = v.data.vault_id;
         let reopened = v.reopen(password);
         v.set_writer(writer_name());
+        self.follow_vault_id(id_before);
         match reopened {
             Ok(()) if self.unsaved => self.vault_save(),
             Ok(()) => Ok(()),
@@ -812,11 +828,13 @@ impl VaultService {
             if !folders.iter().any(|f| f.id == p) {
                 return Err(CommandError::invalid());
             }
-            // Walk up from the new parent; meeting `id` would create a cycle.
+            // Walk up from the new parent; meeting `id` would create a cycle. A loop already
+            // in the data ends the walk as well.
             if let Some(me) = id {
+                let mut seen = std::collections::HashSet::new();
                 let mut cur = Some(p);
                 while let Some(c) = cur {
-                    if c == me {
+                    if c == me || !seen.insert(c) {
                         return Err(CommandError::invalid());
                     }
                     cur = folders.iter().find(|f| f.id == c).and_then(|f| f.parent);
@@ -2077,6 +2095,25 @@ mod tests {
     }
 
     #[test]
+    fn folder_save_with_a_cycle_in_the_data_does_not_hang() {
+        let mut f = team();
+        let a = parse_id(&f.svc.folder_save(None, None, "A".into()).unwrap()).unwrap();
+        let b = parse_id(&f.svc.folder_save(None, None, "B".into()).unwrap()).unwrap();
+        let c = f.svc.folder_save(None, None, "C".into()).unwrap();
+        // Data with a loop (as a merge of crossing moves could write it before the fix).
+        for (id, parent) in [(a, b), (b, a)] {
+            f.svc.vault_mut().unwrap().data.folders.iter_mut().find(|x| x.id == id).unwrap().parent = Some(parent);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = f.svc.folder_save(Some(c), Some(a.to_string()), "C".into());
+            let _ = tx.send(r.map_err(|e| e.code));
+        });
+        let r = rx.recv_timeout(Duration::from_secs(10)).expect("folder_save hangs on a loop");
+        assert_eq!(r.unwrap_err(), "input.invalid");
+    }
+
+    #[test]
     fn session_move_and_delete() {
         let mut f = unlocked();
         let folder = f.svc.folder_save(None, None, "F".into()).unwrap();
@@ -2990,6 +3027,41 @@ mod tests {
         assert!(!UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.insecure_ack);
         assert!(f.svc.session_get(&id).unwrap().personal.insecure_ack);
         assert!(!colleague(&f).session_get(&id).unwrap().personal.insecure_ack, "colleagues are still warned");
+    }
+
+    #[test]
+    fn second_yes_after_a_colleague_converted_keeps_the_personal_value() {
+        for busy_first in [false, true] {
+            let mut f = unlocked();
+            let id = f.svc.session_save(ssh("web")).unwrap();
+            reopened(&mut f);
+            // Rollout day: colleague A answers "Ja" first ...
+            let mut a = colleague(&f);
+            assert_eq!(a.vault_save().unwrap_err().code, "vault.upgrade_question");
+            a.vault_team_upgrade(true).unwrap();
+            let team_id = UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.unwrap();
+            // ... then this user stars the session and answers "Ja" as well.
+            assert_eq!(f.svc.session_set_favorite(&id, true).unwrap_err().code, "vault.upgrade_question");
+            let lock = rm_vault::writelock::writing_path(&f.path());
+            if busy_first {
+                fs::write(&lock, "kollege@pc2\n4242\n0\n").unwrap();
+                assert_eq!(f.svc.vault_team_upgrade(true).unwrap_err().code, "vault.busy");
+                fs::remove_file(&lock).unwrap();
+                f.svc.vault_save().unwrap(); // "Erneut versuchen"
+            } else {
+                f.svc.vault_team_upgrade(true).unwrap();
+            }
+
+            let v = UnlockedVault::open(&f.path(), "master").unwrap();
+            assert_eq!(v.data.vault_id, Some(team_id), "A's team vault stays");
+            assert!(!v.data.sessions[0].favorite, "the star is not written for everyone");
+            assert!(f.svc.tree().unwrap().sessions[0].favorite, "busy first: {busy_first}");
+            let settings = Settings::load(&f.data_dir);
+            let sid = parse_id(&id).unwrap();
+            assert_eq!(settings.personal_session(team_id, sid).and_then(|p| p.favorite), Some(true));
+            assert_eq!(settings.personal.len(), 1, "nothing left under an abandoned id");
+            assert!(!colleague(&f).tree().unwrap().sessions[0].favorite);
+        }
     }
 
     #[test]

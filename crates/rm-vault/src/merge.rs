@@ -50,7 +50,8 @@ pub type Picks = HashMap<(RecordKind, String), Side>;
 
 pub struct Merged {
     pub data: VaultData,
-    /// Deleted records that were brought back because something still refers to them.
+    /// Deleted records that were brought back because something still refers to them, and
+    /// folders moved back to their place in `theirs` because the merge made a loop.
     pub restored: Vec<(RecordKind, String)>,
 }
 
@@ -272,6 +273,66 @@ fn restore_references(
     }
 }
 
+/// The folders of one loop in the parent chains (`a` under `b`, `b` under `a`), if any.
+/// A parent that does not exist ends a chain like the top level.
+fn find_cycle(folders: &[Folder]) -> Option<Vec<Uuid>> {
+    let parent: HashMap<Uuid, Option<Uuid>> = folders.iter().map(|f| (f.id, f.parent)).collect();
+    // Folders whose chain is known to end.
+    let mut ends: HashSet<Uuid> = HashSet::new();
+    for f in folders {
+        let mut path: Vec<Uuid> = Vec::new();
+        let mut cur = Some(f.id);
+        while let Some(c) = cur {
+            if ends.contains(&c) {
+                break;
+            }
+            if let Some(start) = path.iter().position(|x| *x == c) {
+                return Some(path.split_off(start));
+            }
+            path.push(c);
+            cur = parent.get(&c).copied().flatten();
+        }
+        ends.extend(path);
+    }
+    None
+}
+
+/// Crossing moves (I moved A under B, a colleague B under A) merge into a loop, and the
+/// folders on it would hang below nothing. Every folder on a loop whose parent is not the
+/// one in `theirs` gets that one back (`theirs` is a saved state without loops; a folder
+/// it does not have goes to the top level), until no loop is left. Moved folders are
+/// reported in `restored`. Returns whether anything moved.
+fn break_cycles(folders: &mut [Folder], theirs: &[Folder], restored: &mut Vec<(RecordKind, String)>) -> bool {
+    let mut moved = false;
+    while let Some(cycle) = find_cycle(folders) {
+        let mut fixed = false;
+        for id in &cycle {
+            let target = theirs.iter().find(|t| t.id == *id).and_then(|t| t.parent);
+            if let Some(f) = folders.iter_mut().find(|f| f.id == *id).filter(|f| f.parent != target) {
+                f.parent = target;
+                fixed = true;
+                report(restored, RecordKind::Folder, *id);
+            }
+        }
+        if !fixed {
+            // The loop is in `theirs` itself (a damaged file): its first folder goes up.
+            if let Some(f) = folders.iter_mut().find(|f| f.id == cycle[0]) {
+                f.parent = None;
+                report(restored, RecordKind::Folder, cycle[0]);
+            }
+        }
+        moved = true;
+    }
+    moved
+}
+
+fn report(restored: &mut Vec<(RecordKind, String)>, kind: RecordKind, id: Uuid) {
+    let entry = (kind, id.to_string());
+    if !restored.contains(&entry) {
+        restored.push(entry);
+    }
+}
+
 fn stamp_kind<T: Record>(base: &[T], mine: &mut [T], who: &str) {
     let base = index(base);
     for r in mine {
@@ -319,7 +380,14 @@ pub fn merge(
         last_writer: mine.last_writer.clone(),
     };
     let mut restored = Vec::new();
-    restore_references(&mut data, [mine, theirs, base], &mut restored);
+    // A folder moved back to its place in `theirs` may need a parent restored, and a
+    // restored folder may close a loop.
+    loop {
+        restore_references(&mut data, [mine, theirs, base], &mut restored);
+        if !break_cycles(&mut data.folders, &theirs.folders, &mut restored) {
+            break;
+        }
+    }
     Ok(Merged { data, restored })
 }
 
@@ -523,6 +591,42 @@ mod tests {
         let m = merge(&base, &mine, &theirs, &no_picks()).unwrap();
         assert_eq!(m.data.folders.len(), 1);
         assert_eq!(m.restored, vec![(RecordKind::Folder, f.id.to_string())]);
+    }
+
+    /// Whether some folder's parent chain comes back to itself.
+    fn has_cycle(folders: &[Folder]) -> bool {
+        folders.iter().any(|f| {
+            let mut seen = HashSet::new();
+            let mut cur = Some(f.id);
+            while let Some(c) = cur {
+                if !seen.insert(c) {
+                    return true;
+                }
+                cur = folders.iter().find(|x| x.id == c).and_then(|x| x.parent);
+            }
+            false
+        })
+    }
+
+    #[test]
+    fn crossing_reparent_does_not_create_a_cycle() {
+        let (f1, f2) = (folder("F1"), folder("F2"));
+        let base = VaultData { folders: vec![f1.clone(), f2.clone()], ..VaultData::default() };
+        let mut mine = base.clone();
+        mine.folders[0].parent = Some(f2.id); // I move F1 under F2 ...
+        let mut theirs = base.clone();
+        theirs.folders[1].parent = Some(f1.id); // ... a colleague F2 under F1
+        let mut s = session("in F1");
+        s.folder = Some(f1.id);
+        mine.sessions.push(s);
+
+        let m = merge(&base, &mine, &theirs, &no_picks()).unwrap();
+        assert!(!has_cycle(&m.data.folders), "{:?}", m.data.folders);
+        let parent = |id: Uuid| m.data.folders.iter().find(|f| f.id == id).unwrap().parent;
+        assert_eq!(parent(f2.id), Some(f1.id), "F2 keeps theirs' parent");
+        assert_eq!(parent(f1.id), None, "F1 goes back to where theirs has it");
+        assert_eq!(m.restored, vec![(RecordKind::Folder, f1.id.to_string())], "reported");
+        assert_eq!(m.data.folders.len(), 2);
     }
 
     #[test]

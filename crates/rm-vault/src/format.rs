@@ -31,6 +31,8 @@ pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// RAK 1.0 (which knows only 1) refuses them instead of dropping data on save.
 /// 3: team vaults (`vault_id` set), so that older versions refuse them.
 pub(crate) const FORMAT_VERSION: u16 = 3;
+/// The format version of team vaults.
+pub(crate) const TEAM_VERSION: u16 = 3;
 const KDF_ARGON2ID: u8 = 1;
 const PREFIX_LEN: usize = 55;
 const REVISION_OFFSET: usize = 127;
@@ -66,7 +68,7 @@ impl Header {
     /// credentials, else 1.
     pub(crate) fn for_data(&self, data: &VaultData) -> Result<Header, VaultError> {
         let version = if data.vault_id.is_some() {
-            3
+            TEAM_VERSION
         } else if data.needs_v2() {
             2
         } else {
