@@ -193,7 +193,8 @@ async fn worker(
                 files: 0,
                 skipped: 0,
                 last: None,
-                sticky: None,
+                sticky_dir: None,
+                sticky_file: None,
                 file: String::new(),
             };
             let r = match job {
@@ -253,7 +254,9 @@ struct Run<'a> {
     files: u32,
     skipped: u32,
     last: Option<Instant>,
-    sticky: Option<ConflictChoice>,
+    /// "Apply to all" answers, kept apart: merging folders must not mean overwriting files.
+    sticky_dir: Option<ConflictChoice>,
+    sticky_file: Option<ConflictChoice>,
     /// Current file (for progress and errors).
     file: String,
 }
@@ -352,7 +355,8 @@ impl<'a> Run<'a> {
 
     /// Ask (or use the remembered "apply to all" answer). `Cancel` ends the job.
     async fn decide(&mut self, name: &str, is_dir: bool) -> R<ConflictChoice> {
-        let choice = match self.sticky {
+        let remembered = if is_dir { self.sticky_dir } else { self.sticky_file };
+        let choice = match remembered {
             Some(c) => c,
             None => {
                 let cancel = self.cancel.clone();
@@ -361,7 +365,11 @@ impl<'a> Run<'a> {
                     a = self.ui.conflict(self.id, name, is_dir) => a,
                 };
                 if a.all {
-                    self.sticky = Some(a.choice);
+                    if is_dir {
+                        self.sticky_dir = Some(a.choice);
+                    } else {
+                        self.sticky_file = Some(a.choice);
+                    }
                 }
                 a.choice
             }
@@ -920,6 +928,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merge_all_for_folders_still_asks_about_files() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/proj/a.txt", b"old", 0o644);
+        fs.v().put("/home/u/proj/sub/b.txt", b"old", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        let src = local.path().join("proj");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"new").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"new").unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true), answer(ConflictChoice::Skip, true)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![src], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (0, 2));
+        // "proj" (merge, all folders) and "a.txt" (skip, all files); "sub" and "b.txt" follow those answers
+        assert_eq!(ui.asked.lock().unwrap().as_slice(), ["proj", "a.txt"]);
+        assert_eq!(fs.v().read("/home/u/proj/a.txt").unwrap(), b"old");
+        assert_eq!(fs.v().read("/home/u/proj/sub/b.txt").unwrap(), b"old");
+    }
+
+    #[tokio::test]
     async fn overwrite_replaces_and_merges_folders() {
         let fs = MemFs::new();
         fs.v().put("/home/u/proj/keep.txt", b"keep", 0o644);
@@ -928,7 +956,8 @@ mod tests {
         let src = local.path().join("proj");
         std::fs::create_dir(&src).unwrap();
         std::fs::write(src.join("a.txt"), b"new").unwrap();
-        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true)]);
+        // folder: merge (for all folders); file: overwrite
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true), answer(ConflictChoice::Overwrite, false)]);
         let q = queue(&fs, &ui);
         let id = q.enqueue(Job::Upload { sources: vec![src], remote_dir: "/home/u".into() });
         assert_eq!(finished(ui.wait_end(id).await), (1, 0));
