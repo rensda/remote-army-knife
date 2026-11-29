@@ -23,6 +23,7 @@ fn session(name: &str) -> Session {
         notes: String::new(),
         options: SessionOptions::default(),
         modified_ms: now_ms(),
+        modified_by: None,
     }
 }
 
@@ -297,6 +298,7 @@ fn credential(name: &str, pw: &str) -> Credential {
         password: Secret::new(pw.into()),
         notes: String::new(),
         modified_ms: 0,
+        modified_by: None,
     }
 }
 

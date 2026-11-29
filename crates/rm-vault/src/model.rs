@@ -63,6 +63,9 @@ pub struct Credential {
     #[serde(default)]
     pub notes: String,
     pub modified_ms: i64,
+    /// Who changed this entry last (team vaults).
+    #[serde(default)]
+    pub modified_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,9 @@ pub struct Folder {
     pub parent: Option<Uuid>,
     pub name: String,
     pub modified_ms: i64,
+    /// Who changed this entry last (team vaults).
+    #[serde(default)]
+    pub modified_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +198,9 @@ pub struct Session {
     #[serde(default)]
     pub options: SessionOptions,
     pub modified_ms: i64,
+    /// Who changed this entry last (team vaults).
+    #[serde(default)]
+    pub modified_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +219,16 @@ pub struct KnownHost {
     pub algorithm: String,
     pub fingerprint_sha256: String,
     pub added_ms: i64,
+    /// Who added or changed this entry last (team vaults).
+    #[serde(default)]
+    pub modified_by: Option<String>,
+}
+
+/// Who wrote a team vault last, and when (milliseconds since the Unix epoch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Writer {
+    pub who: String,
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +240,12 @@ pub struct VaultData {
     /// Central credentials (missing in vaults written before 1.1).
     #[serde(default)]
     pub credentials: Vec<Credential>,
+    /// Identity of a team vault; set means format version 3.
+    #[serde(default)]
+    pub vault_id: Option<Uuid>,
+    /// The last writer of a team vault.
+    #[serde(default)]
+    pub last_writer: Option<Writer>,
 }
 
 impl VaultData {
@@ -243,6 +268,8 @@ impl Default for VaultData {
             sessions: Vec::new(),
             known_hosts: Vec::new(),
             credentials: Vec::new(),
+            vault_id: None,
+            last_writer: None,
         }
     }
 }
@@ -273,6 +300,7 @@ mod tests {
             notes: String::new(),
             options: SessionOptions::default(),
             modified_ms: now_ms(),
+            modified_by: None,
         }
     }
 

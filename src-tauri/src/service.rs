@@ -440,6 +440,7 @@ impl VaultService {
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
+            modified_by: None,
         };
         let new_id = session.id.to_string();
         let before = self.snapshot()?;
@@ -526,7 +527,7 @@ impl VaultService {
                 me
             }
             None => {
-                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms() };
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None };
                 let new_id = f.id;
                 self.vault_mut()?.data.folders.push(f);
                 new_id
@@ -807,6 +808,7 @@ impl VaultService {
             algorithm: "x509".to_string(),
             fingerprint_sha256: fingerprint.to_string(),
             added_ms: now_ms(),
+            modified_by: None,
         });
         self.commit(before)
     }
@@ -944,6 +946,7 @@ impl VaultService {
             password,
             notes: input.notes.clone(),
             modified_ms: now_ms(),
+            modified_by: None,
         };
         let new_id = entry.id.to_string();
         let before = self.snapshot()?;
@@ -1067,7 +1070,7 @@ impl VaultService {
         if data.credentials.iter().any(|c| c.name.to_lowercase() == name.to_lowercase()) {
             return Err(CommandError::new("input.duplicate_name"));
         }
-        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms() };
+        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms(), modified_by: None };
         let cid = entry.id;
         let before = self.snapshot()?;
         let data = &mut self.vault_mut()?.data;
@@ -1103,6 +1106,7 @@ impl VaultService {
             algorithm: algorithm.to_string(),
             fingerprint_sha256: fingerprint.to_string(),
             added_ms: now_ms(),
+            modified_by: None,
         });
         self.commit(before)
     }
@@ -1764,7 +1768,7 @@ mod tests {
         let p = f.vault_dir.join("main.rmvault");
         // someone else writes the file
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -1844,7 +1848,7 @@ mod tests {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");

@@ -108,6 +108,7 @@ fn known_for(server: &TestServer) -> Vec<KnownHost> {
         algorithm: server.host_key.algorithm().to_string(),
         fingerprint_sha256: hostkeys::fingerprint(&server.host_key),
         added_ms: 0,
+        modified_by: None,
     }]
 }
 
