@@ -27,6 +27,14 @@ pub fn webview2_version(read: impl Fn(Hive, &str) -> Option<String>) -> Option<S
         .find(|v| !v.is_empty() && v != "0.0.0.0")
 }
 
+/// Usable runtime: the registry knows it, or else the WebView2 loader finds one (Fixed
+/// Version runtime, `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, images without the EdgeUpdate
+/// key). The loader is only asked when the registry has nothing.
+pub fn webview2_present(registry: Option<String>, loader: impl FnOnce() -> Option<String>) -> bool {
+    let usable = |v: &String| !v.trim().is_empty() && v.trim() != "0.0.0.0";
+    registry.as_ref().is_some_and(usable) || loader().as_ref().is_some_and(usable)
+}
+
 /// Title and text of the "WebView2 missing" message for a Windows LANGID (the message
 /// appears before the interface, so its five translations live here).
 pub fn missing_message(lang: u16) -> (&'static str, &'static str) {
@@ -68,6 +76,15 @@ mod tests {
     }
 
     #[test]
+    fn loader_counts_when_the_registry_has_nothing() {
+        // e.g. a Fixed Version runtime or a managed image without the EdgeUpdate key
+        assert!(webview2_present(None, || Some("131.0.1".into())));
+        assert!(!webview2_present(None, || None));
+        assert!(!webview2_present(None, || Some("0.0.0.0".into())));
+        assert!(webview2_present(Some("130.0".into()), || panic!("not asked when the registry knows")));
+    }
+
+    #[test]
     fn message_in_five_languages() {
         let link = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
         let de = missing_message(0x0407).1;
@@ -96,5 +113,11 @@ mod tests {
     #[test]
     fn installed_on_this_machine() {
         assert!(webview2_version(super::super::windows::read_registry_string).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loader_finds_the_runtime_on_this_machine() {
+        assert!(super::super::windows::loader_version().is_some());
     }
 }

@@ -61,6 +61,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# Same versions as wry uses: ask the WebView2 loader whether a runtime is usable.
+webview2-com = "0.39.1"
+windows-core = "0.62"
 
 [dev-dependencies]
 async-trait = "0.1.92"

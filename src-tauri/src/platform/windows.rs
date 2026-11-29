@@ -139,6 +139,16 @@ pub fn read_registry_string(hive: super::webview2::Hive, key: &str) -> Option<St
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
+/// The runtime version the WebView2 loader would use (the same lookup WebView creation does).
+pub fn loader_version() -> Option<String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
+    let mut version = windows_core::PWSTR::null();
+    // SAFETY: a null folder means "the default lookup"; on success the loader allocates the
+    // string with CoTaskMemAlloc and take_pwstr frees it.
+    unsafe { GetAvailableCoreWebView2BrowserVersionString(windows_core::PCWSTR::null(), &mut version) }.ok()?;
+    (!version.is_null()).then(|| webview2_com::take_pwstr(version))
+}
+
 /// Missing WebView2 Runtime: explain it in the user's language, offer the download page,
 /// and quit with exit code 1 instead of crashing or showing an empty window.
 pub fn require_webview2() {
@@ -149,7 +159,9 @@ pub fn require_webview2() {
     };
     // Debug builds only: pretend the runtime is missing, to see this message.
     let simulated = cfg!(debug_assertions) && std::env::var_os("RAK_SIMULATE_NO_WEBVIEW2").is_some();
-    if !simulated && super::webview2::webview2_version(read_registry_string).is_some() {
+    if !simulated
+        && super::webview2::webview2_present(super::webview2::webview2_version(read_registry_string), loader_version)
+    {
         return;
     }
     // SAFETY: no arguments, returns a LANGID.
