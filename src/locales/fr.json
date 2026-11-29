@@ -46,6 +46,18 @@
       "unreachable": "Le serveur est injoignable.",
       "protocol": "La connexion a échoué à cause d’une erreur de protocole.",
       "no_common_algorithm": "Le serveur ne prend en charge que des algorithmes obsolètes. Activez « Autoriser les algorithmes obsolètes » pour cette session si vous faites confiance au réseau."
+    },
+    "files": {
+      "not_found": "Le fichier ou le dossier n’existe pas.",
+      "permission_denied": "Accès refusé sur le serveur.",
+      "exists": "Un élément portant ce nom existe déjà.",
+      "invalid_name": "Ce nom n’est pas autorisé (pas de « / », ni « . » ou « .. »).",
+      "local_io": "Impossible de lire ou d’écrire le fichier sur cet ordinateur.",
+      "remote_io": "Le serveur a signalé une erreur.",
+      "unsupported": "Le serveur ne prend pas cela en charge.",
+      "not_connected": "Non connecté.",
+      "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
+      "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux)."
     }
   },
   "welcome": {
@@ -131,7 +143,9 @@
     "host_key_ok": "Clé d’hôte ✔",
     "legacy": "⚠ Algorithmes obsolètes",
     "disconnected": "Déconnecté",
-    "connecting": "Connexion…"
+    "connecting": "Connexion…",
+    "sftp": "SFTP · {{target}}",
+    "scp": "Mode SCP · {{target}}"
   },
   "settings": {
     "title": "Paramètres",
@@ -254,5 +268,47 @@
     "remove": "Supprimer",
     "confirm_remove": "Supprimer la clé enregistrée de {{host}}:{{port}} ? Vous devrez confirmer la clé à la prochaine connexion.",
     "empty": "Aucun hôte connu pour l’instant."
+  },
+  "files": {
+    "path": "Chemin",
+    "up": "Dossier parent",
+    "refresh": "Actualiser",
+    "home": "Dossier personnel",
+    "new_folder": "Nouveau dossier",
+    "upload_files": "Envoyer des fichiers…",
+    "upload_folder": "Envoyer un dossier…",
+    "download": "Télécharger…",
+    "rename": "Renommer…",
+    "delete": "Supprimer",
+    "copy_path": "Copier le chemin",
+    "open": "Ouvrir",
+    "col_name": "Nom",
+    "col_size": "Taille",
+    "col_modified": "Modifié",
+    "col_rights": "Droits",
+    "empty": "Ce dossier est vide.",
+    "loading": "Chargement…",
+    "new_folder_title": "Nouveau dossier",
+    "rename_title": "Renommer",
+    "delete_confirm": "Supprimer {{count}} élément(s) sur le serveur ? Les dossiers sont supprimés avec tout leur contenu. Cette action est irréversible.",
+    "scp_mode": "Mode SCP : le serveur ne propose pas SFTP. Les dates de modification ne sont pas affichées.",
+    "open_files": "Ouvrir le transfert de fichiers (SFTP)",
+    "drop_here": "Déposez des fichiers ici pour les envoyer vers {{dir}}",
+    "transfers": "Transferts",
+    "clear_finished": "Retirer les terminés",
+    "cancel_transfer": "Annuler le transfert",
+    "queued": "En attente…",
+    "done": "{{files}} fichier(s) transféré(s)",
+    "done_skipped": "{{files}} fichier(s) transféré(s), {{skipped}} ignoré(s)",
+    "cancelled": "Annulé",
+    "failed": "Échec : {{error}}",
+    "conflict_title": "Existe déjà",
+    "conflict_file": "« {{name}} » existe déjà dans le dossier cible.",
+    "conflict_dir": "Le dossier « {{name}} » existe déjà dans le dossier cible.",
+    "overwrite": "Remplacer",
+    "merge": "Fusionner",
+    "skip": "Ignorer",
+    "keep_both": "Conserver les deux",
+    "apply_all": "Appliquer à tous les conflits restants"
   }
 }

@@ -9,6 +9,8 @@ use serde::Deserialize;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+use crate::files::transfer::ConflictChoice;
+
 /// Unanswered questions are given up after this long.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -18,6 +20,12 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 pub enum PromptAnswer {
     HostKey { trust: bool },
     Credentials { values: Vec<Zeroizing<String>>, save: bool },
+    /// A transfer target exists (no time limit; cancelled with the tab).
+    Conflict {
+        choice: ConflictChoice,
+        #[serde(default)]
+        all: bool,
+    },
     Cancelled,
 }
 
@@ -119,5 +127,13 @@ mod tests {
         }
         let a: PromptAnswer = serde_json::from_str(r#"{"kind":"cancelled"}"#).unwrap();
         assert!(matches!(a, PromptAnswer::Cancelled));
+    }
+
+    #[test]
+    fn conflict_answer_deserializes() {
+        let a: PromptAnswer = serde_json::from_str(r#"{"kind":"conflict","choice":"keepboth","all":true}"#).unwrap();
+        assert!(matches!(a, PromptAnswer::Conflict { choice: ConflictChoice::KeepBoth, all: true }));
+        let a: PromptAnswer = serde_json::from_str(r#"{"kind":"conflict","choice":"skip"}"#).unwrap();
+        assert!(matches!(a, PromptAnswer::Conflict { choice: ConflictChoice::Skip, all: false }));
     }
 }

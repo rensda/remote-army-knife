@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { usePointerDrag } from "../lib/pointerDrag";
 import { filterTree } from "../lib/treeFilter";
 import { parseQuickConnect, type QuickTarget } from "../lib/quickConnect";
 import { useVault } from "../stores/vault";
@@ -18,7 +19,15 @@ interface Props {
   onMoveFolder: (folderId: string, parentId: string | null) => void;
 }
 
-const DRAG_TYPE = "application/x-remotemanager";
+type DragItem = { kind: "session" | "folder"; id: string };
+
+/** `data-drop` of a tree drop target → folder id (`null` = top level, `undefined` = not ours). */
+function folderOfDrop(target: HTMLElement): string | null | undefined {
+  const d = target.dataset.drop;
+  if (d === "root") return null;
+  if (d?.startsWith("folder:")) return d.slice("folder:".length);
+  return undefined;
+}
 
 const byName = <T extends { name: string }>(a: T, b: T) =>
   a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
@@ -64,31 +73,17 @@ export default function SessionTree(props: Props) {
       return n;
     });
 
-  const startDrag = (e: DragEvent, kind: "session" | "folder", id: string) => {
-    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ kind, id }));
-    e.dataTransfer.effectAllowed = "move";
-  };
-
-  const drop = (e: DragEvent, folderId: string | null) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDropTarget(null);
-    const raw = e.dataTransfer.getData(DRAG_TYPE);
-    if (!raw) return;
-    const { kind, id } = JSON.parse(raw) as { kind: "session" | "folder"; id: string };
-    if (kind === "session") props.onMoveSession(id, folderId);
-    else if (id !== folderId) props.onMoveFolder(id, folderId);
-  };
-
-  const dropProps = (folderId: string | null) => ({
-    onDragOver: (e: DragEvent) => {
-      if (e.dataTransfer.types.includes(DRAG_TYPE)) {
-        e.preventDefault();
-        setDropTarget(folderId ?? "__root");
-      }
+  const dragItem = usePointerDrag<DragItem>({
+    onDrop: ({ kind, id }, target) => {
+      const folderId = folderOfDrop(target);
+      if (folderId === undefined) return;
+      if (kind === "session") props.onMoveSession(id, folderId);
+      else if (id !== folderId) props.onMoveFolder(id, folderId);
     },
-    onDragLeave: () => setDropTarget(null),
-    onDrop: (e: DragEvent) => drop(e, folderId),
+    onOver: (target) => {
+      const f = target ? folderOfDrop(target) : undefined;
+      setDropTarget(f === undefined ? null : (f ?? "__root"));
+    },
   });
 
   const isSelected = (kind: "session" | "folder", id: string) =>
@@ -107,9 +102,8 @@ export default function SessionTree(props: Props) {
           aria-selected={isSelected("folder", f.id)}
           className={`tree-row folder${isSelected("folder", f.id) ? " selected" : ""}${dropTarget === f.id ? " drop" : ""}`}
           style={{ paddingLeft: 6 + depth * 14 }}
-          draggable
-          onDragStart={(e) => startDrag(e, "folder", f.id)}
-          {...dropProps(f.id)}
+          data-drop={`folder:${f.id}`}
+          {...dragItem({ kind: "folder", id: f.id })}
           onClick={() => props.onSelect({ kind: "folder", id: f.id })}
           onDoubleClick={() => toggle(f.id)}
           onContextMenu={(e) => {
@@ -143,8 +137,7 @@ export default function SessionTree(props: Props) {
           className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
           style={{ paddingLeft: 20 + depth * 14 }}
           title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
-          draggable
-          onDragStart={(e) => startDrag(e, "session", s.id)}
+          {...dragItem({ kind: "session", id: s.id })}
           onClick={() => props.onSelect({ kind: "session", id: s.id })}
           onDoubleClick={() => props.onConnect(s.id)}
           onContextMenu={(e) => {
@@ -182,7 +175,7 @@ export default function SessionTree(props: Props) {
         ref={listRef}
         className={`tree${dropTarget === "__root" ? " drop" : ""}`}
         role="tree"
-        {...dropProps(null)}
+        data-drop="root"
         onClick={(e) => e.target === listRef.current && props.onSelect(null)}
         onContextMenu={(e) => {
           if (e.target === listRef.current) {

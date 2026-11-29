@@ -11,6 +11,7 @@ import {
 } from "../dialogs/SimpleDialogs";
 import CredentialDialog from "../dialogs/CredentialDialog";
 import HostKeyDialog from "../dialogs/HostKeyDialog";
+import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -93,11 +94,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const session = (id: string) => tree.sessions.find((s) => s.id === id);
   const folder = (id: string) => tree.folders.find((f) => f.id === id);
 
-  const connect = (sessionId: string) => {
+  /** `asFiles`: open an SSH session as a file-transfer (SFTP) tab. */
+  const connect = (sessionId: string, asFiles = false) => {
     const s = session(sessionId);
     if (!s) return;
     const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
-    tabs.open({ id: newTabId(), sessionId, protocol: s.protocol, title: s.name, state: "placeholder", info: { target } });
+    const protocol = asFiles ? "sftp" : s.protocol;
+    tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
   };
 
   const quickConnect = (q: QuickTarget) => {
@@ -230,6 +233,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       const s = session(sel.id);
       items = [
         { label: t("menu.connect"), onSelect: () => connect(sel.id) },
+        ...(s?.protocol === "ssh" ? [{ label: t("files.open_files"), onSelect: () => connect(sel.id, true) }] : []),
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
@@ -395,7 +399,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       {!locked && prompt && active && prompt.type === "credentials" && (
         <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
       )}
-      {!locked && prompt && active && prompt.type !== "credentials" && (
+      {!locked && prompt && active && prompt.type === "transferConflict" && (
+        <TransferConflictDialog key={prompt.promptId} event={prompt} />
+      )}
+      {!locked && prompt && active && (prompt.type === "hostKeyQuestion" || prompt.type === "hostKeyChanged") && (
         <HostKeyDialog
           key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
           event={prompt}

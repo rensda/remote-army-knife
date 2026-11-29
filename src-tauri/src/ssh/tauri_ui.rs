@@ -50,6 +50,9 @@ pub enum SshEvent {
     },
     Connected {
         legacy: bool,
+        /// File tabs: `"sftp"` or `"scp"`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<&'static str>,
     },
     Closed {
         reason: &'static str,
@@ -67,7 +70,8 @@ pub struct TauriSshUi {
     pub session_id: Option<String>,
     pub prompts: Prompts,
     pub events: Channel<SshEvent>,
-    pub data: Channel<InvokeResponseBody>,
+    /// Terminal output; `None` for file tabs.
+    pub data: Option<Channel<InvokeResponseBody>>,
 }
 
 impl TauriSshUi {
@@ -147,7 +151,9 @@ impl SshUi for TauriSshUi {
     }
 
     fn output(&self, utf8: Vec<u8>) {
-        let _ = self.data.send(InvokeResponseBody::Raw(utf8));
+        if let Some(d) = &self.data {
+            let _ = d.send(InvokeResponseBody::Raw(utf8));
+        }
     }
 
     fn closed(&self, reason: DisconnectReason) {

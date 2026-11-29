@@ -1,0 +1,1184 @@
+//! Per-tab transfer queue: uploads and downloads of files and folder trees, run one
+//! after another, with progress, conflict questions and cancel.
+//!
+//! Safety rules (spec / plan 3):
+//! - server-supplied names pass `sanitize_local_name` before touching the local disk;
+//! - recursion never follows directory symlinks (remote) or symlinks/junctions (local);
+//! - downloads go to `<name>.rmpart` and are renamed only when complete;
+//! - a failed or cancelled upload removes the partial remote file it created.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, watch, Notify};
+
+use super::fs::{Entry, EntryKind, FsError, RemoteFs, MAX_DEPTH};
+use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name};
+
+const BUF: usize = 256 * 1024;
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+const PART_SUFFIX: &str = ".rmpart";
+const MAX_KEEP_BOTH: u32 = 10_000;
+
+pub enum Job {
+    Upload { sources: Vec<PathBuf>, remote_dir: String },
+    Download { sources: Vec<String>, local_dir: PathBuf },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictChoice {
+    Overwrite,
+    Skip,
+    KeepBoth,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ConflictAnswer {
+    pub choice: ConflictChoice,
+    /// Apply to the rest of this transfer.
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TransferEvent {
+    Queued { id: u64, direction: &'static str, label: String },
+    Progress { id: u64, done_bytes: u64, total_bytes: u64, file: String },
+    Finished { id: u64, files: u32, skipped: u32 },
+    Failed { id: u64, code: String, file: Option<String> },
+    Cancelled { id: u64 },
+    /// Sent by the app's `TransferUi` (not by the queue) when it asks about a conflict.
+    Conflict { prompt_id: u64, id: u64, name: String, is_dir: bool },
+}
+
+/// Where the queue reports to and asks its questions.
+#[async_trait]
+pub trait TransferUi: Send + Sync + 'static {
+    fn event(&self, e: TransferEvent);
+    /// The target exists. Must answer `Cancel` when the tab goes away.
+    async fn conflict(&self, transfer: u64, name: &str, is_dir: bool) -> ConflictAnswer;
+}
+
+#[derive(Default)]
+struct Cancel {
+    flag: AtomicBool,
+    notify: Notify,
+}
+
+impl Cancel {
+    fn set(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+    fn is_set(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+    async fn wait(&self) {
+        loop {
+            let n = self.notify.notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            if self.is_set() {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+type Cancels = Arc<Mutex<HashMap<u64, Arc<Cancel>>>>;
+
+/// One queue per file tab. Cloning shares the queue.
+#[derive(Clone)]
+pub struct TransferQueue {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    tx: mpsc::UnboundedSender<(u64, Job)>,
+    next: AtomicU64,
+    cancels: Cancels,
+    ui: Arc<dyn TransferUi>,
+    shut: watch::Sender<bool>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn label(names: Vec<String>) -> String {
+    match names.len() {
+        0 => String::new(),
+        1 => names[0].clone(),
+        n => format!("{} (+{})", names[0], n - 1),
+    }
+}
+
+impl TransferQueue {
+    /// Starts the worker task (needs a Tokio runtime).
+    pub fn new(fs: Arc<dyn RemoteFs>, ui: Arc<dyn TransferUi>) -> TransferQueue {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (shut, shut_rx) = watch::channel(false);
+        let cancels: Cancels = Arc::default();
+        tokio::spawn(worker(fs, ui.clone(), rx, shut_rx, cancels.clone()));
+        TransferQueue { inner: Arc::new(Inner { tx, next: AtomicU64::new(0), cancels, ui, shut }) }
+    }
+
+    pub fn enqueue(&self, job: Job) -> u64 {
+        let id = self.inner.next.fetch_add(1, Ordering::SeqCst) + 1;
+        lock(&self.inner.cancels).insert(id, Arc::default());
+        let (direction, names) = match &job {
+            Job::Upload { sources, .. } => {
+                ("up", sources.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect())
+            }
+            Job::Download { sources, .. } => ("down", sources.iter().map(|s| path::file_name(s).to_string()).collect()),
+        };
+        self.inner.ui.event(TransferEvent::Queued { id, direction, label: label(names) });
+        let _ = self.inner.tx.send((id, job));
+        id
+    }
+
+    pub fn cancel(&self, id: u64) {
+        if let Some(c) = lock(&self.inner.cancels).get(&id) {
+            c.set();
+        }
+    }
+
+    /// Cancel everything; the worker cleans up the running transfer and stops.
+    pub fn shutdown(&self) {
+        let _ = self.inner.shut.send(true);
+        for c in lock(&self.inner.cancels).values() {
+            c.set();
+        }
+    }
+}
+
+async fn worker(
+    fs: Arc<dyn RemoteFs>,
+    ui: Arc<dyn TransferUi>,
+    mut rx: mpsc::UnboundedReceiver<(u64, Job)>,
+    mut shut: watch::Receiver<bool>,
+    cancels: Cancels,
+) {
+    loop {
+        let (id, job) = tokio::select! {
+            m = rx.recv() => match m {
+                Some(m) => m,
+                None => return,
+            },
+            _ = shut.changed() => return,
+        };
+        let cancel = lock(&cancels).get(&id).cloned().unwrap_or_default();
+        let end = if cancel.is_set() {
+            TransferEvent::Cancelled { id }
+        } else {
+            let mut run = Run {
+                fs: fs.as_ref(),
+                ui: ui.as_ref(),
+                id,
+                cancel: cancel.clone(),
+                done: 0,
+                total: 0,
+                files: 0,
+                skipped: 0,
+                last: None,
+                sticky_dir: None,
+                sticky_file: None,
+                file: String::new(),
+            };
+            let r = match job {
+                Job::Download { sources, local_dir } => run.download(sources, local_dir).await,
+                Job::Upload { sources, remote_dir } => run.upload(sources, remote_dir).await,
+            };
+            match r {
+                Ok(()) => {
+                    run.progress(true);
+                    TransferEvent::Finished { id, files: run.files, skipped: run.skipped }
+                }
+                Err(Stop::Cancelled) => TransferEvent::Cancelled { id },
+                Err(Stop::Failed { code, file }) => TransferEvent::Failed { id, code: code.to_string(), file },
+            }
+        };
+        lock(&cancels).remove(&id);
+        ui.event(end);
+    }
+}
+
+enum Stop {
+    Cancelled,
+    Failed { code: &'static str, file: Option<String> },
+}
+
+type R<T> = Result<T, Stop>;
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A file or folder to transfer; `name` is already the (safe) target name.
+enum Node<S> {
+    File { src: S, name: String, size: u64, mtime: Option<i64> },
+    Dir { name: String, children: Vec<Node<S>> },
+}
+
+impl<S> Node<S> {
+    fn size(&self) -> u64 {
+        match self {
+            Node::File { size, .. } => *size,
+            Node::Dir { children, .. } => children.iter().map(Node::size).sum(),
+        }
+    }
+    fn files(&self) -> u32 {
+        match self {
+            Node::File { .. } => 1,
+            Node::Dir { children, .. } => children.iter().map(Node::files).sum(),
+        }
+    }
+}
+
+struct Run<'a> {
+    fs: &'a dyn RemoteFs,
+    ui: &'a dyn TransferUi,
+    id: u64,
+    cancel: Arc<Cancel>,
+    done: u64,
+    total: u64,
+    files: u32,
+    skipped: u32,
+    last: Option<Instant>,
+    /// "Apply to all" answers, kept apart: merging folders must not mean overwriting files.
+    sticky_dir: Option<ConflictChoice>,
+    sticky_file: Option<ConflictChoice>,
+    /// Current file (for progress and errors).
+    file: String,
+}
+
+fn remote_err(file: &str) -> impl Fn(FsError) -> Stop + '_ {
+    move |e| Stop::Failed { code: e.code(), file: Some(file.to_string()) }
+}
+
+fn io_stop(code: &'static str, file: &str) -> Stop {
+    Stop::Failed { code, file: Some(file.to_string()) }
+}
+
+const LOCAL: &str = "files.local_io";
+const REMOTE: &str = "files.remote_io";
+
+fn local_exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// A real directory (not a symlink or junction to one).
+fn local_is_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+fn mtime_of(m: &std::fs::Metadata) -> Option<i64> {
+    m.modified().ok()?.duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok())
+}
+
+/// Walk local sources (blocking). Symlinks to files count as files; symlinks and
+/// junctions to directories are skipped (`std` reports both as symlinks).
+fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<Option<Node<PathBuf>>> {
+    if cancel.is_set() {
+        return Err(Stop::Cancelled);
+    }
+    let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let md = std::fs::symlink_metadata(p).map_err(|_| io_stop(LOCAL, &shown))?;
+    let Some(name) = p.file_name().and_then(|n| n.to_str()).filter(|n| valid_remote_name(n)).map(str::to_string) else {
+        *skipped += 1;
+        return Ok(None);
+    };
+    if md.file_type().is_symlink() {
+        return Ok(match std::fs::metadata(p) {
+            Ok(t) if t.is_file() => Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t) }),
+            _ => {
+                *skipped += 1;
+                None
+            }
+        });
+    }
+    if md.is_file() {
+        return Ok(Some(Node::File { src: p.to_path_buf(), name, size: md.len(), mtime: mtime_of(&md) }));
+    }
+    if !md.is_dir() {
+        *skipped += 1;
+        return Ok(None);
+    }
+    if depth >= MAX_DEPTH {
+        return Err(io_stop("files.too_deep", &shown));
+    }
+    let mut entries: Vec<PathBuf> =
+        std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &shown))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    let mut children = Vec::new();
+    for e in entries {
+        if let Some(n) = scan_local(&e, cancel, skipped, depth + 1)? {
+            children.push(n);
+        }
+    }
+    Ok(Some(Node::Dir { name, children }))
+}
+
+impl<'a> Run<'a> {
+    fn progress(&mut self, force: bool) {
+        let now = Instant::now();
+        if force || self.last.is_none_or(|l| now.duration_since(l) >= PROGRESS_EVERY) {
+            self.last = Some(now);
+            self.ui.event(TransferEvent::Progress {
+                id: self.id,
+                done_bytes: self.done,
+                total_bytes: self.total,
+                file: self.file.clone(),
+            });
+        }
+    }
+
+    fn check(&self) -> R<()> {
+        if self.cancel.is_set() {
+            Err(Stop::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn skip_node<S>(&mut self, n: &Node<S>) {
+        self.skipped += n.files();
+        self.done += n.size();
+        self.progress(false);
+    }
+
+    /// Ask (or use the remembered "apply to all" answer). `Cancel` ends the job.
+    async fn decide(&mut self, name: &str, is_dir: bool) -> R<ConflictChoice> {
+        let remembered = if is_dir { self.sticky_dir } else { self.sticky_file };
+        let choice = match remembered {
+            Some(c) => c,
+            None => {
+                let cancel = self.cancel.clone();
+                let a = tokio::select! {
+                    _ = cancel.wait() => return Err(Stop::Cancelled),
+                    a = self.ui.conflict(self.id, name, is_dir) => a,
+                };
+                if a.all {
+                    if is_dir {
+                        self.sticky_dir = Some(a.choice);
+                    } else {
+                        self.sticky_file = Some(a.choice);
+                    }
+                }
+                a.choice
+            }
+        };
+        if choice == ConflictChoice::Cancel {
+            return Err(Stop::Cancelled);
+        }
+        Ok(choice)
+    }
+
+    /// Copy until EOF, honouring cancel, counting progress.
+    async fn copy(
+        &mut self,
+        r: &mut (dyn AsyncRead + Send + Unpin),
+        w: &mut (dyn AsyncWrite + Send + Unpin),
+        read_code: &'static str,
+        write_code: &'static str,
+    ) -> R<()> {
+        let cancel = self.cancel.clone();
+        let mut buf = vec![0u8; BUF];
+        loop {
+            let n = tokio::select! {
+                biased;
+                _ = cancel.wait() => return Err(Stop::Cancelled),
+                n = r.read(&mut buf) => n.map_err(|_| io_stop(read_code, &self.file))?,
+            };
+            if n == 0 {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.wait() => return Err(Stop::Cancelled),
+                res = w.write_all(&buf[..n]) => res.map_err(|_| io_stop(write_code, &self.file))?,
+            }
+            self.done += n as u64;
+            self.progress(false);
+        }
+    }
+
+    // ----- download --------------------------------------------------------------------
+
+    fn scan_remote(&mut self, remote: String, e: Entry, depth: usize) -> BoxFut<'_, R<Option<Node<String>>>> {
+        Box::pin(async move {
+            self.check()?;
+            let Some(name) = sanitize_local_name(&e.name) else {
+                self.skipped += 1;
+                return Ok(None);
+            };
+            match e.kind {
+                EntryKind::File => Ok(Some(Node::File { src: remote, name, size: e.size, mtime: e.modified })),
+                EntryKind::Symlink if e.link_target_kind == Some(EntryKind::File) => {
+                    let t = self.fs.stat(&remote).await.map_err(remote_err(&e.name))?;
+                    Ok(Some(Node::File { src: remote, name, size: t.size, mtime: t.modified }))
+                }
+                EntryKind::Dir => {
+                    if depth >= MAX_DEPTH {
+                        return Err(io_stop("files.too_deep", &e.name));
+                    }
+                    let list = self.fs.list(&remote).await.map_err(remote_err(&e.name))?;
+                    let mut children = Vec::new();
+                    for c in list {
+                        if !valid_remote_name(&c.name) {
+                            // a path, not a name: never join it
+                            self.skipped += 1;
+                            continue;
+                        }
+                        let child = path::join(&remote, &c.name);
+                        if let Some(n) = self.scan_remote(child, c, depth + 1).await? {
+                            children.push(n);
+                        }
+                    }
+                    Ok(Some(Node::Dir { name, children }))
+                }
+                // directory symlinks, dangling links, devices, sockets
+                _ => {
+                    self.skipped += 1;
+                    Ok(None)
+                }
+            }
+        })
+    }
+
+    async fn download(&mut self, sources: Vec<String>, local_dir: PathBuf) -> R<()> {
+        let mut nodes = Vec::new();
+        for s in sources {
+            let e = self.fs.lstat(&s).await.map_err(remote_err(path::file_name(&s)))?;
+            if let Some(n) = self.scan_remote(s, e, 0).await? {
+                nodes.push(n);
+            }
+        }
+        self.total = nodes.iter().map(Node::size).sum();
+        for n in &nodes {
+            self.down_node(n, &local_dir).await?;
+        }
+        Ok(())
+    }
+
+    fn free_local(dir: &Path, name: &str) -> Option<String> {
+        (1..=MAX_KEEP_BOTH).map(|i| keep_both_name(name, i)).find(|c| !local_exists(&dir.join(c)))
+    }
+
+    fn down_node<'b>(&'b mut self, n: &'b Node<String>, dir: &'b Path) -> BoxFut<'b, R<()>> {
+        Box::pin(async move {
+            self.check()?;
+            match n {
+                Node::Dir { name, children, .. } => {
+                    self.file = name.clone();
+                    let mut target = dir.join(name);
+                    let mut merge = false;
+                    if local_exists(&target) {
+                        match self.decide(name, true).await? {
+                            ConflictChoice::Skip => {
+                                self.skip_node(n);
+                                return Ok(());
+                            }
+                            ConflictChoice::Overwrite if local_is_dir(&target) => merge = true,
+                            ConflictChoice::Overwrite => return Err(io_stop("files.exists", name)),
+                            _ => {
+                                let free = Self::free_local(dir, name).ok_or_else(|| io_stop("files.exists", name))?;
+                                target = dir.join(free);
+                            }
+                        }
+                    }
+                    if !merge {
+                        tokio::fs::create_dir(&target).await.map_err(|_| io_stop(LOCAL, name))?;
+                    }
+                    for c in children {
+                        self.down_node(c, &target).await?;
+                    }
+                    Ok(())
+                }
+                Node::File { src, name, size, mtime } => {
+                    self.file = name.clone();
+                    let mut target = dir.join(name);
+                    if local_exists(&target) {
+                        match self.decide(name, false).await? {
+                            ConflictChoice::Skip => {
+                                self.skip_node(n);
+                                return Ok(());
+                            }
+                            ConflictChoice::Overwrite if local_is_dir(&target) => return Err(io_stop("files.exists", name)),
+                            ConflictChoice::Overwrite => {}
+                            _ => {
+                                let free = Self::free_local(dir, name).ok_or_else(|| io_stop("files.exists", name))?;
+                                target = dir.join(free);
+                            }
+                        }
+                    }
+                    debug_assert!(target.starts_with(dir));
+                    self.download_file(src, &target, *size, *mtime).await?;
+                    self.files += 1;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// Create a new part file next to `target` (`name.rmpart`, `name.1.rmpart`, …); never
+    /// opens an existing file, so nothing of the user's is truncated or later deleted.
+    async fn create_local_part(&self, target: &Path) -> R<(PathBuf, tokio::fs::File)> {
+        let base = target.file_name().unwrap_or_default().to_os_string();
+        for i in 0..MAX_KEEP_BOTH {
+            let mut name = base.clone();
+            if i > 0 {
+                name.push(format!(".{i}"));
+            }
+            name.push(PART_SUFFIX);
+            let part = target.with_file_name(name);
+            match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
+                Ok(f) => return Ok((part, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(io_stop(LOCAL, &self.file)),
+            }
+        }
+        Err(io_stop("files.exists", &self.file))
+    }
+
+    async fn download_file(&mut self, remote: &str, target: &Path, _size: u64, mtime: Option<i64>) -> R<()> {
+        let mut reader = self.fs.open_read(remote).await.map_err(remote_err(&self.file.clone()))?;
+        let (part, mut f) = self.create_local_part(target).await?;
+        let r: R<()> = async {
+            self.copy(&mut reader, &mut f, REMOTE, LOCAL).await?;
+            f.flush().await.map_err(|_| io_stop(LOCAL, &self.file))?;
+            let f = f.into_std().await;
+            if let Some(t) = mtime.and_then(|t| u64::try_from(t).ok()) {
+                let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(t));
+            }
+            drop(f);
+            tokio::fs::rename(&part, target).await.map_err(|_| io_stop(LOCAL, &self.file))
+        }
+        .await;
+        if r.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        r
+    }
+
+    // ----- upload ----------------------------------------------------------------------
+
+    async fn upload(&mut self, sources: Vec<PathBuf>, remote_dir: String) -> R<()> {
+        let cancel = self.cancel.clone();
+        let scanned = tokio::task::spawn_blocking(move || {
+            let mut skipped = 0;
+            let mut nodes = Vec::new();
+            for s in &sources {
+                if let Some(n) = scan_local(s, &cancel, &mut skipped, 0)? {
+                    nodes.push(n);
+                }
+            }
+            Ok::<_, Stop>((nodes, skipped))
+        })
+        .await
+        .map_err(|_| io_stop(LOCAL, ""))?;
+        let (nodes, skipped) = scanned?;
+        self.skipped += skipped;
+        self.total = nodes.iter().map(Node::size).sum();
+        for n in &nodes {
+            self.up_node(n, &remote_dir).await?;
+        }
+        Ok(())
+    }
+
+    async fn free_remote(&self, dir: &str, name: &str) -> R<String> {
+        for i in 1..=MAX_KEEP_BOTH {
+            let c = keep_both_name(name, i);
+            match self.fs.lstat(&path::join(dir, &c)).await {
+                Err(FsError::NotFound) => return Ok(c),
+                Err(e) => return Err(remote_err(name)(e)),
+                Ok(_) => {}
+            }
+        }
+        Err(io_stop("files.exists", name))
+    }
+
+    fn up_node<'b>(&'b mut self, n: &'b Node<PathBuf>, dir: &'b str) -> BoxFut<'b, R<()>> {
+        Box::pin(async move {
+            self.check()?;
+            match n {
+                Node::Dir { name, children, .. } => {
+                    self.file = name.clone();
+                    let mut target = path::join(dir, name);
+                    let mut merge = false;
+                    match self.fs.lstat(&target).await {
+                        Err(FsError::NotFound) => {}
+                        Err(e) => return Err(remote_err(name)(e)),
+                        Ok(existing) => match self.decide(name, true).await? {
+                            ConflictChoice::Skip => {
+                                self.skip_node(n);
+                                return Ok(());
+                            }
+                            ConflictChoice::Overwrite if existing.kind == EntryKind::Dir => merge = true,
+                            ConflictChoice::Overwrite => return Err(io_stop("files.exists", name)),
+                            _ => target = path::join(dir, &self.free_remote(dir, name).await?),
+                        },
+                    }
+                    if !merge {
+                        self.fs.mkdir(&target).await.map_err(remote_err(name))?;
+                    }
+                    for c in children {
+                        self.up_node(c, &target).await?;
+                    }
+                    Ok(())
+                }
+                Node::File { src, name, size, mtime } => {
+                    self.file = name.clone();
+                    let mut target = path::join(dir, name);
+                    match self.fs.lstat(&target).await {
+                        Err(FsError::NotFound) => {}
+                        Err(e) => return Err(remote_err(name)(e)),
+                        Ok(existing) => match self.decide(name, false).await? {
+                            ConflictChoice::Skip => {
+                                self.skip_node(n);
+                                return Ok(());
+                            }
+                            ConflictChoice::Overwrite if existing.kind == EntryKind::Dir => {
+                                return Err(io_stop("files.exists", name))
+                            }
+                            ConflictChoice::Overwrite => {}
+                            _ => target = path::join(dir, &self.free_remote(dir, name).await?),
+                        },
+                    }
+                    self.upload_file(src, &target, *size, *mtime).await?;
+                    self.files += 1;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// A free hidden temp name next to `target`: `.name.rmpart`, `.name.1.rmpart`, …
+    async fn free_remote_part(&self, target: &str) -> R<String> {
+        let (dir, name) = (path::parent(target), path::file_name(target).to_string());
+        for i in 0..MAX_KEEP_BOTH {
+            let cand = if i == 0 { format!(".{name}{PART_SUFFIX}") } else { format!(".{name}.{i}{PART_SUFFIX}") };
+            let p = path::join(&dir, &cand);
+            match self.fs.lstat(&p).await {
+                Err(FsError::NotFound) => return Ok(p),
+                Err(e) => return Err(remote_err(&name)(e)),
+                Ok(_) => {}
+            }
+        }
+        Err(io_stop("files.exists", &name))
+    }
+
+    /// Upload to a hidden temp file and rename it onto `target` only when complete, so
+    /// an interrupted upload (cancel, closed tab, lost connection, quit) never leaves a
+    /// truncated file under the real name, and an overwritten original survives.
+    async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>) -> R<()> {
+        let part = self.free_remote_part(target).await?;
+        let mut opened = false;
+        let r: R<()> = async {
+            let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
+            let mut w = self.fs.open_write(&part, size).await.map_err(remote_err(&self.file.clone()))?;
+            opened = true;
+            self.copy(&mut f, &mut w, LOCAL, REMOTE).await?;
+            let cancel = self.cancel.clone();
+            tokio::select! {
+                biased;
+                _ = cancel.wait() => return Err(Stop::Cancelled),
+                res = w.shutdown() => res.map_err(|_| io_stop(REMOTE, &self.file))?,
+            }
+            drop(w);
+            if let Some(t) = mtime {
+                let _ = self.fs.set_modified(&part, t).await;
+            }
+            self.check()?;
+            self.fs.replace(&part, target).await.map_err(remote_err(&self.file.clone()))
+        }
+        .await;
+        if r.is_err() && opened {
+            let _ = self.fs.remove_file(&part).await;
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::memfs::MemFs;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct TestUi {
+        events: Mutex<Vec<TransferEvent>>,
+        answers: Mutex<VecDeque<ConflictAnswer>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl TestUi {
+        fn with_answers(a: Vec<ConflictAnswer>) -> Arc<TestUi> {
+            Arc::new(TestUi { answers: Mutex::new(a.into()), ..Default::default() })
+        }
+        fn events(&self) -> Vec<TransferEvent> {
+            self.events.lock().unwrap().clone()
+        }
+        fn end_of(&self, id: u64) -> Option<TransferEvent> {
+            self.events().into_iter().find(|e| match e {
+                TransferEvent::Finished { id: i, .. } | TransferEvent::Failed { id: i, .. } | TransferEvent::Cancelled { id: i } => *i == id,
+                _ => false,
+            })
+        }
+        async fn wait_end(&self, id: u64) -> TransferEvent {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(e) = self.end_of(id) {
+                    return e;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "transfer {id} did not end: {:?}", self.events());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        async fn wait_progress(&self, id: u64) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while !self.events().iter().any(|e| matches!(e, TransferEvent::Progress { id: i, done_bytes, .. } if *i == id && *done_bytes > 0)) {
+                assert!(tokio::time::Instant::now() < deadline, "no progress");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    #[async_trait]
+    impl TransferUi for TestUi {
+        fn event(&self, e: TransferEvent) {
+            self.events.lock().unwrap().push(e);
+        }
+        async fn conflict(&self, _transfer: u64, name: &str, _is_dir: bool) -> ConflictAnswer {
+            self.asked.lock().unwrap().push(name.to_string());
+            let next = self.answers.lock().unwrap().pop_front();
+            match next {
+                Some(a) => a,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    fn answer(choice: ConflictChoice, all: bool) -> ConflictAnswer {
+        ConflictAnswer { choice, all }
+    }
+
+    fn queue(fs: &MemFs, ui: &Arc<TestUi>) -> TransferQueue {
+        TransferQueue::new(Arc::new(fs.clone()), ui.clone())
+    }
+
+    fn finished(e: TransferEvent) -> (u32, u32) {
+        match e {
+            TransferEvent::Finished { files, skipped, .. } => (files, skipped),
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    fn all_files(dir: &std::path::Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in walk(dir) {
+            out.push(e.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+        out.sort();
+        out
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.push(p.clone());
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn download_tree_preserves_structure_and_mtime() {
+        let fs = MemFs::new();
+        fs.v().put("/d/a.txt", b"hello", 0o644);
+        fs.v().put("/d/sub/b.bin", &[7u8; 300_000], 0o644);
+        fs.v().set_mtime("/d/a.txt", 1_600_000_000).unwrap();
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (2, 0));
+        assert_eq!(all_files(local.path()), ["d", "d/a.txt", "d/sub", "d/sub/b.bin"]);
+        assert_eq!(std::fs::read(local.path().join("d/a.txt")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(local.path().join("d/sub/b.bin")).unwrap(), vec![7u8; 300_000]);
+        let mtime = std::fs::metadata(local.path().join("d/a.txt")).unwrap().modified().unwrap();
+        assert_eq!(mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1_600_000_000);
+        assert!(matches!(ui.events()[0], TransferEvent::Queued { id: i, direction: "down", .. } if i == id));
+    }
+
+    #[tokio::test]
+    async fn upload_tree_creates_dirs_and_files() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let src = local.path().join("proj");
+        std::fs::create_dir_all(src.join("src")).unwrap();
+        std::fs::write(src.join("README.md"), b"readme").unwrap();
+        std::fs::write(src.join("src/main.rs"), b"fn main() {}").unwrap();
+        std::fs::write(local.path().join("single.txt"), b"one").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![src, local.path().join("single.txt")], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (3, 0));
+        let v = fs.v();
+        assert_eq!(v.read("/home/u/proj/README.md").unwrap(), b"readme");
+        assert_eq!(v.read("/home/u/proj/src/main.rs").unwrap(), b"fn main() {}");
+        assert_eq!(v.read("/home/u/single.txt").unwrap(), b"one");
+    }
+
+    #[tokio::test]
+    async fn download_never_escapes_target_dir() {
+        let fs = MemFs::new();
+        fs.v().put("/d/CON", b"c", 0o644);
+        fs.v().put("/d/x:y", b"x", 0o644);
+        let fake = |name: &str| Entry { name: name.into(), kind: EntryKind::File, size: 1, modified: None, mode: Some(0o100644), link_target_kind: None };
+        fs.knobs.lock().unwrap().extra.insert("/d".into(), vec![fake("../evil"), fake("a/b"), fake("..\\evil2")]);
+        let ui = Arc::new(TestUi::default());
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("target");
+        std::fs::create_dir(&local).unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.clone() });
+        assert_eq!(finished(ui.wait_end(id).await), (2, 3));
+        assert_eq!(all_files(root.path()), ["target", "target/d", "target/d/_CON", "target/d/x_y"]);
+    }
+
+    #[tokio::test]
+    async fn recursive_download_does_not_follow_dir_symlinks() {
+        let fs = MemFs::new();
+        fs.v().put("/d/f.txt", b"f", 0o644);
+        fs.v().symlink("/d/loop", "/d").unwrap();
+        fs.v().put("/target.txt", b"t", 0o644);
+        fs.v().symlink("/d/filelink", "/target.txt").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (2, 1));
+        assert_eq!(all_files(local.path()), ["d", "d/f.txt", "d/filelink"]);
+        assert_eq!(std::fs::read(local.path().join("d/filelink")).unwrap(), b"t");
+    }
+
+    #[tokio::test]
+    async fn conflict_apply_to_all_asks_once() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let mut sources = Vec::new();
+        for i in 0..5 {
+            let p = local.path().join(format!("f{i}.txt"));
+            std::fs::write(&p, b"new").unwrap();
+            fs.v().put(&format!("/home/u/f{i}.txt"), b"old", 0o644);
+            sources.push(p);
+        }
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Skip, true)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (0, 5));
+        assert_eq!(ui.asked.lock().unwrap().len(), 1);
+        assert_eq!(fs.v().read("/home/u/f3.txt").unwrap(), b"old");
+    }
+
+    fn remote_names(fs: &MemFs, dir: &str) -> Vec<String> {
+        fs.v().list(dir).unwrap().into_iter().map(|(n, _)| n).collect()
+    }
+
+    #[tokio::test]
+    async fn upload_writes_to_hidden_temp_name_until_complete() {
+        let fs = MemFs::new();
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(1));
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("new.bin"), vec![3u8; 8 * 1024 * 1024]).unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("new.bin")], remote_dir: "/home/u".into() });
+        ui.wait_progress(id).await;
+        assert_eq!(remote_names(&fs, "/home/u"), [".new.bin.rmpart"], "real name appears only when complete");
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(remote_names(&fs, "/home/u"), ["new.bin"]);
+        assert_eq!(fs.v().read("/home/u/new.bin").unwrap().len(), 8 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn overwrite_then_cancel_keeps_original() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/big.bin", b"original", 0o644);
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(2));
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("big.bin"), vec![1u8; 50 * 1024 * 1024]).unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: "/home/u".into() });
+        ui.wait_progress(id).await;
+        q.cancel(id);
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert_eq!(fs.v().read("/home/u/big.bin").unwrap(), b"original");
+        assert_eq!(remote_names(&fs, "/home/u"), ["big.bin"], "temp file removed");
+    }
+
+    #[tokio::test]
+    async fn existing_remote_temp_name_is_not_clobbered() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/.a.txt.rmpart", b"someone else's", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"new").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(fs.v().read("/home/u/.a.txt.rmpart").unwrap(), b"someone else's");
+        assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn existing_local_part_file_is_not_clobbered() {
+        let fs = MemFs::new();
+        fs.v().put("/r/video.mp4", b"remote", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("video.mp4.rmpart"), b"keep me").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/r/video.mp4".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(std::fs::read(local.path().join("video.mp4.rmpart")).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(local.path().join("video.mp4")).unwrap(), b"remote");
+        assert_eq!(all_files(local.path()), ["video.mp4", "video.mp4.rmpart"]);
+    }
+
+    #[tokio::test]
+    async fn merge_all_for_folders_still_asks_about_files() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/proj/a.txt", b"old", 0o644);
+        fs.v().put("/home/u/proj/sub/b.txt", b"old", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        let src = local.path().join("proj");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"new").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"new").unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true), answer(ConflictChoice::Skip, true)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![src], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (0, 2));
+        // "proj" (merge, all folders) and "a.txt" (skip, all files); "sub" and "b.txt" follow those answers
+        assert_eq!(ui.asked.lock().unwrap().as_slice(), ["proj", "a.txt"]);
+        assert_eq!(fs.v().read("/home/u/proj/a.txt").unwrap(), b"old");
+        assert_eq!(fs.v().read("/home/u/proj/sub/b.txt").unwrap(), b"old");
+    }
+
+    #[tokio::test]
+    async fn overwrite_replaces_and_merges_folders() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/proj/keep.txt", b"keep", 0o644);
+        fs.v().put("/home/u/proj/a.txt", b"old", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        let src = local.path().join("proj");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), b"new").unwrap();
+        // folder: merge (for all folders); file: overwrite
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true), answer(ConflictChoice::Overwrite, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![src], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(fs.v().read("/home/u/proj/a.txt").unwrap(), b"new");
+        assert_eq!(fs.v().read("/home/u/proj/keep.txt").unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn keep_both_picks_free_name() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/a.txt", b"0", 0o644);
+        fs.v().put("/home/u/a (1).txt", b"1", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"2").unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::KeepBoth, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(fs.v().read("/home/u/a (2).txt").unwrap(), b"2");
+        assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"0");
+    }
+
+    #[tokio::test]
+    async fn keep_both_on_download_and_cancel_answer() {
+        let fs = MemFs::new();
+        fs.v().put("/r/a.txt", b"remote", 0o644);
+        fs.v().put("/r/b.txt", b"remote", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"local").unwrap();
+        std::fs::write(local.path().join("b.txt"), b"local").unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::KeepBoth, false), answer(ConflictChoice::Cancel, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/r/a.txt".into(), "/r/b.txt".into()], local_dir: local.path().to_path_buf() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert_eq!(std::fs::read(local.path().join("a (1).txt")).unwrap(), b"remote");
+        assert_eq!(std::fs::read(local.path().join("b.txt")).unwrap(), b"local");
+    }
+
+    #[tokio::test]
+    async fn cancel_mid_download_removes_part_file() {
+        let fs = MemFs::new();
+        fs.v().put("/big.bin", &vec![1u8; 50 * 1024 * 1024], 0o644);
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(2));
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/big.bin".into()], local_dir: local.path().to_path_buf() });
+        ui.wait_progress(id).await;
+        q.cancel(id);
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert!(all_files(local.path()).is_empty(), "{:?}", all_files(local.path()));
+    }
+
+    #[tokio::test]
+    async fn cancel_mid_upload_removes_remote_part() {
+        let fs = MemFs::new();
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(2));
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("big.bin"), vec![1u8; 50 * 1024 * 1024]).unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: "/home/u".into() });
+        ui.wait_progress(id).await;
+        q.cancel(id);
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert!(!fs.v().exists("/home/u/big.bin"));
+    }
+
+    #[tokio::test]
+    async fn cancel_before_start_and_while_asking() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/a.txt", b"old", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"new").unwrap();
+        let ui = Arc::new(TestUi::default()); // never answers
+        let q = queue(&fs, &ui);
+        let asking = q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+        let waiting = q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+        while ui.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        q.cancel(waiting);
+        q.cancel(asking);
+        assert!(matches!(ui.wait_end(asking).await, TransferEvent::Cancelled { .. }));
+        assert!(matches!(ui.wait_end(waiting).await, TransferEvent::Cancelled { .. }));
+        assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"old");
+    }
+
+    #[tokio::test]
+    async fn failure_moves_on_to_next_job() {
+        let fs = MemFs::new();
+        fs.v().put("/bad.bin", &vec![0u8; 200_000], 0o644);
+        fs.knobs.lock().unwrap().fail_read_after = Some(100_000);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("ok.txt"), b"ok").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let bad = q.enqueue(Job::Download { sources: vec!["/bad.bin".into()], local_dir: local.path().to_path_buf() });
+        let good = q.enqueue(Job::Upload { sources: vec![local.path().join("ok.txt")], remote_dir: "/home/u".into() });
+        match ui.wait_end(bad).await {
+            TransferEvent::Failed { code, file, .. } => {
+                assert_eq!(code, "files.remote_io");
+                assert_eq!(file.as_deref(), Some("bad.bin"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(finished(ui.wait_end(good).await), (1, 0));
+        assert_eq!(all_files(local.path()), ["ok.txt"], "no part file left");
+    }
+
+    fn nested(depth: usize) -> String {
+        let mut p = String::from("/d");
+        for _ in 0..depth {
+            p.push_str("/x");
+        }
+        p
+    }
+
+    #[tokio::test]
+    async fn download_refuses_endless_nesting() {
+        let fs = MemFs::new();
+        fs.v().mkdir_all(&nested(MAX_DEPTH + 20));
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.too_deep"));
+        assert!(all_files(local.path()).is_empty(), "fails during the scan, before writing");
+    }
+
+    #[tokio::test]
+    async fn moderate_nesting_is_fine() {
+        let fs = MemFs::new();
+        fs.v().put(&format!("{}/f.txt", nested(40)), b"f", 0o644);
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d/x".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn recursive_delete_refuses_endless_nesting() {
+        let fs = MemFs::new();
+        fs.v().mkdir_all(&nested(MAX_DEPTH + 20));
+        let r = crate::files::fs::remove_recursive(&fs, "/d").await;
+        assert_eq!(r.unwrap_err(), FsError::TooDeep);
+        assert_eq!(FsError::TooDeep.code(), "files.too_deep");
+    }
+
+    #[tokio::test]
+    async fn missing_source_fails_with_code() {
+        let fs = MemFs::new();
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/nope".into()], local_dir: local.path().to_path_buf() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.not_found"));
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("nope")], remote_dir: "/home/u".into() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.local_io"));
+    }
+
+    #[tokio::test]
+    async fn progress_is_throttled() {
+        let fs = MemFs::new();
+        fs.v().put("/big.bin", &vec![1u8; 20 * 1024 * 1024], 0o644);
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let start = std::time::Instant::now();
+        let id = q.enqueue(Job::Download { sources: vec!["/big.bin".into()], local_dir: local.path().to_path_buf() });
+        ui.wait_end(id).await;
+        let ms = start.elapsed().as_millis() as usize;
+        let progress: Vec<_> = ui.events().into_iter().filter(|e| matches!(e, TransferEvent::Progress { .. })).collect();
+        assert!(progress.len() <= ms / 200 + 2, "{} progress events in {ms} ms", progress.len());
+        assert!(matches!(progress.last(), Some(TransferEvent::Progress { done_bytes, total_bytes, .. }) if done_bytes == total_bytes && *total_bytes == 20 * 1024 * 1024));
+    }
+
+    #[test]
+    fn events_serialize_camel_case() {
+        let e = TransferEvent::Progress { id: 1, done_bytes: 2, total_bytes: 3, file: "a".into() };
+        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"type":"progress","id":1,"doneBytes":2,"totalBytes":3,"file":"a"}"#);
+        let a: ConflictAnswer = serde_json::from_str(r#"{"choice":"keepboth","all":true}"#).unwrap();
+        assert_eq!((a.choice, a.all), (ConflictChoice::KeepBoth, true));
+    }
+}

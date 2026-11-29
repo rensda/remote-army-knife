@@ -35,8 +35,10 @@ export default function StatusBar() {
 
   let left = activeTab ? activeTab.title : "";
   let warn: string | null = null;
-  if (activeTab?.protocol === "ssh") {
-    const base = t("status.ssh", { target: activeTab.info?.target ?? activeTab.title });
+  if (activeTab?.protocol === "ssh" || activeTab?.protocol === "sftp") {
+    const target = activeTab.info?.target ?? activeTab.title;
+    const key = activeTab.protocol === "ssh" ? "status.ssh" : activeTab.info?.mode === "scp" ? "status.scp" : "status.sftp";
+    const base = t(key, { target });
     if (activeTab.state === "connected") {
       left = `${base} · ${t("status.host_key_ok")}`;
       if (activeTab.info?.legacy) warn = t("status.legacy");

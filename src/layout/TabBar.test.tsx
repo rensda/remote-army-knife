@@ -38,3 +38,18 @@ test("close button closes tab", async () => {
   await userEvent.click(screen.getAllByRole("button", { name: "Close tab" })[0]);
   expect(useTabs.getState().tabs.map((t) => t.id)).toEqual(["b"]);
 });
+
+/** jsdom has no layout: `elementFromPoint` answers with the element given. */
+function stubPoint(el: Element) {
+  Object.defineProperty(document, "elementFromPoint", { value: vi.fn(() => el), configurable: true, writable: true });
+}
+
+test("dragging a tab onto another reorders", () => {
+  render(<TabBar onNewTab={() => {}} />);
+  const [a, b] = screen.getAllByRole("tab");
+  stubPoint(b);
+  fireEvent.pointerDown(a, { button: 0, clientX: 5, clientY: 5 });
+  fireEvent.pointerMove(window, { clientX: 120, clientY: 5, buttons: 1 });
+  fireEvent.pointerUp(window, { clientX: 120, clientY: 5 });
+  expect(useTabs.getState().tabs.map((t) => t.id)).toEqual(["b", "a"]);
+});

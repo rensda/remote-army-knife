@@ -2,6 +2,7 @@ pub mod autolock;
 pub mod clipboard;
 pub mod commands;
 pub mod dto;
+pub mod files;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
@@ -12,7 +13,47 @@ pub mod ssh;
 use commands::AppState;
 use service::VaultService;
 use settings::AppPaths;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use serde::Serialize;
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DropDto {
+    drop_id: u64,
+    /// Logical (CSS) pixels relative to the window's content.
+    x: f64,
+    y: f64,
+    count: usize,
+}
+
+#[derive(Clone, Serialize)]
+struct PointDto {
+    x: f64,
+    y: f64,
+}
+
+/// Files dragged in from the OS: the paths stay in the core (`DropStore`), the UI gets
+/// an id plus the drop position and decides which file tab (if any) it belongs to.
+fn on_drag_drop(window: &Window, e: &DragDropEvent) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    match e {
+        DragDropEvent::Drop { paths, position } => {
+            if paths.is_empty() {
+                return;
+            }
+            let drop_id = window.state::<AppState>().drops.put(paths.clone());
+            let dto = DropDto { drop_id, x: position.x / scale, y: position.y / scale, count: paths.len() };
+            let _ = window.emit("files-dropped", dto);
+        }
+        DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+            let _ = window.emit("files-drag-over", PointDto { x: position.x / scale, y: position.y / scale });
+        }
+        DragDropEvent::Leave => {
+            let _ = window.emit("files-drag-leave", ());
+        }
+        _ => {}
+    }
+}
 
 pub fn run() {
     let paths = AppPaths::from_environment();
@@ -54,20 +95,36 @@ pub fn run() {
             commands::prompt_answer,
             commands::known_hosts_list,
             commands::known_host_delete,
+            commands::files_connect,
+            commands::files_list,
+            commands::files_mkdir,
+            commands::files_rename,
+            commands::files_delete,
+            commands::files_upload_pick,
+            commands::files_upload_drop,
+            commands::files_download,
+            commands::files_cancel,
+            commands::files_close,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
+            // The native drag & drop handler stays on: dropped files reach the core with
+            // their paths (see `on_window_event`). The UI uses pointer events for its own
+            // drag & drop, because this handler disables HTML5 drag & drop on Windows.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("RemoteManager")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
                 .data_directory(paths.webview_dir.clone())
-                // Needed for HTML5 drag & drop (session tree) on Windows.
-                .disable_drag_drop_handler()
                 .build()?;
             autolock::spawn(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(e) = event {
+                on_drag_drop(window, e);
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building RemoteManager");
@@ -76,8 +133,44 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // Close sessions, wipe keys, remove our lock file and any copied secret.
             handle.state::<AppState>().ssh.close_all();
+            handle.state::<AppState>().files.close_all();
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }
     });
+}
+
+#[cfg(test)]
+mod command_list_tests {
+    fn sorted(mut v: Vec<String>) -> Vec<String> {
+        v.sort();
+        v
+    }
+
+    /// build.rs COMMANDS, the handlers in `generate_handler!` and the `allow-*`
+    /// permissions in the capability must name exactly the same commands.
+    #[test]
+    fn every_registered_command_is_allowed() {
+        let build = include_str!("../build.rs");
+        let start = build.find("const COMMANDS").unwrap();
+        let end = start + build[start..].find("];").unwrap();
+        let declared = sorted(build[start..end].split('"').skip(1).step_by(2).map(String::from).collect());
+        let registered = sorted(
+            include_str!("lib.rs")
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("commands::"))
+                .map(|s| s.trim_end_matches(',').to_string())
+                .collect(),
+        );
+        let allowed = sorted(
+            include_str!("../capabilities/default.json")
+                .split('"')
+                .filter_map(|s| s.strip_prefix("allow-"))
+                .map(|s| s.replace('-', "_"))
+                .collect(),
+        );
+        assert_eq!(declared, registered, "build.rs vs generate_handler!");
+        assert_eq!(declared, allowed, "build.rs vs capabilities/default.json");
+        assert!(declared.iter().any(|c| c == "files_connect"));
+    }
 }

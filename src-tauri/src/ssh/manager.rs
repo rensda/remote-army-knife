@@ -1,4 +1,5 @@
-//! One SSH connection per tab: connecting (a task that can be aborted) or connected.
+//! One connection per tab: connecting (a task that can be aborted) or connected.
+//! Generic over the connection type (terminal, file session).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -9,12 +10,23 @@ use tokio::task::JoinHandle;
 use super::client::{SshConnection, SshError};
 use crate::prompts::Prompts;
 
-enum Entry {
-    Connecting { generation: u64, task: JoinHandle<()> },
-    Connected { generation: u64, conn: SshConnection },
+/// A connection a tab can own.
+pub trait Closeable: Send + 'static {
+    fn close(&self);
 }
 
-impl Entry {
+impl Closeable for SshConnection {
+    fn close(&self) {
+        SshConnection::close(self);
+    }
+}
+
+enum Entry<C> {
+    Connecting { generation: u64, task: JoinHandle<()> },
+    Connected { generation: u64, conn: C },
+}
+
+impl<C: Closeable> Entry<C> {
     fn generation(&self) -> u64 {
         match self {
             Entry::Connecting { generation, .. } | Entry::Connected { generation, .. } => *generation,
@@ -28,28 +40,35 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
-struct Inner {
+struct Inner<C> {
     next_generation: u64,
-    tabs: HashMap<String, Entry>,
+    tabs: HashMap<String, Entry<C>>,
 }
 
-#[derive(Clone)]
-pub struct SshManager {
-    inner: Arc<Mutex<Inner>>,
+pub struct ConnManager<C> {
+    inner: Arc<Mutex<Inner<C>>>,
     prompts: Prompts,
 }
 
-impl SshManager {
+impl<C> Clone for ConnManager<C> {
+    fn clone(&self) -> Self {
+        ConnManager { inner: self.inner.clone(), prompts: self.prompts.clone() }
+    }
+}
+
+/// Terminal connections.
+pub type SshManager = ConnManager<SshConnection>;
+
+impl<C: Closeable> ConnManager<C> {
     pub fn new(prompts: Prompts) -> Self {
-        SshManager { inner: Arc::default(), prompts }
+        ConnManager { inner: Arc::new(Mutex::new(Inner { next_generation: 0, tabs: HashMap::new() })), prompts }
     }
 
     pub fn prompts(&self) -> &Prompts {
         &self.prompts
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Inner<C>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -57,7 +76,7 @@ impl SshManager {
     /// success the connection is kept; on failure `on_error` is called.
     pub fn start<F, E>(&self, tab: String, connect: F, on_error: E)
     where
-        F: Future<Output = Result<SshConnection, SshError>> + Send + 'static,
+        F: Future<Output = Result<C, SshError>> + Send + 'static,
         E: FnOnce(SshError) + Send + 'static,
     {
         self.close(&tab);
@@ -88,21 +107,11 @@ impl SshManager {
         g.tabs.insert(tab, Entry::Connecting { generation, task });
     }
 
-    pub fn input(&self, tab: &str, bytes: Vec<u8>) {
-        if let Some(Entry::Connected { conn, .. }) = self.lock().tabs.get(tab) {
-            conn.input(bytes);
-        }
-    }
-
-    pub fn ack(&self, tab: &str, bytes: usize) {
-        if let Some(Entry::Connected { conn, .. }) = self.lock().tabs.get(tab) {
-            conn.ack(bytes);
-        }
-    }
-
-    pub fn resize(&self, tab: &str, cols: u16, rows: u16) {
-        if let Some(Entry::Connected { conn, .. }) = self.lock().tabs.get(tab) {
-            conn.resize(cols, rows);
+    /// Run `f` on the tab's connection, if it is connected.
+    pub fn with<R>(&self, tab: &str, f: impl FnOnce(&C) -> R) -> Option<R> {
+        match self.lock().tabs.get(tab) {
+            Some(Entry::Connected { conn, .. }) => Some(f(conn)),
+            _ => None,
         }
     }
 
@@ -124,6 +133,20 @@ impl SshManager {
 
     pub fn active(&self) -> usize {
         self.lock().tabs.len()
+    }
+}
+
+impl SshManager {
+    pub fn input(&self, tab: &str, bytes: Vec<u8>) {
+        self.with(tab, |c| c.input(bytes));
+    }
+
+    pub fn ack(&self, tab: &str, bytes: usize) {
+        self.with(tab, |c| c.ack(bytes));
+    }
+
+    pub fn resize(&self, tab: &str, cols: u16, rows: u16) {
+        self.with(tab, |c| c.resize(cols, rows));
     }
 }
 
@@ -177,5 +200,27 @@ mod tests {
         assert_eq!(m.active(), 1);
         m.close_all();
         assert_eq!(m.active(), 0);
+    }
+
+    struct Dummy;
+    impl Closeable for Dummy {
+        fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn with_reaches_connected_entry_only() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        m.start("slow".into(), std::future::pending(), |_| {});
+        assert_eq!(m.with("slow", |_| 1), None, "still connecting");
+        m.start("t1".into(), async { Ok(Dummy) }, |_| {});
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while m.with("t1", |_| 1).is_none() {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(m.with("t1", |_| 1), Some(1));
+        m.close("t1");
+        assert_eq!(m.with("t1", |_| 1), None);
+        m.close_all();
     }
 }
