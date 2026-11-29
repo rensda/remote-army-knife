@@ -301,3 +301,18 @@ test("log_options_only_for_ssh_and_telnet", async () => {
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
   expect(screen.queryByLabelText("Record session")).not.toBeInTheDocument();
 });
+
+test("switching_back_to_own_credentials_keeps_the_key_setup", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.sessionGet).mockResolvedValueOnce({ ...detail, authKind: "key", hasPassword: false, hasPrivateKey: true });
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={() => {}} />);
+  await screen.findByDisplayValue("web01");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  await screen.findByRole("option", { name: "Domain-Admin" });
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
+  await user.selectOptions(screen.getByLabelText("Credentials"), "");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: expect.objectContaining({ kind: "key", privateKey: null, credentialId: null }) }),
+  );
+});

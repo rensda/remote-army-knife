@@ -461,7 +461,8 @@
     "merge_none": "No sessions share the same user name and password.",
     "merge_name": "Name for the new entry",
     "merge_default_name": "Shared login",
-    "merge": "Merge"
+    "merge": "Merge",
+    "merge_link": "Link to “{{name}}”"
   },
   "tabmenu": {
     "end_session": "End session",

@@ -461,7 +461,8 @@
     "merge_none": "Keine Sessions mit gleichem Benutzernamen und Passwort.",
     "merge_name": "Name für den neuen Eintrag",
     "merge_default_name": "Gemeinsame Anmeldung",
-    "merge": "Zusammenfassen"
+    "merge": "Zusammenfassen",
+    "merge_link": "Mit „{{name}}“ verknüpfen"
   },
   "tabmenu": {
     "end_session": "Sitzung beenden",

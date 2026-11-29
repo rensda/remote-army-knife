@@ -128,7 +128,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
       await useVault.getState().mutate(() =>
         api.credentialMerge(
           g.sessions.map((s) => s.id),
-          (groupNames[groupKey(g)] ?? "").trim(),
+          g.existing ? "" : (groupNames[groupKey(g)] ?? "").trim(),
         ),
       );
       await load();
@@ -297,18 +297,26 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
                         <strong className="mono">{g.username || "–"}</strong>
                         <div className="muted small">{g.sessions.map((s) => s.name).join(", ")}</div>
                       </div>
-                      <input
-                        aria-label={t("credmgr.merge_name")}
-                        value={groupNames[k] ?? ""}
-                        onChange={(e) => setGroupNames({ ...groupNames, [k]: e.target.value })}
-                      />
-                      <button
-                        className="primary"
-                        disabled={!(groupNames[k] ?? "").trim()}
-                        onClick={() => merge(g)}
-                      >
-                        {t("credmgr.merge")}
-                      </button>
+                      {g.existing ? (
+                        <button className="primary" onClick={() => merge(g)}>
+                          {t("credmgr.merge_link", { name: g.existing.name })}
+                        </button>
+                      ) : (
+                        <>
+                          <input
+                            aria-label={t("credmgr.merge_name")}
+                            value={groupNames[k] ?? ""}
+                            onChange={(e) => setGroupNames({ ...groupNames, [k]: e.target.value })}
+                          />
+                          <button
+                            className="primary"
+                            disabled={!(groupNames[k] ?? "").trim()}
+                            onClick={() => merge(g)}
+                          >
+                            {t("credmgr.merge")}
+                          </button>
+                        </>
+                      )}
                     </li>
                   );
                 })}

@@ -63,6 +63,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [revealed, setRevealed] = useState<Partial<Record<SecretField, boolean>>>({});
   const [credentials, setCredentials] = useState<CredentialDto[]>([]);
   const [manageCredentials, setManageCredentials] = useState(false);
+  /** The session's own auth kind before an entry was chosen ("own" brings it back). */
+  const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
 
   const loadCredentials = () =>
     api
@@ -293,11 +295,14 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               <select
                 aria-label={t("editor.credential")}
                 value={form.authKind === "credential" ? (form.credentialId ?? "") : ""}
-                onChange={(e) =>
-                  e.target.value
-                    ? setForm({ ...form, authKind: "credential", credentialId: e.target.value })
-                    : setForm({ ...form, authKind: "password", credentialId: null })
-                }
+                onChange={(e) => {
+                  if (e.target.value) {
+                    if (form.authKind !== "credential") setOwnKind(form.authKind);
+                    setForm({ ...form, authKind: "credential", credentialId: e.target.value });
+                  } else {
+                    setForm({ ...form, authKind: ownKind ?? "password", credentialId: null });
+                  }
+                }}
               >
                 <option value="">{t("editor.credential_own")}</option>
                 {credentials.map((c) => (

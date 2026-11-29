@@ -461,7 +461,8 @@
     "merge_none": "Aucune session ne partage le même nom d'utilisateur et mot de passe.",
     "merge_name": "Nom du nouvel identifiant",
     "merge_default_name": "Connexion partagée",
-    "merge": "Regrouper"
+    "merge": "Regrouper",
+    "merge_link": "Lier à « {{name}} »"
   },
   "tabmenu": {
     "end_session": "Terminer la session",

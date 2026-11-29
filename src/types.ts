@@ -140,6 +140,8 @@ export type CredentialSaveResult = { kind: "saved"; id: string } | { kind: "dupl
 export interface MergeGroup {
   username: string;
   sessions: { id: string; name: string }[];
+  /** An entry with this login exists: merging links to it. */
+  existing?: { id: string; name: string } | null;
 }
 
 export interface SessionInput {

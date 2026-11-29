@@ -221,6 +221,9 @@ pub struct SessionRefDto {
 pub struct MergeGroupDto {
     pub username: String,
     pub sessions: Vec<SessionRefDto>,
+    /// A central entry with exactly this username and password already exists: merging
+    /// links the sessions to it instead of creating a second copy.
+    pub existing: Option<SessionRefDto>,
 }
 
 #[derive(Deserialize)]

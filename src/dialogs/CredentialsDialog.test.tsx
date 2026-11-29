@@ -135,3 +135,17 @@ test("merge_section_shows_groups_and_merges_with_a_name", async () => {
   await user.click(within(group).getByRole("button", { name: "Merge" }));
   expect(api.credentialMerge).toHaveBeenCalledWith(["s1", "s2"], "root Lab");
 });
+
+test("merge_links_to_an_existing_entry_without_asking_for_a_name", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialMergeCandidates).mockResolvedValue([
+    { username: "root", sessions: [{ id: "s1", name: "nas" }], existing: { id: "c1", name: "Domain-Admin" } },
+  ]);
+  render(<CredentialsDialog onClose={() => {}} />);
+  await screen.findByText("Domain-Admin");
+  await user.click(screen.getByRole("button", { name: "Find identical credentials" }));
+  const group = (await screen.findByText("nas")).closest("li")!;
+  expect(within(group).queryByLabelText("Name for the new entry")).not.toBeInTheDocument();
+  await user.click(within(group).getByRole("button", { name: "Link to “Domain-Admin”" }));
+  expect(api.credentialMerge).toHaveBeenCalledWith(["s1"], "");
+});

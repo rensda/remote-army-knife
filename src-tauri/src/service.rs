@@ -994,14 +994,19 @@ impl VaultService {
                 }
             }
         }
+        let entry_for = |user: &str, pw: &str| {
+            data.credentials.iter().find(|c| c.username == user && c.password.expose() == pw)
+        };
         let mut out: Vec<MergeGroupDto> = groups
             .into_iter()
-            .filter(|(_, v)| v.len() >= 2)
-            .map(|((user, _), mut v)| {
+            // two or more sessions with the same copy, or one copy of an existing entry
+            .filter(|((user, pw), v)| v.len() >= 2 || entry_for(user, pw).is_some())
+            .map(|((user, pw), mut v)| {
                 v.sort_by_key(|s| s.name.to_lowercase());
                 MergeGroupDto {
                     username: user.to_string(),
                     sessions: v.iter().map(|s| SessionRefDto { id: s.id.to_string(), name: s.name.clone() }).collect(),
+                    existing: entry_for(user, pw).map(|c| SessionRefDto { id: c.id.to_string(), name: c.name.clone() }),
                 }
             })
             .collect();
@@ -1013,8 +1018,10 @@ impl VaultService {
     /// refer to it afterwards and their own copies are gone. All or nothing.
     pub fn credential_merge(&mut self, session_ids: Vec<String>, name: String) -> Res<String> {
         let mismatch = || CommandError::new("credentials.merge_mismatch");
-        let ids: Vec<Uuid> = session_ids.iter().map(|i| parse_id(i)).collect::<Res<_>>()?;
-        if ids.len() < 2 {
+        let mut ids: Vec<Uuid> = session_ids.iter().map(|i| parse_id(i)).collect::<Res<_>>()?;
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
             return Err(mismatch());
         }
         let data = &self.vault()?.data;
@@ -1033,6 +1040,25 @@ impl VaultService {
             }
         }
         let (username, password) = key.ok_or_else(mismatch)?;
+        // An entry with exactly this login exists: link to it, never a second copy.
+        if let Some(existing) = data
+            .credentials
+            .iter()
+            .find(|c| c.username == username && c.password.expose() == password.expose())
+            .map(|c| c.id)
+        {
+            let before = self.snapshot()?;
+            for s in self.vault_mut()?.data.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+                s.auth = Auth::Credential { id: existing };
+                s.modified_ms = now_ms();
+            }
+            self.commit(before)?;
+            return Ok(existing.to_string());
+        }
+        // A new entry only for two or more sessions.
+        if ids.len() < 2 {
+            return Err(mismatch());
+        }
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(CommandError::invalid());
@@ -2106,6 +2132,29 @@ mod tests {
         let hits = msg.windows(b"Einmalig-Geheim".len()).filter(|w| *w == b"Einmalig-Geheim").count();
         assert_eq!(hits, 1, "the password exists exactly once");
         assert!(UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap().data.needs_v2());
+    }
+
+    #[test]
+    fn merge_reuses_an_existing_entry_with_the_same_password() {
+        let mut f = unlocked();
+        let entry = saved(f.svc.credential_save(cred_input("root-lab", "root", Some("Nur-Einmal-PW"))).unwrap());
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "Nur-Einmal-PW");
+        let groups = f.svc.credential_merge_candidates().unwrap();
+        assert_eq!(groups.len(), 1, "a single session matching an entry is offered");
+        assert_eq!(groups[0].existing.as_ref().map(|e| e.name.as_str()), Some("root-lab"));
+        let id = f.svc.credential_merge(vec![a.clone(), a.clone()], "ignored".into()).unwrap();
+        assert_eq!(id, entry, "linked to the existing entry, no second one");
+        assert_eq!(f.svc.credentials_list().unwrap().len(), 1);
+        assert_eq!(f.svc.session_get(&a).unwrap().summary.credential_id.as_deref(), Some(entry.as_str()));
+        let msg = serde_json::to_vec(&f.svc.vault().unwrap().data).unwrap();
+        assert_eq!(msg.windows(b"Nur-Einmal-PW".len()).filter(|w| *w == b"Nur-Einmal-PW").count(), 1);
+    }
+
+    #[test]
+    fn merge_dedupes_ids() {
+        let mut f = unlocked();
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "eins");
+        assert_eq!(f.svc.credential_merge(vec![a.clone(), a], "X".into()).unwrap_err().code, "credentials.merge_mismatch");
     }
 
     #[test]

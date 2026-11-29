@@ -461,7 +461,8 @@
     "merge_none": "Nessuna sessione condivide lo stesso nome utente e la stessa password.",
     "merge_name": "Nome della nuova credenziale",
     "merge_default_name": "Accesso condiviso",
-    "merge": "Unisci"
+    "merge": "Unisci",
+    "merge_link": "Collega a «{{name}}»"
   },
   "tabmenu": {
     "end_session": "Termina sessione",
