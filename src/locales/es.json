@@ -478,10 +478,14 @@
     "close_others": "Cerrar las demás pestañas",
     "confirm_close_others": "¿Cerrar las demás pestañas? Se terminarán {{count}} conexiones.",
     "ended": "Sesión terminada.",
-    "fullscreen": "Pantalla completa (F11)"
+    "fullscreen": "Pantalla completa (F11)",
+    "open_in_window": "Abrir en una ventana nueva"
   },
   "recording": {
     "active": "Session Log en curso",
     "status": "● Session Log: {{file}}"
+  },
+  "detached": {
+    "locked": "La bóveda está bloqueada. Desbloquéela en la ventana principal."
   }
 }

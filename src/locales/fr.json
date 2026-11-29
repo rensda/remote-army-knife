@@ -478,10 +478,14 @@
     "close_others": "Fermer les autres onglets",
     "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
     "ended": "Session terminée.",
-    "fullscreen": "Plein écran (F11)"
+    "fullscreen": "Plein écran (F11)",
+    "open_in_window": "Ouvrir dans une nouvelle fenêtre"
   },
   "recording": {
     "active": "Session Log en cours",
     "status": "● Session Log : {{file}}"
+  },
+  "detached": {
+    "locked": "Le coffre est verrouillé. Déverrouillez-le dans la fenêtre principale."
   }
 }

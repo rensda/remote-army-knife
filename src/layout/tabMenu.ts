@@ -8,6 +8,8 @@ export interface TabMenuActions {
   edit: () => void;
   close: () => void;
   closeOthers: () => void;
+  /** Move the tab to a window of its own (it connects again there). */
+  openInWindow: () => void;
 }
 
 export interface TabMenuContext {
@@ -15,6 +17,8 @@ export interface TabMenuContext {
   otherTabs: number;
   /** A recording of this tab is running. */
   recording: boolean;
+  /** The menu belongs to a window that shows only this tab. */
+  detached?: boolean;
 }
 
 const TERMINAL = ["ssh", "telnet"];
@@ -45,10 +49,11 @@ export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t
     if (tab.sessionId) items.push({ label: t("tabmenu.save_font_size"), onSelect: () => a.send("saveFontSize") });
   }
   items.push({ label: t("tabmenu.duplicate"), onSelect: a.duplicate, separatorBefore: true });
+  if (!ctx.detached) items.push({ label: t("tabmenu.open_in_window"), onSelect: a.openInWindow });
   if (tab.sessionId) items.push({ label: t("tabmenu.edit"), onSelect: a.edit });
-  items.push(
-    { label: t("tabmenu.close"), onSelect: a.close, separatorBefore: true },
-    { label: t("tabmenu.close_others"), onSelect: a.closeOthers, disabled: ctx.otherTabs === 0 },
-  );
+  items.push({ label: t("tabmenu.close"), onSelect: a.close, separatorBefore: true });
+  if (!ctx.detached) {
+    items.push({ label: t("tabmenu.close_others"), onSelect: a.closeOthers, disabled: ctx.otherTabs === 0 });
+  }
   return items;
 }

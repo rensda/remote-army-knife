@@ -9,10 +9,6 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
-import CredentialDialog from "../dialogs/CredentialDialog";
-import HostKeyDialog from "../dialogs/HostKeyDialog";
-import RdpCertDialog from "../dialogs/RdpCertDialog";
-import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
@@ -24,6 +20,7 @@ import { useTabs } from "../stores/tabs";
 import { saveProblemOf, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
+import PromptLayer from "./PromptLayer";
 import { tabMenuItems } from "./tabMenu";
 import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
@@ -149,6 +146,12 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           edit: () => tab.sessionId && setEditing({ sessionId: tab.sessionId, folderId: null }),
           close: () => tabs.close(tab.id),
           closeOthers: () => closeOthers(tab),
+          openInWindow: () => {
+            api
+              .openTabWindow({ protocol: tab.protocol, title: tab.title, sessionId: tab.sessionId, target: tab.target ?? null })
+              .then(() => tabs.close(tab.id))
+              .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+          },
         },
         t,
       ),
@@ -464,31 +467,12 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
-      {!locked && prompt && active && prompt.type === "credentials" && (
-        <CredentialDialog
-          key={prompt.promptId}
-          event={prompt}
-          title={active.title}
-          sharedEntry={sharedEntry}
-          onDone={() => {}}
-        />
-      )}
-      {!locked && prompt && active && prompt.type === "rdpCertQuestion" && (
-        <RdpCertDialog key={prompt.promptId} event={prompt} />
-      )}
-      {!locked && prompt && active && prompt.type === "transferConflict" && (
-        <TransferConflictDialog key={prompt.promptId} event={prompt} />
-      )}
-      {!locked && prompt && active && (prompt.type === "hostKeyQuestion" || prompt.type === "hostKeyChanged") && (
-        <HostKeyDialog
-          key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
-          event={prompt}
-          onDone={() => {
-            if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(active.id);
-          }}
-          onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
-        />
-      )}
+      <PromptLayer
+        tab={active}
+        locked={locked}
+        sharedEntry={sharedEntry}
+        onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
+      />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (

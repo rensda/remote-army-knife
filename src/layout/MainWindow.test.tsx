@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import MainWindow from "./MainWindow";
 import { useVault } from "../stores/vault";
+import { api } from "../api";
 import { useTabs } from "../stores/tabs";
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -23,6 +24,7 @@ vi.mock("../api", async (orig) => {
       autolockRemaining: vi.fn(async () => null),
       credentialsList: vi.fn(async () => []),
       credentialMergeCandidates: vi.fn(async () => []),
+      openTabWindow: vi.fn(async () => {}),
     },
   };
 });
@@ -107,4 +109,18 @@ test("duplicate_opens_a_second_tab_of_the_same_session", async () => {
   expect(tabs).toHaveLength(2);
   expect(tabs[1]).toMatchObject({ protocol: "rdp", title: "dc00", target: { host: "dc00", port: 3389 } });
   expect(tabs[1].id).not.toBe("t0");
+});
+
+test("open_in_new_window_moves_the_tab_to_its_own_window", async () => {
+  withTabs(2);
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc01/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Open in new window" }));
+  expect(api.openTabWindow).toHaveBeenCalledWith({
+    protocol: "rdp",
+    title: "dc01",
+    sessionId: null,
+    target: { host: "dc01", port: 3389 },
+  });
+  await waitFor(() => expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]));
 });

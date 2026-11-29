@@ -165,6 +165,26 @@ impl Drop for AuthInput {
     }
 }
 
+/// Quick-connect target of a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabTarget {
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+}
+
+/// What a separate tab window ("Open in new window") shows; it connects on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabWindowSpec {
+    pub protocol: Protocol,
+    pub title: String,
+    pub session_id: Option<String>,
+    pub target: Option<TabTarget>,
+}
+
 /// A central credential as the UI sees it: never the password itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

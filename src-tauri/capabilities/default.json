@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permissions for the main window: exactly what the UI uses. No fs/shell access, no core:default.",
-  "windows": ["main"],
+  "windows": ["main", "tab-*"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -32,6 +32,8 @@
     "allow-folder-delete",
     "allow-reveal-secret",
     "allow-copy-secret",
+    "allow-open-tab-window",
+    "allow-window-tab-spec",
     "allow-session-set-font-size",
     "allow-terminal-log-start",
     "allow-terminal-log-write",

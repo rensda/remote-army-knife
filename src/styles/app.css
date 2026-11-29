@@ -1009,3 +1009,20 @@ body.dragging * {
   background: rgba(0, 0, 0, 0.6);
   pointer-events: none;
 }
+
+/* A tab window ("Open in new window") while the vault is locked. */
+.detached-window .tab-area {
+  position: relative;
+}
+
+.detached-locked {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg);
+}

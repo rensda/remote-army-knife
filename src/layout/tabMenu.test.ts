@@ -9,6 +9,7 @@ const actions = (): TabMenuActions => ({
   edit: vi.fn(),
   close: vi.fn(),
   closeOthers: vi.fn(),
+  openInWindow: vi.fn(),
 });
 const tab = (p: Partial<Tab>): Tab => ({ id: "t1", sessionId: "s1", protocol: "ssh", title: "web01", state: "connected", ...p });
 const ctx = { otherTabs: 2, recording: false };
@@ -23,6 +24,7 @@ test("ssh_menu_has_end_session_record_and_font_size", () => {
     "tabmenu.record_start",
     "tabmenu.save_font_size",
     "tabmenu.duplicate",
+    "tabmenu.open_in_window",
     "tabmenu.edit",
     "tabmenu.close",
     "tabmenu.close_others",
@@ -96,4 +98,16 @@ test("entries_call_their_actions", () => {
   expect(a.edit).toHaveBeenCalled();
   expect(a.close).toHaveBeenCalled();
   expect(a.closeOthers).toHaveBeenCalled();
+});
+
+test("open_in_new_window_moves_the_tab", () => {
+  const a = actions();
+  item(tabMenuItems(tab({ protocol: "rdp" }), ctx, a, t), "tabmenu.open_in_window")!.onSelect();
+  expect(a.openInWindow).toHaveBeenCalled();
+});
+
+test("a_detached_window_offers_no_new_window_and_no_close_others", () => {
+  const l = labels(tabMenuItems(tab({}), { ...ctx, detached: true }, actions(), t));
+  expect(l).not.toContain("tabmenu.open_in_window");
+  expect(l).not.toContain("tabmenu.close_others");
 });

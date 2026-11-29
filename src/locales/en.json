@@ -478,10 +478,14 @@
     "close_others": "Close other tabs",
     "confirm_close_others": "Close the other tabs? {{count}} connections will be ended.",
     "ended": "Session ended.",
-    "fullscreen": "Full screen (F11)"
+    "fullscreen": "Full screen (F11)",
+    "open_in_window": "Open in new window"
   },
   "recording": {
     "active": "Session Log running",
     "status": "● Session Log: {{file}}"
+  },
+  "detached": {
+    "locked": "The vault is locked. Unlock it in the main window."
   }
 }

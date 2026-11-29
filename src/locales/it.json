@@ -478,10 +478,14 @@
     "close_others": "Chiudi le altre schede",
     "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
     "ended": "Sessione terminata.",
-    "fullscreen": "Schermo intero (F11)"
+    "fullscreen": "Schermo intero (F11)",
+    "open_in_window": "Apri in una nuova finestra"
   },
   "recording": {
     "active": "Session Log in corso",
     "status": "● Session Log: {{file}}"
+  },
+  "detached": {
+    "locked": "La cassaforte è bloccata. Sbloccarla nella finestra principale."
   }
 }

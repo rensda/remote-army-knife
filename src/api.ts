@@ -1,6 +1,7 @@
 // The only module that talks to the Rust core.
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
+  TabWindowSpec,
   LogTarget,
   CredentialDto,
   CredentialInput,
@@ -77,6 +78,10 @@ export const api = {
   terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
   terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") =>
     call<void>("terminal_log_stop", { tabId, reason }),
+  /** Open a window that shows only this tab (the core creates it). */
+  openTabWindow: (spec: TabWindowSpec) => call<void>("open_tab_window", { spec }),
+  /** In such a window: which tab it shows. */
+  windowTabSpec: () => call<TabWindowSpec | null>("window_tab_spec"),
   credentialsList: () => call<CredentialDto[]>("credentials_list"),
   credentialSave: (input: CredentialInput) => call<CredentialSaveResult>("credential_save", { input }),
   credentialDelete: (id: string) => call<void>("credential_delete", { id }),

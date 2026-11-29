@@ -478,10 +478,14 @@
     "close_others": "Andere Tabs schließen",
     "confirm_close_others": "Die anderen Tabs schließen? {{count}} Verbindungen werden beendet.",
     "ended": "Sitzung beendet.",
-    "fullscreen": "Vollbild (F11)"
+    "fullscreen": "Vollbild (F11)",
+    "open_in_window": "In neuem Fenster öffnen"
   },
   "recording": {
     "active": "Session Log läuft",
     "status": "● Session Log: {{file}}"
+  },
+  "detached": {
+    "locked": "Der Tresor ist gesperrt. Entsperren Sie ihn im Hauptfenster."
   }
 }

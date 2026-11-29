@@ -63,6 +63,14 @@ export interface SessionOptions {
   logDir?: string | null;
 }
 
+/** What a separate tab window shows (it connects on its own). */
+export interface TabWindowSpec {
+  protocol: Protocol;
+  title: string;
+  sessionId: string | null;
+  target: { host: string; port: number; user?: string } | null;
+}
+
 /** Header data of a recording (the folder is decided by the core). */
 export interface LogTarget {
   sessionId: string | null;

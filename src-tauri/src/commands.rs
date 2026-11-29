@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard;
@@ -57,6 +57,10 @@ pub struct AppState {
     pub log_dir: Mutex<PathBuf>,
     /// Folder last chosen in the "Start Session Log" dialog (this run only).
     pub last_log_pick: Mutex<Option<PathBuf>>,
+    /// Tab windows ("Open in new window") by window label, until the window closes.
+    pub tab_windows: Mutex<std::collections::HashMap<String, TabWindowSpec>>,
+    /// WebView2 data folder (portable: next to the exe); every window uses the same.
+    pub webview_dir: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -77,6 +81,22 @@ impl AppState {
             }
         }
         self.logs.write(tab, lines)
+    }
+
+    /// Remember what a new tab window shows; returns its window label ("tab-…").
+    pub fn remember_tab_window(&self, spec: TabWindowSpec) -> String {
+        let label = format!("tab-{}", rm_vault::Uuid::new_v4().simple());
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), spec);
+        label
+    }
+
+    /// The tab a window shows (asked again after a reload, so it stays until the window closes).
+    pub fn tab_window_spec(&self, label: &str) -> Option<TabWindowSpec> {
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).get(label).cloned()
+    }
+
+    pub fn forget_tab_window(&self, label: &str) {
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     }
 
     pub fn lock_vault(&self) {
@@ -112,6 +132,8 @@ impl AppState {
             logs: Default::default(),
             log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
             last_log_pick: Mutex::new(None),
+            tab_windows: Mutex::new(std::collections::HashMap::new()),
+            webview_dir: Mutex::new(None),
         }
     }
 
@@ -138,18 +160,24 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 }
 
 #[tauri::command(async)]
-pub fn vault_create(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
+pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
     let r = state.create_vault(&path, &password);
     state.touch();
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
     r
 }
 
 #[tauri::command(async)]
-pub fn vault_open(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
+pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
     let r = state.open_vault(&path, &password);
     state.touch();
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
     r
 }
 
@@ -171,8 +199,10 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 }
 
 #[tauri::command(async)]
-pub fn vault_lock(state: State<'_, AppState>) {
+pub fn vault_lock(app: AppHandle, state: State<'_, AppState>) {
     state.lock_vault();
+    // tab windows cover themselves
+    let _ = app.emit("vault-locked", ());
 }
 
 /// The user saw where unsaved changes were kept and wants the notice gone.
@@ -261,6 +291,34 @@ pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField)
 #[tauri::command(async)]
 pub fn session_set_font_size(state: State<'_, AppState>, id: String, size: u16) -> Res<()> {
     state.svc().session_set_font_size(&id, size)
+}
+
+// ----- tab windows -------------------------------------------------------------------------
+
+/// "Open in new window": a window of its own for one tab (e.g. on a second monitor). It
+/// loads the same UI, asks for its tab with `window_tab_spec` and connects by itself.
+#[tauri::command]
+pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: TabWindowSpec) -> Res<()> {
+    let title = format!("{} – RAK", spec.title);
+    let label = state.remember_tab_window(spec);
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
+        .title(title)
+        .inner_size(1100.0, 750.0)
+        .min_inner_size(500.0, 350.0);
+    if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        builder = builder.data_directory(dir);
+    }
+    if builder.build().is_err() {
+        state.forget_tab_window(&label);
+        return Err(CommandError::new("window.open_failed"));
+    }
+    Ok(())
+}
+
+/// In a tab window: which tab it shows (`None` in the main window).
+#[tauri::command(async)]
+pub fn window_tab_spec(window: tauri::Window, state: State<'_, AppState>) -> Option<TabWindowSpec> {
+    state.tab_window_spec(window.label())
 }
 
 // ----- session recording ------------------------------------------------------------------
@@ -1115,6 +1173,25 @@ mod lock_tests {
         state.logs.stop("t1", "disconnected", at);
         let text = std::fs::read_to_string(path).unwrap();
         assert!(!text.contains("Geheimnis"), "{text}");
+    }
+
+    #[test]
+    fn tab_windows_remember_their_tab_until_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let spec = crate::dto::TabWindowSpec {
+            protocol: rm_vault::Protocol::Rdp,
+            title: "dc01".into(),
+            session_id: None,
+            target: Some(crate::dto::TabTarget { host: "dc01".into(), port: 3389, user: None }),
+        };
+        let label = state.remember_tab_window(spec.clone());
+        assert!(label.starts_with("tab-"));
+        assert_eq!(state.tab_window_spec(&label), Some(spec.clone()), "reload of the window gets it again");
+        assert_eq!(state.tab_window_spec(&label), Some(spec));
+        state.forget_tab_window(&label);
+        assert_eq!(state.tab_window_spec(&label), None);
+        assert_eq!(state.tab_window_spec("main"), None);
     }
 
     #[test]

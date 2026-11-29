@@ -94,6 +94,7 @@ pub fn run() {
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
     *state.log_dir.lock().unwrap_or_else(|e| e.into_inner()) = paths.log_dir.clone();
+    *state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths.webview_dir.clone());
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -120,6 +121,8 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::open_tab_window,
+            commands::window_tab_spec,
             commands::session_set_font_size,
             commands::terminal_log_start,
             commands::terminal_log_write,
@@ -187,10 +190,16 @@ pub fn run() {
             autolock::spawn(app.handle().clone());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::DragDrop(e) = event {
-                on_drag_drop(window, e);
+        .on_window_event(|window, event| match event {
+            WindowEvent::DragDrop(e) => on_drag_drop(window, e),
+            WindowEvent::Destroyed => {
+                window.state::<AppState>().forget_tab_window(window.label());
+                // The main window is the app: closing it closes the tab windows too.
+                if window.label() == "main" {
+                    window.app_handle().exit(0);
+                }
             }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building RAK");
