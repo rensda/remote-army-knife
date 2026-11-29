@@ -1,0 +1,104 @@
+//! Fuzzing entry points (feature `fuzzing`): no Argon2, a fixed key instead, so every
+//! input reaches the parsers quickly. None of this is part of the normal build.
+
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+
+use crate::format::{self, Header, FORMAT_VERSION, PAYLOAD_OFFSET};
+use crate::model::*;
+use crate::{KdfParams, Secret};
+
+const DEK: [u8; 32] = [7; 32];
+
+/// The file header parser alone.
+pub fn header(data: &[u8]) {
+    std::hint::black_box(Header::parse(std::hint::black_box(data)).is_ok());
+}
+
+/// `data` is the decrypted payload (length prefix + msgpack + padding) of a vault: it is
+/// encrypted with a fixed key into a well-formed file and opened again, so the length
+/// check and the msgpack decoder see arbitrary content.
+pub fn payload(data: &[u8]) {
+    let file = seal(data);
+    std::hint::black_box(format::decode_with_dek(&file, &DEK).is_ok());
+}
+
+fn fixed_header() -> Header {
+    Header {
+        version: FORMAT_VERSION,
+        kdf: KdfParams::MIN,
+        salt: [1; 32],
+        revision: 3,
+        wrap_nonce: [2; 24],
+        wrapped_dek: [3; 48],
+    }
+}
+
+/// A file whose payload is exactly `plain`, encrypted with the fixed key.
+fn seal(plain: &[u8]) -> Vec<u8> {
+    let mut out = format::header_bytes(&fixed_header(), &[4; 24]);
+    debug_assert_eq!(out.len(), PAYLOAD_OFFSET);
+    let ct = XChaCha20Poly1305::new(&DEK.into())
+        .encrypt(&XNonce::from([4; 24]), Payload { msg: plain, aad: &out[..PAYLOAD_OFFSET] })
+        .expect("encryption cannot fail");
+    out.extend_from_slice(&ct);
+    out
+}
+
+fn sample() -> VaultData {
+    let mut data = VaultData::default();
+    let folder = Folder { id: Uuid::from_u128(1), parent: None, name: "Kunden".into(), modified_ms: 1 };
+    data.sessions.push(Session {
+        id: Uuid::from_u128(2),
+        folder: Some(folder.id),
+        name: "web01".into(),
+        protocol: Protocol::Ssh,
+        host: "web01.example".into(),
+        port: 22,
+        username: Some("admin".into()),
+        auth: Auth::Password { password: Secret::new("pw".into()) },
+        favorite: true,
+        notes: "notes".into(),
+        options: SessionOptions::default(),
+        modified_ms: 1,
+    });
+    data.folders.push(folder);
+    data
+}
+
+/// Seeds: a complete valid file, and one with an unknown version.
+pub fn seeds_header() -> Vec<Vec<u8>> {
+    let file = format::encode(&fixed_header(), &DEK, &sample()).expect("encode");
+    let mut newer = file.clone();
+    newer[8] = 2;
+    vec![file, newer]
+}
+
+/// Seeds: the plaintext payload of a valid vault, and of an empty one.
+pub fn seeds_payload() -> Vec<Vec<u8>> {
+    [sample(), VaultData::default()]
+        .iter()
+        .map(|d| {
+            let msg = rmp_serde::to_vec_named(d).expect("serialize");
+            let mut p = (msg.len() as u32).to_le_bytes().to_vec();
+            p.extend_from_slice(&msg);
+            p
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeds_are_valid() {
+        let file = &seeds_header()[0];
+        assert!(Header::parse(file).is_ok());
+        for p in seeds_payload() {
+            let (_, data) = format::decode_with_dek(&seal(&p), &DEK).expect("seed payload opens");
+            let _ = data;
+        }
+        assert_eq!(format::decode_with_dek(&seal(&seeds_payload()[0]), &DEK).unwrap().1.sessions.len(), 1);
+    }
+}

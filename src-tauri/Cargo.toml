@@ -8,7 +8,8 @@ publish = false
 
 [lib]
 name = "remote_manager_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: the staticlib/cdylib types of the Tauri template are for mobile builds.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -71,3 +72,7 @@ des = "0.9"
 flate2 = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }
+
+[features]
+# Fuzz entry points (src/fuzz.rs, rm_vault::fuzz) for cargo-fuzz and tests/fuzz_smoke.rs.
+fuzzing = ["rm-vault/fuzzing"]

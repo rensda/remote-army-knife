@@ -2,6 +2,8 @@
 
 pub mod error;
 pub(crate) mod format;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 pub mod kdf;
 pub mod lockfile;
 pub mod model;

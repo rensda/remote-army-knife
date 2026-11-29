@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/rm-vault", "src-tauri"]
-exclude = ["third_party", "spikes"]
+exclude = ["third_party", "spikes", "fuzz"]
 
 # IronRDP's NLA crates pin pre-release rsa/pkcs1 that clash with russh. See
 # third_party/patched/README.md for the exact (minimal) changes and when to remove them.
