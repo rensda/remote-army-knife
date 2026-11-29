@@ -34,6 +34,10 @@
 - **Passwords:** stored passwords are masked in the file.
 - **While recording:** a red dot on the tab and a status-bar line.
 
+### About
+
+- **Help → About** has "Support RAK" (PayPal link and a QR code, drawn by RAK itself, nothing is loaded from the internet) and "Send a feature request" (opens a new mail with the RAK version).
+
 ## 1.0.0 – unreleased (release candidate)
 
 First release, under the new name **RAK – Remote Army Knife** (formerly "RemoteManager").

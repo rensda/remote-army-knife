@@ -1026,3 +1026,35 @@ body.dragging * {
   text-align: center;
   background: var(--bg);
 }
+
+/* About: support and feature request */
+.about-section {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 10px;
+}
+.about-section h3 {
+  margin: 0 0 6px;
+  font-size: 1em;
+}
+.about-support {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.about-support figure {
+  margin: 0;
+  text-align: center;
+}
+.about-support figcaption {
+  font-size: 0.85em;
+}
+.about-feedback {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.about-feedback .selectable {
+  user-select: text;
+}

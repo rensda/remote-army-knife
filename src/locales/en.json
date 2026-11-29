@@ -216,7 +216,15 @@
   "about": {
     "title": "About Remote Army Knife",
     "version": "Version {{version}}",
-    "license": "Free and open source under the MIT or Apache-2.0 licence."
+    "license": "Free and open source under the MIT or Apache-2.0 licence.",
+    "support_title": "Support RAK",
+    "support_text": "RAK is free. If it helps you in your work, I am happy about a voluntary contribution. You get nothing extra for it; RAK stays the same for everyone.",
+    "support_button": "Support with PayPal",
+    "support_qr": "QR code for {{url}}",
+    "support_scan": "Or scan with your phone",
+    "feedback_title": "Wishes and ideas",
+    "feedback_text": "Missing something in RAK? Write to me what you would like to see.",
+    "feedback_button": "Send a feature request"
   },
   "editor": {
     "title_new": "New session",

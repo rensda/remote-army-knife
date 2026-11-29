@@ -90,6 +90,14 @@ npm run release   # MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<ver
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
 
+## Support and wishes
+
+RAK is free. If it helps you, you can support it voluntarily via [PayPal](https://paypal.me/reneleitner)
+(also in RAK under Help → About, with a QR code). You get nothing extra for it; RAK stays the same for everyone.
+
+Missing a feature? Write to [rene@leitner.live](mailto:rene@leitner.live?subject=RAK%20Feature%20Request)
+or use "Send a feature request" in Help → About.
+
 ## Licence
 
 Licensed under either of
