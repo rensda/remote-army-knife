@@ -301,7 +301,8 @@ pub enum VncInput {
 pub enum VncEvent {
     Connecting,
     Credentials { prompt_id: u64, failed: u32 },
-    Connected { width: u16, height: u16, name: String, encrypted: bool },
+    /// `tunnel`: name of the SSH session used as tunnel, if any.
+    Connected { width: u16, height: u16, name: String, encrypted: bool, tunnel: Option<String> },
     /// `physical`: the server takes scan codes (QEMU); otherwise keysyms.
     Keyboard { physical: bool },
     Resized { width: u16, height: u16 },

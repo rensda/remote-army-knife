@@ -82,7 +82,7 @@ async function connected(options: Partial<SessionDetail["options"]> = { insecure
   vi.mocked(api.sessionGet).mockResolvedValue(detail(options));
   open();
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
-  emit({ type: "connected", width: 800, height: 600, name: "QEMU", encrypted: !!options.vncTunnel });
+  emit({ type: "connected", width: 800, height: 600, name: "QEMU", encrypted: !!options.vncTunnel, tunnel: options.vncTunnel ? "unraid-ssh" : null });
 }
 
 const desktop = () => screen.getByLabelText("Remote desktop");
@@ -196,4 +196,30 @@ test("closing the tab closes the session", async () => {
   await connected();
   act(() => useTabs.setState({ tabs: [], activeId: null }));
   expect(api.vncClose).toHaveBeenCalledWith("t1");
+});
+
+test("reconnect_rechecks_session_options", async () => {
+  await connected({ insecureAck: true, vncTunnel: "ssh-1" });
+  emit({ type: "error", code: "vnc.disconnected" });
+  // The user removed the tunnel meanwhile; the vault reset the acknowledgement.
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: null, insecureAck: false }));
+  await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("192.168.1.17:5900");
+  expect(api.vncConnect).toHaveBeenCalledTimes(1);
+});
+
+test("status_shows_tunnel_while_connecting", async () => {
+  useVault.setState({ tree: { folders: [], sessions: [{ id: "ssh-1", name: "unraid-ssh" }] } as never });
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  expect(useTabs.getState().tabs[0].info?.tunnel).toBe("unraid-ssh");
+});
+
+test("connected_event_names_the_tunnel", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalled());
+  emit({ type: "connected", width: 10, height: 10, name: "x", encrypted: true, tunnel: "from-core" });
+  expect(useTabs.getState().tabs[0].info?.tunnel).toBe("from-core");
 });

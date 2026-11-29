@@ -28,7 +28,7 @@ export default function VncTab({ tab }: { tab: Tab }) {
   const remote = useRef({ w: 0, h: 0 });
   const painter = useMemo(() => new FramePainter(), []);
   const drawScheduled = useRef(false);
-  const [options, setOptions] = useState<SessionOptions | null>(tab.sessionId ? null : DEFAULT_OPTIONS);
+  const [options, setOptions] = useState<SessionOptions | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const acknowledged = useRef(false);
   const started = useRef(false);
@@ -41,19 +41,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
   const unlocked = useVault((s) => s.status.unlocked);
   const update = useTabs((s) => s.update);
   const viewOnly = options?.vncViewOnly ?? false;
-  const tunnel = options?.vncTunnel ?? null;
-
-  useEffect(() => {
-    if (!tab.sessionId) return;
-    api
-      .sessionGet(tab.sessionId)
-      .then((d) => {
-        setDetail(d);
-        acknowledged.current = d.options.insecureAck === true;
-        setOptions(d.options);
-      })
-      .catch(() => setOptions(DEFAULT_OPTIONS));
-  }, [tab.sessionId]);
+  /** The options of the current (re)connect; read fresh from the vault every time. */
+  const current = useRef<SessionOptions>(DEFAULT_OPTIONS);
 
   const send = useCallback((e: VncInput) => api.vncInput(tab.id, e).catch(() => {}), [tab.id]);
 
@@ -110,10 +99,15 @@ export default function VncTab({ tab }: { tab: Tab }) {
           });
           break;
         case "connected": {
-          const name = tunnel ? (useVault.getState().tree.sessions.find((s) => s.id === tunnel)?.name ?? "SSH") : undefined;
+          // The core says whether (and through which session) it really tunnelled.
           update(tab.id, {
             state: "connected",
-            info: { size: `${e.width}×${e.height}`, tunnel: name, viewOnly, message: undefined },
+            info: {
+              size: `${e.width}×${e.height}`,
+              tunnel: e.tunnel ?? undefined,
+              viewOnly: current.current.vncViewOnly ?? false,
+              message: undefined,
+            },
           });
           box.current?.focus();
           break;
@@ -155,22 +149,42 @@ export default function VncTab({ tab }: { tab: Tab }) {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
       });
-  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, tunnel, viewOnly]);
+  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw]);
 
-  /** Spec 7: without a tunnel, warn before the first connection (per stored session). */
-  const start = useCallback(() => {
-    if (!tunnel && !(tab.sessionId && acknowledged.current)) {
+  /**
+   * (Re)connect with the session's current settings: the user may have changed the tunnel,
+   * target or view-only mode meanwhile. Spec 7: without a tunnel, warn before the first
+   * connection (per stored session; the vault resets the acknowledgement on a new target).
+   */
+  const start = useCallback(async () => {
+    let o = DEFAULT_OPTIONS;
+    if (tab.sessionId) {
+      try {
+        const d = await api.sessionGet(tab.sessionId);
+        setDetail(d);
+        o = d.options;
+        acknowledged.current = d.options.insecureAck === true;
+      } catch {
+        // keep the defaults; the core reports a real problem when connecting
+      }
+    }
+    current.current = o;
+    setOptions(o);
+    const tunnelId = o.vncTunnel ?? null;
+    const name = tunnelId ? (useVault.getState().tree.sessions.find((s) => s.id === tunnelId)?.name ?? "SSH") : undefined;
+    update(tab.id, { info: { tunnel: name, viewOnly: o.vncViewOnly ?? false } });
+    if (!tunnelId && !(tab.sessionId && acknowledged.current)) {
       setWarning(true);
       return;
     }
     connect();
-  }, [tunnel, tab.sessionId, connect]);
+  }, [tab.id, tab.sessionId, connect, update]);
 
   useEffect(() => {
-    if (!options || started.current) return;
+    if (started.current) return;
     started.current = true;
-    start();
-  }, [options, start]);
+    void start();
+  }, [start]);
 
   useEffect(
     () => () => {
@@ -279,7 +293,7 @@ export default function VncTab({ tab }: { tab: Tab }) {
         <div className="terminal-overlay">
           <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>
           {unlocked ? (
-            <button className="primary" onClick={start}>
+            <button className="primary" onClick={() => void start()}>
               {t("terminal.reconnect")}
             </button>
           ) : (

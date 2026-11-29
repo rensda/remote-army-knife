@@ -755,6 +755,7 @@ pub fn vnc_connect(
                 height: init.height,
                 name: init.name,
                 encrypted: params.tunnel.is_some(),
+                tunnel: params.tunnel_name.clone(),
             });
             Ok(VncTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
         },

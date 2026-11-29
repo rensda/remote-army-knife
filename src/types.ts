@@ -229,7 +229,7 @@ export type RdpInput =
 export type VncEvent =
   | { type: "connecting" }
   | { type: "credentials"; promptId: number; failed: number }
-  | { type: "connected"; width: number; height: number; name: string; encrypted: boolean }
+  | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }
   | { type: "keyboard"; physical: boolean }
   | { type: "resized"; width: number; height: number }
   | { type: "bell" }
