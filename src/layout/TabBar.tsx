@@ -1,5 +1,5 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { usePointerDrag } from "../lib/pointerDrag";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs } from "../stores/tabs";
 import { PROTOCOL_BADGE } from "../types";
@@ -7,7 +7,12 @@ import { PROTOCOL_BADGE } from "../types";
 export default function TabBar({ onNewTab }: { onNewTab: () => void }) {
   const { t } = useTranslation();
   const { tabs, activeId, activate, close, move } = useTabs();
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const dragTab = usePointerDrag<number>({
+    onDrop: (from, target) => {
+      const to = Number(target.dataset.drop?.replace(/^tab:/, ""));
+      if (Number.isInteger(to)) move(from, to);
+    },
+  });
   const byTab = useSshPrompts((s) => s.byTab);
   const waiting: Record<string, boolean> = Object.fromEntries(
     Object.entries(byTab).map(([id, list]) => [id, list.length > 0]),
@@ -23,13 +28,8 @@ export default function TabBar({ onNewTab }: { onNewTab: () => void }) {
           tabIndex={tab.id === activeId ? 0 : -1}
           className={`tab${tab.id === activeId ? " active" : ""}`}
           title={tab.title}
-          draggable
-          onDragStart={() => setDragFrom(i)}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={() => {
-            if (dragFrom !== null) move(dragFrom, i);
-            setDragFrom(null);
-          }}
+          data-drop={`tab:${i}`}
+          {...dragTab(i)}
           onMouseDown={(e) => {
             if (e.button === 1) {
               e.preventDefault();
