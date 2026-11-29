@@ -172,3 +172,32 @@ async fn real_host_login() {
     assert_eq!(r.err(), Some(RdpError::AuthFailed));
     assert_eq!(ui.log().iter().filter(|l| l.starts_with("password")).count(), 2);
 }
+
+/// Same environment as `real_host_login`: the session delivers a first frame and closes cleanly.
+#[tokio::test]
+#[ignore]
+async fn real_host_first_frame_and_close() {
+    use remote_manager_lib::rdp::session::{run, RdpEvent};
+    use remote_manager_lib::ssh::manager::Closeable;
+    let host = std::env::var("REAL_RDP_HOST").expect("REAL_RDP_HOST");
+    let user = std::env::var("REAL_RDP_USER").expect("REAL_RDP_USER");
+    let password = std::env::var("REAL_RDP_PASSWORD").expect("REAL_RDP_PASSWORD");
+    let p = RdpParams { host, username: user, password: Some(Zeroizing::new(password)), ..params(3389, None) };
+    let ui = TestUi { confirm: true, ..Default::default() };
+    let (c, _) = connect(&p, (1280, 720), 100, &ui, no_channels()).await.expect("login");
+    let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel::<RdpEvent>();
+    let conn = run(c, Box::new(move |p| { let _ = ftx.send(p); }), Arc::new(move |e| { let _ = etx.send(e); }));
+    let first = tokio::time::timeout(std::time::Duration::from_secs(15), frx.recv()).await.expect("frame in time").unwrap();
+    let w = u16::from_le_bytes([first[4], first[5]]);
+    let h = u16::from_le_bytes([first[6], first[7]]);
+    assert!(w > 0 && h > 0 && first.len() == 8 + usize::from(w) * usize::from(h) * 4);
+    conn.close();
+    loop {
+        let e = tokio::time::timeout(std::time::Duration::from_secs(10), erx.recv()).await.expect("end in time").unwrap();
+        if matches!(e, RdpEvent::Closed | RdpEvent::Error { .. }) {
+            assert_eq!(e, RdpEvent::Closed);
+            break;
+        }
+    }
+}
