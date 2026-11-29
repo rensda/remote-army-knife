@@ -98,15 +98,20 @@ export function toSessionInput(form: FormState): SessionInput {
   };
 }
 
-export type FormErrors = Partial<Record<"name" | "host" | "port" | "rdpSize", "required" | "port_range" | "rdp_size">>;
+export type FormErrors = Partial<
+  Record<"name" | "host" | "port" | "rdpSize" | "tunnel", "required" | "port_range" | "rdp_size" | "tunnel_missing">
+>;
 
-export function validate(form: FormState): FormErrors {
+/** `sshSessionIds`: the SSH sessions a VNC tunnel may use; a tunnel not among them was deleted. */
+export function validate(form: FormState, sshSessionIds?: string[]): FormErrors {
   const e: FormErrors = {};
   if (!form.name.trim()) e.name = "required";
   if (!form.host.trim()) e.host = "required";
   if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
   const res = form.options.rdpResolution;
   if (form.protocol === "rdp" && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";
+  const tunnel = form.options.vncTunnel;
+  if (form.protocol === "vnc" && tunnel && sshSessionIds && !sshSessionIds.includes(tunnel)) e.tunnel = "tunnel_missing";
   return e;
 }
 

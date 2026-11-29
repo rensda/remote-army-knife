@@ -91,10 +91,13 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const original = target.sessionId !== null;
 
   const save = async () => {
-    const e = validate(form);
+    const e = validate(
+      form,
+      sshSessions.map((s) => s.id),
+    );
     setErrors(e);
     if (Object.keys(e).length) {
-      setTab("general");
+      setTab(e.name || e.host || e.port ? "general" : "advanced");
       return;
     }
     try {
@@ -397,6 +400,9 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 onChange={(e) => setOpt("vncTunnel", e.target.value || null)}
               >
                 <option value="">{t("editor.vnc_no_tunnel")}</option>
+                {vnc.tunnel && !sshSessions.some((s) => s.id === vnc.tunnel) && (
+                  <option value={vnc.tunnel}>{t("editor.vnc_tunnel_deleted")}</option>
+                )}
                 {sshSessions.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -404,6 +410,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 ))}
               </select>
             </label>
+            {fieldError("tunnel")}
             {vnc.tunnel && <p className="muted small">{t("editor.vnc_tunnel_hint")}</p>}
             <label className="field">
               <span>{t("editor.vnc_quality")}</span>

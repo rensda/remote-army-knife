@@ -264,7 +264,9 @@
     "vnc_quality_high": "Haute (32 bits)",
     "vnc_quality_low": "Basse (16 bits, moins de bande passante)",
     "vnc_view_only": "Affichage seul",
-    "vnc_password_hint": "VNC n'utilise que les 8 premiers caractères du mot de passe."
+    "vnc_password_hint": "VNC n'utilise que les 8 premiers caractères du mot de passe.",
+    "vnc_tunnel_deleted": "(supprimée)",
+    "tunnel_missing": "Cette session SSH n'existe plus. Choisissez un autre tunnel ou aucun."
   },
   "folder": {
     "new_title": "Nouveau dossier",

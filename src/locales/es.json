@@ -264,7 +264,9 @@
     "vnc_quality_high": "Alta (32 bits)",
     "vnc_quality_low": "Baja (16 bits, menos ancho de banda)",
     "vnc_view_only": "Solo ver",
-    "vnc_password_hint": "VNC solo usa los primeros 8 caracteres de la contraseña."
+    "vnc_password_hint": "VNC solo usa los primeros 8 caracteres de la contraseña.",
+    "vnc_tunnel_deleted": "(eliminada)",
+    "tunnel_missing": "Esta sesión SSH ya no existe. Elija otro túnel o ninguno."
   },
   "folder": {
     "new_title": "Nueva carpeta",

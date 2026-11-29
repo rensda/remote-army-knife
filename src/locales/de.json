@@ -264,7 +264,9 @@
     "vnc_quality_high": "Hoch (32 Bit)",
     "vnc_quality_low": "Niedrig (16 Bit, weniger Bandbreite)",
     "vnc_view_only": "Nur ansehen",
-    "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts."
+    "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts.",
+    "vnc_tunnel_deleted": "(gelöscht)",
+    "tunnel_missing": "Diese SSH-Sitzung gibt es nicht mehr. Wählen Sie einen anderen Tunnel oder keinen."
   },
   "folder": {
     "new_title": "Neuer Ordner",
