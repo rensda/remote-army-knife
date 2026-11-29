@@ -2,3 +2,4 @@
 //! with flow control.
 
 pub mod frames;
+pub mod clipboard;

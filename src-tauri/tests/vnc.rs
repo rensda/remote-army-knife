@@ -1,0 +1,367 @@
+//! VNC client tests against the in-process VNC server.
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use remote_manager_lib::desktop::clipboard::LocalClipboard;
+use remote_manager_lib::vnc::client::{connect, run, tcp_factory, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi};
+use remote_manager_lib::vnc::VncParams;
+use rm_vault::VncQuality;
+use support::vnc_server::{start, Enc, Msg, Opts, Security, Server};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct Ui {
+    answers: Mutex<Vec<Option<(&'static str, bool)>>>,
+    asked: Mutex<Vec<u32>>,
+}
+
+#[async_trait]
+impl VncUi for Ui {
+    async fn ask_password(&self, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+        self.asked.lock().unwrap().push(failed);
+        let next = self.answers.lock().unwrap().remove(0);
+        next.map(|(p, s)| (Zeroizing::new(p.to_string()), s))
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeClip {
+    text: Arc<Mutex<Option<String>>>,
+    sets: Arc<Mutex<Vec<String>>>,
+}
+
+impl LocalClipboard for FakeClip {
+    fn get_text(&mut self) -> Option<String> {
+        self.text.lock().unwrap().clone()
+    }
+    fn set_text(&mut self, t: &str) {
+        *self.text.lock().unwrap() = Some(t.to_string());
+        self.sets.lock().unwrap().push(t.to_string());
+    }
+}
+
+fn params(port: u16, password: Option<&str>) -> VncParams {
+    VncParams {
+        host: "127.0.0.1".into(),
+        port,
+        password: password.map(|p| Zeroizing::new(p.to_string())),
+        quality: VncQuality::High,
+        view_only: false,
+        clipboard: true,
+        tunnel: None,
+        tunnel_name: None,
+        session_id: None,
+    }
+}
+
+struct Session {
+    conn: VncConn,
+    frames: UnboundedReceiver<Vec<u8>>,
+    events: UnboundedReceiver<VncEvent>,
+}
+
+impl Session {
+    async fn frame(&mut self) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(3), self.frames.recv()).await.expect("frame in time").unwrap()
+    }
+    async fn event(&mut self, f: impl Fn(&VncEvent) -> bool) -> VncEvent {
+        loop {
+            let e = tokio::time::timeout(Duration::from_secs(3), self.events.recv()).await.expect("event in time").unwrap();
+            if f(&e) {
+                return e;
+            }
+        }
+    }
+}
+
+fn header(p: &[u8]) -> (u16, u16, u16, u16) {
+    let r = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+    (r(0), r(2), r(4), r(6))
+}
+
+struct Run {
+    view_only: bool,
+    clip: Option<FakeClip>,
+    high_water: usize,
+}
+
+impl Default for Run {
+    fn default() -> Self {
+        Run { view_only: false, clip: None, high_water: 32 << 20 }
+    }
+}
+
+async fn open(o: Opts, password: Option<&str>, r: Run) -> (Server, Session) {
+    let server = start(o).await;
+    let p = params(server.port, password);
+    let ui = Ui::default();
+    let (h, _) = connect(tcp_factory("127.0.0.1".into(), server.port), &p, &ui).await.expect("connect");
+    let (ftx, frames) = unbounded_channel();
+    let (etx, events) = unbounded_channel();
+    let conn = run(
+        h,
+        Box::new(move |p| {
+            let _ = ftx.send(p);
+        }),
+        Arc::new(move |e| {
+            let _ = etx.send(e);
+        }),
+        VncOpts {
+            view_only: r.view_only,
+            clipboard: r.clip.map(|c| Box::new(c) as Box<dyn LocalClipboard>),
+            frame_high_water: r.high_water,
+        },
+    );
+    (server, Session { conn, frames, events })
+}
+
+#[tokio::test]
+async fn none_security_connects_and_first_frame_has_server_colour() {
+    let (_s, mut v) = open(Opts::default(), None, Run::default()).await;
+    let marker = v.frame().await;
+    assert_eq!(header(&marker), (64, 48, 0, 0), "size marker first");
+    let f = v.frame().await;
+    assert_eq!(header(&f), (0, 0, 64, 48));
+    assert_eq!(&f[8..12], &[10, 200, 30, 255]);
+}
+
+#[tokio::test]
+async fn zrle_server_frame_decodes() {
+    let (_s, mut v) = open(Opts { enc: Enc::Zrle, width: 100, height: 70, ..Default::default() }, None, Run::default()).await;
+    let _ = v.frame().await;
+    let f = v.frame().await;
+    assert_eq!(header(&f), (0, 0, 100, 70));
+    assert_eq!(&f[f.len() - 4..], &[10, 200, 30, 255]);
+}
+
+#[tokio::test]
+async fn vnc_auth_with_stored_password_connects() {
+    let server = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;
+    let ui = Ui::default();
+    let r = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, Some("Geheim12")), &ui).await;
+    assert!(r.is_ok());
+    assert!(ui.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn wrong_password_retries_three_times_then_auth_failed() {
+    let server = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;
+    let ui = Ui { answers: Mutex::new(vec![Some(("x", false)), Some(("y", false))]), ..Default::default() };
+    let r = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, Some("falsch")), &ui).await;
+    assert_eq!(r.err().map(|e| e.code()), Some("vnc.auth_failed"));
+    assert_eq!(*ui.asked.lock().unwrap(), vec![1, 2]);
+    assert_eq!(server.connections.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn missing_password_is_asked_and_returned_for_saving() {
+    let server = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;
+    let ui = Ui { answers: Mutex::new(vec![Some(("Geheim12", true))]), ..Default::default() };
+    let (_, login) = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, None), &ui).await.unwrap();
+    assert!(login.save);
+    assert_eq!(login.password.as_deref().map(|s| s.as_str()), Some("Geheim12"));
+    assert_eq!(*ui.asked.lock().unwrap(), vec![0]);
+}
+
+#[tokio::test]
+async fn cancelled_password_prompt_is_no_password() {
+    let server = start(Opts { security: Security::Password("pw"), ..Default::default() }).await;
+    let ui = Ui { answers: Mutex::new(vec![None]), ..Default::default() };
+    let r = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, None), &ui).await;
+    assert_eq!(r.err().map(|e| e.code()), Some("vnc.no_password"));
+}
+
+#[tokio::test]
+async fn unsupported_security_is_reported() {
+    let server = start(Opts { security: Security::Only(19), ..Default::default() }).await;
+    let r = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, None), &Ui::default()).await;
+    assert_eq!(r.err().map(|e| e.code()), Some("vnc.unsupported_security"));
+}
+
+#[tokio::test]
+async fn server_refusal_reason_is_reported_as_refused() {
+    let server = start(Opts { security: Security::Refuse("too many clients"), ..Default::default() }).await;
+    let r = connect(tcp_factory("127.0.0.1".into(), server.port), &params(server.port, None), &Ui::default()).await;
+    assert_eq!(r.err(), Some(VncError::Refused("too many clients".into())));
+}
+
+#[tokio::test]
+async fn rfb_3_3_server_works() {
+    let (_s, mut v) =
+        open(Opts { v33: true, security: Security::Password("pw"), ..Default::default() }, Some("pw"), Run::default()).await;
+    let _ = v.frame().await;
+    assert_eq!(header(&v.frame().await), (0, 0, 64, 48));
+}
+
+#[tokio::test]
+async fn no_update_request_while_ui_is_behind() {
+    let (s, mut v) = open(Opts::default(), None, Run { high_water: 100, ..Default::default() }).await;
+    let marker = v.frame().await;
+    let f = v.frame().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.update_requests(), 1, "UI has not drawn yet: no further request");
+    v.conn.ack(marker.len() + f.len());
+    assert!(s.wait_for(|m| m.iter().filter(|x| matches!(x, Msg::Update { .. })).count() >= 2).await);
+    assert!(matches!(s.msgs().iter().rfind(|x| matches!(x, Msg::Update { .. })), Some(Msg::Update { incremental: true, .. })));
+}
+
+#[tokio::test]
+async fn desktop_size_change_sends_marker_and_full_frame() {
+    let (s, mut v) = open(Opts { resize_to: Some((32, 16)), ..Default::default() }, None, Run::default()).await;
+    let mut saw_marker = false;
+    for _ in 0..10 {
+        let p = v.frame().await;
+        v.conn.ack(p.len());
+        if header(&p) == (32, 16, 0, 0) {
+            saw_marker = true;
+            break;
+        }
+    }
+    assert!(saw_marker);
+    assert!(s.wait_for(|m| m.contains(&Msg::Update { incremental: false, w: 32, h: 16 })).await);
+    let _ = v.event(|e| matches!(e, VncEvent::Resized { width: 32, height: 16 })).await;
+}
+
+#[tokio::test]
+async fn qemu_extended_keys_switch_to_physical_keyboard() {
+    let (s, mut v) = open(Opts { qemu_keys: true, ..Default::default() }, None, Run::default()).await;
+    let _ = v.event(|e| *e == VncEvent::Keyboard { physical: true }).await;
+    v.conn.input(VncInput::Key { keysym: 0xf6, scancode: 0x27, down: true });
+    assert!(s.wait_for(|m| m.contains(&Msg::QemuKey { down: true, keysym: 0xf6, scancode: 0x27 })).await);
+    assert!(s.msgs().iter().any(|m| matches!(m, Msg::Encodings(e) if e.contains(&-258) && e[0] == 16)));
+}
+
+#[tokio::test]
+async fn keysyms_without_qemu_extension() {
+    let (s, mut v) = open(Opts::default(), None, Run::default()).await;
+    let _ = v.frame().await;
+    v.conn.input(VncInput::Key { keysym: 0xf6, scancode: 0x27, down: true });
+    assert!(s.wait_for(|m| m.contains(&Msg::Key { down: true, keysym: 0xf6 })).await);
+}
+
+#[tokio::test]
+async fn view_only_sends_no_input() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("lokal".into());
+    let (s, mut v) = open(Opts::default(), None, Run { view_only: true, clip: Some(clip), ..Default::default() }).await;
+    let _ = v.frame().await;
+    v.conn.input(VncInput::Move { x: 1, y: 1 });
+    v.conn.input(VncInput::Button { button: 0, down: true });
+    v.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
+    v.conn.input(VncInput::CtrlAltDel);
+    v.conn.clipboard_poll();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!s.msgs().iter().any(|m| matches!(m, Msg::Key { .. } | Msg::QemuKey { .. } | Msg::Pointer { .. } | Msg::Cut(_))));
+}
+
+#[tokio::test]
+async fn release_all_releases_pressed_keys_and_buttons() {
+    let (s, mut v) = open(Opts::default(), None, Run::default()).await;
+    let _ = v.frame().await;
+    v.conn.input(VncInput::Move { x: 3, y: 4 });
+    v.conn.input(VncInput::Key { keysym: 0xffe3, scancode: 0x1d, down: true });
+    v.conn.input(VncInput::Button { button: 0, down: true });
+    v.conn.input(VncInput::ReleaseAll);
+    assert!(s.wait_for(|m| m.contains(&Msg::Key { down: false, keysym: 0xffe3 })).await);
+    assert!(s.wait_for(|m| pointers(m).last() == Some(&Msg::Pointer { mask: 0, x: 3, y: 4 })).await);
+}
+
+#[tokio::test]
+async fn ctrl_alt_del_sequence() {
+    let (s, mut v) = open(Opts::default(), None, Run::default()).await;
+    let _ = v.frame().await;
+    v.conn.input(VncInput::CtrlAltDel);
+    let want = [(true, 0xffe3), (true, 0xffe9), (true, 0xffff), (false, 0xffff), (false, 0xffe9), (false, 0xffe3)];
+    assert!(
+        s.wait_for(|m| {
+            let keys: Vec<(bool, u32)> =
+                m.iter().filter_map(|x| if let Msg::Key { down, keysym } = x { Some((*down, *keysym)) } else { None }).collect();
+            keys == want
+        })
+        .await
+    );
+}
+
+#[tokio::test]
+async fn wheel_up_presses_and_releases_button_4() {
+    let (s, mut v) = open(Opts::default(), None, Run::default()).await;
+    let _ = v.frame().await;
+    v.conn.input(VncInput::Move { x: 5, y: 6 });
+    v.conn.input(VncInput::Wheel { delta: 120, horizontal: false });
+    assert!(
+        s.wait_for(|m| pointers(m).ends_with(&[Msg::Pointer { mask: 8, x: 5, y: 6 }, Msg::Pointer { mask: 0, x: 5, y: 6 }])).await
+    );
+}
+
+#[tokio::test]
+async fn server_clipboard_reaches_local_clipboard_latin1() {
+    let clip = FakeClip::default();
+    let (_s, mut v) =
+        open(Opts { cut_text: Some(b"Gr\xfc\xdfe".to_vec()), ..Default::default() }, None, Run { clip: Some(clip.clone()), ..Default::default() })
+            .await;
+    let _ = v.frame().await;
+    for _ in 0..100 {
+        if !clip.sets.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*clip.sets.lock().unwrap(), vec!["Grüße".to_string()]);
+}
+
+#[tokio::test]
+async fn local_clipboard_change_is_sent_latin1_once() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("Grüße€".into());
+    let (s, mut v) = open(Opts::default(), None, Run { clip: Some(clip), ..Default::default() }).await;
+    let _ = v.frame().await;
+    v.conn.clipboard_poll();
+    assert!(s.wait_for(|m| m.contains(&Msg::Cut(b"Gr\xfc\xdfe?".to_vec()))).await);
+    v.conn.clipboard_poll();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(s.msgs().iter().filter(|m| matches!(m, Msg::Cut(_))).count(), 1, "unchanged text is not sent again");
+}
+
+#[tokio::test]
+async fn oversized_server_clipboard_is_skipped_and_session_continues() {
+    let clip = FakeClip::default();
+    let (s, mut v) = open(
+        Opts { oversized_cut: true, cut_text: Some(b"ok".to_vec()), ..Default::default() },
+        None,
+        Run { clip: Some(clip.clone()), ..Default::default() },
+    )
+    .await;
+    let _ = v.frame().await;
+    for _ in 0..300 {
+        if !clip.sets.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*clip.sets.lock().unwrap(), vec!["ok".to_string()]);
+    v.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
+    assert!(s.wait_for(|m| m.contains(&Msg::Key { down: true, keysym: 0x61 })).await);
+}
+
+#[tokio::test]
+async fn unreachable_port_reports_unreachable() {
+    let port = support::closed_port().await;
+    let r = connect(tcp_factory("127.0.0.1".into(), port), &params(port, None), &Ui::default()).await;
+    assert_eq!(r.err().map(|e| e.code()), Some("vnc.unreachable"));
+}
+
+#[tokio::test]
+async fn server_close_reports_disconnected() {
+    let (_s, mut v) = open(Opts { close_after_first: true, ..Default::default() }, None, Run::default()).await;
+    let e = v.event(|e| matches!(e, VncEvent::Error { .. } | VncEvent::Closed)).await;
+    assert_eq!(e, VncEvent::Error { code: "vnc.disconnected".into() });
+}
+
+fn pointers(m: &[Msg]) -> Vec<Msg> {
+    m.iter().filter(|x| matches!(x, Msg::Pointer { .. })).cloned().collect()
+}

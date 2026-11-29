@@ -90,6 +90,10 @@ impl Cursor<'_> {
 }
 
 impl Decoder {
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.pf
+    }
+
     pub fn new(pf: PixelFormat) -> Self {
         Decoder { pf, zlib: Decompress::new(true) }
     }

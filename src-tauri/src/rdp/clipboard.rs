@@ -18,40 +18,7 @@ use sha2::{Digest, Sha256};
 /// Largest clipboard text per direction, in UTF-16 bytes.
 pub const MAX_CLIP_BYTES: usize = 4 << 20;
 
-/// The machine's clipboard (text only).
-pub trait LocalClipboard: Send {
-    fn get_text(&mut self) -> Option<String>;
-    fn set_text(&mut self, t: &str);
-}
-
-/// The system clipboard through `arboard`; opened per operation.
-pub struct SystemClipboard;
-
-impl LocalClipboard for SystemClipboard {
-    fn get_text(&mut self) -> Option<String> {
-        let mut c = match arboard::Clipboard::new() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::debug!(error = %e, "clipboard: cannot open the local clipboard");
-                return None;
-            }
-        };
-        match c.get_text() {
-            Ok(t) => Some(t),
-            Err(e) => {
-                tracing::debug!(error = %e, "clipboard: no local text");
-                None
-            }
-        }
-    }
-    fn set_text(&mut self, t: &str) {
-        let result = arboard::Clipboard::new().and_then(|mut c| c.set_text(t.to_string()));
-        match result {
-            Ok(()) => tracing::debug!(chars = t.chars().count(), "clipboard: local clipboard set"),
-            Err(e) => tracing::warn!(error = %e, "clipboard: cannot write the local clipboard"),
-        }
-    }
-}
+pub use crate::desktop::clipboard::{LocalClipboard, SystemClipboard};
 
 /// Messages the backend produced, for the session loop to send.
 #[derive(Clone, Default)]

@@ -5,6 +5,7 @@ pub mod scp_shell;
 pub mod sftp_server;
 pub mod rdp_server;
 pub mod telnet_server;
+pub mod vnc_server;
 pub mod vfs;
 
 use std::borrow::Cow;

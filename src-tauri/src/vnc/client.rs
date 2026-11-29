@@ -1,0 +1,823 @@
+//! The VNC connection: handshake (security None / VNC authentication, up to three password
+//! attempts, each on a fresh stream), then two tasks:
+//! - the reader decodes server messages into the framebuffer and sends changed areas,
+//! - the control task sends input, clipboard text and update requests. The next update is
+//!   only requested once the UI has caught up (flow control).
+//!
+//! The stream is anything `AsyncRead + AsyncWrite` (TCP, SSH channel); a [`KeepAlive`]
+//! (e.g. the tunnel's SSH connection) lives as long as the session.
+
+use std::any::Any;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, Notify};
+use zeroize::Zeroizing;
+
+use super::auth::vnc_response;
+use super::decode::{copy_rect, Decoder, Framebuffer};
+use super::proto::*;
+use super::VncParams;
+use crate::desktop::clipboard::LocalClipboard;
+use crate::desktop::frames::{FrameSink, Rect};
+use crate::ssh::manager::Closeable;
+
+pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Version, security and ServerInit, without the time the user needs for a password.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const MAX_AUTH_FAILURES: u32 = 3;
+/// Largest compressed ZRLE rectangle.
+pub const MAX_ZRLE: usize = 64 << 20;
+
+/// Whatever must stay alive while the session runs (e.g. the SSH tunnel).
+pub type KeepAlive = Option<Box<dyn Any + Send>>;
+pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VncError {
+    Unreachable,
+    Timeout,
+    UnsupportedSecurity,
+    AuthFailed,
+    NoPassword,
+    /// The server refused with this reason.
+    Refused(String),
+    /// Internal detail; only the code reaches the UI.
+    Protocol(String),
+    Disconnected,
+    TunnelSessionMissing,
+    /// Tunnel setup failed; carries the error code (an `ssh.*` code or `vnc.tunnel_failed`).
+    Tunnel(&'static str),
+    NotConnected,
+}
+
+impl VncError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            VncError::Unreachable => "vnc.unreachable",
+            VncError::Timeout => "vnc.timeout",
+            VncError::UnsupportedSecurity => "vnc.unsupported_security",
+            VncError::AuthFailed => "vnc.auth_failed",
+            VncError::NoPassword => "vnc.no_password",
+            VncError::Refused(_) => "vnc.refused",
+            VncError::Protocol(_) => "vnc.protocol",
+            VncError::Disconnected => "vnc.disconnected",
+            VncError::TunnelSessionMissing => "vnc.tunnel_session_missing",
+            VncError::Tunnel(code) => code,
+            VncError::NotConnected => "vnc.not_connected",
+        }
+    }
+}
+
+impl From<ProtoError> for VncError {
+    fn from(e: ProtoError) -> Self {
+        match e {
+            ProtoError::Refused(r) => VncError::Refused(r),
+            other => VncError::Protocol(other.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for VncError {
+    fn from(_: std::io::Error) -> Self {
+        VncError::Disconnected
+    }
+}
+
+/// What the connection needs from the user.
+#[async_trait]
+pub trait VncUi: Send + Sync {
+    /// The VNC password; `failed` = attempts that failed so far. `None` = cancelled.
+    async fn ask_password(&self, failed: u32) -> Option<(Zeroizing<String>, bool)>;
+}
+
+/// The password that worked. `Debug` hides it.
+pub struct Login {
+    pub password: Option<Zeroizing<String>>,
+    /// The user typed it and ticked "save".
+    pub save: bool,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login").field("password", &self.password.as_ref().map(|_| "***")).field("save", &self.save).finish()
+    }
+}
+
+/// Buffered, bounded reading of RFB data.
+struct Reader<R> {
+    r: R,
+    buf: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> Reader<R> {
+    async fn fill(&mut self) -> Result<(), VncError> {
+        self.buf.reserve(64 << 10);
+        if self.r.read_buf(&mut self.buf).await? == 0 {
+            return Err(VncError::Disconnected);
+        }
+        Ok(())
+    }
+
+    async fn parse<T>(&mut self, f: impl Fn(&[u8]) -> Result<Option<(T, usize)>, ProtoError>) -> Result<T, VncError> {
+        loop {
+            if let Some((t, n)) = f(&self.buf)? {
+                self.buf.drain(..n);
+                return Ok(t);
+            }
+            self.fill().await?;
+        }
+    }
+
+    async fn exact(&mut self, n: usize) -> Result<Vec<u8>, VncError> {
+        while self.buf.len() < n {
+            self.fill().await?;
+        }
+        Ok(self.buf.drain(..n).collect())
+    }
+
+    async fn skip(&mut self, mut n: usize) -> Result<(), VncError> {
+        loop {
+            let k = n.min(self.buf.len());
+            self.buf.drain(..k);
+            n -= k;
+            if n == 0 {
+                return Ok(());
+            }
+            self.fill().await?;
+        }
+    }
+}
+
+/// A connection after ServerInit, ready for [`run`].
+pub struct Handshaked<S> {
+    reader: Reader<ReadHalf<S>>,
+    writer: WriteHalf<S>,
+    pub init: ServerInit,
+    pf: PixelFormat,
+    keep: KeepAlive,
+}
+
+enum Attempt<S> {
+    Done(Handshaked<S>),
+    NeedPassword,
+    AuthFailed,
+}
+
+async fn handshake<S: AsyncRead + AsyncWrite + Send>(
+    stream: S,
+    keep: KeepAlive,
+    password: Option<&str>,
+    pf: PixelFormat,
+) -> Result<Attempt<S>, VncError> {
+    let (r, mut w) = tokio::io::split(stream);
+    let mut rd = Reader { r, buf: Vec::new() };
+    let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("12 bytes");
+    let version = parse_version(&ver)?;
+    w.write_all(version.reply()).await?;
+    let use_auth = if version == Version::V3_3 {
+        match rd.parse(parse_security_v33).await? {
+            1 => false,
+            2 => true,
+            _ => return Err(VncError::UnsupportedSecurity),
+        }
+    } else {
+        let types = rd.parse(parse_security_types).await?;
+        if types.contains(&1) {
+            w.write_all(&[1]).await?;
+            false
+        } else if types.contains(&2) {
+            if password.is_none() {
+                return Ok(Attempt::NeedPassword);
+            }
+            w.write_all(&[2]).await?;
+            true
+        } else {
+            return Err(VncError::UnsupportedSecurity);
+        }
+    };
+    if use_auth {
+        let Some(pw) = password else { return Ok(Attempt::NeedPassword) };
+        let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
+        w.write_all(&vnc_response(pw, &challenge)).await?;
+    }
+    if use_auth || version == Version::V3_8 {
+        if let Err(reason) = rd.parse(|b| parse_security_result(b, version)).await? {
+            return if use_auth { Ok(Attempt::AuthFailed) } else { Err(VncError::Refused(reason)) };
+        }
+    }
+    w.write_all(&[1]).await?; // shared session: do not disconnect other viewers
+    let init = rd.parse(parse_server_init).await?;
+    Ok(Attempt::Done(Handshaked { reader: rd, writer: w, init, pf, keep }))
+}
+
+/// Handshake with up to [`MAX_AUTH_FAILURES`] password attempts, each on a new stream from
+/// `factory`.
+pub async fn connect<S, F>(mut factory: F, p: &VncParams, ui: &dyn VncUi) -> Result<(Handshaked<S>, Login), VncError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    F: FnMut() -> BoxFut<Result<(S, KeepAlive), VncError>>,
+{
+    let pf = match p.quality {
+        rm_vault::VncQuality::High => PixelFormat::high(),
+        rm_vault::VncQuality::Low => PixelFormat::low(),
+    };
+    let mut password = p.password.clone();
+    let mut save = false;
+    let mut failed = 0;
+    loop {
+        let (stream, keep) = factory().await?;
+        let pw = password.as_ref().map(|z| z.as_str());
+        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, pw, pf))
+            .await
+            .map_err(|_| VncError::Timeout)??;
+        match attempt {
+            Attempt::Done(h) => return Ok((h, Login { password, save })),
+            Attempt::NeedPassword => {}
+            Attempt::AuthFailed => {
+                failed += 1;
+                if failed >= MAX_AUTH_FAILURES {
+                    return Err(VncError::AuthFailed);
+                }
+            }
+        }
+        match ui.ask_password(failed).await {
+            Some((pw, s)) => {
+                password = Some(pw);
+                save = s;
+            }
+            None => return Err(VncError::NoPassword),
+        }
+    }
+}
+
+/// Plain TCP streams for [`connect`].
+pub fn tcp_factory(host: String, port: u16) -> impl FnMut() -> BoxFut<Result<(TcpStream, KeepAlive), VncError>> {
+    move || {
+        let host = host.clone();
+        Box::pin(async move {
+            match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
+                Err(_) => Err(VncError::Timeout),
+                Ok(Err(_)) => Err(VncError::Unreachable),
+                Ok(Ok(s)) => {
+                    let _ = s.set_nodelay(true);
+                    Ok((s, None))
+                }
+            }
+        })
+    }
+}
+
+// ----- session ------------------------------------------------------------------------------
+
+/// Input from the UI (camelCase, tag `type`). Coordinates in remote pixels.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum VncInput {
+    Move { x: u16, y: u16 },
+    /// 0 left, 1 middle, 2 right.
+    Button { button: u8, down: bool },
+    /// 120 per notch; positive = up / right.
+    Wheel { delta: i16, horizontal: bool },
+    /// X11 keysym plus the physical scan code (`0xE0xx` = extended) for QEMU servers.
+    Key { keysym: u32, scancode: u16, down: bool },
+    ReleaseAll,
+    CtrlAltDel,
+}
+
+/// Events for the UI (camelCase, tag `type`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum VncEvent {
+    Connecting,
+    Credentials { prompt_id: u64, failed: u32 },
+    Connected { width: u16, height: u16, name: String, encrypted: bool },
+    /// `physical`: the server takes scan codes (QEMU); otherwise keysyms.
+    Keyboard { physical: bool },
+    Resized { width: u16, height: u16 },
+    Bell,
+    Error { code: String },
+    Closed,
+}
+
+pub type FrameOut = Box<dyn FnMut(Vec<u8>) + Send>;
+pub type EventOut = Arc<dyn Fn(VncEvent) + Send + Sync>;
+
+pub struct VncOpts {
+    pub view_only: bool,
+    /// The local clipboard when the session shares it; `None` = no clipboard.
+    pub clipboard: Option<Box<dyn LocalClipboard>>,
+    pub frame_high_water: usize,
+}
+
+enum Cmd {
+    Input(VncInput),
+    Ack(usize),
+    ClipboardPoll,
+    Close,
+    UpdateDone { full: bool },
+    ReaderEnded,
+}
+
+/// Handle to a running session.
+pub struct VncConn {
+    cmd: mpsc::UnboundedSender<Cmd>,
+    mouse: Arc<Mutex<Option<(u16, u16)>>>,
+    moved: Arc<Notify>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl VncConn {
+    pub fn input(&self, ev: VncInput) {
+        if let VncInput::Move { x, y } = ev {
+            *lock(&self.mouse) = Some((x, y));
+            self.moved.notify_one();
+        } else {
+            // Clicks and keys apply at the latest pointer position: send it first.
+            if let Some((x, y)) = lock(&self.mouse).take() {
+                let _ = self.cmd.send(Cmd::Input(VncInput::Move { x, y }));
+            }
+            let _ = self.cmd.send(Cmd::Input(ev));
+        }
+    }
+
+    pub fn ack(&self, bytes: usize) {
+        let _ = self.cmd.send(Cmd::Ack(bytes));
+    }
+
+    /// Offer the local clipboard text to the server if it changed.
+    pub fn clipboard_poll(&self) {
+        let _ = self.cmd.send(Cmd::ClipboardPoll);
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // used by the tab tests (plan 5, task 6)
+    pub(crate) fn detached() -> VncConn {
+        let (cmd, _) = mpsc::unbounded_channel();
+        VncConn { cmd, mouse: Arc::default(), moved: Arc::default() }
+    }
+}
+
+impl Closeable for VncConn {
+    fn close(&self) {
+        let _ = self.cmd.send(Cmd::Close);
+    }
+}
+
+struct Picture {
+    fb: Framebuffer,
+    sink: FrameSink,
+    frames: FrameOut,
+}
+
+impl Picture {
+    fn changed(&mut self, r: &RectHeader) {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        let Picture { fb, sink, frames } = self;
+        sink.update(&fb.rgba, fb.width, Rect { x: r.x, y: r.y, w: r.w, h: r.h }, frames);
+    }
+}
+
+struct Clip {
+    local: Option<Box<dyn LocalClipboard>>,
+    /// Hash of the text last sent to or received from the server (no echo, no repeats).
+    last: Option<[u8; 32]>,
+}
+
+fn digest(t: &str) -> [u8; 32] {
+    Sha256::digest(t.as_bytes()).into()
+}
+
+/// The local text to send, as Latin-1 (other characters become `?`), or `None`: nothing,
+/// unchanged since last time, or a vault secret that must not leave the machine.
+pub fn outgoing_clipboard(text: Option<String>, last: &mut Option<[u8; 32]>, is_secret: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+    let t = text.filter(|t| !t.is_empty())?;
+    if is_secret(&t) {
+        return None;
+    }
+    let d = digest(&t);
+    if *last == Some(d) {
+        return None;
+    }
+    *last = Some(d);
+    Some(t.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
+}
+
+/// Start the session tasks.
+pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(h: Handshaked<S>, frames: FrameOut, events: EventOut, opts: VncOpts) -> VncConn {
+    let Handshaked { reader, writer, init, pf, keep } = h;
+    let (w, hgt) = (init.width, init.height);
+    let picture = Arc::new(Mutex::new(Picture { fb: Framebuffer::new(w, hgt), sink: FrameSink::with_high_water(opts.frame_high_water), frames }));
+    {
+        let mut p = lock(&picture);
+        let Picture { sink, frames, .. } = &mut *p;
+        sink.resize_marker(w, hgt, frames);
+    }
+    let physical = Arc::new(AtomicBool::new(false));
+    let closing = Arc::new(AtomicBool::new(false));
+    let clip = Arc::new(Mutex::new(Clip { local: opts.clipboard, last: None }));
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mouse = Arc::new(Mutex::new(None));
+    let moved = Arc::new(Notify::new());
+    let conn = VncConn { cmd: tx.clone(), mouse: mouse.clone(), moved: moved.clone() };
+
+    let reader_task = ReaderTask {
+        rd: reader,
+        dec: Decoder::new(pf),
+        picture: picture.clone(),
+        physical: physical.clone(),
+        clip: clip.clone(),
+        events: events.clone(),
+        tx,
+    };
+    let closing_r = closing.clone();
+    let ev = events.clone();
+    tokio::spawn(async move {
+        let tx = reader_task.tx.clone();
+        let end = reader_task.run().await;
+        let _ = tx.send(Cmd::ReaderEnded);
+        ev(if closing_r.load(Ordering::SeqCst) {
+            VncEvent::Closed
+        } else {
+            VncEvent::Error { code: end.code().to_string() }
+        });
+    });
+
+    let control = Control {
+        w: writer,
+        pf,
+        picture,
+        physical,
+        clip,
+        view_only: opts.view_only,
+        high_water: opts.frame_high_water,
+        mask: 0,
+        pos: (0, 0),
+        pressed: BTreeSet::new(),
+        outstanding: true,
+        want: false,
+        want_full: false,
+    };
+    tokio::spawn(control.run(rx, mouse, moved, closing, keep));
+    conn
+}
+
+struct ReaderTask<R> {
+    rd: Reader<R>,
+    dec: Decoder,
+    picture: Arc<Mutex<Picture>>,
+    physical: Arc<AtomicBool>,
+    clip: Arc<Mutex<Clip>>,
+    events: EventOut,
+    tx: mpsc::UnboundedSender<Cmd>,
+}
+
+impl<R: AsyncRead + Unpin> ReaderTask<R> {
+    async fn run(mut self) -> VncError {
+        loop {
+            if let Err(e) = self.message().await {
+                return e;
+            }
+        }
+    }
+
+    async fn message(&mut self) -> Result<(), VncError> {
+        match self.rd.parse(parse_server_msg).await? {
+            ServerMsg::Update { rects } => {
+                let mut full = false;
+                for _ in 0..rects {
+                    full |= self.rect().await?;
+                }
+                let _ = self.tx.send(Cmd::UpdateDone { full });
+            }
+            ServerMsg::ColourMap => {}
+            ServerMsg::Bell => (self.events)(VncEvent::Bell),
+            ServerMsg::CutText(latin1) => {
+                let text: String = latin1.iter().map(|&b| char::from(b)).collect();
+                let mut c = lock(&self.clip);
+                if c.local.is_some() {
+                    c.last = Some(digest(&text));
+                    if let Some(l) = c.local.as_mut() {
+                        l.set_text(&text);
+                    }
+                }
+            }
+            ServerMsg::CutTextTooLarge(n) => self.rd.skip(n as usize).await?,
+        }
+        Ok(())
+    }
+
+    /// One rectangle; `true` if the desktop size changed (a full update is needed).
+    async fn rect(&mut self) -> Result<bool, VncError> {
+        let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("12 bytes");
+        let r = parse_rect_header(&hdr);
+        let (fw, fh) = {
+            let p = lock(&self.picture);
+            (p.fb.width, p.fb.height)
+        };
+        match r.encoding {
+            ENC_RAW => {
+                check_rect(&r, fw, fh)?;
+                let n = usize::from(r.w) * usize::from(r.h) * self.dec_bpp();
+                let data = self.rd.exact(n).await?;
+                let mut p = lock(&self.picture);
+                self.dec.raw(&mut p.fb, &r, &data)?;
+                p.changed(&r);
+            }
+            ENC_COPY_RECT => {
+                let src = self.rd.exact(4).await?;
+                let (sx, sy) = (u16::from_be_bytes([src[0], src[1]]), u16::from_be_bytes([src[2], src[3]]));
+                let mut p = lock(&self.picture);
+                copy_rect(&mut p.fb, &r, sx, sy)?;
+                p.changed(&r);
+            }
+            ENC_ZRLE => {
+                check_rect(&r, fw, fh)?;
+                let len = self.rd.exact(4).await?;
+                let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+                if len > MAX_ZRLE {
+                    return Err(ProtoError::TooLarge("ZRLE rectangle").into());
+                }
+                let data = self.rd.exact(len).await?;
+                let mut p = lock(&self.picture);
+                self.dec.zrle(&mut p.fb, &r, &data)?;
+                p.changed(&r);
+            }
+            ENC_DESKTOP_SIZE => {
+                check_size(r.w, r.h)?;
+                let mut p = lock(&self.picture);
+                p.fb.resize(r.w, r.h);
+                let Picture { sink, frames, .. } = &mut *p;
+                sink.resize_marker(r.w, r.h, frames);
+                drop(p);
+                (self.events)(VncEvent::Resized { width: r.w, height: r.h });
+                return Ok(true);
+            }
+            ENC_QEMU_EXTENDED_KEY => {
+                if !self.physical.swap(true, Ordering::SeqCst) {
+                    (self.events)(VncEvent::Keyboard { physical: true });
+                }
+            }
+            _ => return Err(ProtoError::Unsupported("encoding").into()),
+        }
+        Ok(false)
+    }
+
+    fn dec_bpp(&self) -> usize {
+        self.dec_pf().bytes_per_pixel()
+    }
+
+    fn dec_pf(&self) -> PixelFormat {
+        self.dec.pixel_format()
+    }
+}
+
+struct Control<W> {
+    w: W,
+    pf: PixelFormat,
+    picture: Arc<Mutex<Picture>>,
+    physical: Arc<AtomicBool>,
+    clip: Arc<Mutex<Clip>>,
+    view_only: bool,
+    high_water: usize,
+    mask: u8,
+    pos: (u16, u16),
+    pressed: BTreeSet<(u32, u16)>,
+    /// An update request is pending at the server.
+    outstanding: bool,
+    /// An update finished; request the next one when the UI has caught up.
+    want: bool,
+    want_full: bool,
+}
+
+impl<W: AsyncWrite + Unpin> Control<W> {
+    async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<Cmd>,
+        mouse: Arc<Mutex<Option<(u16, u16)>>>,
+        moved: Arc<Notify>,
+        closing: Arc<AtomicBool>,
+        keep: KeepAlive,
+    ) {
+        let _keep = keep;
+        if self.start().await.is_err() {
+            return;
+        }
+        loop {
+            let ok = tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    None | Some(Cmd::Close) => {
+                        closing.store(true, Ordering::SeqCst);
+                        let _ = self.w.shutdown().await;
+                        return;
+                    }
+                    Some(Cmd::ReaderEnded) => return,
+                    Some(cmd) => self.command(cmd).await,
+                },
+                _ = moved.notified() => {
+                    let pos = lock(&mouse).take();
+                    match pos {
+                        Some((x, y)) => self.input(VncInput::Move { x, y }).await,
+                        None => Ok(()),
+                    }
+                }
+            };
+            if ok.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn start(&mut self) -> std::io::Result<()> {
+        let (w, h) = self.size();
+        self.w.write_all(&set_pixel_format(&self.pf)).await?;
+        self.w
+            .write_all(&set_encodings(&[ENC_ZRLE, ENC_COPY_RECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_QEMU_EXTENDED_KEY]))
+            .await?;
+        self.w.write_all(&update_request(false, 0, 0, w, h)).await
+    }
+
+    fn size(&self) -> (u16, u16) {
+        let p = lock(&self.picture);
+        (p.fb.width, p.fb.height)
+    }
+
+    async fn command(&mut self, cmd: Cmd) -> std::io::Result<()> {
+        match cmd {
+            Cmd::Input(ev) => self.input(ev).await,
+            Cmd::Ack(n) => {
+                {
+                    let mut p = lock(&self.picture);
+                    let Picture { fb, sink, frames } = &mut *p;
+                    sink.ack(n, &fb.rgba, fb.width, frames);
+                }
+                self.maybe_request().await
+            }
+            Cmd::UpdateDone { full } => {
+                self.outstanding = false;
+                self.want = true;
+                self.want_full |= full;
+                self.maybe_request().await
+            }
+            Cmd::ClipboardPoll => {
+                if self.view_only {
+                    return Ok(());
+                }
+                let out = {
+                    let mut c = lock(&self.clip);
+                    let text = c.local.as_mut().and_then(|l| l.get_text());
+                    if c.local.is_none() {
+                        None
+                    } else {
+                        outgoing_clipboard(text, &mut c.last, crate::clipboard::is_pending_secret)
+                    }
+                };
+                match out {
+                    Some(latin1) => self.w.write_all(&client_cut_text(&latin1)).await,
+                    None => Ok(()),
+                }
+            }
+            Cmd::Close | Cmd::ReaderEnded => Ok(()),
+        }
+    }
+
+    async fn maybe_request(&mut self) -> std::io::Result<()> {
+        let behind = lock(&self.picture).sink.unacked() > self.high_water / 2;
+        if self.outstanding || !self.want || behind {
+            return Ok(());
+        }
+        let (w, h) = self.size();
+        let incremental = !self.want_full;
+        self.outstanding = true;
+        self.want = false;
+        self.want_full = false;
+        self.w.write_all(&update_request(incremental, 0, 0, w, h)).await
+    }
+
+    async fn pointer(&mut self) -> std::io::Result<()> {
+        self.w.write_all(&pointer_event(self.mask, self.pos.0, self.pos.1)).await
+    }
+
+    async fn key(&mut self, keysym: u32, scancode: u16, down: bool) -> std::io::Result<()> {
+        let physical = self.physical.load(Ordering::SeqCst);
+        if physical {
+            self.w.write_all(&qemu_key_event(down, keysym, u32::from(scancode))).await
+        } else if keysym != 0 {
+            self.w.write_all(&key_event(down, keysym)).await
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn input(&mut self, ev: VncInput) -> std::io::Result<()> {
+        if self.view_only {
+            return Ok(());
+        }
+        match ev {
+            VncInput::Move { x, y } => {
+                self.pos = (x, y);
+                self.pointer().await
+            }
+            VncInput::Button { button, down } => {
+                let bit = match button {
+                    0 => 1,
+                    1 => 2,
+                    2 => 4,
+                    _ => return Ok(()),
+                };
+                if down {
+                    self.mask |= bit;
+                } else {
+                    self.mask &= !bit;
+                }
+                self.pointer().await
+            }
+            VncInput::Wheel { delta, horizontal } => {
+                let bit = match (horizontal, delta > 0) {
+                    (false, true) => 8,
+                    (false, false) => 16,
+                    (true, false) => 32,
+                    (true, true) => 64,
+                };
+                for _ in 0..(delta.unsigned_abs() / 120).max(1) {
+                    self.w.write_all(&pointer_event(self.mask | bit, self.pos.0, self.pos.1)).await?;
+                    self.pointer().await?;
+                }
+                Ok(())
+            }
+            VncInput::Key { keysym, scancode, down } => {
+                if down {
+                    self.pressed.insert((keysym, scancode));
+                } else {
+                    self.pressed.remove(&(keysym, scancode));
+                }
+                self.key(keysym, scancode, down).await
+            }
+            VncInput::ReleaseAll => {
+                for (k, s) in std::mem::take(&mut self.pressed) {
+                    self.key(k, s, false).await?;
+                }
+                if self.mask != 0 {
+                    self.mask = 0;
+                    self.pointer().await?;
+                }
+                Ok(())
+            }
+            VncInput::CtrlAltDel => {
+                const SEQ: [(u32, u16); 3] = [(0xffe3, 0x1d), (0xffe9, 0x38), (0xffff, 0xe053)];
+                for (k, s) in SEQ {
+                    self.key(k, s, true).await?;
+                }
+                for (k, s) in SEQ.iter().rev() {
+                    self.key(*k, *s, false).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_secret_on_clipboard_is_not_sent() {
+        crate::clipboard::set_pending_for_test(Some("Tresor-Geheimnis"));
+        let mut last = None;
+        let out = outgoing_clipboard(Some("Tresor-Geheimnis".into()), &mut last, crate::clipboard::is_pending_secret);
+        crate::clipboard::set_pending_for_test(None);
+        assert_eq!(out, None);
+        assert_eq!(last, None, "not remembered either");
+    }
+
+    #[test]
+    fn changed_text_is_sent_once_as_latin1() {
+        let mut last = None;
+        assert_eq!(outgoing_clipboard(Some("Grüße€".into()), &mut last, |_| false), Some(b"Gr\xfc\xdfe?".to_vec()));
+        assert_eq!(outgoing_clipboard(Some("Grüße€".into()), &mut last, |_| false), None);
+        assert_eq!(outgoing_clipboard(Some(String::new()), &mut last, |_| false), None);
+        assert_eq!(outgoing_clipboard(None, &mut last, |_| false), None);
+    }
+
+    #[test]
+    fn error_codes() {
+        assert_eq!(VncError::Refused("x".into()).code(), "vnc.refused");
+        assert_eq!(VncError::Tunnel("ssh.auth_failed").code(), "ssh.auth_failed");
+        assert_eq!(VncError::from(ProtoError::OutOfBounds).code(), "vnc.protocol");
+    }
+}
