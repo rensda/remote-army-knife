@@ -76,7 +76,8 @@
       "no_password": "Aucun mot de passe n'a été saisi.",
       "protocol": "La connexion RDP a échoué à cause d'une erreur de protocole.",
       "not_connected": "L'onglet n'est pas connecté.",
-      "disconnected": "La session distante a été déconnectée."
+      "disconnected": "La session distante a été déconnectée.",
+      "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré."
     }
   },
   "welcome": {
@@ -375,6 +376,9 @@
       "old": "Certificat enregistré",
       "new": "Certificat présenté",
       "fingerprint": "Empreinte (SHA-256)"
-    }
+    },
+    "login_title": "Connexion",
+    "login_user": "Nom d'utilisateur",
+    "login_password": "Mot de passe"
   }
 }

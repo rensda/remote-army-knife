@@ -76,7 +76,8 @@
       "no_password": "Es wurde kein Passwort eingegeben.",
       "protocol": "Die RDP-Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
       "not_connected": "Der Tab ist nicht verbunden.",
-      "disconnected": "Die entfernte Sitzung wurde getrennt."
+      "disconnected": "Die entfernte Sitzung wurde getrennt.",
+      "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen."
     }
   },
   "welcome": {
@@ -375,6 +376,9 @@
       "old": "Gespeichertes Zertifikat",
       "new": "Vorgelegtes Zertifikat",
       "fingerprint": "Fingerabdruck (SHA-256)"
-    }
+    },
+    "login_title": "Anmelden",
+    "login_user": "Benutzername",
+    "login_password": "Passwort"
   }
 }

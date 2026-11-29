@@ -76,7 +76,8 @@
       "no_password": "No password was entered.",
       "protocol": "The RDP connection failed because of a protocol error.",
       "not_connected": "The tab is not connected.",
-      "disconnected": "The remote session was disconnected."
+      "disconnected": "The remote session was disconnected.",
+      "account_restricted": "The account is locked, disabled or its password has expired."
     }
   },
   "welcome": {
@@ -375,6 +376,9 @@
       "old": "Stored certificate",
       "new": "Presented certificate",
       "fingerprint": "Fingerprint (SHA-256)"
-    }
+    },
+    "login_title": "Sign in",
+    "login_user": "User name",
+    "login_password": "Password"
   }
 }

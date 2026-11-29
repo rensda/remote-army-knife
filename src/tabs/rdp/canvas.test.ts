@@ -57,3 +57,21 @@ describe("FramePainter", () => {
     expect(painter.flush(ctx)).toBe(0);
   });
 });
+
+describe("resize marker", () => {
+  it("resizes before drawing the packets after it, in order", () => {
+    const calls: string[] = [];
+    const ctx = { putImageData: () => calls.push("draw") } as unknown as CanvasRenderingContext2D;
+    const painter = new FramePainter((w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }) as unknown as ImageData);
+    const marker = new ArrayBuffer(8);
+    const v = new DataView(marker);
+    v.setUint16(0, 1920, true);
+    v.setUint16(2, 1080, true);
+    painter.push(packet(0, 0, 1, 1));
+    painter.push(marker);
+    painter.push(packet(0, 0, 1, 1));
+    const bytes = painter.flush(ctx, (w, h) => calls.push(`resize ${w}x${h}`));
+    expect(calls).toEqual(["draw", "resize 1920x1080", "draw"]);
+    expect(bytes).toBe(12 + 8 + 12);
+  });
+});

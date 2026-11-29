@@ -50,11 +50,19 @@ export class FramePainter {
     return this.pending.length > 0;
   }
 
-  /** Draw everything collected; returns the bytes to acknowledge to the core. */
-  flush(ctx: CanvasRenderingContext2D): number {
+  /**
+   * Draw everything collected; returns the bytes to acknowledge to the core. A resize
+   * marker (`w = h = 0`, size in `x`/`y`) calls `onResize` in order with the pixels.
+   */
+  flush(ctx: CanvasRenderingContext2D, onResize?: (width: number, height: number) => void): number {
     let bytes = 0;
     for (const buf of this.pending) {
       bytes += buf.byteLength;
+      const marker = resizeMarker(buf);
+      if (marker) {
+        onResize?.(marker.width, marker.height);
+        continue;
+      }
       const p = parsePacket(buf);
       if (!p) continue;
       const img = this.makeImage(p.w, p.h);
@@ -64,4 +72,12 @@ export class FramePainter {
     this.pending = [];
     return bytes;
   }
+}
+
+/** The core's "desktop has a new size" packet: 8 bytes, `w = h = 0`, size in `x`/`y`. */
+export function resizeMarker(buf: ArrayBuffer): { width: number; height: number } | null {
+  if (buf.byteLength !== 8) return null;
+  const v = new DataView(buf);
+  if (v.getUint16(4, true) !== 0 || v.getUint16(6, true) !== 0) return null;
+  return { width: v.getUint16(0, true), height: v.getUint16(2, true) };
 }

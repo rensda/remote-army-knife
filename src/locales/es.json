@@ -76,7 +76,8 @@
       "no_password": "No se introdujo ninguna contraseña.",
       "protocol": "La conexión RDP falló por un error de protocolo.",
       "not_connected": "La pestaña no está conectada.",
-      "disconnected": "La sesión remota se ha desconectado."
+      "disconnected": "La sesión remota se ha desconectado.",
+      "account_restricted": "La cuenta está bloqueada, deshabilitada o su contraseña ha caducado."
     }
   },
   "welcome": {
@@ -375,6 +376,9 @@
       "old": "Certificado guardado",
       "new": "Certificado presentado",
       "fingerprint": "Huella (SHA-256)"
-    }
+    },
+    "login_title": "Iniciar sesión",
+    "login_user": "Nombre de usuario",
+    "login_password": "Contraseña"
   }
 }

@@ -212,3 +212,43 @@ test("dev overlay toggles with Ctrl+Shift+F9 and is not sent to the server", asy
   expect(screen.getByTestId("rdp-stats")).toHaveTextContent("fps");
   expect(api.rdpInput).not.toHaveBeenCalled();
 });
+
+test("app shortcuts do not fire while the remote desktop has the keyboard", async () => {
+  await connected();
+  const onWindowKey = vi.fn();
+  window.addEventListener("keydown", onWindowKey);
+  try {
+    fireEvent.keyDown(desktop(), { code: "KeyW", key: "w", ctrlKey: true });
+  } finally {
+    window.removeEventListener("keydown", onWindowKey);
+  }
+  expect(onWindowKey).not.toHaveBeenCalled();
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0x11, down: true });
+});
+
+test("wheel accumulates small touchpad deltas into notches", async () => {
+  await connected();
+  for (let i = 0; i < 9; i++) fireEvent.wheel(desktop(), { deltaY: 10, deltaMode: 0 });
+  expect(api.rdpInput).not.toHaveBeenCalledWith("t1", expect.objectContaining({ type: "wheel" }));
+  fireEvent.wheel(desktop(), { deltaY: 10, deltaMode: 0 });
+  expect(api.rdpInput).toHaveBeenCalledTimes(1);
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "wheel", delta: -120, horizontal: false });
+  vi.mocked(api.rdpInput).mockClear();
+  fireEvent.wheel(desktop(), { deltaY: -3, deltaMode: 1 });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "wheel", delta: 120, horizontal: false });
+});
+
+test("credentials prompt asks for the user name when the session has none", async () => {
+  open({ sessionId: null, target: { host: "server01", port: 3389 } });
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
+  emit({ type: "credentials", promptId: 9, username: "", failed: 0 });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
+    type: "credentials",
+    kind: "interactive",
+    canSave: false,
+    prompts: [
+      { text: "User name", echo: true },
+      { text: "Password", echo: false },
+    ],
+  });
+});

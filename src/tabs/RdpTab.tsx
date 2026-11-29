@@ -16,6 +16,10 @@ const RESIZE_DELAY_MS = 300;
 /** Local clipboard check while the tab has focus. */
 const CLIPBOARD_POLL_MS = 1000;
 const WHEEL_STEP = 120;
+/** Scroll distance per wheel notch (a mouse wheel notch is about 100 px). */
+const WHEEL_NOTCH_PX = 100;
+const WHEEL_LINE_PX = 40;
+const WHEEL_PAGE_PX = 800;
 
 const nextFrame = (cb: () => void) =>
   typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(cb) : window.setTimeout(cb, 16);
@@ -53,7 +57,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     drawScheduled.current = false;
     const ctx = canvas.current?.getContext("2d");
     if (!ctx) return;
-    const bytes = painter.flush(ctx);
+    const bytes = painter.flush(ctx, setDesktop);
     if (bytes > 0) api.rdpAck(tab.id, bytes).catch(() => {});
     {
       const c = counter.current;
@@ -96,17 +100,36 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           });
           break;
         case "credentials":
-          prompts.push(tab.id, {
-            type: "credentials",
-            promptId: e.promptId,
-            kind: "password",
-            prompts: [{ text: "", echo: false }],
-            attempt: e.failed + 1,
-            canSave: tab.sessionId != null,
-          });
+          // Without a user name (quick connect "rdp host", session without user) the
+          // prompt asks for both; that password is not saved to the session.
+          prompts.push(
+            tab.id,
+            e.username
+              ? {
+                  type: "credentials",
+                  promptId: e.promptId,
+                  kind: "password",
+                  prompts: [{ text: "", echo: false }],
+                  attempt: e.failed + 1,
+                  canSave: tab.sessionId != null,
+                }
+              : {
+                  type: "credentials",
+                  promptId: e.promptId,
+                  kind: "interactive",
+                  name: t("rdp.login_title"),
+                  prompts: [
+                    { text: t("rdp.login_user"), echo: true },
+                    { text: t("rdp.login_password"), echo: false },
+                  ],
+                  attempt: e.failed + 1,
+                  canSave: false,
+                },
+          );
           break;
         case "connected":
-          setDesktop(e.width, e.height);
+          // The canvas gets its size from the marker in the frame stream (same order as
+          // the pixels); this event only updates the status.
           update(tab.id, {
             state: "connected",
             info: { cert: e.cert, size: `${e.width}×${e.height}`, scaled: true, message: undefined },
@@ -118,7 +141,6 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           update(tab.id, { info: { scaled: false } });
           break;
         case "resized":
-          setDesktop(e.width, e.height);
           update(tab.id, { info: { size: `${e.width}×${e.height}` } });
           break;
         case "pointer":
@@ -212,6 +234,9 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   };
 
   const key = (e: KeyboardEvent, down: boolean) => {
+    // The remote desktop owns the keyboard: app shortcuts (Ctrl+W, Ctrl+L, Ctrl+Tab …)
+    // must not fire while it has focus.
+    e.stopPropagation();
     if (e.ctrlKey && e.shiftKey && e.code === "F9") {
       e.preventDefault();
       if (down) setShowStats((s) => !s);
@@ -255,10 +280,25 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     send({ type: "button", button: e.button, down });
   };
 
+  // Wheel: one notch (120 units) per WHEEL_NOTCH_PX of scroll distance, so touchpads with
+  // many small deltas scroll as far as a mouse wheel does.
+  const wheelAcc = useRef({ x: 0, y: 0 });
   const onWheel = (e: WheelEvent) => {
     if (tab.state !== "connected") return;
-    if (e.deltaY !== 0) send({ type: "wheel", delta: -Math.sign(e.deltaY) * WHEEL_STEP, horizontal: false });
-    if (e.deltaX !== 0) send({ type: "wheel", delta: Math.sign(e.deltaX) * WHEEL_STEP, horizontal: true });
+    const unit = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
+    const acc = wheelAcc.current;
+    acc.y += e.deltaY * unit;
+    acc.x += e.deltaX * unit;
+    while (Math.abs(acc.y) >= WHEEL_NOTCH_PX) {
+      const dir = Math.sign(acc.y);
+      send({ type: "wheel", delta: -dir * WHEEL_STEP, horizontal: false });
+      acc.y -= dir * WHEEL_NOTCH_PX;
+    }
+    while (Math.abs(acc.x) >= WHEEL_NOTCH_PX) {
+      const dir = Math.sign(acc.x);
+      send({ type: "wheel", delta: dir * WHEEL_STEP, horizontal: true });
+      acc.x -= dir * WHEEL_NOTCH_PX;
+    }
   };
 
   return (

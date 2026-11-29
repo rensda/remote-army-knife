@@ -240,6 +240,7 @@ pub fn scrubbed_activation(
 
 /// One network attempt: TCP, negotiation, TLS (policy via [`CertGate`]), then CredSSP and
 /// the rest of the connection sequence if a password is available.
+#[allow(clippy::too_many_arguments)]
 pub async fn attempt(
     p: &RdpParams,
     size: (u16, u16),
@@ -256,6 +257,7 @@ pub async fn attempt(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn attempt_inner(
     p: &RdpParams,
     size: (u16, u16),

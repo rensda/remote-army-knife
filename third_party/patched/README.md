@@ -28,6 +28,9 @@ The copies are the crates.io sources, unchanged except for:
    - `version = "=0.8.0-rc.4"` → `"0.8"` (pkcs1)
    - The `[[test]]`, `[[example]]` and `[[bench]]` sections are removed, because their files
      are not copied.
+   - The crates' own `[lints]` tables are replaced by `warnings = "allow"` and clippy
+     `all = "allow"`. Cargo lints local path dependencies, unlike crates.io ones; this only
+     silences warnings in their code and changes nothing in what is compiled.
 2. `picky/src/key/mod.rs:687` (`PrivateKey::generate_rsa`, which we never call): rsa 0.10
    returns the primes as `Odd<BoxedUint>`, so they are converted to `BoxedUint` before
    calling `from_rsa_components`.
