@@ -15,6 +15,7 @@ pub mod settings;
 pub mod ssh;
 pub mod telnet;
 pub mod terminal_log;
+pub mod vault_watch;
 pub mod vnc;
 
 use commands::AppState;
@@ -193,6 +194,7 @@ pub fn run() {
                 .data_directory(paths.webview_dir.clone())
                 .build()?;
             autolock::spawn(app.handle().clone());
+            vault_watch::spawn(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| match event {

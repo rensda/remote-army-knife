@@ -7,7 +7,7 @@ use std::time::Duration;
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
-    UnlockedVault, Uuid, VaultData, VaultError,
+    FileStamp, Refreshed, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
 use crate::dto::*;
@@ -31,6 +31,16 @@ pub fn backoff(failures: u32) -> Duration {
     }
     let ms = 250u64.saturating_mul(1u64 << (failures - 1).min(20));
     Duration::from_millis(ms.min(8_000))
+}
+
+/// What [`VaultService::apply_refresh`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    Unchanged,
+    /// A colleague's save was taken over; `by` is the last writer, if known.
+    Updated { by: Option<String> },
+    /// The file uses another master password: the user has to enter the new one.
+    PasswordChanged,
 }
 
 pub struct VaultService {
@@ -539,6 +549,26 @@ impl VaultService {
         self.unsaved = false;
         self.conflicts.clear();
         Ok(())
+    }
+
+    /// Where the background poll looks: the vault file and the stamp it was last read at.
+    /// `None` while locked or while an own change is not saved yet (nothing is taken over).
+    pub fn watch_target(&self) -> Option<(PathBuf, Option<FileStamp>)> {
+        let v = self.vault.as_ref().filter(|_| !self.unsaved)?;
+        Some((v.path().to_path_buf(), v.stamp()))
+    }
+
+    /// Take over the file's state read by the poll (`bytes` at `stamp`, no lock held while
+    /// reading). Checks again that the vault is unlocked and has no unsaved change, as
+    /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file
+    /// keeps the old state, quietly: it is probably being written right now.
+    pub fn apply_refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> Res<RefreshOutcome> {
+        let Some(v) = self.vault.as_mut().filter(|_| !self.unsaved) else { return Ok(RefreshOutcome::Unchanged) };
+        Ok(match v.refresh_from(bytes, stamp) {
+            Ok(Refreshed::Updated { by }) => RefreshOutcome::Updated { by: by.map(|w| w.who) },
+            Err(VaultError::PasswordChanged) => RefreshOutcome::PasswordChanged,
+            Ok(Refreshed::Unchanged) | Err(_) => RefreshOutcome::Unchanged,
+        })
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -2691,6 +2721,63 @@ mod tests {
         f.svc.vault_lock();
         f.svc.vault_open(&p, "master").unwrap();
         assert_eq!(f.svc.session_save(ssh("dns")).unwrap_err().code, "vault.upgrade_question");
+    }
+
+    fn stamp_of(f: &Fixture) -> FileStamp {
+        rm_vault::file_stamp(&f.path()).unwrap()
+    }
+
+    #[test]
+    fn apply_refresh_reports_the_writer() {
+        let mut f = team();
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        let out = f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap();
+        assert_eq!(out, RefreshOutcome::Updated { by: Some(writer_name()) });
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 1);
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
+    }
+
+    #[test]
+    fn refresh_with_damaged_file_keeps_the_old_state_quietly() {
+        let mut f = team();
+        f.svc.folder_save(None, None, "Alt".into()).unwrap();
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        let out = f.svc.apply_refresh(&bytes[..bytes.len() / 2], stamp_of(&f)).unwrap();
+        assert_eq!(out, RefreshOutcome::Unchanged);
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 1);
+    }
+
+    #[test]
+    fn no_watch_target_while_unsaved_or_locked() {
+        let mut f = team();
+        let (path, stamp) = f.svc.watch_target().unwrap();
+        assert_eq!(path, f.path());
+        assert_eq!(stamp, Some(stamp_of(&f)));
+
+        // an own change that cannot be saved stays in memory: nothing is taken over meanwhile
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        f.svc.vault_mut().unwrap().data.folders.push(Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "Mein".into(),
+            modified_ms: 0,
+            modified_by: None,
+        });
+        f.svc.unsaved = true;
+        assert!(f.svc.watch_target().is_none());
+        let bytes = fs::read(f.path()).unwrap();
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
+        assert_eq!(f.svc.vault().unwrap().data.folders.len(), 1);
+
+        f.svc.unsaved = false;
+        f.svc.vault_lock();
+        assert!(f.svc.watch_target().is_none());
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
     }
 
     #[test]
