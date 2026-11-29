@@ -132,8 +132,6 @@ async fn no_secret_reaches_the_disk() {
 
     let mut svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
     svc.vault_create(&vault_dir.join("main.rmvault"), MASTER).unwrap();
-    // Saved like 1.1 (team upgrade declined), so a change elsewhere is a conflict below.
-    svc.vault_team_upgrade(false).unwrap();
     // The password lives in a central entry; the session refers to it (plan 8).
     let cred = match svc
         .credential_save(CredentialInput {
@@ -195,16 +193,17 @@ async fn no_secret_reaches_the_disk() {
     svc.known_host_trust("127.0.0.1", server.port, "ssh-ed25519", "SHA256:canary-test").unwrap();
     conn.close();
 
-    // Someone else saves the file: our next change cannot be saved, and the lock keeps
-    // it in an (encrypted) recovery copy in the data folder.
+    // Someone else changes the same session meanwhile: our change of it is a merge
+    // conflict, and the lock keeps it in an (encrypted) recovery copy in the data folder.
     let vault_file = vault_dir.join("main.rmvault");
     let mut other = rm_vault::UnlockedVault::open(&vault_file, MASTER).unwrap();
-    other.data.folders.clear();
+    other.data.sessions[0].name = "canary-elsewhere".into();
     other.save().unwrap();
     drop(other);
     let mut again = canary_session(server.port);
+    again.id = Some(id.clone());
     again.name = "canary-2".into();
-    assert!(svc.session_save(again).is_err(), "conflict");
+    assert_eq!(svc.session_save(again).unwrap_err().code, "vault.merge_conflict");
 
     // Lock, then save settings (written after locking, as on app exit).
     svc.vault_lock();

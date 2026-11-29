@@ -172,8 +172,14 @@ impl UnlockedVault {
 
     /// Create a new, empty vault at `path`. Fails if the file already exists.
     pub fn create(path: &Path, password: &str, kdf: KdfParams) -> Result<UnlockedVault, VaultError> {
+        Self::create_with(path, password, kdf, VaultData::default())
+    }
+
+    /// Create a new vault at `path` holding `data`, in the format version it needs (with a
+    /// `vault_id`: a team vault from the start). Fails if the file already exists.
+    pub fn create_with(path: &Path, password: &str, kdf: KdfParams, data: VaultData) -> Result<UnlockedVault, VaultError> {
         let (header, dek) = new_header(password, kdf)?;
-        let data = VaultData::default();
+        let header = header.for_data(&data)?;
         let bytes = encode(&header, &dek, &data)?;
         write_new(path, &bytes)?;
         Ok(Self::loaded(path, header, dek, &bytes, data, file_stamp(path).ok()))
@@ -200,6 +206,12 @@ impl UnlockedVault {
     /// Size and modification time of the file as we last read or wrote it.
     pub fn stamp(&self) -> Option<FileStamp> {
         self.stamp
+    }
+
+    /// The content of the file as we last read or wrote it: the base of the next merge.
+    /// `data` minus `base` is the own change not saved yet.
+    pub fn base(&self) -> &VaultData {
+        &self.base
     }
 
     /// Re-read the file from disk, discarding unsaved in-memory changes.

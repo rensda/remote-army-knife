@@ -168,6 +168,27 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
     result
 }
 
+/// Errors after which a change waits in memory for the user's decision (upgrade question,
+/// write lock busy, merge conflict, master password changed): code and `who`.
+pub fn kept_change_problem(e: &CommandError) -> Option<(String, Option<String>)> {
+    const WAITING: [&str; 4] = ["vault.upgrade_question", "vault.busy", "vault.merge_conflict", "vault.password_changed"];
+    WAITING.contains(&e.code.as_str()).then(|| (e.code.clone(), e.who.clone()))
+}
+
+/// A save a connection makes on its own (trusted host key or certificate, password saved
+/// after login): no UI call waits for its result. A change that waits for the user's
+/// decision is announced to every window as `vault-save-problem { code, who }`, so the
+/// dialog appears and it is not left in memory until a lock writes a recovery copy.
+/// Other failures (vault locked meanwhile) are ignored as before.
+pub fn save_in_background(app: &AppHandle, call: impl FnOnce(&mut VaultService) -> Res<()>) {
+    let state = app.state::<AppState>();
+    if let Err(e) = saving(app, &state, call) {
+        if let Some((code, who)) = kept_change_problem(&e) {
+            let _ = app.emit("vault-save-problem", serde_json::json!({ "code": code, "who": who }));
+        }
+    }
+}
+
 #[tauri::command(async)]
 pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
     state.svc().vault_status()
@@ -854,7 +875,7 @@ pub fn rdp_connect(
                 }
             };
             if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
-                let _ = app.state::<AppState>().svc().session_store_password(id, pw);
+                save_in_background(&app, |svc| svc.session_store_password(id, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),
@@ -1017,7 +1038,7 @@ pub fn vnc_connect(
                 }
             };
             if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
-                let _ = app.state::<AppState>().svc().session_store_password(id, pw);
+                save_in_background(&app, |svc| svc.session_store_password(id, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::new(&params.host, params.port, "", pw),
@@ -1169,7 +1190,6 @@ mod lock_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
         state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
-        state.svc().vault_team_upgrade(false).unwrap();
         let cred_input = |id: Option<String>, pw: &str| CredentialInput {
             id,
             name: "A".into(),
@@ -1223,6 +1243,18 @@ mod lock_tests {
         state.logs.stop("t1", "disconnected", at);
         let text = std::fs::read_to_string(path).unwrap();
         assert!(!text.contains("Geheimnis"), "{text}");
+    }
+
+    #[test]
+    fn saves_while_connecting_report_the_problems_the_user_must_decide() {
+        for code in ["vault.upgrade_question", "vault.merge_conflict", "vault.password_changed"] {
+            assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
+        }
+        let busy = CommandError::with_who("vault.busy", Some("kollege@pc2".into()));
+        assert_eq!(kept_change_problem(&busy), Some(("vault.busy".into(), Some("kollege@pc2".into()))));
+        for code in ["vault.locked", "vault.io", "input.invalid", "vault.conflict", "vault.missing"] {
+            assert_eq!(kept_change_problem(&CommandError::new(code)), None, "{code}: today's behaviour");
+        }
     }
 
     #[test]

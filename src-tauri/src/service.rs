@@ -1,5 +1,6 @@
 //! All vault logic behind the Tauri commands, testable without a window.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -75,6 +76,42 @@ fn keeps_change(e: &VaultError) -> bool {
             | VaultError::Busy { .. }
             | VaultError::PasswordChanged
     )
+}
+
+/// The team upgrade moves the user's own values out of the vault `v`; returns them per
+/// session. A favorite, Telnet confirmation or zoom changed since the file was read (the
+/// change that asked the question) becomes the user's own value, and the record in memory
+/// gets the file's value back, so it is not written for everyone; the rest of that change
+/// stays shared. Favorites and confirmations already in the file stay everyone's default
+/// and become the user's own values as well. The editor's font size of a session new in
+/// this change is shared, like any editor save in a team vault.
+fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
+    let in_file: HashMap<Uuid, (bool, bool, u16)> =
+        v.base().sessions.iter().map(|s| (s.id, (s.favorite, s.options.insecure_ack, s.options.font_size))).collect();
+    let mut out = Vec::new();
+    for s in &mut v.data.sessions {
+        // A new session is nobody's favorite and confirmed by nobody else.
+        let (favorite, ack, font_size) = in_file.get(&s.id).copied().unwrap_or((false, false, s.options.font_size));
+        let mut p = PersonalSession::default();
+        if s.favorite != favorite {
+            p.favorite = Some(s.favorite);
+            s.favorite = favorite;
+        } else if s.favorite {
+            p.favorite = Some(true);
+        }
+        if s.options.insecure_ack {
+            p.insecure_ack = Some(true);
+            s.options.insecure_ack = ack;
+        }
+        if s.options.font_size != font_size {
+            p.font_size = Some(s.options.font_size);
+            s.options.font_size = font_size;
+        }
+        if p != PersonalSession::default() {
+            out.push((s.id, p));
+        }
+    }
+    out
 }
 
 /// Names of the records a merge restored (folders and credentials).
@@ -314,28 +351,18 @@ impl VaultService {
         }
         let before = self.snapshot()?;
         let vault_id = Uuid::new_v4();
-        self.vault_mut()?.data.vault_id = Some(vault_id);
+        let v = self.vault_mut()?;
+        let personal = take_personal_out(v);
+        v.data.vault_id = Some(vault_id);
         let result = self.commit(before);
+        // Unless the save failed and undid the upgrade (then it is asked again).
         if self.vault()?.data.vault_id == Some(vault_id) {
-            self.adopt_personal(vault_id);
+            for (session, p) in personal {
+                *self.settings.personal_session_mut(vault_id, session) = p;
+            }
+            let _ = self.settings.save(&self.data_dir);
         }
         result
-    }
-
-    /// With the upgrade, the user's favorites and Telnet confirmations become their own
-    /// values; the vault keeps them as everyone's default. The font size stays a shared
-    /// setting of the session, so later team changes to it still reach this user.
-    fn adopt_personal(&mut self, vault_id: Uuid) {
-        let Some(v) = &self.vault else { return };
-        for s in &v.data.sessions {
-            if s.favorite {
-                self.settings.personal_session_mut(vault_id, s.id).favorite = Some(true);
-            }
-            if s.options.insecure_ack {
-                self.settings.personal_session_mut(vault_id, s.id).insecure_ack = Some(true);
-            }
-        }
-        let _ = self.settings.save(&self.data_dir);
     }
 
     /// Names of deleted records that saves brought back since the last call, because a
@@ -392,7 +419,9 @@ impl VaultService {
 
     pub fn vault_create(&mut self, path: &Path, password: &str) -> Res<VaultStatus> {
         self.vault_lock();
-        let v = UnlockedVault::create(path, password, self.kdf())?;
+        // A team vault from the start: nobody with an older RAK has used it yet.
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
         let _ = lockfile::write(v.path());
         self.install(v);
         self.failed_attempts = 0;
@@ -1469,21 +1498,27 @@ mod tests {
         }
     }
 
-    /// A new vault whose user declined the team upgrade: it saves like 1.1 until it is
-    /// opened again.
+    /// A vault as RAK 1.1 left it (no `vault_id`), opened by the service; the user declined
+    /// the team upgrade, so it saves like 1.1 until it is opened again.
     fn unlocked() -> Fixture {
         let mut f = fixture();
-        f.svc.vault_create(&f.path(), "master").unwrap();
+        UnlockedVault::create(&f.path(), "master", KdfParams::MIN).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
         f.svc.vault_team_upgrade(false).unwrap();
         f
     }
 
-    /// A new vault switched to team mode (format version 3).
+    /// A vault created by this version: a team vault (format version 3) from the start.
     fn team() -> Fixture {
         let mut f = fixture();
         f.svc.vault_create(&f.path(), "master").unwrap();
-        f.svc.vault_team_upgrade(true).unwrap();
         f
+    }
+
+    /// `f`'s vault (made with `unlocked()`) opened again: the upgrade question comes back.
+    fn reopened(f: &mut Fixture) {
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
     }
 
     /// A colleague's RAK (other PC: its own data folder) on the same vault file.
@@ -2753,25 +2788,93 @@ mod tests {
     }
 
     #[test]
-    fn favorite_on_an_old_vault_asks_for_the_upgrade() {
+    fn new_vault_is_a_team_vault_without_asking() {
+        let mut f = fixture();
+        f.svc.vault_create(&f.path(), "master").unwrap();
+        assert_eq!(format_version(&f.path()), 3, "team format from the start");
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.is_some());
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 1);
+        let bytes = fs::read(f.path()).unwrap();
+        f.svc.session_set_favorite(&id, true).unwrap();
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "personal at once");
+    }
+
+    #[test]
+    fn favorite_on_an_old_vault_asks_and_no_saves_it_in_the_vault() {
         let mut f = unlocked();
         let id = f.svc.session_save(ssh("web")).unwrap();
-        f.svc.vault_lock();
-        f.svc.vault_open(&f.path(), "master").unwrap();
+        reopened(&mut f);
         assert_eq!(f.svc.session_set_favorite(&id, true).unwrap_err().code, "vault.upgrade_question");
         assert!(f.svc.tree().unwrap().sessions[0].favorite, "kept in memory");
+        f.svc.vault_team_upgrade(false).unwrap();
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].favorite, "as in 1.1");
+        assert!(f.svc.settings_get().personal.is_empty());
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_favorite_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        reopened(&mut f);
+        // the editor: renamed (shared) and ticked as favorite (personal)
+        let mut e = edited(ssh("web-neu"), &id);
+        e.favorite = true;
+        assert_eq!(f.svc.session_save(e).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
-        let vault_id = UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.unwrap().to_string();
-        assert_eq!(f.svc.settings_get().personal[&vault_id][&id].favorite, Some(true), "kept locally now");
-        // "no": saved in the vault as in 1.1
+        let s = UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.remove(0);
+        assert_eq!((s.name.as_str(), s.favorite), ("web-neu", false), "the rename is shared, the star is not");
+        assert!(f.svc.tree().unwrap().sessions[0].favorite);
+        assert!(!colleague(&f).tree().unwrap().sessions[0].favorite);
+        // and a star taken away before the question stays the user's own as well
         let mut g = unlocked();
-        let id = g.svc.session_save(ssh("web")).unwrap();
-        g.svc.vault_lock();
-        g.svc.vault_open(&g.path(), "master").unwrap();
-        assert_eq!(g.svc.session_set_favorite(&id, true).unwrap_err().code, "vault.upgrade_question");
-        g.svc.vault_team_upgrade(false).unwrap();
-        assert!(UnlockedVault::open(&g.path(), "master").unwrap().data.sessions[0].favorite);
-        assert!(g.svc.settings_get().personal.is_empty());
+        let mut starred = ssh("db");
+        starred.favorite = true;
+        let id = g.svc.session_save(starred).unwrap();
+        reopened(&mut g);
+        assert_eq!(g.svc.session_set_favorite(&id, false).unwrap_err().code, "vault.upgrade_question");
+        g.svc.vault_team_upgrade(true).unwrap();
+        assert!(UnlockedVault::open(&g.path(), "master").unwrap().data.sessions[0].favorite, "everyone's default");
+        assert!(!g.svc.tree().unwrap().sessions[0].favorite);
+        assert!(colleague(&g).tree().unwrap().sessions[0].favorite);
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_zoom_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.session_set_font_size(&id, 18).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        let default = SessionOptionsDto::default().font_size;
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.font_size, default);
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.personal.font_size, d.options.font_size), (Some(18), default));
+        assert_eq!(colleague(&f).session_get(&id).unwrap().personal.font_size, None);
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_ack_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.session_ack_insecure(&id).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert!(!UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.insecure_ack);
+        assert!(f.svc.session_get(&id).unwrap().personal.insecure_ack);
+        assert!(!colleague(&f).session_get(&id).unwrap().personal.insecure_ack, "colleagues are still warned");
+    }
+
+    #[test]
+    fn host_key_trusted_while_connecting_to_an_old_vault_waits_for_the_question() {
+        use crate::hostkeys::HostKeyStatus;
+        let mut f = unlocked();
+        reopened(&mut f);
+        let err = f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:a").unwrap_err();
+        assert_eq!(err.code, "vault.upgrade_question");
+        assert_eq!(f.svc.known_host_check("web01", 22, "ssh-ed25519", "SHA256:a").unwrap(), HostKeyStatus::Trusted);
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.known_hosts.len(), 1);
     }
 
     #[test]

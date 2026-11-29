@@ -53,6 +53,30 @@ fn create_then_open() {
 }
 
 #[test]
+fn create_with_a_vault_id_is_a_team_vault_from_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let id = Uuid::new_v4();
+    let v = UnlockedVault::create_with(&p, "pw", kdf(), VaultData { vault_id: Some(id), ..VaultData::default() }).unwrap();
+    assert_eq!(v.data.vault_id, Some(id));
+    let b = fs::read(&p).unwrap();
+    assert_eq!(u16::from_le_bytes([b[8], b[9]]), 3, "format version 3");
+    assert_eq!(files_in(dir.path()), ["test.rmvault"], "written once, no .bak");
+    assert_eq!(UnlockedVault::open(&p, "pw").unwrap().data.vault_id, Some(id));
+}
+
+#[test]
+fn base_is_the_state_last_read_or_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    v.data.sessions.push(session("a"));
+    assert!(v.base().sessions.is_empty(), "an unsaved change is not in the base");
+    v.save().unwrap();
+    assert_eq!(v.base().sessions.len(), 1);
+}
+
+#[test]
 fn create_refuses_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
