@@ -32,6 +32,16 @@ const COMMANDS: &[&str] = &[
     "prompt_answer",
     "known_hosts_list",
     "known_host_delete",
+    "files_connect",
+    "files_list",
+    "files_mkdir",
+    "files_rename",
+    "files_delete",
+    "files_upload_pick",
+    "files_upload_drop",
+    "files_download",
+    "files_cancel",
+    "files_close",
 ];
 
 fn main() {

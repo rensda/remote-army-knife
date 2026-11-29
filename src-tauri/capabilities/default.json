@@ -41,6 +41,16 @@
     "allow-prompt-answer",
     "allow-known-hosts-list",
     "allow-known-host-delete",
+    "allow-files-connect",
+    "allow-files-list",
+    "allow-files-mkdir",
+    "allow-files-rename",
+    "allow-files-delete",
+    "allow-files-upload-pick",
+    "allow-files-upload-drop",
+    "allow-files-download",
+    "allow-files-cancel",
+    "allow-files-close",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://*" }, { "url": "http://*" }]
