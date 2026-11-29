@@ -1,0 +1,174 @@
+//! RDP connection tests: certificate policy and ordering against a fake server, the real
+//! login against a Windows host (opt-in, `REAL_RDP_HOST`).
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use remote_manager_lib::rdp::cert::fingerprint;
+use remote_manager_lib::rdp::connect::{connect, ChannelSetup, RdpError, RdpUi};
+use remote_manager_lib::rdp::RdpParams;
+use rm_vault::RdpResolution;
+use support::rdp_server::{self_signed, start, Select};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct TestUi {
+    known: Option<String>,
+    confirm: bool,
+    password: Option<&'static str>,
+    log: Mutex<Vec<String>>,
+}
+
+impl TestUi {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl RdpUi for TestUi {
+    async fn confirm_cert(&self, _host: &str, _port: u16, fingerprint: &str, old: Option<&str>) -> bool {
+        self.log.lock().unwrap().push(format!("confirm {fingerprint} old={old:?}"));
+        self.confirm
+    }
+    async fn ask_password(&self, _username: &str, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+        self.log.lock().unwrap().push(format!("password failed={failed}"));
+        self.password.map(|p| (Zeroizing::new(p.to_string()), false))
+    }
+    fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) {
+        self.log.lock().unwrap().push(format!("trust {fingerprint}"));
+    }
+    fn known_cert(&self, _host: &str, _port: u16) -> Option<String> {
+        self.known.clone()
+    }
+}
+
+fn params(port: u16, password: Option<&str>) -> RdpParams {
+    RdpParams {
+        host: "127.0.0.1".into(),
+        port,
+        username: "alice".into(),
+        password: password.map(|p| Zeroizing::new(p.to_string())),
+        resolution: RdpResolution::Fit,
+        color_depth: 32,
+        clipboard: false,
+        session_id: None,
+    }
+}
+
+fn no_channels() -> ChannelSetup {
+    Arc::new(|c| c)
+}
+
+#[tokio::test]
+async fn unknown_cert_is_asked_once_then_trusted_and_login_starts() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { confirm: true, ..Default::default() };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    // The fake server stops after TLS, so the login itself fails.
+    assert!(!matches!(r, Ok(_) | Err(RdpError::CertRejected)));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}")]);
+    assert_eq!(server.connections(), 2);
+    assert_eq!(server.tls_ok_eventually(1).await, 1);
+    assert!(server.bytes_after_tls() > 0, "CredSSP started over the accepted TLS session");
+}
+
+#[tokio::test]
+async fn declined_cert_is_not_stored_and_fails_cert_rejected() {
+    let server = start(Select::Hybrid, vec![self_signed()]).await;
+    let ui = TestUi { confirm: false, password: Some("pw"), ..Default::default() };
+    let r = connect(&params(server.port, None), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log().len(), 1, "only the question: {:?}", ui.log());
+    assert_eq!(server.tls_ok(), 0);
+}
+
+#[tokio::test]
+async fn known_cert_connects_without_question() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { known: Some(fp), ..Default::default() };
+    let _ = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert!(ui.log().is_empty(), "{:?}", ui.log());
+    assert_eq!(server.tls_ok_eventually(1).await, 1);
+}
+
+#[tokio::test]
+async fn changed_cert_asks_with_old_fingerprint() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { known: Some("SHA256:OLD".into()), confirm: false, ..Default::default() };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=Some(\"SHA256:OLD\")")]);
+}
+
+#[tokio::test]
+async fn confirmation_is_bound_to_the_shown_fingerprint() {
+    let shown = self_signed();
+    let fp = fingerprint(&shown.der);
+    let server = start(Select::Hybrid, vec![shown, self_signed()]).await;
+    let ui = TestUi { confirm: true, ..Default::default() };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None")], "nothing trusted, asked once");
+    assert_eq!(server.tls_ok(), 0);
+    assert_eq!(server.bytes_after_tls(), 0);
+}
+
+#[tokio::test]
+async fn no_credentials_are_sent_before_a_password_exists() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { confirm: true, password: None, ..Default::default() };
+    let r = connect(&params(server.port, None), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::NoPassword));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}"), "password failed=0".into()]);
+    assert_eq!(server.tls_ok_eventually(1).await, 1);
+    assert_eq!(server.bytes_after_tls(), 0, "no CredSSP without a password");
+}
+
+#[tokio::test]
+async fn server_without_nla_is_nla_required() {
+    for select in [Select::Ssl, Select::Failure(2)] {
+        let server = start(select, vec![self_signed()]).await;
+        let ui = TestUi { confirm: true, ..Default::default() };
+        let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+        assert_eq!(r.err(), Some(RdpError::NlaRequired));
+        assert!(ui.log().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn unreachable_port_reports_unreachable() {
+    let port = support::closed_port().await;
+    let ui = TestUi::default();
+    let r = connect(&params(port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::Unreachable));
+}
+
+/// `REAL_RDP_HOST=192.168.1.90 REAL_RDP_USER=... REAL_RDP_PASSWORD=... cargo test --test rdp real_host -- --ignored`
+#[tokio::test]
+#[ignore]
+async fn real_host_login() {
+    let host = std::env::var("REAL_RDP_HOST").expect("REAL_RDP_HOST");
+    let user = std::env::var("REAL_RDP_USER").expect("REAL_RDP_USER");
+    let password = std::env::var("REAL_RDP_PASSWORD").expect("REAL_RDP_PASSWORD");
+    let p = RdpParams { host, username: user, password: Some(Zeroizing::new(password)), ..params(3389, None) };
+    let ui = TestUi { confirm: true, ..Default::default() };
+    let (c, _) = connect(&p, (1280, 720), 100, &ui, no_channels()).await.expect("login");
+    assert!(c.result.desktop_size.width > 0);
+
+    let wrong = RdpParams { password: Some(Zeroizing::new("definitely-wrong".into())), ..p };
+    let ui = TestUi { confirm: true, password: Some("still-wrong"), ..Default::default() };
+    let r = connect(&wrong, (1280, 720), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::AuthFailed));
+    assert_eq!(ui.log().iter().filter(|l| l.starts_with("password")).count(), 2);
+}

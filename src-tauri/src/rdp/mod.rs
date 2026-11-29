@@ -20,3 +20,4 @@ pub struct RdpParams {
 
 pub mod cert;
 pub mod config;
+pub mod connect;
