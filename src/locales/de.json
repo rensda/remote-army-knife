@@ -63,7 +63,8 @@
       "unreachable": "Der Server ist nicht erreichbar.",
       "timeout": "Der Server hat nicht rechtzeitig geantwortet.",
       "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",
-      "not_connected": "Nicht verbunden."
+      "not_connected": "Nicht verbunden.",
+      "session_changed": "Die Sitzung wurde seit dem Verbinden geändert (Host oder Port). Bitte neu verbinden, um das Passwort zu senden."
     }
   },
   "welcome": {

@@ -63,7 +63,8 @@
       "unreachable": "No se puede acceder al servidor.",
       "timeout": "El servidor no respondió a tiempo.",
       "no_password": "No hay ninguna contraseña guardada para esta sesión.",
-      "not_connected": "No conectado."
+      "not_connected": "No conectado.",
+      "session_changed": "La sesión se modificó (host o puerto) desde que se conectó esta pestaña. Vuelva a conectar para enviar la contraseña."
     }
   },
   "welcome": {

@@ -63,7 +63,8 @@
       "unreachable": "Le serveur est injoignable.",
       "timeout": "Le serveur n’a pas répondu à temps.",
       "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
-      "not_connected": "Non connecté."
+      "not_connected": "Non connecté.",
+      "session_changed": "La session a été modifiée (hôte ou port) depuis la connexion de cet onglet. Reconnectez-vous pour envoyer le mot de passe."
     }
   },
   "welcome": {

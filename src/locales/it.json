@@ -63,7 +63,8 @@
       "unreachable": "Il server non è raggiungibile.",
       "timeout": "Il server non ha risposto in tempo.",
       "no_password": "Per questa sessione non è salvata alcuna password.",
-      "not_connected": "Non connesso."
+      "not_connected": "Non connesso.",
+      "session_changed": "La sessione è stata modificata (host o porta) dopo la connessione di questa scheda. Riconnettiti per inviare la password."
     }
   },
   "welcome": {
