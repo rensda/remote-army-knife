@@ -97,6 +97,10 @@
     "credentials": {
       "not_found": "Diesen Anmeldedaten-Eintrag gibt es nicht mehr.",
       "merge_mismatch": "Die Sessions haben nicht mehr denselben Benutzernamen und dasselbe Passwort. Bitte erneut suchen."
+    },
+    "log": {
+      "write_failed": "Die Aufzeichnung konnte nicht geschrieben werden und wurde beendet (Datenträger voll oder Ordner nicht beschreibbar?).",
+      "start_failed": "Die Aufzeichnung konnte nicht gestartet werden: Der Ordner ist nicht beschreibbar."
     }
   },
   "welcome": {
@@ -278,7 +282,11 @@
     "credential_own": "Eigene Anmeldedaten",
     "credential_user": "Benutzername: {{user}}",
     "credential_manage": "Anmeldedaten verwalten…",
-    "credential_vnc_hint": "VNC verwendet nur das Passwort des Eintrags."
+    "credential_vnc_hint": "VNC verwendet nur das Passwort des Eintrags.",
+    "log_enabled": "Sitzung aufzeichnen",
+    "log_dir": "Ordner für Aufzeichnungen",
+    "log_dir_default": "Standard: Dokumente\\RAK\\Logs",
+    "log_hint": "Jede Verbindung wird in eine Textdatei geschrieben, benannt nach Host, Datum und Uhrzeit. Die Datei ist nicht verschlüsselt: Sie enthält, was der Server anzeigt, auch Befehle, die der Server zurückgibt. Gespeicherte Passwörter werden maskiert."
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -468,5 +476,9 @@
     "close_others": "Andere Tabs schließen",
     "confirm_close_others": "Die anderen Tabs schließen? {{count}} Verbindungen werden beendet.",
     "ended": "Sitzung beendet."
+  },
+  "recording": {
+    "active": "Aufzeichnung läuft",
+    "status": "● Aufzeichnung: {{file}}"
   }
 }

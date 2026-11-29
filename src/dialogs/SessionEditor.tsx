@@ -482,6 +482,34 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
         )}
         {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (
           <>
+            {form.protocol !== "sftp" && (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    aria-label={t("editor.log_enabled")}
+                    checked={form.options.logEnabled ?? false}
+                    onChange={(e) => setOpt("logEnabled", e.target.checked)}
+                  />
+                  <span>{t("editor.log_enabled")}</span>
+                </label>
+                {form.options.logEnabled && (
+                  <>
+                    <label className="field">
+                      <span>{t("editor.log_dir")}</span>
+                      <input
+                        aria-label={t("editor.log_dir")}
+                        value={form.options.logDir ?? ""}
+                        placeholder={t("editor.log_dir_default")}
+                        onChange={(e) => setOpt("logDir", e.target.value || null)}
+                        spellCheck={false}
+                      />
+                    </label>
+                    <p className="muted small">{t("editor.log_hint")}</p>
+                  </>
+                )}
+              </>
+            )}
             <div className="row">
               <label className="field grow">
                 <span>{t("editor.theme")}</span>

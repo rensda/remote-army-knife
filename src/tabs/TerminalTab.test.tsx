@@ -2,7 +2,7 @@ import { tabCommands } from "../stores/tabCommands";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent } from "../types";
@@ -14,10 +14,40 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+/** The screen of the last created (mock) terminal: rows, cursor and line-feed listeners. */
+const screenState = vi.hoisted(() => ({
+  rows: [] as string[],
+  cursorY: 0,
+  feeds: [] as (() => void)[],
+  lineFeed() {
+    this.cursorY += 1;
+    this.feeds.forEach((f) => f());
+  },
+}));
+
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options: Record<string, unknown> = {};
+    buffer = {
+      get active() {
+        return { type: "normal" };
+      },
+      normal: {
+        baseY: 0,
+        get cursorY() {
+          return screenState.cursorY;
+        },
+        getLine: (y: number) => ({ translateToString: () => screenState.rows[y] ?? "", isWrapped: false }),
+      },
+      alternate: { length: 0, getLine: () => undefined },
+      onBufferChange: () => ({ dispose() {} }),
+    };
+    onLineFeed(cb: () => void) {
+      screenState.feeds.push(cb);
+      return { dispose: () => (screenState.feeds = screenState.feeds.filter((f) => f !== cb)) };
+    }
     loadAddon() {}
     open() {}
     onData() {}
@@ -51,6 +81,9 @@ vi.mock("../api", async (orig) => {
       sshClose: fn(),
       telnetConnect: fn(),
       telnetClose: fn(),
+      terminalLogStart: vi.fn(async () => "C:\\Logs\\web01.example_2026-11-29_16-40-12.txt"),
+      terminalLogWrite: fn(),
+      terminalLogStop: fn(),
       telnetInput: fn(),
       telnetSendPassword: fn(),
       sessionAckInsecure: fn(),
@@ -193,4 +226,52 @@ test("reconnect_command_reconnects", async () => {
   act(() => tabCommands.send("t1", "disconnect"));
   act(() => tabCommands.send("t1", "reconnect"));
   await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+});
+
+function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
+  screenState.rows = [];
+  screenState.cursorY = 0;
+  screenState.feeds = [];
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, ...options } }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+}
+
+test("session_with_log_enabled_starts_recording_on_connect", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.objectContaining({ sessionId: "s1", protocol: "ssh" }));
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBe("web01.example_2026-11-29_16-40-12.txt"));
+});
+
+test("record_commands_start_and_stop", async () => {
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  expect(api.terminalLogStart).not.toHaveBeenCalled();
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  screenState.rows[0] = "$ uptime";
+  act(() => screenState.lineFeed());
+  act(() => tabCommands.send("t1", "recordStop"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
+  expect(api.terminalLogWrite).toHaveBeenCalledWith("t1", ["$ uptime"]);
+  expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
+});
+
+test("disconnect_and_close_stop_recording_with_the_reason", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  act(() => tabCommands.send("t1", "disconnect"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+});
+
+test("write_failed_stops_recording_with_a_notice", async () => {
+  vi.mocked(api.terminalLogWrite).mockRejectedValueOnce(new ApiError("log.write_failed"));
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  screenState.rows[0] = "line";
+  act(() => screenState.lineFeed());
+  act(() => tabCommands.send("t1", "recordStop"));
+  expect(await screen.findByText(/could not be written/)).toBeInTheDocument();
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull());
 });

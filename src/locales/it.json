@@ -97,6 +97,10 @@
     "credentials": {
       "not_found": "Questa credenziale non esiste più.",
       "merge_mismatch": "Le sessioni non hanno più lo stesso nome utente e la stessa password. Cercare di nuovo."
+    },
+    "log": {
+      "write_failed": "Impossibile scrivere la registrazione, che è stata interrotta (disco pieno o cartella non scrivibile?).",
+      "start_failed": "Impossibile avviare la registrazione: la cartella non è scrivibile."
     }
   },
   "welcome": {
@@ -278,7 +282,11 @@
     "credential_own": "Credenziali proprie",
     "credential_user": "Nome utente: {{user}}",
     "credential_manage": "Gestisci credenziali…",
-    "credential_vnc_hint": "VNC usa solo la password della credenziale."
+    "credential_vnc_hint": "VNC usa solo la password della credenziale.",
+    "log_enabled": "Registra sessione",
+    "log_dir": "Cartella delle registrazioni",
+    "log_dir_default": "Predefinita: Documenti\\RAK\\Logs",
+    "log_hint": "Ogni connessione viene scritta in un file di testo con il nome dell'host, la data e l'ora. Il file non è cifrato: contiene ciò che mostra il server, compresi i comandi che il server rimanda. Le password salvate vengono mascherate."
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -468,5 +476,9 @@
     "close_others": "Chiudi le altre schede",
     "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
     "ended": "Sessione terminata."
+  },
+  "recording": {
+    "active": "Registrazione in corso",
+    "status": "● Registrazione: {{file}}"
   }
 }

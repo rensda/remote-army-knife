@@ -97,6 +97,10 @@
     "credentials": {
       "not_found": "Cet identifiant n'existe plus.",
       "merge_mismatch": "Les sessions n'ont plus le même nom d'utilisateur et le même mot de passe. Relancez la recherche."
+    },
+    "log": {
+      "write_failed": "L'enregistrement n'a pas pu être écrit et a été arrêté (disque plein ou dossier non accessible en écriture ?).",
+      "start_failed": "L'enregistrement n'a pas pu démarrer : le dossier n'est pas accessible en écriture."
     }
   },
   "welcome": {
@@ -278,7 +282,11 @@
     "credential_own": "Identifiants propres",
     "credential_user": "Nom d'utilisateur : {{user}}",
     "credential_manage": "Gérer les identifiants…",
-    "credential_vnc_hint": "VNC n'utilise que le mot de passe de l'identifiant."
+    "credential_vnc_hint": "VNC n'utilise que le mot de passe de l'identifiant.",
+    "log_enabled": "Enregistrer la session",
+    "log_dir": "Dossier des enregistrements",
+    "log_dir_default": "Par défaut : Documents\\RAK\\Logs",
+    "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués."
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -468,5 +476,9 @@
     "close_others": "Fermer les autres onglets",
     "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
     "ended": "Session terminée."
+  },
+  "recording": {
+    "active": "Enregistrement en cours",
+    "status": "● Enregistrement : {{file}}"
   }
 }

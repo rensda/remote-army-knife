@@ -97,6 +97,10 @@
     "credentials": {
       "not_found": "This credential no longer exists.",
       "merge_mismatch": "The sessions no longer have the same user name and password. Search again."
+    },
+    "log": {
+      "write_failed": "The recording could not be written and was stopped (disk full or folder not writable?).",
+      "start_failed": "The recording could not be started: the folder cannot be written."
     }
   },
   "welcome": {
@@ -278,7 +282,11 @@
     "credential_own": "Own credentials",
     "credential_user": "User name: {{user}}",
     "credential_manage": "Manage credentials…",
-    "credential_vnc_hint": "VNC uses only the password of the entry."
+    "credential_vnc_hint": "VNC uses only the password of the entry.",
+    "log_enabled": "Record session",
+    "log_dir": "Recording folder",
+    "log_dir_default": "Default: Documents\\RAK\\Logs",
+    "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked."
   },
   "folder": {
     "new_title": "New folder",
@@ -468,5 +476,9 @@
     "close_others": "Close other tabs",
     "confirm_close_others": "Close the other tabs? {{count}} connections will be ended.",
     "ended": "Session ended."
+  },
+  "recording": {
+    "active": "Recording",
+    "status": "● Recording: {{file}}"
   }
 }

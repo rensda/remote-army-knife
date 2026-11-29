@@ -97,6 +97,10 @@
     "credentials": {
       "not_found": "Esta credencial ya no existe.",
       "merge_mismatch": "Las sesiones ya no tienen el mismo usuario y contraseña. Vuelva a buscar."
+    },
+    "log": {
+      "write_failed": "No se pudo escribir la grabación y se detuvo (¿disco lleno o carpeta sin permiso de escritura?).",
+      "start_failed": "No se pudo iniciar la grabación: no se puede escribir en la carpeta."
     }
   },
   "welcome": {
@@ -278,7 +282,11 @@
     "credential_own": "Credenciales propias",
     "credential_user": "Usuario: {{user}}",
     "credential_manage": "Gestionar credenciales…",
-    "credential_vnc_hint": "VNC solo usa la contraseña de la credencial."
+    "credential_vnc_hint": "VNC solo usa la contraseña de la credencial.",
+    "log_enabled": "Grabar sesión",
+    "log_dir": "Carpeta de grabaciones",
+    "log_dir_default": "Predeterminada: Documentos\\RAK\\Logs",
+    "log_hint": "Cada conexión se escribe en un archivo de texto con el nombre del host, la fecha y la hora. El archivo no está cifrado: contiene lo que muestra el servidor, incluidos los comandos que devuelve. Las contraseñas guardadas se ocultan."
   },
   "folder": {
     "new_title": "Nueva carpeta",
@@ -468,5 +476,9 @@
     "close_others": "Cerrar las demás pestañas",
     "confirm_close_others": "¿Cerrar las demás pestañas? Se terminarán {{count}} conexiones.",
     "ended": "Sesión terminada."
+  },
+  "recording": {
+    "active": "Grabando",
+    "status": "● Grabación: {{file}}"
   }
 }

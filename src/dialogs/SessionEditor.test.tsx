@@ -282,3 +282,22 @@ test("vnc_shows_only_password_capable_hint", async () => {
   await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
   expect(screen.getByText(/VNC uses only the password/)).toBeInTheDocument();
 });
+
+test("log_options_only_for_ssh_and_telnet", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "web01");
+  await user.type(screen.getByLabelText("Host"), "web01.example");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  await user.click(screen.getByLabelText("Record session"));
+  expect(screen.getByText(/not encrypted/)).toBeInTheDocument();
+  await user.type(screen.getByLabelText("Recording folder"), "D:/Support");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ options: expect.objectContaining({ logEnabled: true, logDir: "D:/Support" }) }),
+  );
+  await user.click(screen.getByRole("tab", { name: "General" }));
+  await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  expect(screen.queryByLabelText("Record session")).not.toBeInTheDocument();
+});

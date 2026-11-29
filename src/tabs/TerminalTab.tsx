@@ -16,6 +16,8 @@ import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
+import { LineRecorder } from "./terminal/lineRecorder";
+import { xtermSource } from "./terminal/xtermSource";
 import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
@@ -63,6 +65,77 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   /** The user ended the session from the tab menu: the "closed" event says so. */
   const endedByUser = useRef(false);
 
+  // ----- recording (design 5.3): lines from the screen, file written by the core -----
+  const recorder = useRef<LineRecorder | null>(null);
+  const recordFailed = useRef(false);
+  /** Writes and the final stop go to the core one after another. */
+  const logChain = useRef<Promise<void>>(Promise.resolve());
+  const [notice, setNotice] = useState<string | null>(null);
+  const optionsRef = useRef<SessionOptions | null>(options);
+  optionsRef.current = options;
+  const detailRef = useRef<SessionDetail | null>(detail);
+  detailRef.current = detail;
+
+  const queueLog = useCallback((job: () => Promise<unknown>) => {
+    logChain.current = logChain.current.then(job).then(
+      () => {},
+      () => {},
+    );
+  }, []);
+
+  const writeFailed = useCallback(() => {
+    if (recordFailed.current) return;
+    recordFailed.current = true;
+    const r = recorder.current;
+    recorder.current = null;
+    r?.stop();
+    setNotice(t("errors.log.write_failed"));
+    update(tab.id, { info: { recording: null } });
+    api.terminalLogStop(tab.id, "stopped").catch(() => {});
+  }, [tab.id, t, update]);
+
+  const startRecording = useCallback(async () => {
+    const tm = term.current;
+    if (!tm || recorder.current) return;
+    recordFailed.current = false;
+    const d = detailRef.current;
+    try {
+      const path = await api.terminalLogStart(tab.id, {
+        sessionId: tab.sessionId,
+        sessionName: d?.name ?? null,
+        protocol: isTelnet ? "telnet" : "ssh",
+        host: d?.host ?? tab.target?.host ?? "",
+        port: d?.port ?? tab.target?.port ?? 0,
+        user: d?.username ?? tab.target?.user ?? null,
+      });
+      if (recorder.current) return;
+      recorder.current = new LineRecorder(xtermSource(tm), (lines) => {
+        if (recordFailed.current) return;
+        queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
+      });
+      setNotice(null);
+      update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
+    } catch (e) {
+      setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown")));
+    }
+  }, [tab.id, tab.sessionId, tab.target, isTelnet, queueLog, writeFailed, update, t]);
+
+  const stopRecording = useCallback(
+    (reason: "disconnected" | "closed" | "stopped") => {
+      const r = recorder.current;
+      if (!r) return;
+      recorder.current = null;
+      r.stop();
+      queueLog(() => (recordFailed.current ? Promise.resolve() : api.terminalLogStop(tab.id, reason)));
+      update(tab.id, { info: { recording: null } });
+    },
+    [tab.id, queueLog, update],
+  );
+  const stopRecordingRef = useRef(stopRecording);
+  stopRecordingRef.current = stopRecording;
+  const startRecordingRef = useRef(startRecording);
+  startRecordingRef.current = startRecording;
+
   const connect = useCallback(() => {
     const tm = term.current;
     if (!tm) return;
@@ -96,8 +169,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connected":
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           tm.focus();
+          if (optionsRef.current?.logEnabled) void startRecordingRef.current();
           break;
         case "closed": {
+          stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           const message = endedByUser.current
             ? t("tabmenu.ended")
@@ -110,6 +185,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           break;
         }
         case "error":
+          stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
           setFailure(e.code);
@@ -243,6 +319,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     return () => {
       ro.disconnect();
       window.clearTimeout(timer);
+      stopRecordingRef.current("closed");
       backend.close(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
       tm.dispose();
@@ -264,7 +341,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const preview = pasteText ? pastePreview(pasteText) : null;
 
   useTabCommand(tab.id, (cmd) => {
-    if (cmd === "disconnect") {
+    if (cmd === "recordStart" && tab.state === "connected") {
+      void startRecording();
+    } else if (cmd === "recordStop") {
+      stopRecording("stopped");
+    } else if (cmd === "disconnect") {
+      stopRecording("disconnected");
       endedByUser.current = true;
       backend.close(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
@@ -324,6 +406,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           doPaste();
         }}
       />
+      {notice && (
+        <div className="terminal-notice" role="status">
+          <span>{notice}</span>
+          <button onClick={() => setNotice(null)} aria-label={t("common.close")}>
+            ✕
+          </button>
+        </div>
+      )}
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">
           <p>

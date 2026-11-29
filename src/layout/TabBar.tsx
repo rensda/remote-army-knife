@@ -55,6 +55,11 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
           )}
           <span className={`badge ${tab.protocol}`}>{PROTOCOL_BADGE[tab.protocol]}</span>
           <span className="tab-title">{tab.title}</span>
+          {tab.info?.recording && (
+            <span className="rec-dot" title={t("recording.active")}>
+              ●
+            </span>
+          )}
           {tab.info?.legacy && <span className="warn-text" title="⚠">⚠</span>}
           {tab.protocol === "telnet" && (
             <span className="warn-text" title={t("telnet.unencrypted")}>

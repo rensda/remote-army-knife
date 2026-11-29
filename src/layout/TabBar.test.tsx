@@ -66,3 +66,12 @@ test("right_click_opens_the_tab_menu", () => {
   fireEvent.contextMenu(screen.getByRole("tab", { name: /web01/ }), { clientX: 40, clientY: 12 });
   expect(onContextMenu).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }), 40, 12);
 });
+
+test("recording_dot_on_the_tab", () => {
+  useTabs.setState({
+    tabs: [{ id: "a", sessionId: null, protocol: "ssh", title: "web01", state: "connected", info: { recording: "x.txt" } }],
+    activeId: "a",
+  });
+  render(<TabBar onNewTab={() => {}} />);
+  expect(screen.getByTitle("Recording")).toHaveTextContent("●");
+});

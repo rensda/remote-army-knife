@@ -43,3 +43,8 @@ test("vnc_status_tunnel", () => {
   expect(screen.getByText("VNC · unraid-vm · via SSH tunnel unraid-ssh · 800×600 · View only")).toBeInTheDocument();
   expect(screen.queryByText("⚠ Unencrypted")).not.toBeInTheDocument();
 });
+
+test("recording_shows_in_the_status_line", () => {
+  show({ protocol: "ssh", info: { target: "admin@web01:22", recording: "web01_2026-11-29_16-40-12.txt" } });
+  expect(screen.getByText(/· ● Recording: web01_2026-11-29_16-40-12.txt$/)).toBeInTheDocument();
+});

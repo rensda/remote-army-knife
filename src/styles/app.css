@@ -556,6 +556,32 @@ button.danger.primary {
   right: 12px;
 }
 
+/* Recording failed / could not start: shown over the terminal until dismissed. */
+.terminal-notice {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 22%, var(--panel));
+}
+
+.terminal-notice span {
+  flex: 1;
+}
+
+/* A recording is running for this tab. */
+.rec-dot {
+  color: var(--danger);
+  font-size: 10px;
+  margin-left: 2px;
+}
+
 .paste-preview {
   max-height: 160px;
   overflow: auto;
