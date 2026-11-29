@@ -4,7 +4,7 @@
 #   sbom-rust.cdx.json, sbom-npm.cdx.json (CycloneDX)
 #   SHA256SUMS.txt (sha256sum format)
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli.
-# Run: powershell -NoProfile -File scripts/release.ps1 [-AllowDirty]
+# Run: npm run release   (or: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1) [-AllowDirty]
 param([switch]$AllowDirty)
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")

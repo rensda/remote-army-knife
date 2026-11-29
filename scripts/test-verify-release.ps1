@@ -1,5 +1,5 @@
 # Tests for verify-release.ps1 on a fake release folder (no build needed).
-# Run: powershell -NoProfile -File scripts/test-verify-release.ps1
+# Run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-verify-release.ps1
 $ErrorActionPreference = "Stop"
 $verify = Join-Path $PSScriptRoot "verify-release.ps1"
 $failures = 0
@@ -31,7 +31,7 @@ function Test-Case([string]$name, [scriptblock]$prepare, [bool]$shouldPass) {
     try {
         & $prepare $dir
         $ErrorActionPreference = "Continue"
-        & powershell -NoProfile -File $verify -Dir $dir *> $null
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $verify -Dir $dir *> $null
         $ErrorActionPreference = "Stop"
         $passed = ($LASTEXITCODE -eq 0)
         if ($passed -ne $shouldPass) {
