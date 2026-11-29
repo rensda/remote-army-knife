@@ -58,6 +58,13 @@
       "not_connected": "Non connecté.",
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
       "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux)."
+    },
+    "telnet": {
+      "unreachable": "Le serveur est injoignable.",
+      "timeout": "Le serveur n’a pas répondu à temps.",
+      "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
+      "not_connected": "Non connecté.",
+      "session_changed": "La session a été modifiée (hôte ou port) depuis la connexion de cet onglet. Reconnectez-vous pour envoyer le mot de passe."
     }
   },
   "welcome": {
@@ -145,7 +152,9 @@
     "disconnected": "Déconnecté",
     "connecting": "Connexion…",
     "sftp": "SFTP · {{target}}",
-    "scp": "Mode SCP · {{target}}"
+    "scp": "Mode SCP · {{target}}",
+    "telnet": "Telnet · {{target}}",
+    "unencrypted": "⚠ Non chiffré"
   },
   "settings": {
     "title": "Paramètres",
@@ -310,5 +319,16 @@
     "skip": "Ignorer",
     "keep_both": "Conserver les deux",
     "apply_all": "Appliquer à tous les conflits restants"
+  },
+  "telnet": {
+    "banner": "Connexion non chiffrée : tout, y compris les mots de passe, peut être lu sur le réseau.",
+    "unencrypted": "Non chiffré",
+    "send_user": "Envoyer le nom d’utilisateur",
+    "send_password": "Envoyer le mot de passe",
+    "warning_title": "Connexion non chiffrée",
+    "warning_text": "Telnet vers {{target}} n’est pas chiffré. Tout ce que vous saisissez, y compris les noms d’utilisateur et les mots de passe, peut être lu par quiconque sur le chemin réseau.",
+    "warning_hint": "Utilisez SSH dès que l’appareil le permet. Les mots de passe enregistrés ne sont envoyés que lorsque vous cliquez sur « Envoyer le mot de passe ».",
+    "connect_anyway": "Se connecter quand même",
+    "not_connected": "Non connecté."
   }
 }

@@ -42,6 +42,13 @@ const COMMANDS: &[&str] = &[
     "files_download",
     "files_cancel",
     "files_close",
+    "telnet_connect",
+    "telnet_input",
+    "telnet_resize",
+    "telnet_ack",
+    "telnet_close",
+    "telnet_send_password",
+    "session_ack_insecure",
 ];
 
 fn main() {

@@ -58,6 +58,13 @@
       "not_connected": "Non connesso.",
       "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
       "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli)."
+    },
+    "telnet": {
+      "unreachable": "Il server non è raggiungibile.",
+      "timeout": "Il server non ha risposto in tempo.",
+      "no_password": "Per questa sessione non è salvata alcuna password.",
+      "not_connected": "Non connesso.",
+      "session_changed": "La sessione è stata modificata (host o porta) dopo la connessione di questa scheda. Riconnettiti per inviare la password."
     }
   },
   "welcome": {
@@ -145,7 +152,9 @@
     "disconnected": "Disconnesso",
     "connecting": "Connessione…",
     "sftp": "SFTP · {{target}}",
-    "scp": "Modalità SCP · {{target}}"
+    "scp": "Modalità SCP · {{target}}",
+    "telnet": "Telnet · {{target}}",
+    "unencrypted": "⚠ Non cifrato"
   },
   "settings": {
     "title": "Impostazioni",
@@ -310,5 +319,16 @@
     "skip": "Salta",
     "keep_both": "Mantieni entrambi",
     "apply_all": "Applica a tutti i conflitti rimanenti"
+  },
+  "telnet": {
+    "banner": "Connessione non cifrata: tutto, comprese le password, può essere letto in rete.",
+    "unencrypted": "Non cifrato",
+    "send_user": "Invia nome utente",
+    "send_password": "Invia password",
+    "warning_title": "Connessione non cifrata",
+    "warning_text": "Telnet verso {{target}} non è cifrato. Tutto ciò che digiti, inclusi nomi utente e password, può essere letto da chiunque lungo il percorso di rete.",
+    "warning_hint": "Usa SSH ogni volta che il dispositivo lo supporta. Le password salvate vengono inviate solo quando fai clic su «Invia password».",
+    "connect_anyway": "Connetti comunque",
+    "not_connected": "Non connesso."
   }
 }

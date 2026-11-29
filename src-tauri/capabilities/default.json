@@ -51,6 +51,13 @@
     "allow-files-download",
     "allow-files-cancel",
     "allow-files-close",
+    "allow-telnet-connect",
+    "allow-telnet-input",
+    "allow-telnet-resize",
+    "allow-telnet-ack",
+    "allow-telnet-close",
+    "allow-telnet-send-password",
+    "allow-session-ack-insecure",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://*" }, { "url": "http://*" }]

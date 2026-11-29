@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::task::JoinHandle;
 
-use super::client::{SshConnection, SshError};
+use super::client::SshConnection;
 use crate::prompts::Prompts;
 
 /// A connection a tab can own.
@@ -74,10 +74,11 @@ impl<C: Closeable> ConnManager<C> {
 
     /// Run `connect` for `tab` (replacing any previous connection of that tab). On
     /// success the connection is kept; on failure `on_error` is called.
-    pub fn start<F, E>(&self, tab: String, connect: F, on_error: E)
+    pub fn start<F, Er, E>(&self, tab: String, connect: F, on_error: E)
     where
-        F: Future<Output = Result<C, SshError>> + Send + 'static,
-        E: FnOnce(SshError) + Send + 'static,
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
     {
         self.close(&tab);
         let mut g = self.lock();
@@ -154,6 +155,7 @@ impl SshManager {
 mod tests {
     use super::*;
     use crate::prompts::PromptAnswer;
+    use crate::ssh::client::SshError;
     use std::time::Duration;
 
     #[tokio::test]
@@ -195,8 +197,8 @@ mod tests {
     #[tokio::test]
     async fn starting_again_replaces_the_old_connection() {
         let m = SshManager::new(Prompts::default());
-        m.start("t1".into(), std::future::pending(), |_| {});
-        m.start("t1".into(), std::future::pending(), |_| {});
+        m.start("t1".into(), std::future::pending(), |_: SshError| {});
+        m.start("t1".into(), std::future::pending(), |_: SshError| {});
         assert_eq!(m.active(), 1);
         m.close_all();
         assert_eq!(m.active(), 0);
@@ -210,9 +212,9 @@ mod tests {
     #[tokio::test]
     async fn with_reaches_connected_entry_only() {
         let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
-        m.start("slow".into(), std::future::pending(), |_| {});
+        m.start("slow".into(), std::future::pending(), |_: SshError| {});
         assert_eq!(m.with("slow", |_| 1), None, "still connecting");
-        m.start("t1".into(), async { Ok(Dummy) }, |_| {});
+        m.start("t1".into(), async { Ok::<_, SshError>(Dummy) }, |_| {});
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         while m.with("t1", |_| 1).is_none() {
             assert!(tokio::time::Instant::now() < deadline);

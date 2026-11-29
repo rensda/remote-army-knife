@@ -58,6 +58,13 @@
       "not_connected": "Nicht verbunden.",
       "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
       "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen)."
+    },
+    "telnet": {
+      "unreachable": "Der Server ist nicht erreichbar.",
+      "timeout": "Der Server hat nicht rechtzeitig geantwortet.",
+      "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",
+      "not_connected": "Nicht verbunden.",
+      "session_changed": "Die Sitzung wurde seit dem Verbinden geändert (Host oder Port). Bitte neu verbinden, um das Passwort zu senden."
     }
   },
   "welcome": {
@@ -145,7 +152,9 @@
     "disconnected": "Getrennt",
     "connecting": "Verbinde…",
     "sftp": "SFTP · {{target}}",
-    "scp": "SCP-Modus · {{target}}"
+    "scp": "SCP-Modus · {{target}}",
+    "telnet": "Telnet · {{target}}",
+    "unencrypted": "⚠ Unverschlüsselt"
   },
   "settings": {
     "title": "Einstellungen",
@@ -310,5 +319,16 @@
     "skip": "Überspringen",
     "keep_both": "Beide behalten",
     "apply_all": "Für alle weiteren Konflikte übernehmen"
+  },
+  "telnet": {
+    "banner": "Unverschlüsselte Verbindung: Alles, auch Passwörter, ist im Netz mitlesbar.",
+    "unencrypted": "Unverschlüsselt",
+    "send_user": "Benutzername senden",
+    "send_password": "Passwort senden",
+    "warning_title": "Unverschlüsselte Verbindung",
+    "warning_text": "Telnet zu {{target}} ist nicht verschlüsselt. Alles, was Sie eingeben, auch Benutzernamen und Passwörter, kann jeder auf dem Netzwerkweg mitlesen.",
+    "warning_hint": "Verwenden Sie SSH, wann immer das Gerät es unterstützt. Gespeicherte Passwörter werden nur gesendet, wenn Sie auf „Passwort senden“ klicken.",
+    "connect_anyway": "Trotzdem verbinden",
+    "not_connected": "Nicht verbunden."
   }
 }

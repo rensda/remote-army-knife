@@ -94,6 +94,8 @@ pub struct SessionOptions {
     pub font_size: u16,
     pub theme: TerminalTheme,
     pub charset: Charset,
+    /// Telnet: the user confirmed the "unencrypted" warning for this session.
+    pub insecure_ack: bool,
 }
 
 impl Default for SessionOptions {
@@ -103,6 +105,7 @@ impl Default for SessionOptions {
             font_size: DEFAULT_FONT_SIZE,
             theme: TerminalTheme::default(),
             charset: Charset::default(),
+            insecure_ack: false,
         }
     }
 }
@@ -228,6 +231,7 @@ mod tests {
         assert_eq!(s.options.font_size, 14);
         assert_eq!(s.options.theme, TerminalTheme::Dark);
         assert_eq!(s.options.charset, Charset::Utf8);
+        assert!(!s.options.insecure_ack, "older vaults: the Telnet warning was never confirmed");
     }
 
     #[test]

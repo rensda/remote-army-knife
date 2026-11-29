@@ -46,6 +46,8 @@ pub struct SessionOptionsDto {
     pub font_size: u16,
     pub theme: TerminalTheme,
     pub charset: Charset,
+    /// Telnet warning confirmed. Read-only for the UI: `session_save` keeps the stored value.
+    pub insecure_ack: bool,
 }
 
 impl Default for SessionOptionsDto {
@@ -61,6 +63,7 @@ impl From<SessionOptions> for SessionOptionsDto {
             font_size: o.font_size,
             theme: o.theme,
             charset: o.charset,
+            insecure_ack: o.insecure_ack,
         }
     }
 }
@@ -72,6 +75,7 @@ impl From<SessionOptionsDto> for SessionOptions {
             font_size: o.font_size,
             theme: o.theme,
             charset: o.charset,
+            insecure_ack: o.insecure_ack,
         }
     }
 }

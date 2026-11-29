@@ -9,7 +9,7 @@ import TerminalTab from "./TerminalTab";
 export const tabRenderers: Record<Protocol, FC<{ tab: Tab }>> = {
   ssh: TerminalTab,
   sftp: FileTab,
-  telnet: PlaceholderTab,
+  telnet: TerminalTab,
   rdp: PlaceholderTab,
   vnc: PlaceholderTab,
 };

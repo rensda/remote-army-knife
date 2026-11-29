@@ -43,6 +43,8 @@ export interface SessionOptions {
   fontSize: number;
   theme: TerminalTheme;
   charset: Charset;
+  /** Telnet: "unencrypted" warning confirmed (set only by the core). */
+  insecureAck?: boolean;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {

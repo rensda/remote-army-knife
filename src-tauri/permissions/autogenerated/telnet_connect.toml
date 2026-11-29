@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telnet-connect"
+description = "Enables the telnet_connect command without any pre-configured scope."
+commands.allow = ["telnet_connect"]
+
+[[permission]]
+identifier = "deny-telnet-connect"
+description = "Denies the telnet_connect command without any pre-configured scope."
+commands.deny = ["telnet_connect"]

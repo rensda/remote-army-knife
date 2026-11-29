@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telnet-resize"
+description = "Enables the telnet_resize command without any pre-configured scope."
+commands.allow = ["telnet_resize"]
+
+[[permission]]
+identifier = "deny-telnet-resize"
+description = "Denies the telnet_resize command without any pre-configured scope."
+commands.deny = ["telnet_resize"]

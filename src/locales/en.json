@@ -58,6 +58,13 @@
       "not_connected": "Not connected.",
       "drop_expired": "The dropped files are no longer available. Please drop them again.",
       "too_deep": "The folders are nested too deeply (more than 100 levels)."
+    },
+    "telnet": {
+      "unreachable": "The server cannot be reached.",
+      "timeout": "The server did not answer in time.",
+      "no_password": "No password is stored for this session.",
+      "not_connected": "Not connected.",
+      "session_changed": "The session was changed (host or port) since this tab connected. Reconnect to send the password."
     }
   },
   "welcome": {
@@ -145,7 +152,9 @@
     "disconnected": "Disconnected",
     "connecting": "Connecting…",
     "sftp": "SFTP · {{target}}",
-    "scp": "SCP mode · {{target}}"
+    "scp": "SCP mode · {{target}}",
+    "telnet": "Telnet · {{target}}",
+    "unencrypted": "⚠ Unencrypted"
   },
   "settings": {
     "title": "Settings",
@@ -310,5 +319,16 @@
     "skip": "Skip",
     "keep_both": "Keep both",
     "apply_all": "Do this for all remaining conflicts"
+  },
+  "telnet": {
+    "banner": "Unencrypted connection: everything, including passwords, can be read on the network.",
+    "unencrypted": "Unencrypted",
+    "send_user": "Send user name",
+    "send_password": "Send password",
+    "warning_title": "Unencrypted connection",
+    "warning_text": "Telnet to {{target}} is not encrypted. Everything you type, including user names and passwords, can be read by anyone on the network path.",
+    "warning_hint": "Use SSH whenever the device supports it. Stored passwords are only sent when you click “Send password”.",
+    "connect_anyway": "Connect anyway",
+    "not_connected": "Not connected."
   }
 }

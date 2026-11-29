@@ -53,3 +53,9 @@ test("dragging a tab onto another reorders", () => {
   fireEvent.pointerUp(window, { clientX: 120, clientY: 5 });
   expect(useTabs.getState().tabs.map((t) => t.id)).toEqual(["b", "a"]);
 });
+
+test("telnet tab shows the unencrypted marker", () => {
+  useTabs.setState({ tabs: [{ id: "t", sessionId: null, protocol: "telnet", title: "router", state: "connected" }], activeId: "t" });
+  render(<TabBar onNewTab={() => {}} />);
+  expect(screen.getByRole("tab", { name: /router/ })).toContainElement(screen.getByTitle("Unencrypted"));
+});
