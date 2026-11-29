@@ -6,12 +6,14 @@ pub(crate) mod format;
 pub mod fuzz;
 pub mod kdf;
 pub mod lockfile;
+pub mod merge;
 pub mod model;
 pub mod secret;
 pub mod store;
 
 pub use error::VaultError;
 pub use kdf::KdfParams;
+pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Side};
 pub use model::*;
 pub use secret::Secret;
 pub use store::UnlockedVault;
