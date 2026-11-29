@@ -4,7 +4,8 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { useVault } from "../stores/vault";
-import { PROTOCOLS, type FolderDto, type Protocol, type SecretField, type SessionOptions } from "../types";
+import { PROTOCOLS, type CredentialDto, type FolderDto, type Protocol, type SecretField, type SessionOptions } from "../types";
+import CredentialsDialog from "./CredentialsDialog";
 
 /** Protocols that open a terminal and therefore have terminal options. */
 const TERMINAL_PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet"];
@@ -60,6 +61,19 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<Partial<Record<SecretField, boolean>>>({});
+  const [credentials, setCredentials] = useState<CredentialDto[]>([]);
+  const [manageCredentials, setManageCredentials] = useState(false);
+  /** The session's own auth kind before an entry was chosen ("own" brings it back). */
+  const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
+
+  const loadCredentials = () =>
+    api
+      .credentialsList()
+      .then((l) => setCredentials(l ?? []))
+      .catch(() => setCredentials([]));
+  useEffect(() => {
+    loadCredentials();
+  }, []);
 
   useEffect(() => {
     if (!target.sessionId) return;
@@ -271,11 +285,55 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               <input type="checkbox" checked={form.favorite} onChange={(e) => set("favorite", e.target.checked)} />
               <span>{t("editor.favorite")}</span>
             </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.options.openInWindow ?? false}
+                onChange={(e) => setOpt("openInWindow", e.target.checked)}
+              />
+              <span>{t("editor.open_in_window")}</span>
+            </label>
           </>
         )}
 
         {tab === "auth" && (
           <>
+            <label className="field">
+              <span>{t("editor.credential")}</span>
+              <select
+                aria-label={t("editor.credential")}
+                value={form.authKind === "credential" ? (form.credentialId ?? "") : ""}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    if (form.authKind !== "credential") setOwnKind(form.authKind);
+                    setForm({ ...form, authKind: "credential", credentialId: e.target.value });
+                  } else {
+                    setForm({ ...form, authKind: ownKind ?? "password", credentialId: null });
+                  }
+                }}
+              >
+                <option value="">{t("editor.credential_own")}</option>
+                {credentials.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {form.authKind === "credential" ? (
+              <>
+                <p>
+                  {t("editor.credential_user", {
+                    user: credentials.find((c) => c.id === form.credentialId)?.username ?? "–",
+                  })}
+                </p>
+                {form.protocol === "vnc" && <p className="muted small">{t("editor.credential_vnc_hint")}</p>}
+                <button type="button" onClick={() => setManageCredentials(true)}>
+                  {t("editor.credential_manage")}
+                </button>
+              </>
+            ) : (
+              <>
             <label className="field">
               <span>{t("editor.username")}</span>
               <input
@@ -309,6 +367,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                   <span className="button-like">{t("editor.load_key_file")}</span>
                 </label>
                 {secretInput("passphrase", t("editor.passphrase"))}
+              </>
+            )}
               </>
             )}
           </>
@@ -435,6 +495,34 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
         )}
         {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (
           <>
+            {form.protocol !== "sftp" && (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    aria-label={t("editor.log_enabled")}
+                    checked={form.options.logEnabled ?? false}
+                    onChange={(e) => setOpt("logEnabled", e.target.checked)}
+                  />
+                  <span>{t("editor.log_enabled")}</span>
+                </label>
+                {form.options.logEnabled && (
+                  <>
+                    <label className="field">
+                      <span>{t("editor.log_dir")}</span>
+                      <input
+                        aria-label={t("editor.log_dir")}
+                        value={form.options.logDir ?? ""}
+                        placeholder={t("editor.log_dir_default")}
+                        onChange={(e) => setOpt("logDir", e.target.value || null)}
+                        spellCheck={false}
+                      />
+                    </label>
+                    <p className="muted small">{t("editor.log_hint")}</p>
+                  </>
+                )}
+              </>
+            )}
             <div className="row">
               <label className="field grow">
                 <span>{t("editor.theme")}</span>
@@ -501,6 +589,14 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           {t("common.save")}
         </button>
       </div>
+      {manageCredentials && (
+        <CredentialsDialog
+          onClose={() => {
+            setManageCredentials(false);
+            loadCredentials();
+          }}
+        />
+      )}
     </Modal>
   );
 }

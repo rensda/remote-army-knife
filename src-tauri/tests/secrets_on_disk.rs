@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use remote_manager_lib::dto::{AuthInput, AuthKind, SessionInput, SessionOptionsDto};
+use remote_manager_lib::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
+use remote_manager_lib::terminal_log::{LocalTime, LogTarget, TerminalLogs};
 use remote_manager_lib::service::VaultService;
 use remote_manager_lib::ssh::client::{
     connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi,
@@ -110,6 +111,7 @@ fn canary_session(port: u16) -> SessionInput {
             password: Some(SESSION_PW.into()),
             private_key: None,
             passphrase: None,
+            credential_id: None,
         },
         options: SessionOptionsDto::default(),
     }
@@ -121,25 +123,69 @@ async fn no_secret_reaches_the_disk() {
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
     let vault_dir = dir.path().join("vaults");
+    let log_dir = dir.path().join("logs");
     std::fs::create_dir_all(&vault_dir).unwrap();
 
     let server = start(ServerOptions { password: SESSION_PW, ..Default::default() }).await;
 
     let mut svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
     svc.vault_create(&vault_dir.join("main.rmvault"), MASTER).unwrap();
-    let id = svc.session_save(canary_session(server.port)).unwrap();
+    // The password lives in a central entry; the session refers to it (plan 8).
+    let cred = match svc
+        .credential_save(CredentialInput {
+            id: None,
+            name: "canary-entry".into(),
+            username: USER.into(),
+            password: Some(SESSION_PW.into()),
+            notes: String::new(),
+            allow_duplicate: false,
+        })
+        .unwrap()
+    {
+        CredentialSaveResult::Saved { id } => id,
+        other => panic!("{other:?}"),
+    };
+    let mut via_entry = canary_session(server.port);
+    via_entry.auth = AuthInput {
+        kind: AuthKind::Credential,
+        password: None,
+        private_key: None,
+        passphrase: None,
+        credential_id: Some(cred),
+    };
+    let id = svc.session_save(via_entry).unwrap();
 
-    // Connect with the stored password (the vault's copy, as the app does).
+    // Connect with the stored password (resolved from the entry, as the app does), with a
+    // recording running, to a server that echoes what is typed.
     let params = svc.connect_params(&id, 80, 24).unwrap();
+    let logs = TerminalLogs::default();
+    let at = LocalTime { year: 2026, month: 11, day: 29, hour: 12, minute: 0, second: 0 };
+    let target = LogTarget {
+        session_id: Some(id.clone()),
+        session_name: Some("canary".into()),
+        protocol: "ssh".into(),
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: Some(USER.into()),
+    };
+    logs.start("t1", &target, &log_dir, svc.session_log_secrets(&id).unwrap(), at, "test").unwrap();
     let ui = Arc::new(Ui::default());
     let conn = connect(params, vec![], ui.clone()).await.expect("login with the stored password");
-    conn.input(b"echo hello\r".to_vec());
+    // The user sends the stored password into the session (like Telnet "send password");
+    // the server echoes it back onto the screen.
+    conn.input(format!("echo hello {SESSION_PW}\r").into_bytes());
     for _ in 0..100 {
         if contains(&ui.output.lock().unwrap(), b"hello") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let screen = String::from_utf8_lossy(&ui.output.lock().unwrap()).into_owned();
+    assert!(screen.contains(SESSION_PW), "the server echoed the password onto the screen");
+    // What the UI would send as screen lines.
+    let lines: Vec<String> = screen.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    logs.write("t1", &lines).unwrap();
+    logs.stop("t1", "disconnected", at);
     svc.known_host_trust("127.0.0.1", server.port, "ssh-ed25519", "SHA256:canary-test").unwrap();
     conn.close();
 
@@ -160,11 +206,12 @@ async fn no_secret_reaches_the_disk() {
     svc.settings_set(settings).unwrap();
     drop(svc);
 
-    let found = leaks(&[&data_dir, &vault_dir], since, &[MASTER, SESSION_PW]);
+    let found = leaks(&[&data_dir, &vault_dir, &log_dir], since, &[MASTER, SESSION_PW]);
     assert!(found.is_empty(), "canary found in: {found:?}");
     // the test really wrote something there
     assert!(vault_dir.join("main.rmvault").is_file());
     assert!(data_dir.join("settings.json").is_file());
+    assert_eq!(std::fs::read_dir(&log_dir).unwrap().count(), 1, "a recording was written");
     assert_eq!(std::fs::read_dir(data_dir.join("recovery")).unwrap().count(), 1, "recovery copy written");
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-log-write"
+description = "Enables the terminal_log_write command without any pre-configured scope."
+commands.allow = ["terminal_log_write"]
+
+[[permission]]
+identifier = "deny-terminal-log-write"
+description = "Denies the terminal_log_write command without any pre-configured scope."
+commands.deny = ["terminal_log_write"]

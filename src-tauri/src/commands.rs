@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard;
@@ -51,6 +51,16 @@ pub struct AppState {
     pub vnc: ConnManager<VncTab>,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
+    /// Running SSH/Telnet recordings.
+    pub logs: crate::terminal_log::TerminalLogs,
+    /// Default folder for recordings (set from `AppPaths` at start).
+    pub log_dir: Mutex<PathBuf>,
+    /// Folder last chosen in the "Start Session Log" dialog (this run only).
+    pub last_log_pick: Mutex<Option<PathBuf>>,
+    /// Tab windows ("Open in new window") by window label, until the window closes.
+    pub tab_windows: Mutex<std::collections::HashMap<String, TabWindowSpec>>,
+    /// WebView2 data folder (portable: next to the exe); every window uses the same.
+    pub webview_dir: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -62,9 +72,38 @@ impl AppState {
         clipboard::clear_pending();
     }
 
+    /// Write recorded lines; the session's current secrets are read first, so a password
+    /// changed during the recording is masked as well (when the vault is unlocked).
+    pub fn log_write(&self, tab: &str, lines: &[String]) -> std::io::Result<()> {
+        if let Some(id) = self.logs.session_of(tab) {
+            if let Ok(secrets) = self.svc().session_log_secrets(&id) {
+                self.logs.add_secrets(tab, secrets);
+            }
+        }
+        self.logs.write(tab, lines)
+    }
+
+    /// Remember what a new tab window shows; returns its window label ("tab-…").
+    pub fn remember_tab_window(&self, spec: TabWindowSpec) -> String {
+        let label = format!("tab-{}", rm_vault::Uuid::new_v4().simple());
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), spec);
+        label
+    }
+
+    /// The tab a window shows (asked again after a reload, so it stays until the window closes).
+    pub fn tab_window_spec(&self, label: &str) -> Option<TabWindowSpec> {
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).get(label).cloned()
+    }
+
+    pub fn forget_tab_window(&self, label: &str) {
+        self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    }
+
     pub fn lock_vault(&self) {
         self.svc().vault_lock();
         self.forget_vault_secrets();
+        // Recordings belong to the connection, which keeps running: just mark the moment.
+        self.logs.note_all(&format!("[vault locked {}]", crate::platform::local_time().time()));
     }
 
     /// Opening or creating a vault locks the current one first: same clean-up as a lock.
@@ -90,6 +129,11 @@ impl AppState {
             rdp: ConnManager::new(prompts.clone()),
             vnc: ConnManager::new(prompts),
             drops: DropStore::default(),
+            logs: Default::default(),
+            log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
+            last_log_pick: Mutex::new(None),
+            tab_windows: Mutex::new(std::collections::HashMap::new()),
+            webview_dir: Mutex::new(None),
         }
     }
 
@@ -116,18 +160,24 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 }
 
 #[tauri::command(async)]
-pub fn vault_create(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
+pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
     let r = state.create_vault(&path, &password);
     state.touch();
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
     r
 }
 
 #[tauri::command(async)]
-pub fn vault_open(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
+pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
     let r = state.open_vault(&path, &password);
     state.touch();
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
     r
 }
 
@@ -149,8 +199,10 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 }
 
 #[tauri::command(async)]
-pub fn vault_lock(state: State<'_, AppState>) {
+pub fn vault_lock(app: AppHandle, state: State<'_, AppState>) {
     state.lock_vault();
+    // tab windows cover themselves
+    let _ = app.emit("vault-locked", ());
 }
 
 /// The user saw where unsaved changes were kept and wants the notice gone.
@@ -234,6 +286,145 @@ pub fn folder_delete(state: State<'_, AppState>, id: String) -> Res<()> {
 #[tauri::command(async)]
 pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<String> {
     Ok(state.svc().reveal_secret(&id, field)?.expose().to_string())
+}
+
+#[tauri::command(async)]
+pub fn session_set_font_size(state: State<'_, AppState>, id: String, size: u16) -> Res<()> {
+    state.svc().session_set_font_size(&id, size)
+}
+
+// ----- tab windows -------------------------------------------------------------------------
+
+/// "Open in new window": a window of its own for one tab (e.g. on a second monitor). It
+/// loads the same UI, asks for its tab with `window_tab_spec` and connects by itself.
+#[tauri::command]
+pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: TabWindowSpec) -> Res<()> {
+    let title = format!("{} – RAK", spec.title);
+    let label = state.remember_tab_window(spec);
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
+        .title(title)
+        .inner_size(1100.0, 750.0)
+        .min_inner_size(500.0, 350.0);
+    if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        builder = builder.data_directory(dir);
+    }
+    if builder.build().is_err() {
+        state.forget_tab_window(&label);
+        return Err(CommandError::new("window.open_failed"));
+    }
+    Ok(())
+}
+
+/// In a tab window: which tab it shows (`None` in the main window).
+#[tauri::command(async)]
+pub fn window_tab_spec(window: tauri::Window, state: State<'_, AppState>) -> Option<TabWindowSpec> {
+    state.tab_window_spec(window.label())
+}
+
+// ----- session recording ------------------------------------------------------------------
+
+/// Start recording a terminal tab. The folder is the session's (or the default) folder, or —
+/// with `choose_folder` ("Start Session Log" from the tab menu) — the one the user picks in a
+/// native dialog opened here: a path never comes from the UI. The stored secrets of the
+/// session are masked in every line.
+#[tauri::command]
+pub async fn terminal_log_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    target: crate::terminal_log::LogTarget,
+    choose_folder: bool,
+) -> Res<String> {
+    let (dir, secrets, name) = match target.session_id.as_deref() {
+        Some(id) => {
+            let svc = state.svc();
+            let detail = svc.session_get(id)?;
+            (svc.session_log_dir(id)?, svc.session_log_secrets(id)?, Some(detail.summary.name))
+        }
+        None => (None, Vec::new(), None),
+    };
+    let default_dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let dir = if choose_folder {
+        let start = state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(default_dir);
+        let _ = std::fs::create_dir_all(&start);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut dialog = app.dialog().file().set_directory(&start);
+        if let Some(w) = main_window(&app) {
+            dialog = dialog.set_parent(&w);
+        }
+        dialog.pick_folder(move |r| {
+            let _ = tx.send(r);
+        });
+        let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+            return Err(CommandError::new("log.cancelled"));
+        };
+        *state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(picked.clone());
+        picked
+    } else {
+        default_dir
+    };
+    let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target };
+    let path = state
+        .logs
+        .start(&tab_id, &target, &dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"))
+        .map_err(|_| CommandError::new("log.start_failed"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(async)]
+pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<String>) -> Res<()> {
+    state.log_write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
+}
+
+/// `reason`: "disconnected", "closed" (tab closed) or "stopped" (by the user).
+#[tauri::command(async)]
+pub fn terminal_log_stop(state: State<'_, AppState>, tab_id: String, reason: String) {
+    let text = match reason.as_str() {
+        "disconnected" => "disconnected",
+        "closed" => "tab closed",
+        _ => "recording stopped",
+    };
+    state.logs.stop(&tab_id, text, crate::platform::local_time());
+}
+
+// ----- central credentials ----------------------------------------------------------------
+
+#[tauri::command(async)]
+pub fn credentials_list(state: State<'_, AppState>) -> Res<Vec<CredentialDto>> {
+    state.svc().credentials_list()
+}
+
+#[tauri::command(async)]
+pub fn credential_save(state: State<'_, AppState>, input: CredentialInput) -> Res<CredentialSaveResult> {
+    state.svc().credential_save(input)
+}
+
+#[tauri::command(async)]
+pub fn credential_delete(state: State<'_, AppState>, id: String) -> Res<()> {
+    state.svc().credential_delete(&id)
+}
+
+/// Explicit "show password" in the credentials dialog (spec 6.4).
+#[tauri::command(async)]
+pub fn credential_reveal(state: State<'_, AppState>, id: String) -> Res<String> {
+    Ok(state.svc().credential_reveal(&id)?.expose().to_string())
+}
+
+#[tauri::command(async)]
+pub fn credential_copy(state: State<'_, AppState>, id: String) -> Res<()> {
+    let secret = state.svc().credential_reveal(&id)?;
+    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
+        .map_err(|_| CommandError::new("clipboard.unavailable"))
+}
+
+#[tauri::command(async)]
+pub fn credential_merge_candidates(state: State<'_, AppState>) -> Res<Vec<MergeGroupDto>> {
+    state.svc().credential_merge_candidates()
+}
+
+#[tauri::command(async)]
+pub fn credential_merge(state: State<'_, AppState>, session_ids: Vec<String>, name: String) -> Res<String> {
+    state.svc().credential_merge(session_ids, name)
 }
 
 #[tauri::command(async)]
@@ -925,6 +1116,102 @@ mod lock_tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn a_password_changed_during_a_recording_is_masked_too() {
+        use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
+        let cred_input = |id: Option<String>, pw: &str| CredentialInput {
+            id,
+            name: "A".into(),
+            username: "u".into(),
+            password: Some(pw.into()),
+            notes: String::new(),
+            allow_duplicate: false,
+        };
+        let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap() else {
+            panic!()
+        };
+        let session = state
+            .svc()
+            .session_save(SessionInput {
+                id: None,
+                folder_id: None,
+                name: "s".into(),
+                protocol: rm_vault::Protocol::Ssh,
+                host: "h".into(),
+                port: 22,
+                username: None,
+                favorite: false,
+                notes: String::new(),
+                auth: AuthInput {
+                    kind: AuthKind::Credential,
+                    password: None,
+                    private_key: None,
+                    passphrase: None,
+                    credential_id: Some(cred.clone()),
+                },
+                options: SessionOptionsDto::default(),
+            })
+            .unwrap();
+        let target = crate::terminal_log::LogTarget {
+            session_id: Some(session.clone()),
+            session_name: None,
+            protocol: "ssh".into(),
+            host: "h".into(),
+            port: 22,
+            user: None,
+        };
+        let at = crate::platform::local_time();
+        let secrets = state.svc().session_log_secrets(&session).unwrap();
+        let path = state.logs.start("t1", &target, dir.path(), secrets, at, "1.1.0").unwrap();
+        state.svc().credential_save(cred_input(Some(cred), "Neues-Geheimnis")).unwrap();
+        state.log_write("t1", &["Neues-Geheimnis".into(), "Altes-Geheimnis".into()]).unwrap();
+        state.logs.stop("t1", "disconnected", at);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(!text.contains("Geheimnis"), "{text}");
+    }
+
+    #[test]
+    fn tab_windows_remember_their_tab_until_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let spec = crate::dto::TabWindowSpec {
+            protocol: rm_vault::Protocol::Rdp,
+            title: "dc01".into(),
+            session_id: None,
+            target: Some(crate::dto::TabTarget { host: "dc01".into(), port: 3389, user: None }),
+        };
+        let label = state.remember_tab_window(spec.clone());
+        assert!(label.starts_with("tab-"));
+        assert_eq!(state.tab_window_spec(&label), Some(spec.clone()), "reload of the window gets it again");
+        assert_eq!(state.tab_window_spec(&label), Some(spec));
+        state.forget_tab_window(&label);
+        assert_eq!(state.tab_window_spec(&label), None);
+        assert_eq!(state.tab_window_spec("main"), None);
+    }
+
+    #[test]
+    fn locking_notes_running_recordings_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let target = crate::terminal_log::LogTarget {
+            session_id: None,
+            session_name: None,
+            protocol: "telnet".into(),
+            host: "router".into(),
+            port: 23,
+            user: None,
+        };
+        let at = crate::platform::local_time();
+        let path = state.logs.start("t1", &target, dir.path(), Vec::new(), at, "1.1.0").unwrap();
+        state.lock_vault();
+        assert!(state.logs.is_recording("t1"));
+        state.logs.stop("t1", "disconnected", at);
+        assert!(std::fs::read_to_string(path).unwrap().contains("[vault locked "));
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 # Plan 8 – Anmeldedaten-Verwaltung, Tab-Menü, Sitzungsaufzeichnung, Zoom
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** RAK 1.1.0 bekommt vier Funktionen:
 - zentrale Anmeldedaten (ein Passwort, viele Sessions, Zusammenführen vorhandener Duplikate);
@@ -107,7 +107,7 @@
   - `UnlockedVault` hält `wraps: [Wrap; 2]` (Index = Version − 1)
   - `UnlockedVault::format_version(&self) -> u16` (zuletzt geschriebene/gelesene Version)
 
-- [ ] **Step 1: Failing tests** (`store.rs`/`format.rs`):
+- [x] **Step 1: Failing tests** (`store.rs`/`format.rs`):
   - `credentials_switch_the_file_to_v2_and_back`:
     1. Anlegen → v1.
     2. Eintrag hinzufügen, speichern → Byte 8 der Datei = 2; öffnet mit dem Passwort.
@@ -118,16 +118,16 @@
   - `credential_auth_roundtrips`: `Auth::Credential { id }` serialisiert und liest zurück.
   - `tampered_version_byte_is_rejected`: Byte 8 von 2 auf 1 setzen → `Corrupt`/`WrongPasswordOrCorrupt`, nie stilles Öffnen.
 
-- [ ] **Step 2: Run and fail** — Run: `cargo test -p rm-vault` — Expected: FAIL (Kompilierfehler, fehlende Typen).
+- [x] **Step 2: Run and fail** — Run: `cargo test -p rm-vault` — Expected: FAIL (Kompilierfehler, fehlende Typen).
 
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - `new_header`, `decode` (beim Öffnen) und `change_password` erzeugen beide Wraps mit dem jeweils passenden Präfix (Versionsbytes 1 bzw. 2) und eigener Nonce.
   - `save` und `save_as_copy` wählen den Header passend zu `needs_v2()`.
   - `rekey_file` (Plan 7) erzeugt ebenfalls passend zum Inhalt.
 
-- [ ] **Step 4: Run and pass** — Run: `cargo test -p rm-vault && cargo test -p rm-vault --features fuzzing` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `cargo test -p rm-vault && cargo test -p rm-vault --features fuzzing` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat(vault): credentials and format version 2 for vaults that use them`
+- [x] **Step 5: Commit** `feat(vault): credentials and format version 2 for vaults that use them`
 
 ---
 
@@ -155,7 +155,7 @@
   - `credential_reveal`, `credential_copy`
   - `credential_merge_candidates`, `credential_merge`
 
-- [ ] **Step 1: Failing tests** (`service.rs`):
+- [x] **Step 1: Failing tests** (`service.rs`):
   - `session_with_credential_connects_with_its_username_and_password` (SSH, Telnet, RDP, VNC je ein Fall; VNC nur Passwort)
   - `changing_the_credential_password_changes_every_session`
   - `stored_password_after_failed_login_updates_the_credential`
@@ -170,13 +170,13 @@
   - `vnc_tunnel_session_with_credential_resolves`
   - `command_list_tests` (vorhanden) bleibt grün mit den neuen Befehlen.
 
-- [ ] **Step 2: Run and fail** — Run: `cargo test --lib service:: dto::` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `cargo test --lib service:: dto::` — Expected: FAIL.
 
-- [ ] **Step 3: Implement**; TS-Typen und `api.ts` gleich mit.
+- [x] **Step 3: Implement**; TS-Typen und `api.ts` gleich mit.
 
-- [ ] **Step 4: Run and pass** — Run: `cargo test --lib && npx tsc --noEmit -p .` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `cargo test --lib && npx tsc --noEmit -p .` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat: credential manager in the core (resolve at connect, merge, one copy)`
+- [x] **Step 5: Commit** `feat: credential manager in the core (resolve at connect, merge, one copy)`
 
 ---
 
@@ -189,7 +189,7 @@
 **Interfaces:**
 - Consumes: Task 2 (`api.credentials*`).
 
-- [ ] **Step 1: Failing tests** (Vitest):
+- [x] **Step 1: Failing tests** (Vitest):
   - `lists_entries_with_usage`
   - `new_entry_is_saved`
   - `duplicate_offers_the_existing_entry` (Antwort „verwenden“ → kein zweiter Eintrag; „trotzdem anlegen“ → `allowDuplicate: true`)
@@ -202,13 +202,13 @@
     - `saved_session_refers_to_the_credential` (`authKind: "credential"`, `credentialId`)
     - `vnc_shows_only_password_capable_hint`
 
-- [ ] **Step 2: Run and fail** — Run: `npx vitest run src/dialogs` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `npx vitest run src/dialogs` — Expected: FAIL.
 
-- [ ] **Step 3: Implement**. Texte in 5 Sprachen über das Merge-Skript. Die Login-Rückfrage bei Sessions mit Eintrag zeigt „Gilt für alle N Sessions mit ‚X‘“ (Zahl aus `used_by`).
+- [x] **Step 3: Implement**. Texte in 5 Sprachen über das Merge-Skript. Die Login-Rückfrage bei Sessions mit Eintrag zeigt „Gilt für alle N Sessions mit ‚X‘“ (Zahl aus `used_by`).
 
-- [ ] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat(ui): credentials dialog, merge, and credential choice in the session editor`
+- [x] **Step 5: Commit** `feat(ui): credentials dialog, merge, and credential choice in the session editor`
 
 ---
 
@@ -227,7 +227,7 @@
   - `Tab.info.recording?: string | null` (Dateiname)
   - `Tab.info.fontSize?: number`
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
   - `tabMenu`:
     - `ssh_menu_has_end_session_record_and_font_size`
     - `rdp_and_vnc_menus_have_ctrl_alt_del`
@@ -244,13 +244,13 @@
     - `reconnect_command_reconnects`
   - RDP und VNC: `ctrl_alt_del_command_sends_cad`
 
-- [ ] **Step 2: Run and fail** — Run: `npx vitest run src/layout src/stores src/tabs` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `npx vitest run src/layout src/stores src/tabs` — Expected: FAIL.
 
-- [ ] **Step 3: Implement**. Kein Kern-Befehl nötig; es werden die vorhandenen `*_close`, `*_input` (ctrlAltDel) und die Connect-Funktionen der Tabs benutzt.
+- [x] **Step 3: Implement**. Kein Kern-Befehl nötig; es werden die vorhandenen `*_close`, `*_input` (ctrlAltDel) und die Connect-Funktionen der Tabs benutzt.
 
-- [ ] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat(ui): tab context menu (end session, reconnect, Ctrl+Alt+Del, duplicate, edit, close others)`
+- [x] **Step 5: Commit** `feat(ui): tab context menu (end session, reconnect, Ctrl+Alt+Del, duplicate, edit, close others)`
 
 ---
 
@@ -275,7 +275,7 @@
   - Ereignis bei Schreibfehler: Fehlercode `log.write_failed` an den Tab.
   - Der Sperrpfad (`AppState::lock_vault`) ruft `note("[Tresor gesperrt …]")` für alle laufenden Aufzeichnungen.
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
   - `file_name_uses_host_and_time_and_avoids_collisions`
   - `host_is_sanitized_for_file_names` (`a/b:c` → gültiger Name)
   - `header_and_footer_are_written_with_crlf`
@@ -286,13 +286,13 @@
   - `log_dir_option_must_be_absolute` (Session speichern mit relativem Pfad → `input.invalid`)
   - `stop_all_on_exit_writes_footer`
 
-- [ ] **Step 2: Run and fail** — Run: `cargo test --lib terminal_log settings service` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `cargo test --lib terminal_log settings service` — Expected: FAIL.
 
-- [ ] **Step 3: Implement.** Bei Programmende ruft `RunEvent::Exit` `stop_all("Programm beendet")` auf.
+- [x] **Step 3: Implement.** Bei Programmende ruft `RunEvent::Exit` `stop_all("Programm beendet")` auf.
 
-- [ ] **Step 4: Run and pass** — Run: `cargo test --lib` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `cargo test --lib` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat: session recording in the core (path, header, masking, lock note)`
+- [x] **Step 5: Commit** `feat: session recording in the core (path, header, masking, lock note)`
 
 ---
 
@@ -312,7 +312,7 @@
     - `stop()` schreibt die aktuelle, noch unfertige Zeile.
     - Zeilen werden gesammelt und höchstens alle 250 ms bzw. bei 64 Zeilen gesendet.
 
-- [ ] **Step 1: Failing tests** (`lineRecorder.test.ts` mit einer Fake-`TerminalSource`):
+- [x] **Step 1: Failing tests** (`lineRecorder.test.ts` mit einer Fake-`TerminalSource`):
   - `finished_lines_are_sent_once`
   - `wrapped_lines_are_joined`
   - `overwritten_line_is_logged_as_last_shown` (Inhalt zum Zeitpunkt des Zeilenvorschubs)
@@ -326,13 +326,13 @@
     - `disconnect_and_close_stop_recording_with_the_reason` (Ende „getrennt“, „Tab geschlossen“, „Aufzeichnung beendet“)
   - Editor: `log_options_only_for_ssh_and_telnet`, mit Hinweistext.
 
-- [ ] **Step 2: Run and fail** — Run: `npx vitest run src/tabs src/dialogs src/layout` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `npx vitest run src/tabs src/dialogs src/layout` — Expected: FAIL.
 
-- [ ] **Step 3: Implement.** `xtermSource.ts` bildet die xterm-API (`term.onLineFeed`, `term.buffer.active`, `buffer.onBufferChange`, `IBufferLine.translateToString(true)`, `isWrapped`) auf `TerminalSource` ab.
+- [x] **Step 3: Implement.** `xtermSource.ts` bildet die xterm-API (`term.onLineFeed`, `term.buffer.active`, `buffer.onBufferChange`, `IBufferLine.translateToString(true)`, `isWrapped`) auf `TerminalSource` ab.
 
-- [ ] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `npx vitest run && npx tsc --noEmit -p .` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat(ui): record SSH/Telnet sessions as readable text`
+- [x] **Step 5: Commit** `feat(ui): record SSH/Telnet sessions as readable text`
 
 ---
 
@@ -348,7 +348,7 @@
   - `zoomKey(e: KeyboardEvent) -> -1 | 0 | 1 | null` (Strg + `+`/`=`/Num+, Strg + `-`/Num−, Strg + `0`)
   - Befehl `session_set_font_size`
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
   - `zoom.test.ts`: `steps_are_clamped_to_8_to_32`, `ctrl_plus_minus_zero_are_recognised`
   - TerminalTab:
     - `ctrl_wheel_changes_the_font_size_and_refits`
@@ -357,16 +357,16 @@
     - `save_font_size_command_stores_it_in_the_session`
   - Rust: `set_font_size_rejects_out_of_range`
 
-- [ ] **Step 2: Run and fail** — Run: `npx vitest run src/tabs && cargo test --lib set_font_size` — Expected: FAIL.
+- [x] **Step 2: Run and fail** — Run: `npx vitest run src/tabs && cargo test --lib set_font_size` — Expected: FAIL.
 
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - Strg + Mausrad über `attachCustomWheelEventHandler` (gibt `false` zurück und ruft `preventDefault` auf); Tasten über `attachCustomKeyEventHandler`.
   - Nach der Änderung `fit()`; die Größenmeldung an den Server läuft über den vorhandenen Resize-Pfad.
   - Im Tab erscheint kurz „14 pt“.
 
-- [ ] **Step 4: Run and pass** — Run: `npx vitest run && cargo test --lib` — Expected: PASS.
+- [x] **Step 4: Run and pass** — Run: `npx vitest run && cargo test --lib` — Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat: zoom in terminal tabs with Ctrl+wheel and Ctrl +/-/0`
+- [x] **Step 5: Commit** `feat: zoom in terminal tabs with Ctrl+wheel and Ctrl +/-/0`
 
 ---
 
@@ -381,7 +381,7 @@
   - `docs/translations.html` (neu erzeugen)
 - Create: `docs/superpowers/spikes/2026-11-29-plan8-acceptance.md`
 
-- [ ] **Step 1: `no_secret_reaches_the_disk` erweitern**:
+- [x] **Step 1: `no_secret_reaches_the_disk` erweitern**:
   - eine Session über einen zentralen Eintrag verbinden;
   - mit aktiver Aufzeichnung, gegen einen Server, der Eingaben zurückgibt;
   - das gespeicherte Passwort über „Passwort senden“ bzw. als Eingabe schicken.
@@ -390,11 +390,11 @@
 
   Run: `cargo test --test secrets_on_disk`
   Expected: PASS.
-- [ ] **Step 2: Version 1.1.0, CHANGELOG, README, Übersetzungstabelle** (`npm run translations`). Nachtrag im Sicherheitsbericht:
+- [x] **Step 2: Version 1.1.0, CHANGELOG, README, Übersetzungstabelle** (`npm run translations`). Nachtrag im Sicherheitsbericht:
   - Logs sind unverschlüsselt und maskiert;
   - Format-Version 2 mit zwei Wraps.
-- [ ] **Step 3: Run** — Run: `npm run check` — Expected: PASS.
-- [ ] **Step 4: Abnahme durch den Auftraggeber** (`npm run dev`, Checkliste im Abnahmebericht):
+- [x] **Step 3: Run** — Run: `npm run check` — Expected: PASS.
+- [x] **Step 4: Abnahme durch den Auftraggeber** (`npm run dev`, Checkliste im Abnahmebericht):
   1. Eintrag anlegen;
   2. zwei Sessions darauf umstellen;
   3. Passwort ändern → beide verbinden;
@@ -403,4 +403,4 @@
   6. Tab-Menü bei SSH, RDP und VNC (Sitzung beenden, Erneut verbinden, Strg+Alt+Entf, Duplizieren, Bearbeiten, Andere schließen);
   7. Aufzeichnung per Option und per Menü, Datei lesbar, Passwort maskiert;
   8. Zoom mit Strg + Mausrad, Strg + 0, Speichern.
-- [ ] **Step 5: Commit** `docs: plan 8 acceptance`; Plan-Kästchen abhaken.
+- [x] **Step 5: Commit** `docs: plan 8 acceptance`; Plan-Kästchen abhaken.

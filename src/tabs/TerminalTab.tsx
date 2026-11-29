@@ -16,10 +16,13 @@ import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
+import { LineRecorder } from "./terminal/lineRecorder";
+import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
+import { useTabCommand } from "../stores/tabCommands";
 
 const RESIZE_DELAY_MS = 100;
 
@@ -59,9 +62,117 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       .catch(() => setOptions(DEFAULT_OPTIONS));
   }, [tab.sessionId]);
 
+  /** The user ended the session from the tab menu: the "closed" event says so. */
+  const endedByUser = useRef(false);
+
+  // ----- recording (design 5.3): lines from the screen, file written by the core -----
+  const recorder = useRef<LineRecorder | null>(null);
+  const recordFailed = useRef(false);
+  /** Writes and the final stop go to the core one after another. */
+  const logChain = useRef<Promise<void>>(Promise.resolve());
+  const [notice, setNotice] = useState<string | null>(null);
+  const optionsRef = useRef<SessionOptions | null>(options);
+  optionsRef.current = options;
+  const detailRef = useRef<SessionDetail | null>(detail);
+  detailRef.current = detail;
+
+  const queueLog = useCallback((job: () => Promise<unknown>) => {
+    logChain.current = logChain.current.then(job).then(
+      () => {},
+      () => {},
+    );
+  }, []);
+
+  const writeFailed = useCallback(() => {
+    if (recordFailed.current) return;
+    recordFailed.current = true;
+    const r = recorder.current;
+    recorder.current = null;
+    r?.stop();
+    setNotice(t("errors.log.write_failed"));
+    update(tab.id, { info: { recording: null } });
+    api.terminalLogStop(tab.id, "stopped").catch(() => {});
+  }, [tab.id, t, update]);
+
+  const startRecording = useCallback(async (chooseFolder: boolean) => {
+    const tm = term.current;
+    if (!tm || recorder.current) return;
+    recordFailed.current = false;
+    const d = detailRef.current;
+    try {
+      const path = await api.terminalLogStart(tab.id, {
+        sessionId: tab.sessionId,
+        sessionName: d?.name ?? null,
+        protocol: isTelnet ? "telnet" : "ssh",
+        host: d?.host ?? tab.target?.host ?? "",
+        port: d?.port ?? tab.target?.port ?? 0,
+        user: d?.username ?? tab.target?.user ?? null,
+      }, chooseFolder);
+      if (recorder.current) return;
+      recorder.current = new LineRecorder(tm, (lines) => {
+        if (recordFailed.current) return;
+        queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
+      });
+      setNotice(null);
+      update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : "unknown";
+      // the user closed the folder dialog: nothing to report
+      if (code !== "log.cancelled") setNotice(t(errorKey(code)));
+    }
+  }, [tab.id, tab.sessionId, tab.target, isTelnet, queueLog, writeFailed, update, t]);
+
+  const stopRecording = useCallback(
+    (reason: "disconnected" | "closed" | "stopped") => {
+      const r = recorder.current;
+      if (!r) return;
+      recorder.current = null;
+      r.stop();
+      queueLog(() => (recordFailed.current ? Promise.resolve() : api.terminalLogStop(tab.id, reason)));
+      update(tab.id, { info: { recording: null } });
+    },
+    [tab.id, queueLog, update],
+  );
+  const stopRecordingRef = useRef(stopRecording);
+  stopRecordingRef.current = stopRecording;
+  const startRecordingRef = useRef(startRecording);
+  startRecordingRef.current = startRecording;
+
+  // ----- zoom (design 5.4): Ctrl+wheel / Ctrl +/-/0, for this tab only -----
+  const fontSize = useRef<number | null>(null);
+  const [zoomHint, setZoomHint] = useState<string | null>(null);
+  const zoomTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(zoomTimer.current), []);
+  const applyFont = useCallback(
+    (size: number) => {
+      const tm = term.current;
+      if (!tm || size === fontSize.current) return;
+      fontSize.current = size;
+      tm.options.fontSize = size;
+      // New cell size: refit; the resize goes to the server like a window resize.
+      fit.current?.fit();
+      update(tab.id, { info: { fontSize: size } });
+      setZoomHint(`${size} pt`);
+      window.clearTimeout(zoomTimer.current);
+      zoomTimer.current = window.setTimeout(() => setZoomHint(null), 1200);
+    },
+    [tab.id, update],
+  );
+  /** delta 0: back to the session's font size. */
+  const zoom = useCallback(
+    (delta: -1 | 0 | 1) => {
+      const base = optionsRef.current?.fontSize ?? DEFAULT_OPTIONS.fontSize;
+      applyFont(delta === 0 ? base : zoomStep(fontSize.current ?? base, delta));
+    },
+    [applyFont],
+  );
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
   const connect = useCallback(() => {
     const tm = term.current;
     if (!tm) return;
+    endedByUser.current = false;
     setFailure(null);
     const data = new Channel<ArrayBuffer>();
     // Flow control: acknowledge output once xterm has processed it; the core pauses
@@ -91,11 +202,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connected":
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           tm.focus();
+          if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
           break;
         case "closed": {
+          stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
-          const message =
-            e.reason === "network"
+          const message = endedByUser.current
+            ? t("tabmenu.ended")
+            : e.reason === "network"
               ? t("terminal.network_lost", { message: e.message ?? "" })
               : e.exitStatus != null
                 ? t("terminal.closed_exit", { code: e.exitStatus })
@@ -104,6 +218,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           break;
         }
         case "error":
+          stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
           setFailure(e.code);
@@ -204,8 +319,21 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.onResize(({ cols, rows }) => {
       backend.resize(tab.id, cols, rows).catch(() => {});
     });
+    fontSize.current = options.fontSize;
+    // Ctrl+wheel zooms the terminal, not the whole window (WebView default).
+    tm.attachCustomWheelEventHandler((e) => {
+      if (!e.ctrlKey) return true;
+      e.preventDefault();
+      if (e.deltaY !== 0) zoomRef.current(e.deltaY < 0 ? 1 : -1);
+      return false;
+    });
     tm.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      const z = zoomKey(e);
+      if (z !== null) {
+        zoomRef.current(z);
+        return false;
+      }
       const s = terminalShortcut(e);
       if (s === "copy") {
         if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
@@ -237,6 +365,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     return () => {
       ro.disconnect();
       window.clearTimeout(timer);
+      stopRecordingRef.current("closed");
       backend.close(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
       tm.dispose();
@@ -256,6 +385,29 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   }, [copyOnSelect, options]);
 
   const preview = pasteText ? pastePreview(pasteText) : null;
+
+  useTabCommand(tab.id, (cmd) => {
+    if (cmd === "saveFontSize" && tab.sessionId && fontSize.current) {
+      const size = fontSize.current;
+      api
+        .sessionSetFontSize(tab.sessionId, size)
+        .then(() => setOptions((o) => (o ? { ...o, fontSize: size } : o)))
+        .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+    } else if (cmd === "recordStart" && tab.state === "connected") {
+      void startRecording(true);
+    } else if (cmd === "recordStop") {
+      stopRecording("stopped");
+    } else if (cmd === "disconnect") {
+      stopRecording("disconnected");
+      endedByUser.current = true;
+      backend.close(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      setFailure(null);
+      update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
+    } else if (cmd === "reconnect" && tab.state === "disconnected" && unlocked) {
+      start();
+    }
+  });
 
   return (
     <div className="terminal-tab">
@@ -306,6 +458,15 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           doPaste();
         }}
       />
+      {zoomHint && <div className="terminal-zoom">{zoomHint}</div>}
+      {notice && (
+        <div className="terminal-notice" role="status">
+          <span>{notice}</span>
+          <button onClick={() => setNotice(null)} aria-label={t("common.close")}>
+            ✕
+          </button>
+        </div>
+      )}
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">
           <p>

@@ -1,7 +1,7 @@
 // Mirrors src-tauri/src/dto.rs and settings.rs (serde camelCase).
 
 export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc";
-export type AuthKind = "none" | "password" | "key" | "agent";
+export type AuthKind = "none" | "password" | "key" | "agent" | "credential";
 export type SecretField = "password" | "privateKey" | "passphrase";
 
 export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc"];
@@ -33,6 +33,10 @@ export interface SessionSummary {
   username: string | null;
   favorite: boolean;
   authKind: AuthKind;
+  /** Set when authKind is "credential". */
+  credentialId?: string | null;
+  /** Connects in a window of its own (session option). */
+  openInWindow?: boolean;
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized";
@@ -55,6 +59,30 @@ export interface SessionOptions {
   vncClipboard?: boolean;
   /** SSH session id used as tunnel host. */
   vncTunnel?: string | null;
+  /** SSH/Telnet: record every connection as readable text. */
+  logEnabled?: boolean;
+  /** Absolute folder for recordings; null = default folder. */
+  logDir?: string | null;
+  /** Connect in a window of its own instead of a tab in the main window. */
+  openInWindow?: boolean;
+}
+
+/** What a separate tab window shows (it connects on its own). */
+export interface TabWindowSpec {
+  protocol: Protocol;
+  title: string;
+  sessionId: string | null;
+  target: { host: string; port: number; user?: string } | null;
+}
+
+/** Header data of a recording (the folder is decided by the core). */
+export interface LogTarget {
+  sessionId: string | null;
+  sessionName?: string | null;
+  protocol: string;
+  host: string;
+  port: number;
+  user: string | null;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {
@@ -96,6 +124,36 @@ export interface AuthInput {
   password: string | null;
   privateKey: string | null;
   passphrase: string | null;
+  credentialId?: string | null;
+}
+
+/** A central credential (never contains the password). */
+export interface CredentialDto {
+  id: string;
+  name: string;
+  username: string;
+  notes: string;
+  hasPassword: boolean;
+  usedBy: string[];
+}
+
+export interface CredentialInput {
+  id: string | null;
+  name: string;
+  username: string;
+  /** null keeps the stored password. */
+  password: string | null;
+  notes: string;
+  allowDuplicate: boolean;
+}
+
+export type CredentialSaveResult = { kind: "saved"; id: string } | { kind: "duplicate"; id: string; name: string };
+
+export interface MergeGroup {
+  username: string;
+  sessions: { id: string; name: string }[];
+  /** An entry with this login exists: merging links to it. */
+  existing?: { id: string; name: string } | null;
 }
 
 export interface SessionInput {

@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.0 – unreleased
+
+### Credentials
+
+- **Tools → Credentials…**: enter a user name and password once and choose the entry in any number of sessions.
+  - Changing the entry changes it for all of them.
+  - The password exists once in the vault; sessions only refer to it.
+- **Identical credentials:** "Find identical credentials" merges sessions that store the same user name and password into one entry. Saving an entry that equals an existing one points to it.
+- **Login prompt:** a password saved after a failed login updates the entry, and the prompt says how many sessions use it.
+- **Format version:** vaults that use entries are written as format version 2, so RAK 1.0 refuses them with a clear message instead of dropping the entries. Vaults without entries stay readable by 1.0.
+
+### Tabs
+
+- **Right-click menu on tabs:**
+  - End session
+  - Reconnect
+  - Send Ctrl+Alt+Del (RDP, VNC)
+  - Start/stop recording
+  - Save font size
+  - Duplicate
+  - Edit session
+  - Close
+  - Close other tabs
+- **Zoom in SSH/Telnet tabs:** Ctrl+mouse wheel or Ctrl +/−, Ctrl+0 to reset.
+
+### Session recording (SSH, Telnet)
+
+- **Turning it on:** per session ("Record session" in the editor) or from the tab menu.
+- **File:**
+  - readable text as shown on screen, one file per connection named `<host>_<date>_<time>.txt`;
+  - default folder `Documents\RAK\Logs` (portable: `.\logs`).
+- **Passwords:** stored passwords are masked in the file.
+- **While recording:** a red dot on the tab and a status-bar line.
+
 ## 1.0.0 – unreleased (release candidate)
 
 First release, under the new name **RAK – Remote Army Knife** (formerly "RemoteManager").

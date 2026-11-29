@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
+import DetachedWindow from "./layout/DetachedWindow";
 import { api } from "./api";
 import { detectLanguage, initI18n } from "./i18n";
 import "./styles/theme.css";
@@ -21,9 +23,11 @@ async function start() {
     if (!el.closest("input, textarea")) e.preventDefault();
   });
 
+  // Windows opened with "Open in new window" show one tab (labels "tab-…", set by the core).
+  const detached = getCurrentWindow().label.startsWith("tab-");
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <App />
+      {detached ? <DetachedWindow /> : <App />}
     </StrictMode>,
   );
 }

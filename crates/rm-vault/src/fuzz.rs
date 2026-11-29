@@ -4,7 +4,7 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
-use crate::format::{self, Header, FORMAT_VERSION, PAYLOAD_OFFSET};
+use crate::format::{self, Header, Wrap, FORMAT_VERSION, PAYLOAD_OFFSET};
 use crate::model::*;
 use crate::{KdfParams, Secret};
 
@@ -29,8 +29,7 @@ fn fixed_header() -> Header {
         kdf: KdfParams::MIN,
         salt: [1; 32],
         revision: 3,
-        wrap_nonce: [2; 24],
-        wrapped_dek: [3; 48],
+        wraps: [Some(Wrap { nonce: [2; 24], wrapped: [3; 48] }), Some(Wrap { nonce: [5; 24], wrapped: [6; 48] })],
     }
 }
 
@@ -63,6 +62,20 @@ fn sample() -> VaultData {
         modified_ms: 1,
     });
     data.folders.push(folder);
+    // a central credential and a session using it (format version 2)
+    let cred = Credential {
+        id: Uuid::from_u128(3),
+        name: "Domain-Admin".into(),
+        username: "CORP\\admin".into(),
+        password: Secret::new("pw2".into()),
+        notes: String::new(),
+        modified_ms: 1,
+    };
+    let mut via = data.sessions[0].clone();
+    via.id = Uuid::from_u128(4);
+    via.auth = Auth::Credential { id: cred.id };
+    data.sessions.push(via);
+    data.credentials.push(cred);
     data
 }
 
@@ -99,6 +112,8 @@ mod tests {
             let (_, data) = format::decode_with_dek(&seal(&p), &DEK).expect("seed payload opens");
             let _ = data;
         }
-        assert_eq!(format::decode_with_dek(&seal(&seeds_payload()[0]), &DEK).unwrap().1.sessions.len(), 1);
+        let data = format::decode_with_dek(&seal(&seeds_payload()[0]), &DEK).unwrap().1;
+        assert_eq!(data.sessions.len(), 2);
+        assert_eq!(data.credentials.len(), 1);
     }
 }

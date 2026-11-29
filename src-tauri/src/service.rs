@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rm_vault::lockfile;
 use rm_vault::{
-    now_ms, Auth, Folder, KdfParams, Protocol, Secret, Session, UnlockedVault, Uuid, VaultData,
+    now_ms, Auth, Credential, Folder, KdfParams, Protocol, Secret, Session, UnlockedVault, Uuid, VaultData,
     VaultError,
 };
 
@@ -73,6 +73,7 @@ fn auth_kind(a: &Auth) -> AuthKind {
         Auth::Password { .. } => AuthKind::Password,
         Auth::Key { .. } => AuthKind::Key,
         Auth::Agent => AuthKind::Agent,
+        Auth::Credential { .. } => AuthKind::Credential,
     }
 }
 
@@ -87,6 +88,11 @@ fn summary(s: &Session) -> SessionSummary {
         username: s.username.clone(),
         favorite: s.favorite,
         auth_kind: auth_kind(&s.auth),
+        credential_id: match s.auth {
+            Auth::Credential { id } => Some(id.to_string()),
+            _ => None,
+        },
+        open_in_window: s.options.open_in_window,
     }
 }
 
@@ -103,6 +109,10 @@ fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
     match input.kind {
         AuthKind::None => Auth::None,
         AuthKind::Agent => Auth::Agent,
+        // session_save checked that the id names an existing entry
+        AuthKind::Credential => Auth::Credential {
+            id: input.credential_id.as_deref().and_then(|c| Uuid::parse_str(c).ok()).unwrap_or_default(),
+        },
         AuthKind::Password => {
             let old = match prev {
                 Some(Auth::Password { password }) => Some(password),
@@ -372,9 +382,22 @@ impl VaultService {
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
-            && valid_rdp_options(&input.options);
+            && valid_rdp_options(&input.options)
+            // a recording folder must be absolute: never relative to wherever RAK runs
+            && input.options.log_dir.as_deref().is_none_or(|d| d.trim().is_empty() || Path::new(d.trim()).is_absolute());
         if !valid {
             return Err(CommandError::invalid());
+        }
+        if input.auth.kind == AuthKind::Credential {
+            let known = input
+                .auth
+                .credential_id
+                .as_deref()
+                .and_then(|c| Uuid::parse_str(c).ok())
+                .is_some_and(|c| self.vault().is_ok_and(|v| v.data.credential(c).is_some()));
+            if !known {
+                return Err(CommandError::invalid());
+            }
         }
         // A VNC tunnel must name an existing SSH session.
         if let Some(t) = &input.options.vnc_tunnel {
@@ -553,17 +576,18 @@ impl VaultService {
         if !matches!(s.protocol, Protocol::Ssh | Protocol::Sftp) {
             return Err(CommandError::invalid());
         }
+        let (username, auth) = self.resolve(s);
         Ok(ConnectParams {
             host: s.host.clone(),
             port: s.port,
-            username: s.username.clone().filter(|u| !u.is_empty()).unwrap_or_else(os_user),
-            auth: s.auth.clone(),
+            username: username.filter(|u| !u.is_empty()).unwrap_or_else(os_user),
+            auth,
             legacy: s.options.legacy_algorithms,
             charset: s.options.charset,
             cols,
             rows,
             // Only offer "save password" where it cannot replace a key or agent setup.
-            can_save: matches!(s.auth, Auth::Password { .. } | Auth::None),
+            can_save: matches!(s.auth, Auth::Password { .. } | Auth::None | Auth::Credential { .. }),
             connect_timeout: crate::ssh::client::CONNECT_TIMEOUT,
         })
     }
@@ -614,6 +638,19 @@ impl VaultService {
         })
     }
 
+    /// "Save font size for this session" from the tab menu (zoom made permanent).
+    pub fn session_set_font_size(&mut self, session_id: &str, size: u16) -> Res<()> {
+        if !FONT_SIZE_RANGE.contains(&size) {
+            return Err(CommandError::invalid());
+        }
+        let id = self.session(session_id)?.id;
+        let before = self.snapshot()?;
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.options.font_size = size;
+        s.modified_ms = now_ms();
+        self.commit(before)
+    }
+
     /// The user confirmed the "unencrypted" warning for this session (spec 7).
     pub fn session_ack_insecure(&mut self, session_id: &str) -> Res<()> {
         let id = self.session(session_id)?.id;
@@ -634,7 +671,7 @@ impl VaultService {
         if s.host != host || s.port != port {
             return Err(CommandError::new("telnet.session_changed"));
         }
-        match &s.auth {
+        match self.resolve(s).1 {
             Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
             _ => Err(CommandError::new("telnet.no_password")),
         }
@@ -647,14 +684,15 @@ impl VaultService {
         if s.protocol != Protocol::Rdp {
             return Err(CommandError::invalid());
         }
-        let password = match &s.auth {
+        let (username, auth) = self.resolve(s);
+        let password = match auth {
             Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
             _ => None,
         };
         Ok(RdpParams {
             host: s.host.clone(),
             port: s.port,
-            username: s.username.clone().unwrap_or_default(),
+            username: username.unwrap_or_default(),
             password,
             resolution: s.options.rdp_resolution,
             color_depth: s.options.rdp_color_depth,
@@ -687,7 +725,7 @@ impl VaultService {
         if s.protocol != Protocol::Vnc {
             return Err(CommandError::invalid());
         }
-        let password = match &s.auth {
+        let password = match &self.resolve(s).1 {
             Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
             _ => None,
         };
@@ -781,7 +819,18 @@ impl VaultService {
     /// Save a password the user typed at the prompt and ticked "save".
     pub fn session_store_password(&mut self, session_id: &str, password: &str) -> Res<()> {
         let current = self.session(session_id)?;
-        if !matches!(current.auth, Auth::Password { .. } | Auth::None) {
+        // A session using a central entry: the entry gets the new password, so every session
+        // that refers to it uses it from now on (the UI said so when asking).
+        if let Auth::Credential { id } = current.auth {
+            if self.vault()?.data.credential(id).is_some() {
+                let before = self.snapshot()?;
+                let c = self.vault_mut()?.data.credentials.iter_mut().find(|c| c.id == id).unwrap();
+                c.password = Secret::new(password.to_string());
+                c.modified_ms = now_ms();
+                return self.commit(before);
+            }
+        }
+        if !matches!(current.auth, Auth::Password { .. } | Auth::None | Auth::Credential { .. }) {
             return Err(CommandError::invalid());
         }
         let id = current.id;
@@ -790,6 +839,245 @@ impl VaultService {
         s.auth = Auth::Password { password: Secret::new(password.to_string()) };
         s.modified_ms = now_ms();
         self.commit(before)
+    }
+
+    // ----- session recording ---------------------------------------------------------------
+
+    /// The session's own recording folder, if it has one.
+    pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
+        let s = self.session(session_id)?;
+        Ok(s.options.log_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from))
+    }
+
+    /// Stored secrets of a session (its own or its central entry's): masked in recordings.
+    pub fn session_log_secrets(&self, session_id: &str) -> Res<Vec<Zeroizing<String>>> {
+        let s = self.session(session_id)?;
+        let mut out = Vec::new();
+        match self.resolve(s).1 {
+            Auth::Password { password } if !password.is_empty() => out.push(Zeroizing::new(password.expose().to_string())),
+            Auth::Key { passphrase: Some(p), .. } if !p.is_empty() => out.push(Zeroizing::new(p.expose().to_string())),
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    // ----- central credentials -----------------------------------------------------------
+
+    /// Username and auth a session connects with: a central entry is resolved here, in the
+    /// core, at connect time. A missing entry means "no password" (the connect asks).
+    fn resolve(&self, s: &Session) -> (Option<String>, Auth) {
+        match s.auth {
+            Auth::Credential { id } => match self.vault().ok().and_then(|v| v.data.credential(id)) {
+                Some(c) => (Some(c.username.clone()), Auth::Password { password: c.password.clone() }),
+                None => (s.username.clone(), Auth::Password { password: Secret::new(String::new()) }),
+            },
+            _ => (s.username.clone(), s.auth.clone()),
+        }
+    }
+
+    fn credential_id(&self, id: &str) -> Res<Uuid> {
+        let id = parse_id(id)?;
+        self.vault()?.data.credential(id).map(|c| c.id).ok_or_else(|| CommandError::new("credentials.not_found"))
+    }
+
+    pub fn credentials_list(&self) -> Res<Vec<CredentialDto>> {
+        let data = &self.vault()?.data;
+        let mut v: Vec<CredentialDto> = data
+            .credentials
+            .iter()
+            .map(|c| {
+                let mut used_by: Vec<String> = data
+                    .sessions
+                    .iter()
+                    .filter(|s| matches!(s.auth, Auth::Credential { id } if id == c.id))
+                    .map(|s| s.name.clone())
+                    .collect();
+                used_by.sort_by_key(|n| n.to_lowercase());
+                CredentialDto {
+                    id: c.id.to_string(),
+                    name: c.name.clone(),
+                    username: c.username.clone(),
+                    notes: c.notes.clone(),
+                    has_password: !c.password.is_empty(),
+                    used_by,
+                }
+            })
+            .collect();
+        v.sort_by_key(|c| c.name.to_lowercase());
+        Ok(v)
+    }
+
+    /// Create or change an entry. Names are unique (case-insensitive). Another entry with the
+    /// same username and password is reported instead of saved, unless `allow_duplicate`.
+    pub fn credential_save(&mut self, input: CredentialInput) -> Res<CredentialSaveResult> {
+        let name = input.name.trim().to_string();
+        let username = input.username.trim().to_string();
+        if name.is_empty() || username.is_empty() {
+            return Err(CommandError::invalid());
+        }
+        let id = match &input.id {
+            Some(i) => Some(self.credential_id(i)?),
+            None => None,
+        };
+        let data = &self.vault()?.data;
+        if data.credentials.iter().any(|c| Some(c.id) != id && c.name.to_lowercase() == name.to_lowercase()) {
+            return Err(CommandError::new("input.duplicate_name"));
+        }
+        let password = match (&input.password, id.and_then(|i| data.credential(i))) {
+            (Some(p), _) => Secret::new(p.clone()),
+            (None, Some(old)) => old.password.clone(),
+            (None, None) => Secret::new(String::new()),
+        };
+        if !input.allow_duplicate && !password.is_empty() {
+            if let Some(other) = data
+                .credentials
+                .iter()
+                .find(|c| Some(c.id) != id && c.username == username && c.password.expose() == password.expose())
+            {
+                return Ok(CredentialSaveResult::Duplicate { id: other.id.to_string(), name: other.name.clone() });
+            }
+        }
+        let entry = Credential {
+            id: id.unwrap_or_else(Uuid::new_v4),
+            name,
+            username,
+            password,
+            notes: input.notes.clone(),
+            modified_ms: now_ms(),
+        };
+        let new_id = entry.id.to_string();
+        let before = self.snapshot()?;
+        let list = &mut self.vault_mut()?.data.credentials;
+        match list.iter_mut().find(|c| c.id == entry.id) {
+            Some(slot) => *slot = entry,
+            None => list.push(entry),
+        }
+        self.commit(before)?;
+        Ok(CredentialSaveResult::Saved { id: new_id })
+    }
+
+    /// Delete an entry. Sessions using it keep its username and ask for the password when
+    /// connecting.
+    pub fn credential_delete(&mut self, id: &str) -> Res<()> {
+        let id = self.credential_id(id)?;
+        let before = self.snapshot()?;
+        let data = &mut self.vault_mut()?.data;
+        let username = data.credential(id).map(|c| c.username.clone()).unwrap_or_default();
+        for s in data.sessions.iter_mut().filter(|s| matches!(s.auth, Auth::Credential { id: c } if c == id)) {
+            s.username = Some(username.clone()).filter(|u| !u.is_empty());
+            s.auth = Auth::Password { password: Secret::new(String::new()) };
+            s.modified_ms = now_ms();
+        }
+        data.credentials.retain(|c| c.id != id);
+        self.commit(before)
+    }
+
+    /// The stored password of an entry, for an explicit "show" or "copy".
+    pub fn credential_reveal(&self, id: &str) -> Res<Secret> {
+        let id = self.credential_id(id)?;
+        Ok(self.vault()?.data.credential(id).unwrap().password.clone())
+    }
+
+    /// Sessions storing their own, identical username and password (2 or more per group).
+    /// The comparison happens here; the UI only gets names.
+    pub fn credential_merge_candidates(&self) -> Res<Vec<MergeGroupDto>> {
+        let data = &self.vault()?.data;
+        let mut groups: Vec<((&str, &str), Vec<&Session>)> = Vec::new();
+        for s in &data.sessions {
+            if let Auth::Password { password } = &s.auth {
+                if password.is_empty() {
+                    continue;
+                }
+                let key = (s.username.as_deref().unwrap_or(""), password.expose());
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, v)) => v.push(s),
+                    None => groups.push((key, vec![s])),
+                }
+            }
+        }
+        let entry_for = |user: &str, pw: &str| {
+            data.credentials.iter().find(|c| c.username == user && c.password.expose() == pw)
+        };
+        let mut out: Vec<MergeGroupDto> = groups
+            .into_iter()
+            // two or more sessions with the same copy, or one copy of an existing entry
+            .filter(|((user, pw), v)| v.len() >= 2 || entry_for(user, pw).is_some())
+            .map(|((user, pw), mut v)| {
+                v.sort_by_key(|s| s.name.to_lowercase());
+                MergeGroupDto {
+                    username: user.to_string(),
+                    sessions: v.iter().map(|s| SessionRefDto { id: s.id.to_string(), name: s.name.clone() }).collect(),
+                    existing: entry_for(user, pw).map(|c| SessionRefDto { id: c.id.to_string(), name: c.name.clone() }),
+                }
+            })
+            .collect();
+        out.sort_by_key(|g| g.username.to_lowercase());
+        Ok(out)
+    }
+
+    /// Turn sessions with identical username and password into one central entry: they
+    /// refer to it afterwards and their own copies are gone. All or nothing.
+    pub fn credential_merge(&mut self, session_ids: Vec<String>, name: String) -> Res<String> {
+        let mismatch = || CommandError::new("credentials.merge_mismatch");
+        let mut ids: Vec<Uuid> = session_ids.iter().map(|i| parse_id(i)).collect::<Res<_>>()?;
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(mismatch());
+        }
+        let data = &self.vault()?.data;
+        let mut key: Option<(String, Secret)> = None;
+        for id in &ids {
+            let s = data.sessions.iter().find(|s| s.id == *id).ok_or_else(mismatch)?;
+            let Auth::Password { password } = &s.auth else { return Err(mismatch()) };
+            if password.is_empty() {
+                return Err(mismatch());
+            }
+            let this = (s.username.clone().unwrap_or_default(), password.clone());
+            match &key {
+                None => key = Some(this),
+                Some(k) if k.0 == this.0 && k.1.expose() == this.1.expose() => {}
+                Some(_) => return Err(mismatch()),
+            }
+        }
+        let (username, password) = key.ok_or_else(mismatch)?;
+        // An entry with exactly this login exists: link to it, never a second copy.
+        if let Some(existing) = data
+            .credentials
+            .iter()
+            .find(|c| c.username == username && c.password.expose() == password.expose())
+            .map(|c| c.id)
+        {
+            let before = self.snapshot()?;
+            for s in self.vault_mut()?.data.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+                s.auth = Auth::Credential { id: existing };
+                s.modified_ms = now_ms();
+            }
+            self.commit(before)?;
+            return Ok(existing.to_string());
+        }
+        // A new entry only for two or more sessions.
+        if ids.len() < 2 {
+            return Err(mismatch());
+        }
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(CommandError::invalid());
+        }
+        if data.credentials.iter().any(|c| c.name.to_lowercase() == name.to_lowercase()) {
+            return Err(CommandError::new("input.duplicate_name"));
+        }
+        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms() };
+        let cid = entry.id;
+        let before = self.snapshot()?;
+        let data = &mut self.vault_mut()?.data;
+        for s in data.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.auth = Auth::Credential { id: cid };
+            s.modified_ms = now_ms();
+        }
+        data.credentials.push(entry);
+        self.commit(before)?;
+        Ok(cid.to_string())
     }
 
     // ----- known hosts -------------------------------------------------------------------
@@ -917,11 +1205,11 @@ mod tests {
     }
 
     fn pw(p: &str) -> AuthInput {
-        AuthInput { kind: AuthKind::Password, password: Some(p.into()), private_key: None, passphrase: None }
+        AuthInput { kind: AuthKind::Password, password: Some(p.into()), private_key: None, passphrase: None, credential_id: None }
     }
 
     fn keep(kind: AuthKind) -> AuthInput {
-        AuthInput { kind, password: None, private_key: None, passphrase: None }
+        AuthInput { kind, password: None, private_key: None, passphrase: None, credential_id: None }
     }
 
     #[test]
@@ -1196,6 +1484,7 @@ mod tests {
             password: None,
             private_key: Some("-----BEGIN KEY-----".into()),
             passphrase: None,
+            credential_id: None,
         };
         let k = f.svc.session_save(input("k", Protocol::Ssh, key)).unwrap();
         let a = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
@@ -1278,6 +1567,7 @@ mod tests {
             password: None,
             private_key: Some("-----BEGIN KEY-----".into()),
             passphrase: Some("PpQ".into()),
+            credential_id: None,
         };
         let id2 = f.svc.session_save(input("b", Protocol::Ssh, key)).unwrap();
         let json = serde_json::to_string(&f.svc.tree().unwrap()).unwrap()
@@ -1499,6 +1789,57 @@ mod tests {
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
     }
 
+    #[test]
+    fn open_in_window_is_stored_and_shown_in_the_tree() {
+        let mut f = unlocked();
+        let mut i = input("rdp", Protocol::Rdp, pw("x"));
+        i.options.open_in_window = true;
+        let id = f.svc.session_save(i).unwrap();
+        assert!(f.svc.session_get(&id).unwrap().options.open_in_window);
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.iter().find(|s| s.id == id).unwrap().open_in_window);
+        let plain = f.svc.session_save(input("ssh", Protocol::Ssh, pw("x"))).unwrap();
+        assert!(!f.svc.tree().unwrap().sessions.iter().find(|s| s.id == plain).unwrap().open_in_window);
+    }
+
+    #[test]
+    fn log_dir_option_must_be_absolute() {
+        let mut f = unlocked();
+        let mut i = input("tel", Protocol::Telnet, pw("x"));
+        i.options.log_enabled = true;
+        i.options.log_dir = Some("relative/logs".into());
+        assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid");
+        let mut ok = input("tel", Protocol::Telnet, pw("x"));
+        ok.options.log_enabled = true;
+        ok.options.log_dir = Some(f.vault_dir.to_string_lossy().into_owned());
+        let id = f.svc.session_save(ok).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert!(d.options.log_enabled);
+        assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(f.vault_dir.clone()));
+    }
+
+    #[test]
+    fn log_secrets_are_the_resolved_passwords() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "u", Some("zentral"))).unwrap());
+        let via_entry = session_via(&mut f, "a", Protocol::Ssh, &c);
+        let own = f.svc.session_save(input("b", Protocol::Telnet, pw("eigen"))).unwrap();
+        let s = |id: &str| f.svc.session_log_secrets(id).unwrap().iter().map(|z| z.to_string()).collect::<Vec<_>>();
+        assert_eq!(s(&via_entry), ["zentral"]);
+        assert_eq!(s(&own), ["eigen"]);
+    }
+
+    #[test]
+    fn set_font_size_rejects_out_of_range() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("web", Protocol::Ssh, pw("x"))).unwrap();
+        f.svc.session_set_font_size(&id, 18).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().options.font_size, 18);
+        assert_eq!(f.svc.session_set_font_size(&id, 7).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.session_set_font_size(&id, 33).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.session_get(&id).unwrap().options.font_size, 18);
+    }
+
     fn conflicted() -> Fixture {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
@@ -1595,6 +1936,253 @@ mod tests {
             assert!(!d.exists(), "{d:?}");
         }
         assert_eq!(f.svc.vault_status().recovery, None);
+    }
+
+    // ----- central credentials (plan 8, task 2) -------------------------------------------
+
+    fn cred_input(name: &str, user: &str, pw: Option<&str>) -> CredentialInput {
+        CredentialInput {
+            id: None,
+            name: name.into(),
+            username: user.into(),
+            password: pw.map(String::from),
+            notes: String::new(),
+            allow_duplicate: false,
+        }
+    }
+
+    fn saved(r: CredentialSaveResult) -> String {
+        match r {
+            CredentialSaveResult::Saved { id } => id,
+            other => panic!("expected Saved, got {other:?}"),
+        }
+    }
+
+    fn via(cred: &str) -> AuthInput {
+        AuthInput {
+            kind: AuthKind::Credential,
+            password: None,
+            private_key: None,
+            passphrase: None,
+            credential_id: Some(cred.into()),
+        }
+    }
+
+    fn session_via(f: &mut Fixture, name: &str, protocol: Protocol, cred: &str) -> String {
+        let mut i = input(name, protocol, via(cred));
+        i.username = Some("ignored".into());
+        f.svc.session_save(i).unwrap()
+    }
+
+    #[test]
+    fn session_with_credential_connects_with_its_username_and_password() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
+        let ssh = session_via(&mut f, "ssh", Protocol::Ssh, &c);
+        let p = f.svc.connect_params(&ssh, 80, 24).unwrap();
+        assert_eq!(p.username, "CORP\\admin");
+        assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "geheim"));
+        assert!(p.can_save);
+        let tel = session_via(&mut f, "tel", Protocol::Telnet, &c);
+        assert_eq!(f.svc.telnet_password(&tel, "host.example", 23).unwrap().as_str(), "geheim");
+        let rdp = session_via(&mut f, "rdp", Protocol::Rdp, &c);
+        let r = f.svc.rdp_params(&rdp).unwrap();
+        assert_eq!(r.username, "CORP\\admin");
+        assert_eq!(r.password.as_deref().map(|s| s.as_str()), Some("geheim"));
+        let vnc = session_via(&mut f, "vnc", Protocol::Vnc, &c);
+        assert_eq!(f.svc.vnc_params(&vnc).unwrap().password.as_deref().map(|s| s.as_str()), Some("geheim"));
+        let d = f.svc.session_get(&ssh).unwrap();
+        assert_eq!(d.summary.auth_kind, AuthKind::Credential);
+        assert_eq!(d.summary.credential_id.as_deref(), Some(c.as_str()));
+        assert!(!d.has_password, "the session itself stores no password");
+    }
+
+    #[test]
+    fn changing_the_credential_password_changes_every_session() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("alt"))).unwrap());
+        let a = session_via(&mut f, "a", Protocol::Ssh, &c);
+        let b = session_via(&mut f, "b", Protocol::Rdp, &c);
+        let mut edit = cred_input("A", "root", Some("neu"));
+        edit.id = Some(c.clone());
+        saved(f.svc.credential_save(edit).unwrap());
+        assert!(matches!(&f.svc.connect_params(&a, 80, 24).unwrap().auth, Auth::Password { password } if password.expose() == "neu"));
+        assert_eq!(f.svc.rdp_params(&b).unwrap().password.as_deref().map(|s| s.as_str()), Some("neu"));
+        // keeping the password (None) changes only the other fields
+        let mut rename = cred_input("B", "root", None);
+        rename.id = Some(c.clone());
+        saved(f.svc.credential_save(rename).unwrap());
+        assert_eq!(f.svc.credential_reveal(&c).unwrap().expose(), "neu");
+    }
+
+    #[test]
+    fn stored_password_after_failed_login_updates_the_credential() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("alt"))).unwrap());
+        let a = session_via(&mut f, "a", Protocol::Ssh, &c);
+        let b = session_via(&mut f, "b", Protocol::Ssh, &c);
+        f.svc.session_store_password(&a, "neu").unwrap();
+        assert_eq!(f.svc.credential_reveal(&c).unwrap().expose(), "neu");
+        assert!(matches!(f.svc.session_get(&a).unwrap().summary.auth_kind, AuthKind::Credential));
+        assert!(matches!(&f.svc.connect_params(&b, 80, 24).unwrap().auth, Auth::Password { password } if password.expose() == "neu"));
+    }
+
+    #[test]
+    fn deleting_a_used_credential_keeps_usernames_and_asks_for_the_password() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "svc-user", Some("pw"))).unwrap());
+        let a = session_via(&mut f, "a", Protocol::Rdp, &c);
+        f.svc.credential_delete(&c).unwrap();
+        assert!(f.svc.credentials_list().unwrap().is_empty());
+        let r = f.svc.rdp_params(&a).unwrap();
+        assert_eq!(r.username, "svc-user");
+        assert_eq!(r.password, None, "no password: the connect asks");
+        assert_eq!(f.svc.session_get(&a).unwrap().summary.auth_kind, AuthKind::Password);
+    }
+
+    #[test]
+    fn params_for_a_missing_credential_have_no_password() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "u", Some("pw"))).unwrap());
+        let a = session_via(&mut f, "a", Protocol::Ssh, &c);
+        // the entry vanishes without the delete path (e.g. edited elsewhere)
+        let before = f.svc.snapshot().unwrap();
+        f.svc.vault_mut().unwrap().data.credentials.clear();
+        f.svc.commit(before).unwrap();
+        let p = f.svc.connect_params(&a, 80, 24).unwrap();
+        assert!(matches!(&p.auth, Auth::Password { password } if password.is_empty()));
+    }
+
+    #[test]
+    fn duplicate_name_is_rejected() {
+        let mut f = unlocked();
+        saved(f.svc.credential_save(cred_input("Domain-Admin", "a", Some("1"))).unwrap());
+        let err = f.svc.credential_save(cred_input("domain-admin", "b", Some("2"))).unwrap_err();
+        assert_eq!(err.code, "input.duplicate_name");
+        assert_eq!(f.svc.credential_save(cred_input(" ", "b", Some("2"))).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.credential_save(cred_input("X", "", Some("2"))).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn same_user_and_password_as_another_entry_is_reported_as_duplicate() {
+        let mut f = unlocked();
+        let first = saved(f.svc.credential_save(cred_input("A", "root", Some("pw"))).unwrap());
+        match f.svc.credential_save(cred_input("B", "root", Some("pw"))).unwrap() {
+            CredentialSaveResult::Duplicate { id, name } => {
+                assert_eq!(id, first);
+                assert_eq!(name, "A");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(f.svc.credentials_list().unwrap().len(), 1, "nothing saved");
+        let mut anyway = cred_input("B", "root", Some("pw"));
+        anyway.allow_duplicate = true;
+        saved(f.svc.credential_save(anyway).unwrap());
+        assert_eq!(f.svc.credentials_list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn credential_list_shows_usage_and_no_password() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("Sehr-Geheim-1"))).unwrap());
+        session_via(&mut f, "web01", Protocol::Ssh, &c);
+        session_via(&mut f, "dc01", Protocol::Rdp, &c);
+        let list = f.svc.credentials_list().unwrap();
+        assert_eq!(list[0].used_by, vec!["dc01".to_string(), "web01".to_string()]);
+        assert!(list[0].has_password);
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(!json.contains("Sehr-Geheim-1"));
+    }
+
+    #[test]
+    fn session_save_rejects_an_unknown_credential() {
+        let mut f = unlocked();
+        let err = f.svc.session_save(input("x", Protocol::Ssh, via(&Uuid::new_v4().to_string()))).unwrap_err();
+        assert_eq!(err.code, "input.invalid");
+    }
+
+    fn pw_session(f: &mut Fixture, name: &str, protocol: Protocol, user: &str, password: &str) -> String {
+        let mut i = input(name, protocol, pw(password));
+        i.username = Some(user.into());
+        f.svc.session_save(i).unwrap()
+    }
+
+    #[test]
+    fn merge_candidates_group_sessions_with_same_user_and_password() {
+        let mut f = unlocked();
+        pw_session(&mut f, "b", Protocol::Ssh, "root", "eins");
+        pw_session(&mut f, "a", Protocol::Rdp, "root", "eins");
+        pw_session(&mut f, "c", Protocol::Ssh, "admin", "eins"); // other user
+        pw_session(&mut f, "d", Protocol::Ssh, "root", "zwei"); // alone
+        let groups = f.svc.credential_merge_candidates().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].username, "root");
+        let names: Vec<_> = groups[0].sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert!(!serde_json::to_string(&groups).unwrap().contains("eins"));
+    }
+
+    #[test]
+    fn merge_rejects_sessions_that_no_longer_match() {
+        let mut f = unlocked();
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "eins");
+        let b = pw_session(&mut f, "b", Protocol::Ssh, "root", "zwei");
+        assert_eq!(f.svc.credential_merge(vec![a.clone(), b], "X".into()).unwrap_err().code, "credentials.merge_mismatch");
+        assert_eq!(f.svc.credential_merge(vec![a], "X".into()).unwrap_err().code, "credentials.merge_mismatch");
+        assert!(f.svc.credentials_list().unwrap().is_empty(), "nothing changed");
+    }
+
+    #[test]
+    fn merge_leaves_the_password_once_in_the_vault() {
+        let mut f = unlocked();
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "Einmalig-Geheim");
+        let b = pw_session(&mut f, "b", Protocol::Rdp, "root", "Einmalig-Geheim");
+        let c = f.svc.credential_merge(vec![a.clone(), b.clone()], "root@lab".into()).unwrap();
+        for s in [&a, &b] {
+            assert_eq!(f.svc.session_get(s).unwrap().summary.credential_id.as_deref(), Some(c.as_str()));
+        }
+        let data = &f.svc.vault().unwrap().data;
+        let msg = serde_json::to_vec(data).unwrap();
+        let hits = msg.windows(b"Einmalig-Geheim".len()).filter(|w| *w == b"Einmalig-Geheim").count();
+        assert_eq!(hits, 1, "the password exists exactly once");
+        assert!(UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap().data.needs_v2());
+    }
+
+    #[test]
+    fn merge_reuses_an_existing_entry_with_the_same_password() {
+        let mut f = unlocked();
+        let entry = saved(f.svc.credential_save(cred_input("root-lab", "root", Some("Nur-Einmal-PW"))).unwrap());
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "Nur-Einmal-PW");
+        let groups = f.svc.credential_merge_candidates().unwrap();
+        assert_eq!(groups.len(), 1, "a single session matching an entry is offered");
+        assert_eq!(groups[0].existing.as_ref().map(|e| e.name.as_str()), Some("root-lab"));
+        let id = f.svc.credential_merge(vec![a.clone(), a.clone()], "ignored".into()).unwrap();
+        assert_eq!(id, entry, "linked to the existing entry, no second one");
+        assert_eq!(f.svc.credentials_list().unwrap().len(), 1);
+        assert_eq!(f.svc.session_get(&a).unwrap().summary.credential_id.as_deref(), Some(entry.as_str()));
+        let msg = serde_json::to_vec(&f.svc.vault().unwrap().data).unwrap();
+        assert_eq!(msg.windows(b"Nur-Einmal-PW".len()).filter(|w| *w == b"Nur-Einmal-PW").count(), 1);
+    }
+
+    #[test]
+    fn merge_dedupes_ids() {
+        let mut f = unlocked();
+        let a = pw_session(&mut f, "a", Protocol::Ssh, "root", "eins");
+        assert_eq!(f.svc.credential_merge(vec![a.clone(), a], "X".into()).unwrap_err().code, "credentials.merge_mismatch");
+    }
+
+    #[test]
+    fn vnc_tunnel_session_with_credential_resolves() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("tunnel-pw"))).unwrap());
+        let jump = session_via(&mut f, "jump", Protocol::Ssh, &c);
+        let mut v = input("vnc", Protocol::Vnc, pw("vnc-pw"));
+        v.options.vnc_tunnel = Some(jump);
+        let vnc = f.svc.session_save(v).unwrap();
+        let p = f.svc.vnc_params(&vnc).unwrap();
+        let t = p.tunnel.unwrap();
+        assert_eq!(t.username, "root");
+        assert!(matches!(&t.auth, Auth::Password { password } if password.expose() == "tunnel-pw"));
     }
 
     fn set_readonly(p: &Path, ro: bool) {

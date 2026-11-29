@@ -17,6 +17,8 @@ pub struct AppPaths {
     pub portable: bool,
     pub data_dir: PathBuf,
     pub webview_dir: PathBuf,
+    /// Default folder for session recordings.
+    pub log_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -25,7 +27,8 @@ impl AppPaths {
     pub fn detect(exe_dir: &Path, appdata: &Path) -> AppPaths {
         let portable = exe_dir.join(PORTABLE_FLAG).is_file();
         let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
-        AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir }
+        let log_dir = if portable { exe_dir.join("logs") } else { data_dir.join("logs") };
+        AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir, log_dir }
     }
 
     /// `detect`, plus taking over the settings of the old name when installed. A failed
@@ -49,7 +52,19 @@ impl AppPaths {
             .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| exe_dir.clone());
-        AppPaths::prepare(&exe_dir, &appdata)
+        let mut p = AppPaths::prepare(&exe_dir, &appdata);
+        p.log_dir = log_dir_for(&p, &exe_dir, crate::platform::documents_dir().as_deref());
+        p
+    }
+}
+
+/// Recordings: portable next to the exe (`.\logs`), installed in `Documents\RAK\Logs`,
+/// or inside the data folder when no documents folder is known.
+pub fn log_dir_for(p: &AppPaths, exe_dir: &Path, documents: Option<&Path>) -> PathBuf {
+    if p.portable {
+        exe_dir.join("logs")
+    } else {
+        documents.map(|d| d.join("RAK").join("Logs")).unwrap_or_else(|| p.data_dir.join("logs"))
     }
 }
 
@@ -160,6 +175,27 @@ mod tests {
     }
 
     #[test]
+    fn portable_log_dir_is_next_to_the_exe() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let p = AppPaths::detect(exe.path(), appdata.path());
+        assert_eq!(p.log_dir, exe.path().join("logs"));
+        assert_eq!(log_dir_for(&p, exe.path(), Some(Path::new("D:/Docs"))), exe.path().join("logs"));
+    }
+
+    #[test]
+    fn installed_log_dir_is_in_documents() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        let p = AppPaths::detect(exe.path(), appdata.path());
+        let docs = PathBuf::from("D:/Docs");
+        assert_eq!(log_dir_for(&p, exe.path(), Some(&docs)), docs.join("RAK").join("Logs"));
+        // no documents folder known: inside the data folder
+        assert_eq!(log_dir_for(&p, exe.path(), None), p.data_dir.join("logs"));
+    }
+
+    #[test]
     fn default_data_dir_is_rak() {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
@@ -225,7 +261,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
-        assert_eq!(conf["version"], "1.0.0");
+        assert_eq!(conf["version"], "1.1.0");
         assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 

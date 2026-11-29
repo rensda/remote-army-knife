@@ -24,6 +24,8 @@ export interface FormState {
   password: string | null;
   privateKey: string | null;
   passphrase: string | null;
+  /** Central entry when authKind is "credential". */
+  credentialId: string | null;
   options: SessionOptions;
 }
 
@@ -44,6 +46,7 @@ export function emptyForm(folderId: string | null): FormState {
     password: null,
     privateKey: null,
     passphrase: null,
+    credentialId: null,
     options: { ...DEFAULT_OPTIONS },
   };
 }
@@ -63,6 +66,7 @@ export function fromDetail(d: SessionDetail): FormState {
     password: null,
     privateKey: null,
     passphrase: null,
+    credentialId: d.credentialId ?? null,
     options: { ...d.options },
   };
 }
@@ -93,6 +97,7 @@ export function toSessionInput(form: FormState): SessionInput {
       password: form.password,
       privateKey: form.privateKey,
       passphrase: form.passphrase,
+      credentialId: form.authKind === "credential" ? form.credentialId : null,
     },
     options: form.options,
   };

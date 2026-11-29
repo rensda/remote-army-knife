@@ -1,6 +1,12 @@
 // The only module that talks to the Rust core.
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
+  TabWindowSpec,
+  LogTarget,
+  CredentialDto,
+  CredentialInput,
+  CredentialSaveResult,
+  MergeGroup,
   KnownHost,
   Listing,
   OpenResult,
@@ -65,6 +71,24 @@ export const api = {
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
+  sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
+  /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
+  terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
+    call<string>("terminal_log_start", { tabId, target, chooseFolder }),
+  terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
+  terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") =>
+    call<void>("terminal_log_stop", { tabId, reason }),
+  /** Open a window that shows only this tab (the core creates it). */
+  openTabWindow: (spec: TabWindowSpec) => call<void>("open_tab_window", { spec }),
+  /** In such a window: which tab it shows. */
+  windowTabSpec: () => call<TabWindowSpec | null>("window_tab_spec"),
+  credentialsList: () => call<CredentialDto[]>("credentials_list"),
+  credentialSave: (input: CredentialInput) => call<CredentialSaveResult>("credential_save", { input }),
+  credentialDelete: (id: string) => call<void>("credential_delete", { id }),
+  credentialReveal: (id: string) => call<string>("credential_reveal", { id }),
+  credentialCopy: (id: string) => call<void>("credential_copy", { id }),
+  credentialMergeCandidates: () => call<MergeGroup[]>("credential_merge_candidates"),
+  credentialMerge: (sessionIds: string[], name: string) => call<string>("credential_merge", { sessionIds, name }),
 
   sshConnect: (args: {
     tabId: string;

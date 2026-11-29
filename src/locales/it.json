@@ -31,7 +31,8 @@
       "not_found": "La cartella non esiste più."
     },
     "input": {
-      "invalid": "Controlla i dati inseriti."
+      "invalid": "Controlla i dati inseriti.",
+      "duplicate_name": "Questo nome è già in uso."
     },
     "clipboard": {
       "unavailable": "Gli appunti non sono disponibili."
@@ -92,6 +93,14 @@
       "tunnel_session_missing": "La sessione SSH scelta come tunnel non esiste più. Scegline un'altra nelle impostazioni della sessione.",
       "tunnel_failed": "Il tunnel SSH non è riuscito a raggiungere il server VNC. Controlla host e porta visti dal server SSH.",
       "not_connected": "La scheda non è connessa."
+    },
+    "credentials": {
+      "not_found": "Questa credenziale non esiste più.",
+      "merge_mismatch": "Le sessioni non hanno più lo stesso nome utente e la stessa password. Cercare di nuovo."
+    },
+    "log": {
+      "write_failed": "Impossibile scrivere la registrazione, che è stata interrotta (disco pieno o cartella non scrivibile?).",
+      "start_failed": "Impossibile avviare la registrazione: la cartella non è scrivibile."
     }
   },
   "welcome": {
@@ -158,7 +167,10 @@
     "toggle_sidebar": "Mostra barra laterale",
     "settings": "Impostazioni…",
     "about": "Informazioni su Remote Army Knife",
-    "known_hosts": "Host noti…"
+    "known_hosts": "Host noti…",
+    "credentials": "Credenziali…",
+    "connect_new_window": "Connetti in una nuova finestra",
+    "connect_here": "Connetti in questa finestra"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -267,7 +279,17 @@
     "vnc_view_only": "Solo visualizzazione",
     "vnc_password_hint": "VNC usa solo i primi 8 caratteri della password.",
     "vnc_tunnel_deleted": "(eliminata)",
-    "tunnel_missing": "Questa sessione SSH non esiste più. Scegliere un altro tunnel o nessuno."
+    "tunnel_missing": "Questa sessione SSH non esiste più. Scegliere un altro tunnel o nessuno.",
+    "credential": "Credenziali",
+    "credential_own": "Credenziali proprie",
+    "credential_user": "Nome utente: {{user}}",
+    "credential_manage": "Gestisci credenziali…",
+    "credential_vnc_hint": "VNC usa solo la password della credenziale.",
+    "log_enabled": "Session Log a ogni connessione",
+    "log_dir": "Cartella dei Session Log",
+    "log_dir_default": "Predefinita: Documenti\\RAK\\Logs",
+    "log_hint": "Ogni connessione viene scritta in un file di testo con il nome dell'host, la data e l'ora. Il file non è cifrato: contiene ciò che mostra il server, compresi i comandi che il server rimanda. Le password salvate vengono mascherate.",
+    "open_in_window": "Apri sempre in una finestra separata"
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -322,7 +344,8 @@
     "title_passphrase": "Passphrase della chiave",
     "title_interactive": "Accesso",
     "attempt": "Tentativo {{n}} di 3",
-    "save": "Salva la password nella cassaforte"
+    "save": "Salva la password nella cassaforte",
+    "save_shared": "Salva in «{{name}}»: vale per tutte le {{count}} sessioni che la usano"
   },
   "knownhosts": {
     "title": "Host noti",
@@ -416,5 +439,56 @@
     "warning_title": "Connessione VNC non cifrata",
     "warning_text": "VNC verso {{target}} di solito non è cifrato e la password VNC è debole (solo 8 caratteri, cifratura obsoleta). Tutto ciò che è sullo schermo e tutto ciò che digiti può essere letto in rete.",
     "warning_hint": "Per una connessione sicura, scegli «Tramite tunnel SSH» nelle impostazioni della sessione."
+  },
+  "credmgr": {
+    "title": "Credenziali",
+    "intro": "Inserire nome utente e password una volta sola e sceglierli in quante sessioni si vuole. Una modifica qui vale per tutte.",
+    "empty": "Ancora nessuna credenziale.",
+    "name": "Nome",
+    "username": "Nome utente",
+    "password": "Password",
+    "notes": "Note",
+    "used_by": "Usata da",
+    "new": "Nuova credenziale",
+    "edit": "Modifica",
+    "delete": "Elimina",
+    "applies_to": "Le modifiche valgono per tutte le {{count}} sessioni che usano questa credenziale.",
+    "confirm_delete": "Eliminare «{{name}}»?",
+    "confirm_delete_used": "Eliminare «{{name}}»? È usata da {{count}} sessioni: {{sessions}}. Mantengono il nome utente e chiederanno la password alla connessione.",
+    "duplicate": "Lo stesso nome utente e la stessa password esistono già come «{{name}}».",
+    "use_existing": "Usa «{{name}}»",
+    "save_anyway": "Salva comunque",
+    "merge_find": "Cerca credenziali uguali",
+    "merge_title": "Unisci credenziali uguali",
+    "merge_intro": "Queste sessioni salvano lo stesso nome utente e la stessa password. L'unione crea una credenziale; poi le sessioni la usano e le loro copie vengono rimosse.",
+    "merge_none": "Nessuna sessione condivide lo stesso nome utente e la stessa password.",
+    "merge_name": "Nome della nuova credenziale",
+    "merge_default_name": "Accesso condiviso",
+    "merge": "Unisci",
+    "merge_link": "Collega a «{{name}}»",
+    "confirm_password": "La nuova password sostituisce quella vecchia in tutte le {{count}} sessioni che usano questa credenziale:"
+  },
+  "tabmenu": {
+    "end_session": "Termina sessione",
+    "reconnect": "Riconnetti",
+    "ctrl_alt_del": "Invia Ctrl+Alt+Canc",
+    "record_start": "Avvia Session Log",
+    "record_stop": "Ferma Session Log",
+    "save_font_size": "Salva dimensione carattere per questa sessione",
+    "duplicate": "Duplica",
+    "edit": "Modifica sessione…",
+    "close": "Chiudi",
+    "close_others": "Chiudi le altre schede",
+    "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
+    "ended": "Sessione terminata.",
+    "fullscreen": "Schermo intero (F11)",
+    "open_in_window": "Apri in una nuova finestra"
+  },
+  "recording": {
+    "active": "Session Log in corso",
+    "status": "● Session Log: {{file}}"
+  },
+  "detached": {
+    "locked": "La cassaforte è bloccata. Sbloccarla nella finestra principale."
   }
 }

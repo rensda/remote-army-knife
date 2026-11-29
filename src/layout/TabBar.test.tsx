@@ -59,3 +59,19 @@ test("telnet tab shows the unencrypted marker", () => {
   render(<TabBar onNewTab={() => {}} />);
   expect(screen.getByRole("tab", { name: /router/ })).toContainElement(screen.getByTitle("Unencrypted"));
 });
+
+test("right_click_opens_the_tab_menu", () => {
+  const onContextMenu = vi.fn();
+  render(<TabBar onNewTab={() => {}} onTabContextMenu={onContextMenu} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /web01/ }), { clientX: 40, clientY: 12 });
+  expect(onContextMenu).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }), 40, 12);
+});
+
+test("recording_dot_on_the_tab", () => {
+  useTabs.setState({
+    tabs: [{ id: "a", sessionId: null, protocol: "ssh", title: "web01", state: "connected", info: { recording: "x.txt" } }],
+    activeId: "a",
+  });
+  render(<TabBar onNewTab={() => {}} />);
+  expect(screen.getByTitle("Session Log running")).toHaveTextContent("●");
+});

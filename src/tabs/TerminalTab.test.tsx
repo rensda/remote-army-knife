@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { tabCommands } from "../stores/tabCommands";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent } from "../types";
@@ -13,10 +14,51 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+/** The screen of the last created (mock) terminal: rows, cursor and line-feed listeners. */
+const screenState = vi.hoisted(() => ({
+  rows: [] as string[],
+  cursorY: 0,
+  feeds: [] as (() => void)[],
+  wheel: null as ((e: WheelEvent) => boolean) | null,
+  key: null as ((e: KeyboardEvent) => boolean) | null,
+  term: null as { options: Record<string, unknown> } | null,
+  lineFeed() {
+    this.cursorY += 1;
+    this.feeds.forEach((f) => f());
+  },
+}));
+
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options: Record<string, unknown> = {};
+    constructor(o: Record<string, unknown> = {}) {
+      this.options = { ...o };
+      screenState.term = this;
+    }
+    buffer = {
+      get active() {
+        return { type: "normal" };
+      },
+      normal: {
+        baseY: 0,
+        get cursorY() {
+          return screenState.cursorY;
+        },
+        getLine: (y: number) => ({ translateToString: () => screenState.rows[y] ?? "", isWrapped: false }),
+      },
+      alternate: { length: 0, getLine: () => undefined },
+      onBufferChange: () => ({ dispose() {} }),
+    };
+    parser = { registerCsiHandler: () => ({ dispose() {} }) };
+    registerMarker() {
+      return { line: screenState.cursorY, isDisposed: false, dispose() {} };
+    }
+    onLineFeed(cb: () => void) {
+      screenState.feeds.push(cb);
+      return { dispose: () => (screenState.feeds = screenState.feeds.filter((f) => f !== cb)) };
+    }
     loadAddon() {}
     open() {}
     onData() {}
@@ -24,7 +66,12 @@ vi.mock("@xterm/xterm", () => ({
     onSelectionChange() {
       return { dispose() {} };
     }
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(h: (e: KeyboardEvent) => boolean) {
+      screenState.key = h;
+    }
+    attachCustomWheelEventHandler(h: (e: WheelEvent) => boolean) {
+      screenState.wheel = h;
+    }
     hasSelection() {
       return false;
     }
@@ -50,6 +97,10 @@ vi.mock("../api", async (orig) => {
       sshClose: fn(),
       telnetConnect: fn(),
       telnetClose: fn(),
+      terminalLogStart: vi.fn(async () => "C:\\Logs\\web01.example_2026-11-29_16-40-12.txt"),
+      terminalLogWrite: fn(),
+      terminalLogStop: fn(),
+      sessionSetFontSize: fn(),
       telnetInput: fn(),
       telnetSendPassword: fn(),
       sessionAckInsecure: fn(),
@@ -171,4 +222,152 @@ test("ssh tab still uses ssh commands and shows no banner", async () => {
   expect(api.telnetConnect).not.toHaveBeenCalled();
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "disconnect"));
+  expect(api.sshClose).toHaveBeenCalledWith("t1");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(await screen.findByText("Session ended.")).toBeInTheDocument();
+});
+
+test("reconnect_command_reconnects", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+});
+
+function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
+  screenState.rows = [];
+  screenState.cursorY = 0;
+  screenState.feeds = [];
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, ...options } }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+}
+
+test("session_with_log_enabled_starts_recording_on_connect", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
+  // started by the session option: no folder question
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.objectContaining({ sessionId: "s1", protocol: "ssh" }), false);
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBe("web01.example_2026-11-29_16-40-12.txt"));
+});
+
+test("record_commands_start_and_stop", async () => {
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  expect(api.terminalLogStart).not.toHaveBeenCalled();
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  // started from the tab menu: the core lets the user choose the folder
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.anything(), true);
+  screenState.rows[0] = "$ uptime";
+  act(() => screenState.lineFeed());
+  act(() => tabCommands.send("t1", "recordStop"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
+  expect(api.terminalLogWrite).toHaveBeenCalledWith("t1", ["$ uptime"]);
+  expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
+});
+
+test("disconnect_and_close_stop_recording_with_the_reason", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  act(() => tabCommands.send("t1", "disconnect"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+});
+
+test("write_failed_stops_recording_with_a_notice", async () => {
+  vi.mocked(api.terminalLogWrite).mockRejectedValueOnce(new ApiError("log.write_failed"));
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  screenState.rows[0] = "line";
+  act(() => screenState.lineFeed());
+  act(() => tabCommands.send("t1", "recordStop"));
+  expect(await screen.findByText(/could not be written/)).toBeInTheDocument();
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull());
+});
+
+const wheel = (ctrlKey: boolean, deltaY: number) => {
+  const e = { ctrlKey, deltaY, preventDefault: vi.fn() } as unknown as WheelEvent;
+  const result = screenState.wheel!(e);
+  return { result, e };
+};
+
+async function zoomTab() {
+  // each test gets a fresh terminal: forget the one of the previous test
+  screenState.wheel = null;
+  screenState.key = null;
+  screenState.term = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, fontSize: 14 } }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.wheel).not.toBeNull());
+}
+
+test("ctrl_wheel_changes_the_font_size_and_refits", async () => {
+  await zoomTab();
+  let r!: ReturnType<typeof wheel>;
+  act(() => {
+    r = wheel(true, -100);
+  });
+  expect(r.result).toBe(false);
+  expect(r.e.preventDefault).toHaveBeenCalled();
+  expect(screenState.term!.options.fontSize).toBe(15);
+  act(() => {
+    wheel(true, 100);
+    wheel(true, 100);
+  });
+  expect(screenState.term!.options.fontSize).toBe(13);
+  expect(await screen.findByText("13 pt")).toBeInTheDocument();
+});
+
+test("ctrl_0_resets_to_the_session_size", async () => {
+  await zoomTab();
+  act(() => {
+    wheel(true, -100);
+    wheel(true, -100);
+  });
+  expect(screenState.term!.options.fontSize).toBe(16);
+  let handled!: boolean;
+  act(() => {
+    handled = screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+  });
+  expect(handled).toBe(false);
+  expect(screenState.term!.options.fontSize).toBe(14);
+});
+
+test("plain_wheel_still_scrolls", async () => {
+  await zoomTab();
+  const r = wheel(false, -100);
+  expect(r.result).toBe(true);
+  expect(r.e.preventDefault).not.toHaveBeenCalled();
+  expect(screenState.term!.options.fontSize).toBe(14);
+});
+
+test("save_font_size_command_stores_it_in_the_session", async () => {
+  await zoomTab();
+  act(() => {
+    wheel(true, -100);
+  });
+  act(() => tabCommands.send("t1", "saveFontSize"));
+  await waitFor(() => expect(api.sessionSetFontSize).toHaveBeenCalledWith("s1", 15));
+});
+
+test("cancelling_the_folder_choice_starts_nothing", async () => {
+  vi.mocked(api.terminalLogStart).mockRejectedValueOnce(new ApiError("log.cancelled"));
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
+  expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

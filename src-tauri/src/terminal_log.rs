@@ -1,0 +1,334 @@
+//! Recording of SSH and Telnet sessions as readable text (design 5.3). The UI sends the
+//! lines as they stood on the screen; this module decides the file (path, name), writes a
+//! header and footer, and masks stored secrets in every line before it reaches the disk.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::Deserialize;
+use zeroize::Zeroizing;
+
+/// Local wall-clock time, for file names and the header (no time-zone crate needed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl LocalTime {
+    pub fn date(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    pub fn time(&self) -> String {
+        format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+}
+
+/// What the UI knows about the tab, for the header and the file name only. The folder is
+/// never taken from here.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTarget {
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_name: Option<String>,
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+}
+
+/// `<host>_<YYYY-MM-DD_hh-mm-ss>.txt`, with the host made safe for a file name.
+pub fn log_file_name(host: &str, at: LocalTime) -> String {
+    let host = crate::files::path::sanitize_local_name(host.trim()).unwrap_or_else(|| "host".to_string());
+    format!(
+        "{host}_{}_{:02}-{:02}-{:02}.txt",
+        at.date(),
+        at.hour,
+        at.minute,
+        at.second
+    )
+}
+
+/// `dir/name`, or `name-2`, `name-3` … before the extension if taken.
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = name.rsplit_once('.').map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
+    (2u32..)
+        .map(|n| dir.join(format!("{stem}-{n}{ext}")))
+        .find(|p| !p.exists())
+        .expect("an unused name exists")
+}
+
+/// Every occurrence of a stored secret replaced by `********`.
+pub fn mask(line: &str, secrets: &[Zeroizing<String>]) -> String {
+    let mut out = line.to_string();
+    for s in secrets.iter().filter(|s| !s.is_empty()) {
+        if out.contains(s.as_str()) {
+            out = out.replace(s.as_str(), "********");
+        }
+    }
+    out
+}
+
+struct Recorder {
+    file: BufWriter<File>,
+    secrets: Vec<Zeroizing<String>>,
+    /// The stored session, to pick up a password changed during the recording.
+    session_id: Option<String>,
+}
+
+impl Recorder {
+    fn line(&mut self, text: &str) -> io::Result<()> {
+        let masked = mask(text, &self.secrets);
+        self.file.write_all(masked.as_bytes())?;
+        self.file.write_all(b"\r\n")
+    }
+
+    fn finish(mut self, reason: &str, at: LocalTime) {
+        let _ = self.line("");
+        let _ = self.line(&format!("Ended: {} {} ({reason})", at.date(), at.time()));
+        let _ = self.file.flush();
+    }
+}
+
+/// The running recordings, by tab id.
+#[derive(Default)]
+pub struct TerminalLogs {
+    inner: Mutex<HashMap<String, Recorder>>,
+}
+
+impl TerminalLogs {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Recorder>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open a new file in `dir` (created if needed) and write the header. A recording
+    /// already running for the tab is ended first. Returns the file path.
+    pub fn start(
+        &self,
+        tab: &str,
+        target: &LogTarget,
+        dir: &Path,
+        secrets: Vec<Zeroizing<String>>,
+        at: LocalTime,
+        version: &str,
+    ) -> io::Result<PathBuf> {
+        self.stop(tab, "recording restarted", at);
+        fs::create_dir_all(dir)?;
+        let path = unique_path(dir, &log_file_name(&target.host, at));
+        let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };
+        r.line(&format!("RAK – Remote Army Knife {version} – session recording"))?;
+        if let Some(name) = &target.session_name {
+            r.line(&format!("Session: {name}"))?;
+        }
+        r.line(&format!("Host: {}:{} ({})", target.host, target.port, target.protocol.to_uppercase()))?;
+        if let Some(user) = target.user.as_deref().filter(|u| !u.is_empty()) {
+            r.line(&format!("User: {user}"))?;
+        }
+        r.line(&format!("Started: {} {}", at.date(), at.time()))?;
+        r.line("")?;
+        r.file.flush()?;
+        self.lock().insert(tab.to_string(), r);
+        Ok(path)
+    }
+
+    /// Append lines. No recording for the tab: nothing happens. A write error ends the
+    /// recording (the file keeps what was written) and is returned.
+    pub fn write(&self, tab: &str, lines: &[String]) -> io::Result<()> {
+        let mut map = self.lock();
+        let Some(r) = map.get_mut(tab) else { return Ok(()) };
+        let result = lines.iter().try_for_each(|l| r.line(l)).and_then(|()| r.file.flush());
+        if result.is_err() {
+            map.remove(tab);
+        }
+        result
+    }
+
+    /// A marker line in every running recording, e.g. "[vault locked 16:40:12]".
+    pub fn note_all(&self, text: &str) {
+        for r in self.lock().values_mut() {
+            let _ = r.line(text);
+            let _ = r.file.flush();
+        }
+    }
+
+    pub fn stop(&self, tab: &str, reason: &str, at: LocalTime) {
+        if let Some(r) = self.lock().remove(tab) {
+            r.finish(reason, at);
+        }
+    }
+
+    pub fn stop_all(&self, reason: &str, at: LocalTime) {
+        for (_, r) in self.lock().drain() {
+            r.finish(reason, at);
+        }
+    }
+
+    /// The stored session a recording belongs to.
+    pub fn session_of(&self, tab: &str) -> Option<String> {
+        self.lock().get(tab).and_then(|r| r.session_id.clone())
+    }
+
+    /// Also mask these (e.g. a password saved or changed during the recording). Secrets
+    /// already known stay: an old password must not appear either.
+    pub fn add_secrets(&self, tab: &str, secrets: Vec<Zeroizing<String>>) {
+        if let Some(r) = self.lock().get_mut(tab) {
+            for s in secrets {
+                if !s.is_empty() && !r.secrets.iter().any(|k| k.as_str() == s.as_str()) {
+                    r.secrets.push(s);
+                }
+            }
+        }
+    }
+
+    pub fn is_recording(&self, tab: &str) -> bool {
+        self.lock().contains_key(tab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use zeroize::Zeroizing;
+
+    const AT: LocalTime = LocalTime { year: 2026, month: 11, day: 29, hour: 16, minute: 40, second: 12 };
+
+    fn target() -> LogTarget {
+        LogTarget {
+            session_id: None,
+            session_name: Some("web01".into()),
+            protocol: "ssh".into(),
+            host: "web01.example".into(),
+            port: 22,
+            user: Some("admin".into()),
+        }
+    }
+
+    #[test]
+    fn file_name_uses_host_and_time_and_avoids_collisions() {
+        assert_eq!(log_file_name("web01.example", AT), "web01.example_2026-11-29_16-40-12.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let first = unique_path(dir.path(), &log_file_name("h", AT));
+        fs::write(&first, b"x").unwrap();
+        let second = unique_path(dir.path(), &log_file_name("h", AT));
+        assert_eq!(second.file_name().unwrap(), "h_2026-11-29_16-40-12-2.txt");
+        fs::write(&second, b"x").unwrap();
+        assert_eq!(unique_path(dir.path(), &log_file_name("h", AT)).file_name().unwrap(), "h_2026-11-29_16-40-12-3.txt");
+    }
+
+    #[test]
+    fn host_is_sanitized_for_file_names() {
+        let n = log_file_name("a/b:c<d>", AT);
+        assert!(!n.contains(['/', '\\', ':', '<', '>']), "{n}");
+        assert!(n.ends_with("_2026-11-29_16-40-12.txt"));
+        assert!(log_file_name("", AT).starts_with("host_"));
+    }
+
+    #[test]
+    fn header_and_footer_are_written_with_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let path = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        logs.write("t1", &["$ uptime".into(), " 16:40 up 3 days".into()]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("RAK – Remote Army Knife 1.1.0"), "{text}");
+        assert!(text.contains("Session: web01\r\n"));
+        assert!(text.contains("Host: web01.example:22 (SSH)\r\n"));
+        assert!(text.contains("User: admin\r\n"));
+        assert!(text.contains("Started: 2026-11-29 16:40:12\r\n"));
+        assert!(text.contains("$ uptime\r\n 16:40 up 3 days\r\n"));
+        assert!(text.contains("Ended: 2026-11-29 16:40:12 (disconnected)\r\n"));
+        assert!(!text.replace("\r\n", "").contains('\n'), "only CRLF line ends");
+        assert!(!logs.is_recording("t1"));
+    }
+
+    #[test]
+    fn stored_secret_is_masked_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let secret = "Kanarienvogel-Log!";
+        let path = logs
+            .start("t1", &target(), dir.path(), vec![Zeroizing::new(secret.into())], AT, "1.1.0")
+            .unwrap();
+        logs.write("t1", &[format!("Password: {secret}"), format!("{secret}{secret}")]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let bytes = fs::read(&path).unwrap();
+        let utf16: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        assert!(!bytes.windows(utf16.len()).any(|w| w == utf16.as_slice()));
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("Password: ********\r\n"));
+        assert!(text.contains("****************\r\n"));
+    }
+
+    #[test]
+    fn mask_ignores_empty_secrets() {
+        assert_eq!(mask("abc", &[Zeroizing::new(String::new())]), "abc");
+    }
+
+    #[test]
+    fn write_without_start_is_ignored() {
+        let logs = TerminalLogs::default();
+        assert!(logs.write("nope", &["x".into()]).is_ok());
+        logs.stop("nope", "disconnected", AT);
+    }
+
+    #[test]
+    fn lock_adds_a_note_and_keeps_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let path = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        logs.note_all(&format!("[vault locked {}]", AT.time()));
+        assert!(logs.is_recording("t1"));
+        logs.write("t1", &["after".into()]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("[vault locked 16:40:12]\r\nafter\r\n"), "{text}");
+    }
+
+    #[test]
+    fn stop_all_on_exit_writes_footer() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let a = logs.start("a", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        let b = logs.start("b", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        assert_ne!(a, b);
+        logs.stop_all("program exit", AT);
+        for p in [a, b] {
+            assert!(fs::read_to_string(p).unwrap().contains("(program exit)"));
+        }
+        assert!(!logs.is_recording("a"));
+    }
+
+    #[test]
+    fn starting_again_ends_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let first = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        let _second = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        assert!(fs::read_to_string(first).unwrap().contains("Ended:"));
+    }
+
+    #[test]
+    fn missing_folder_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let p = logs.start("t1", &target(), &dir.path().join("a").join("b"), Vec::new(), AT, "1.1.0").unwrap();
+        assert!(p.is_file());
+    }
+}

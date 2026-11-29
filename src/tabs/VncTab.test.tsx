@@ -1,3 +1,4 @@
+import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import VncTab from "./VncTab";
@@ -13,8 +14,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
+const setFullscreen = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ setFullscreen: vi.fn(async () => {}), isFullscreen: async () => false }),
+  getCurrentWindow: () => ({ setFullscreen, isFullscreen: async () => false }),
 }));
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -146,10 +148,16 @@ test("view_only_sends_no_input_and_hides_cad", async () => {
   expect(useTabs.getState().tabs[0].info?.viewOnly).toBe(true);
 });
 
-test("ctrl_alt_del_button", async () => {
+test("no_toolbar_above_the_screen", async () => {
   await connected();
-  await userEvent.click(screen.getByRole("button", { name: "Send Ctrl+Alt+Del" }));
-  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
+  expect(screen.queryByRole("button", { name: "Send Ctrl+Alt+Del" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Full screen (F11)" })).not.toBeInTheDocument();
+});
+
+test("fullscreen_command_toggles_fullscreen", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "fullscreen"));
+  await waitFor(() => expect(setFullscreen).toHaveBeenCalledWith(true));
 });
 
 test("tunnel_host_key_question_is_queued", async () => {
@@ -222,4 +230,25 @@ test("connected_event_names_the_tunnel", async () => {
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalled());
   emit({ type: "connected", width: 10, height: 10, name: "x", encrypted: true, tunnel: "from-core" });
   expect(useTabs.getState().tabs[0].info?.tunnel).toBe("from-core");
+});
+
+test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  expect(api.vncClose).toHaveBeenCalledWith("t1");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(useTabs.getState().tabs[0].info?.message).toBe("Session ended.");
+});
+
+test("reconnect_command_reconnects", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(2));
+});
+
+test("ctrl_alt_del_command_sends_cad", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "ctrlAltDel"));
+  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
 });

@@ -188,3 +188,44 @@ pub fn require_webview2() {
     }
     std::process::exit(1);
 }
+
+/// Local time from the OS.
+pub fn local_time() -> crate::terminal_log::LocalTime {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime fills the SYSTEMTIME it is given; all-zero is a valid start value.
+    let st = unsafe {
+        let mut st = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        st
+    };
+    crate::terminal_log::LocalTime {
+        year: st.wYear,
+        month: st.wMonth as u8,
+        day: st.wDay as u8,
+        hour: st.wHour as u8,
+        minute: st.wMinute as u8,
+        second: st.wSecond as u8,
+    }
+}
+
+/// The user's Documents folder (also when redirected, e.g. to OneDrive).
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: on success raw points to a NUL-terminated UTF-16 string we free with
+    // CoTaskMemFree; on failure it is freed as well (documented to be NULL or freeable).
+    let rc = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw) };
+    let path = if rc == 0 && !raw.is_null() {
+        // SAFETY: raw is a valid NUL-terminated wide string here.
+        let len = unsafe { (0..).take_while(|&i| *raw.add(i) != 0).count() };
+        // SAFETY: len elements were just checked to be readable.
+        let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(wide)))
+    } else {
+        None
+    };
+    // SAFETY: freeing the buffer the shell allocated (NULL is allowed).
+    unsafe { CoTaskMemFree(raw as *const core::ffi::c_void) };
+    path
+}

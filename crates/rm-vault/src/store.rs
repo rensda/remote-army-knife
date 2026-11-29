@@ -138,7 +138,8 @@ impl UnlockedVault {
     /// Save: conflict check, keep the previous version as `.bak`, then write atomically.
     pub fn save(&mut self) -> Result<(), VaultError> {
         let previous = self.current_file_unchanged()?;
-        let mut header = self.header.clone();
+        // Version 2 while central credentials are in use, else 1 (see format.rs).
+        let mut header = self.header.for_data(&self.data)?;
         header.revision += 1;
         let bytes = encode(&header, &self.dek, &self.data)?;
         write_atomic(&bak_path(&self.path), &previous)?;
@@ -150,7 +151,7 @@ impl UnlockedVault {
 
     /// Write the current state (encrypted with the same key) to a new file.
     pub fn save_as_copy(&self, dest: &Path) -> Result<(), VaultError> {
-        let bytes = encode(&self.header, &self.dek, &self.data)?;
+        let bytes = encode(&self.header.for_data(&self.data)?, &self.dek, &self.data)?;
         write_new(dest, &bytes)
     }
 
@@ -160,7 +161,8 @@ impl UnlockedVault {
     /// returned — the main file and this vault already use the new password then.
     pub fn change_password(&mut self, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
         self.current_file_unchanged()?;
-        let (mut header, dek) = new_header(new_password, kdf)?;
+        let (fresh, dek) = new_header(new_password, kdf)?;
+        let mut header = fresh.for_data(&self.data)?;
         header.revision = self.header.revision + 1;
         let bytes = encode(&header, &dek, &self.data)?;
         write_atomic(&self.path, &bytes)?;
@@ -181,20 +183,23 @@ impl UnlockedVault {
         Ok(())
     }
 
-    /// Whether the vault file at `path` uses this vault's key (same salt and wrapped data
-    /// key), e.g. a copy made with [`Self::save_as_copy`]. Unreadable files: `false`.
+    /// Whether the vault file at `path` uses this vault's key, e.g. a copy made with
+    /// [`Self::save_as_copy`]. Salt and KDF parameters change with every new key, so they
+    /// identify it (the wrapped key itself differs between format versions). Unreadable
+    /// files: `false`.
     pub fn shares_key_with(&self, path: &Path) -> bool {
         fs::read(path)
             .ok()
             .and_then(|b| Header::parse(&b).ok())
-            .is_some_and(|h| h.salt == self.header.salt && h.wrapped_dek == self.header.wrapped_dek)
+            .is_some_and(|h| h.salt == self.header.salt && h.kdf == self.header.kdf)
     }
 
     /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
     /// place and without a `.bak`.
     pub fn rekey_file(path: &Path, old_password: &str, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
         let v = UnlockedVault::open(path, old_password)?;
-        let (mut header, dek) = new_header(new_password, kdf)?;
+        let (fresh, dek) = new_header(new_password, kdf)?;
+        let mut header = fresh.for_data(&v.data)?;
         header.revision = v.header.revision + 1;
         let bytes = encode(&header, &dek, &v.data)?;
         write_atomic(path, &bytes)?;

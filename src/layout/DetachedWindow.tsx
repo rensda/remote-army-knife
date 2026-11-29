@@ -1,0 +1,114 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, installActivityTracking } from "../api";
+import { tabCommands } from "../stores/tabCommands";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import { tabRenderers } from "../tabs/registry";
+import ContextMenu, { type MenuItem } from "./ContextMenu";
+import PromptLayer from "./PromptLayer";
+import StatusBar from "./StatusBar";
+import TabBar from "./TabBar";
+import { tabMenuItems } from "./tabMenu";
+
+/**
+ * A window of its own for one tab ("Open in new window"), e.g. on a second monitor. It
+ * connects by itself; the vault and the connections live in the core, shared with the main
+ * window. While the vault is locked the window is covered; unlocking happens in the main
+ * window. Closing the last tab closes the window.
+ */
+export default function DetachedWindow() {
+  const { t } = useTranslation();
+  const tabs = useTabs();
+  const status = useVault((s) => s.status);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [opened, setOpened] = useState(false);
+
+  useEffect(() => {
+    const stopTracking = installActivityTracking();
+    const refresh = () => useVault.getState().refresh().catch(() => {});
+    void refresh();
+    const subs = [listen("vault-locked", refresh), listen("vault-unlocked", refresh)];
+    // StrictMode (dev) starts this effect twice: only the run still mounted opens the tab.
+    let cancelled = false;
+    api
+      .windowTabSpec()
+      .then((spec) => {
+        if (!spec || cancelled) return;
+        useTabs.getState().open({
+          id: crypto.randomUUID(),
+          sessionId: spec.sessionId,
+          protocol: spec.protocol,
+          title: spec.title,
+          state: "placeholder",
+          target: spec.target ?? undefined,
+          info: { target: spec.target ? `${spec.target.host}:${spec.target.port}` : undefined },
+        });
+        setOpened(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      stopTracking();
+      subs.forEach((s) => s.then((f) => f()).catch(() => {}));
+    };
+  }, []);
+
+  // The last tab closed: the window has nothing left to show.
+  useEffect(() => {
+    if (opened && tabs.tabs.length === 0) getCurrentWindow().close().catch(() => {});
+  }, [opened, tabs.tabs.length]);
+
+  const locked = !status.unlocked;
+  const active = tabs.tabs.find((x) => x.id === tabs.activeId);
+
+  const openTabMenu = (tab: Tab, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: tabMenuItems(
+        tab,
+        { otherTabs: 0, recording: !!tab.info?.recording, detached: true },
+        {
+          send: (cmd) => tabCommands.send(tab.id, cmd),
+          duplicate: () =>
+            api
+              .openTabWindow({ protocol: tab.protocol, title: tab.title, sessionId: tab.sessionId, target: tab.target ?? null })
+              .catch(() => {}),
+          edit: () => {},
+          close: () => tabs.close(tab.id),
+          closeOthers: () => {},
+          openInWindow: () => {},
+        },
+        t,
+      ),
+    });
+
+  return (
+    <div className="main-window detached-window">
+      <main className="tab-area">
+        <TabBar onTabContextMenu={openTabMenu} />
+        <div className="tab-content" inert={locked || undefined}>
+          {tabs.tabs.map((tb) => {
+            const R = tabRenderers[tb.protocol];
+            return (
+              <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
+                <R tab={tb} />
+              </div>
+            );
+          })}
+        </div>
+        {locked && (
+          <div className="detached-locked" role="status">
+            <p>{t("detached.locked")}</p>
+          </div>
+        )}
+      </main>
+      <StatusBar />
+      <PromptLayer tab={active} locked={locked} />
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}

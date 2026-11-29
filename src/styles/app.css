@@ -556,6 +556,65 @@ button.danger.primary {
   right: 12px;
 }
 
+/* Recording failed / could not start: shown over the terminal until dismissed. */
+.terminal-notice {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 22%, var(--panel));
+}
+
+.terminal-notice span {
+  flex: 1;
+}
+
+/* Font size after Ctrl+wheel / Ctrl +/-/0, shown briefly. */
+.terminal-zoom {
+  position: absolute;
+  bottom: 12px;
+  right: 16px;
+  z-index: 2;
+  padding: 2px 10px;
+  border-radius: var(--radius);
+  background: rgb(15 17 21 / 0.75);
+  color: #fff;
+  pointer-events: none;
+}
+
+/* Question with a list of affected items (e.g. sessions getting a new password). */
+.notice.confirm-list {
+  align-items: flex-start;
+}
+
+.notice.confirm-list > div {
+  flex: 1;
+}
+
+.notice.confirm-list p {
+  margin: 0 0 4px;
+}
+
+.notice.confirm-list ul {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+/* A recording is running for this tab. */
+.rec-dot {
+  color: var(--danger);
+  font-size: 10px;
+  margin-left: 2px;
+}
+
 .paste-preview {
   max-height: 160px;
   overflow: auto;
@@ -949,4 +1008,21 @@ body.dragging * {
   color: #fff;
   background: rgba(0, 0, 0, 0.6);
   pointer-events: none;
+}
+
+/* A tab window ("Open in new window") while the vault is locked. */
+.detached-window .tab-area {
+  position: relative;
+}
+
+.detached-locked {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg);
 }

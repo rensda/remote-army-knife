@@ -13,6 +13,8 @@ pub enum AuthKind {
     Password,
     Key,
     Agent,
+    /// Username and password from a central entry (`credential_id`).
+    Credential,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,10 @@ pub struct SessionSummary {
     pub username: Option<String>,
     pub favorite: bool,
     pub auth_kind: AuthKind,
+    /// Set when `auth_kind` is `Credential`.
+    pub credential_id: Option<String>,
+    /// Connect in a window of its own (session option).
+    pub open_in_window: bool,
 }
 
 /// Per-session options as the UI sees them (camelCase); stored as
@@ -56,6 +62,14 @@ pub struct SessionOptionsDto {
     pub vnc_clipboard: bool,
     /// SSH session id used as tunnel host.
     pub vnc_tunnel: Option<String>,
+    #[serde(default)]
+    pub log_enabled: bool,
+    /// Absolute folder for recordings; empty or missing = default folder.
+    #[serde(default)]
+    pub log_dir: Option<String>,
+    /// Connect in a window of its own instead of a tab in the main window.
+    #[serde(default)]
+    pub open_in_window: bool,
 }
 
 impl Default for SessionOptionsDto {
@@ -79,6 +93,9 @@ impl From<SessionOptions> for SessionOptionsDto {
             vnc_view_only: o.vnc_view_only,
             vnc_clipboard: o.vnc_clipboard,
             vnc_tunnel: o.vnc_tunnel.map(|u| u.to_string()),
+            log_enabled: o.log_enabled,
+            log_dir: o.log_dir,
+            open_in_window: o.open_in_window,
         }
     }
 }
@@ -98,6 +115,9 @@ impl From<SessionOptionsDto> for SessionOptions {
             vnc_view_only: o.vnc_view_only,
             vnc_clipboard: o.vnc_clipboard,
             vnc_tunnel: o.vnc_tunnel.as_deref().and_then(|s| rm_vault::Uuid::parse_str(s).ok()),
+            log_enabled: o.log_enabled,
+            log_dir: o.log_dir.filter(|d| !d.trim().is_empty()),
+            open_in_window: o.open_in_window,
         }
     }
 }
@@ -139,6 +159,9 @@ pub struct AuthInput {
     pub password: Option<String>,
     pub private_key: Option<String>,
     pub passphrase: Option<String>,
+    /// For `AuthKind::Credential`.
+    #[serde(default)]
+    pub credential_id: Option<String>,
 }
 
 impl Drop for AuthInput {
@@ -147,6 +170,87 @@ impl Drop for AuthInput {
         self.private_key.zeroize();
         self.passphrase.zeroize();
     }
+}
+
+/// Quick-connect target of a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabTarget {
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+}
+
+/// What a separate tab window ("Open in new window") shows; it connects on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabWindowSpec {
+    pub protocol: Protocol,
+    pub title: String,
+    pub session_id: Option<String>,
+    pub target: Option<TabTarget>,
+}
+
+/// A central credential as the UI sees it: never the password itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialDto {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    pub notes: String,
+    pub has_password: bool,
+    /// Names of the sessions that use it, sorted.
+    pub used_by: Vec<String>,
+}
+
+/// Create (`id` = None) or change a central credential. `password`: None keeps the stored
+/// one. No `Debug`; the password is wiped on drop.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub username: String,
+    pub password: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    /// Save even if another entry has the same username and password.
+    #[serde(default)]
+    pub allow_duplicate: bool,
+}
+
+impl Drop for CredentialInput {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CredentialSaveResult {
+    Saved { id: String },
+    /// Not saved: entry `name` already has this username and password.
+    Duplicate { id: String, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRefDto {
+    pub id: String,
+    pub name: String,
+}
+
+/// Sessions that store the same username and password (shown without the password).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeGroupDto {
+    pub username: String,
+    pub sessions: Vec<SessionRefDto>,
+    /// A central entry with exactly this username and password already exists: merging
+    /// links the sessions to it instead of creating a second copy.
+    pub existing: Option<SessionRefDto>,
 }
 
 #[derive(Deserialize)]

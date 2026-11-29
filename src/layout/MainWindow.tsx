@@ -9,11 +9,8 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
-import CredentialDialog from "../dialogs/CredentialDialog";
-import HostKeyDialog from "../dialogs/HostKeyDialog";
-import RdpCertDialog from "../dialogs/RdpCertDialog";
-import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
+import CredentialsDialog from "../dialogs/CredentialsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
@@ -23,6 +20,10 @@ import { useTabs } from "../stores/tabs";
 import { saveProblemOf, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
+import PromptLayer from "./PromptLayer";
+import { tabMenuItems } from "./tabMenu";
+import { tabCommands } from "../stores/tabCommands";
+import type { Tab } from "../stores/tabs";
 import MenuBar, { type MenuDef } from "./MenuBar";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
@@ -45,6 +46,7 @@ type Dialog =
   | { kind: "about" }
   | { kind: "changepw" }
   | { kind: "knownhosts" }
+  | { kind: "credentials" }
   | null;
 
 const SIDEBAR_KEY = "rm.sidebarWidth";
@@ -96,13 +98,72 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const folder = (id: string) => tree.folders.find((f) => f.id === id);
 
   /** `asFiles`: open an SSH session as a file-transfer (SFTP) tab. */
-  const connect = (sessionId: string, asFiles = false) => {
+  /** Open a session as a tab here, or in a window of its own ("window"). Without `where`
+   *  the session's own setting decides; the file view always opens here. */
+  const connect = (sessionId: string, asFiles = false, where?: "here" | "window") => {
     const s = session(sessionId);
     if (!s) return;
+    if (!asFiles && (where ?? (s.openInWindow ? "window" : "here")) === "window") {
+      api
+        .openTabWindow({ protocol: s.protocol, title: s.name, sessionId, target: null })
+        .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+      return;
+    }
     const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
     const protocol = asFiles ? "sftp" : s.protocol;
     tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
   };
+
+  /** A second tab for the same session or quick-connect target. */
+  const duplicateTab = (tab: Tab) =>
+    tabs.open({
+      id: newTabId(),
+      sessionId: tab.sessionId,
+      protocol: tab.protocol,
+      title: tab.title,
+      state: "placeholder",
+      target: tab.target,
+      info: { target: tab.info?.target },
+    });
+
+  /** Close all other tabs; ask first when more than one live connection would end. */
+  const closeOthers = (keep: Tab) => {
+    const others = tabs.tabs.filter((x) => x.id !== keep.id);
+    const closeAll = () => {
+      others.forEach((x) => tabs.close(x.id));
+      tabs.activate(keep.id);
+    };
+    const live = others.filter((x) => x.state === "connected" || x.state === "connecting").length;
+    if (live > 1) {
+      setDialog({ kind: "confirm", text: t("tabmenu.confirm_close_others", { count: live }), onConfirm: closeAll });
+    } else {
+      closeAll();
+    }
+  };
+
+  const openTabMenu = (tab: Tab, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: tabMenuItems(
+        tab,
+        { otherTabs: tabs.tabs.length - 1, recording: !!tab.info?.recording },
+        {
+          send: (cmd) => tabCommands.send(tab.id, cmd),
+          duplicate: () => duplicateTab(tab),
+          edit: () => tab.sessionId && setEditing({ sessionId: tab.sessionId, folderId: null }),
+          close: () => tabs.close(tab.id),
+          closeOthers: () => closeOthers(tab),
+          openInWindow: () => {
+            api
+              .openTabWindow({ protocol: tab.protocol, title: tab.title, sessionId: tab.sessionId, target: tab.target ?? null })
+              .then(() => tabs.close(tab.id))
+              .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+          },
+        },
+        t,
+      ),
+    });
 
   const quickConnect = (q: QuickTarget) => {
     const title = `${q.user ? q.user + "@" : ""}${q.host}`;
@@ -221,6 +282,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     {
       key: "tools",
       items: [
+        { label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
         { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
         { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
@@ -234,6 +296,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       const s = session(sel.id);
       items = [
         { label: t("menu.connect"), onSelect: () => connect(sel.id) },
+      s?.openInWindow
+        ? { label: t("menu.connect_here"), onSelect: () => connect(sel.id, false, "here") }
+        : { label: t("menu.connect_new_window"), onSelect: () => connect(sel.id, false, "window") },
         ...(s?.protocol === "ssh" ? [{ label: t("files.open_files"), onSelect: () => connect(sel.id, true) }] : []),
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
@@ -319,6 +384,21 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
   // Questions of the active tab (host key, login), oldest first.
   const prompt = useSshPrompts((s) => (tabs.activeId ? s.byTab[tabs.activeId]?.[0] : undefined));
+  // A login question for a session that uses a central entry: "save" changes the entry for
+  // every session using it, and the checkbox says so.
+  const sessions = useVault((s) => s.tree.sessions);
+  const sharedId = sessions.find((x) => x.id === active?.sessionId)?.credentialId ?? null;
+  const [sharedName, setSharedName] = useState<string | null>(null);
+  useEffect(() => {
+    setSharedName(null);
+    if (!sharedId || prompt?.type !== "credentials") return;
+    api
+      .credentialsList()
+      .then((l) => setSharedName(l.find((c) => c.id === sharedId)?.name ?? null))
+      .catch(() => {});
+  }, [sharedId, prompt?.type]);
+  const sharedEntry =
+    sharedId && sharedName ? { name: sharedName, count: sessions.filter((x) => x.credentialId === sharedId).length } : null;
 
   return (
     <div className="main-window" inert={locked || undefined}>
@@ -354,6 +434,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         )}
         <main className="tab-area">
           <TabBar
+            onTabContextMenu={openTabMenu}
             onNewTab={() => {
               setSidebar(true);
               setTimeout(() => searchRef.current?.focus());
@@ -397,26 +478,14 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
-      {!locked && prompt && active && prompt.type === "credentials" && (
-        <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
-      )}
-      {!locked && prompt && active && prompt.type === "rdpCertQuestion" && (
-        <RdpCertDialog key={prompt.promptId} event={prompt} />
-      )}
-      {!locked && prompt && active && prompt.type === "transferConflict" && (
-        <TransferConflictDialog key={prompt.promptId} event={prompt} />
-      )}
-      {!locked && prompt && active && (prompt.type === "hostKeyQuestion" || prompt.type === "hostKeyChanged") && (
-        <HostKeyDialog
-          key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
-          event={prompt}
-          onDone={() => {
-            if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(active.id);
-          }}
-          onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
-        />
-      )}
+      <PromptLayer
+        tab={active}
+        locked={locked}
+        sharedEntry={sharedEntry}
+        onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
+      />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
       )}

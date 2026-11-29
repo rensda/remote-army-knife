@@ -61,6 +61,11 @@ export default function StatusBar() {
     warn = t("status.unencrypted");
   }
 
+  // A running recording is always visible (it writes an unencrypted file).
+  if (activeTab?.info?.recording && (activeTab.protocol === "ssh" || activeTab.protocol === "telnet")) {
+    left = `${left} · ${t("recording.status", { file: activeTab.info.recording })}`;
+  }
+
   if (activeTab?.protocol === "rdp") {
     const parts = [t("status.rdp", { target: activeTab.info?.target ?? activeTab.title })];
     if (activeTab.state === "connected") {

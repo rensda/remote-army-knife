@@ -14,6 +14,7 @@ pub mod service;
 pub mod settings;
 pub mod ssh;
 pub mod telnet;
+pub mod terminal_log;
 pub mod vnc;
 
 use commands::AppState;
@@ -92,6 +93,8 @@ pub fn run() {
     init_diagnostic_log();
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
+    *state.log_dir.lock().unwrap_or_else(|e| e.into_inner()) = paths.log_dir.clone();
+    *state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths.webview_dir.clone());
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -118,6 +121,19 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::open_tab_window,
+            commands::window_tab_spec,
+            commands::session_set_font_size,
+            commands::terminal_log_start,
+            commands::terminal_log_write,
+            commands::terminal_log_stop,
+            commands::credentials_list,
+            commands::credential_save,
+            commands::credential_delete,
+            commands::credential_reveal,
+            commands::credential_copy,
+            commands::credential_merge_candidates,
+            commands::credential_merge,
             commands::settings_get,
             commands::settings_set,
             commands::activity_ping,
@@ -174,10 +190,16 @@ pub fn run() {
             autolock::spawn(app.handle().clone());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::DragDrop(e) = event {
-                on_drag_drop(window, e);
+        .on_window_event(|window, event| match event {
+            WindowEvent::DragDrop(e) => on_drag_drop(window, e),
+            WindowEvent::Destroyed => {
+                window.state::<AppState>().forget_tab_window(window.label());
+                // The main window is the app: closing it closes the tab windows too.
+                if window.label() == "main" {
+                    window.app_handle().exit(0);
+                }
             }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building RAK");
@@ -190,6 +212,7 @@ pub fn run() {
             handle.state::<AppState>().telnet.close_all();
             handle.state::<AppState>().rdp.close_all();
             handle.state::<AppState>().vnc.close_all();
+            handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }

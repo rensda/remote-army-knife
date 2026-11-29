@@ -1,3 +1,4 @@
+import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import FileTab from "./FileTab";
@@ -271,4 +272,18 @@ test("a slow listing never replaces a newer one", async () => {
   await act(async () => release(listings["/home/u/docs"]));
   expect(screen.queryByText("inner.pdf")).not.toBeInTheDocument();
   expect(screen.getByDisplayValue("/home/u")).toBeInTheDocument();
+});
+
+test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  expect(api.filesClose).toHaveBeenCalledWith("t1");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+});
+
+test("reconnect_command_reconnects", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.filesConnect).toHaveBeenCalledTimes(2));
 });

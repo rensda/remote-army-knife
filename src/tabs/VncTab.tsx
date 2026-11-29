@@ -13,6 +13,7 @@ import { FramePainter } from "./desktop/canvas";
 import { keysymFor, keysymForChar } from "./desktop/keysyms";
 import { scancodeFor } from "./desktop/scancodes";
 import { useDesktopInput, type DesktopInput, type InputMode } from "./desktop/useDesktopInput";
+import { useTabCommand } from "../stores/tabCommands";
 
 /** Local clipboard check while the tab has focus. */
 const CLIPBOARD_POLL_MS = 1000;
@@ -70,7 +71,10 @@ export default function VncTab({ tab }: { tab: Tab }) {
     }
   }, [painter, tab.id, setDesktop]);
 
+  const endedByUser = useRef(false);
+
   const connect = useCallback(() => {
+    endedByUser.current = false;
     setFailure(null);
     const frames = new Channel<ArrayBuffer>();
     frames.onmessage = (buf) => {
@@ -127,7 +131,10 @@ export default function VncTab({ tab }: { tab: Tab }) {
           break;
         case "closed":
           useSshPrompts.getState().clearTab(tab.id);
-          update(tab.id, { state: "disconnected", info: { message: t("rdp.closed") } });
+          update(tab.id, {
+            state: "disconnected",
+            info: { message: endedByUser.current ? t("tabmenu.ended") : t("rdp.closed") },
+          });
           break;
       }
     };
@@ -270,17 +277,23 @@ export default function VncTab({ tab }: { tab: Tab }) {
 
   const target = detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 5900}`;
 
+  useTabCommand(tab.id, (cmd) => {
+    if (cmd === "disconnect") {
+      endedByUser.current = true;
+      api.vncClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
+    } else if (cmd === "reconnect" && tab.state === "disconnected") {
+      void start();
+    } else if (cmd === "fullscreen") {
+      void toggleFullscreen();
+    } else if (cmd === "ctrlAltDel" && tab.state === "connected") {
+      send({ type: "ctrlAltDel" });
+    }
+  });
+
   return (
     <div className="rdp-tab">
-      <div className="rdp-toolbar">
-        {!viewOnly && (
-          <button onClick={() => send({ type: "ctrlAltDel" })} disabled={tab.state !== "connected"} title={t("rdp.cad_hint")}>
-            {t("rdp.send_cad")}
-          </button>
-        )}
-        <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>
-        {viewOnly && <span className="muted">{t("status.view_only")}</span>}
-      </div>
       <div ref={box} className="rdp-desktop" tabIndex={0} role="application" aria-label={t("rdp.desktop_label")} {...input}>
         <canvas ref={canvas} className="rdp-canvas" />
         {showStats && (
