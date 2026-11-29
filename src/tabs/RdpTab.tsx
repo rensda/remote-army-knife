@@ -132,10 +132,17 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           });
           box.current?.focus();
           break;
-        case "resizable":
+        case "resizable": {
           resizable.current = true;
           update(tab.id, { info: { scaled: false } });
+          // Catch up with the tab size: it may have changed while connecting, or the tab
+          // connected in the background with the default size.
+          const el = box.current;
+          if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+            api.rdpResize(tab.id, el.clientWidth, el.clientHeight, window.devicePixelRatio || 1).catch(() => {});
+          }
           break;
+        }
         case "resized":
           update(tab.id, { info: { size: `${e.width}×${e.height}` } });
           break;
@@ -159,8 +166,9 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         tabId: tab.id,
         sessionId: tab.sessionId,
         quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: tab.target.user ?? null } : null,
-        width: el?.clientWidth ?? 1024,
-        height: el?.clientHeight ?? 768,
+        // A tab opened in the background has no size yet: start with a usual one.
+        width: el && el.clientWidth > 0 ? el.clientWidth : 1024,
+        height: el && el.clientHeight > 0 ? el.clientHeight : 768,
         dpr: window.devicePixelRatio || 1,
         frames,
         events,
