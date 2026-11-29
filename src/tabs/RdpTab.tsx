@@ -44,12 +44,27 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     }
   }, []);
 
+  // Measurement overlay (Ctrl+Shift+F9): drawn frames and MB per second, nothing else.
+  const [showStats, setShowStats] = useState(false);
+  const [stats, setStats] = useState({ fps: 0, mbps: 0 });
+  const counter = useRef({ since: performance.now(), frames: 0, bytes: 0 });
+
   const draw = useCallback(() => {
     drawScheduled.current = false;
     const ctx = canvas.current?.getContext("2d");
     if (!ctx) return;
     const bytes = painter.flush(ctx);
     if (bytes > 0) api.rdpAck(tab.id, bytes).catch(() => {});
+    {
+      const c = counter.current;
+      c.frames += 1;
+      c.bytes += bytes;
+      const elapsed = performance.now() - c.since;
+      if (elapsed >= 1000) {
+        setStats({ fps: Math.round((c.frames * 1000) / elapsed), mbps: c.bytes / elapsed / 1000 });
+        counter.current = { since: performance.now(), frames: 0, bytes: 0 };
+      }
+    }
   }, [painter, tab.id]);
 
   const connect = useCallback(() => {
@@ -197,6 +212,11 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   };
 
   const key = (e: KeyboardEvent, down: boolean) => {
+    if (e.ctrlKey && e.shiftKey && e.code === "F9") {
+      e.preventDefault();
+      if (down) setShowStats((s) => !s);
+      return;
+    }
     if (e.code === "F11" || e.key === "F11") {
       e.preventDefault();
       if (down) void toggleFullscreen();
@@ -267,6 +287,11 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         onContextMenu={(e) => e.preventDefault()}
       >
         <canvas ref={canvas} className="rdp-canvas" />
+        {showStats && (
+          <div className="rdp-stats" data-testid="rdp-stats">
+            {stats.fps} fps · {stats.mbps.toFixed(1)} MB/s
+          </div>
+        )}
       </div>
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">

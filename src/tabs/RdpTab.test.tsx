@@ -204,3 +204,11 @@ test("closing the tab closes the session", async () => {
   act(() => useTabs.setState({ tabs: [], activeId: null }));
   expect(api.rdpClose).toHaveBeenCalledWith("t1");
 });
+
+test("dev overlay toggles with Ctrl+Shift+F9 and is not sent to the server", async () => {
+  await connected();
+  expect(screen.queryByTestId("rdp-stats")).not.toBeInTheDocument();
+  fireEvent.keyDown(desktop(), { code: "F9", key: "F9", ctrlKey: true, shiftKey: true });
+  expect(screen.getByTestId("rdp-stats")).toHaveTextContent("fps");
+  expect(api.rdpInput).not.toHaveBeenCalled();
+});

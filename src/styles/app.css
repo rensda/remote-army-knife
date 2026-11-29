@@ -935,3 +935,18 @@ body.dragging * {
   object-fit: contain;
   image-rendering: auto;
 }
+
+.rdp-desktop {
+  position: relative;
+}
+
+.rdp-stats {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 6px;
+  font: 12px/1.4 monospace;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
