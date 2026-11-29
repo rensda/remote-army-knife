@@ -11,6 +11,7 @@ import {
 } from "../dialogs/SimpleDialogs";
 import CredentialDialog from "../dialogs/CredentialDialog";
 import HostKeyDialog from "../dialogs/HostKeyDialog";
+import RdpCertDialog from "../dialogs/RdpCertDialog";
 import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
@@ -398,6 +399,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
       {!locked && prompt && active && prompt.type === "credentials" && (
         <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
+      )}
+      {!locked && prompt && active && prompt.type === "rdpCertQuestion" && (
+        <RdpCertDialog key={prompt.promptId} event={prompt} />
       )}
       {!locked && prompt && active && prompt.type === "transferConflict" && (
         <TransferConflictDialog key={prompt.promptId} event={prompt} />

@@ -61,6 +61,20 @@ export default function StatusBar() {
     warn = t("status.unencrypted");
   }
 
+  if (activeTab?.protocol === "rdp") {
+    const parts = [t("status.rdp", { target: activeTab.info?.target ?? activeTab.title })];
+    if (activeTab.state === "connected") {
+      if (activeTab.info?.cert) parts.push(t(activeTab.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));
+      if (activeTab.info?.size) parts.push(activeTab.info.size);
+      if (activeTab.info?.scaled) parts.push(t("status.scaled"));
+    } else if (activeTab.state === "connecting") {
+      parts.push(t("status.connecting"));
+    } else if (activeTab.state === "disconnected") {
+      parts.push(t("status.disconnected"));
+    }
+    left = parts.join(" · ");
+  }
+
   return (
     <footer className="statusbar">
       <span>{left}</span>

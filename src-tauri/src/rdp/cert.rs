@@ -1,0 +1,188 @@
+//! RDP certificate policy (spec 7): system CA + hostname, otherwise a remembered SHA-256
+//! fingerprint. The TLS callback cannot wait for the user, so it records the question and
+//! rejects; the caller asks and reconnects with the confirmed fingerprint.
+
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+pub use crate::hostkeys::CertStatus;
+
+/// Looks up the stored trust for a fingerprint of the host:port being connected.
+pub type CertStatusLookup = Arc<dyn Fn(&str) -> CertStatus + Send + Sync>;
+
+/// The callback signature of `ironrdp_tls`: leaf DER, endpoint, validation error → accept.
+pub type TlsCallback = Arc<dyn Fn(&[u8], &str, &str) -> bool + Send + Sync>;
+
+/// How the server certificate was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CertState {
+    /// System CA and hostname.
+    Ca,
+    /// Remembered or just confirmed fingerprint.
+    Pinned,
+}
+
+/// `SHA256:` + upper-case hex bytes separated by `:`.
+pub fn fingerprint(der: &[u8]) -> String {
+    let hex: Vec<String> = Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect();
+    format!("SHA256:{}", hex.join(":"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertDecision {
+    Accept,
+    Ask { fingerprint: String, old_fingerprint: Option<String> },
+}
+
+/// Accept a known fingerprint or exactly the one the user just confirmed; ask otherwise.
+pub fn decide(status: &CertStatus, fingerprint: &str, confirmed: Option<&str>) -> CertDecision {
+    if *status == CertStatus::Trusted || confirmed == Some(fingerprint) {
+        return CertDecision::Accept;
+    }
+    let old_fingerprint = match status {
+        CertStatus::Changed { old_fingerprint } => Some(old_fingerprint.clone()),
+        _ => None,
+    };
+    CertDecision::Ask { fingerprint: fingerprint.to_string(), old_fingerprint }
+}
+
+#[derive(Default)]
+struct GateState {
+    question: Option<(String, Option<String>)>,
+    pinned: bool,
+}
+
+/// Bridges the synchronous TLS callback and the asynchronous user question.
+#[derive(Clone)]
+pub struct CertGate {
+    lookup: CertStatusLookup,
+    confirmed: Option<String>,
+    state: Arc<Mutex<GateState>>,
+}
+
+impl CertGate {
+    pub fn new(lookup: CertStatusLookup, confirmed: Option<String>) -> Self {
+        CertGate { lookup, confirmed, state: Arc::default() }
+    }
+
+    /// Called by `ironrdp_tls` only when the strict check (system CA + hostname) failed.
+    pub fn callback(&self) -> TlsCallback {
+        let gate = self.clone();
+        Arc::new(move |der: &[u8], _endpoint: &str, _error: &str| {
+            let fp = fingerprint(der);
+            let decision = decide(&(gate.lookup)(&fp), &fp, gate.confirmed.as_deref());
+            let mut s = gate.state.lock().unwrap_or_else(|e| e.into_inner());
+            match decision {
+                CertDecision::Accept => {
+                    s.pinned = true;
+                    true
+                }
+                CertDecision::Ask { fingerprint, old_fingerprint } => {
+                    s.question = Some((fingerprint, old_fingerprint));
+                    false
+                }
+            }
+        })
+    }
+
+    /// The question recorded by a rejected handshake: (fingerprint, old fingerprint).
+    pub fn take_question(&self) -> Option<(String, Option<String>)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).question.take()
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).pinned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_format() {
+        assert_eq!(
+            fingerprint(b"abc"),
+            "SHA256:BA:78:16:BF:8F:01:CF:EA:41:41:40:DE:5D:AE:22:23:B0:03:61:A3:96:17:7A:9C:B4:10:FF:61:F2:00:15:AD"
+        );
+    }
+
+    #[test]
+    fn decide_trusted_accepts() {
+        assert_eq!(decide(&CertStatus::Trusted, "SHA256:AA", None), CertDecision::Accept);
+    }
+
+    #[test]
+    fn decide_unknown_asks_without_old() {
+        assert_eq!(
+            decide(&CertStatus::Unknown, "SHA256:AA", None),
+            CertDecision::Ask { fingerprint: "SHA256:AA".into(), old_fingerprint: None }
+        );
+    }
+
+    #[test]
+    fn decide_changed_asks_with_old() {
+        assert_eq!(
+            decide(&CertStatus::Changed { old_fingerprint: "SHA256:OLD".into() }, "SHA256:NEW", None),
+            CertDecision::Ask { fingerprint: "SHA256:NEW".into(), old_fingerprint: Some("SHA256:OLD".into()) }
+        );
+    }
+
+    #[test]
+    fn decide_confirmed_matching_accepts() {
+        assert_eq!(decide(&CertStatus::Unknown, "SHA256:AA", Some("SHA256:AA")), CertDecision::Accept);
+        assert!(matches!(decide(&CertStatus::Unknown, "SHA256:BB", Some("SHA256:AA")), CertDecision::Ask { .. }));
+    }
+
+    fn lookup(status: CertStatus) -> CertStatusLookup {
+        Arc::new(move |_fp: &str| status.clone())
+    }
+
+    #[test]
+    fn gate_captures_question_and_rejects() {
+        let gate = CertGate::new(lookup(CertStatus::Unknown), None);
+        let cb = gate.callback();
+        assert!(!cb(b"der-bytes", "dc01", "UnknownIssuer"));
+        assert_eq!(gate.take_question(), Some((fingerprint(b"der-bytes"), None)));
+        assert_eq!(gate.take_question(), None, "taken once");
+        assert!(!gate.pinned());
+    }
+
+    #[test]
+    fn gate_accepts_known_and_marks_pinned() {
+        let gate = CertGate::new(lookup(CertStatus::Trusted), None);
+        assert!(gate.callback()(b"der", "dc01", "UnknownIssuer"));
+        assert!(gate.pinned());
+        assert_eq!(gate.take_question(), None);
+    }
+
+    #[test]
+    fn gate_accepts_only_the_confirmed_fingerprint() {
+        let gate = CertGate::new(lookup(CertStatus::Unknown), Some(fingerprint(b"shown")));
+        assert!(!gate.callback()(b"other", "dc01", "UnknownIssuer"));
+        assert_eq!(gate.take_question().map(|q| q.0), Some(fingerprint(b"other")));
+        assert!(gate.callback()(b"shown", "dc01", "UnknownIssuer"));
+        assert!(gate.pinned());
+    }
+
+    #[test]
+    fn product_never_uses_unchecked_tls_upgrade() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![dir];
+        let needle = ["ironrdp_tls", "::upgrade("].concat();
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    assert!(!text.contains(&needle), "{} uses the unchecked TLS upgrade", p.display());
+                }
+            }
+        }
+    }
+}

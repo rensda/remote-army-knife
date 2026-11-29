@@ -6,6 +6,8 @@ import type {
   OpenResult,
   TransferEvent,
   PromptAnswer,
+  RdpEvent,
+  RdpInput,
   SshEvent,
   SecretField,
   SessionDetail,
@@ -91,6 +93,24 @@ export const api = {
   telnetClose: (tabId: string) => call<void>("telnet_close", { tabId }),
   /** The core types the stored password (+ Enter); it never passes through the UI. */
   telnetSendPassword: (tabId: string) => call<void>("telnet_send_password", { tabId }),
+
+  // RDP: width/height are the tab size in CSS pixels, dpr the devicePixelRatio.
+  rdpConnect: (args: {
+    tabId: string;
+    sessionId: string | null;
+    quick: { host: string; port: number; user: string | null } | null;
+    width: number;
+    height: number;
+    dpr: number;
+    frames: Channel<ArrayBuffer>;
+    events: Channel<RdpEvent>;
+  }) => call<void>("rdp_connect", { ...args }),
+  rdpInput: (tabId: string, event: RdpInput) => call<void>("rdp_input", { tabId, event }),
+  rdpAck: (tabId: string, bytes: number) => call<void>("rdp_ack", { tabId, bytes }),
+  rdpResize: (tabId: string, width: number, height: number, dpr: number) =>
+    call<void>("rdp_resize", { tabId, width, height, dpr }),
+  rdpClipboardPoll: (tabId: string) => call<void>("rdp_clipboard_poll", { tabId }),
+  rdpClose: (tabId: string) => call<void>("rdp_close", { tabId }),
   sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),

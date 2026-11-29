@@ -80,6 +80,19 @@ impl<C: Closeable> ConnManager<C> {
         Er: Send + 'static,
         E: FnOnce(Er) + Send + 'static,
     {
+        self.start_with_hook(tab, connect, on_error, |_| {});
+    }
+
+    /// Like [`ConnManager::start`]; `on_connected` runs right after the connection was
+    /// stored, while the manager is still locked, so nothing (e.g. `each`) can slip in
+    /// between storing and the hook.
+    pub fn start_with_hook<F, Er, E, H>(&self, tab: String, connect: F, on_error: E, on_connected: H)
+    where
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
+        H: FnOnce(&C) + Send + 'static,
+    {
         self.close(&tab);
         let mut g = self.lock();
         g.next_generation += 1;
@@ -93,7 +106,10 @@ impl<C: Closeable> ConnManager<C> {
             let ours = g.tabs.get(&key).is_some_and(|e| e.generation() == generation);
             match result {
                 Ok(conn) if ours => {
-                    g.tabs.insert(key, Entry::Connected { generation, conn });
+                    g.tabs.insert(key.clone(), Entry::Connected { generation, conn });
+                    if let Some(Entry::Connected { conn, .. }) = g.tabs.get(&key) {
+                        on_connected(conn);
+                    }
                 }
                 Ok(conn) => conn.close(),
                 Err(e) => {
@@ -129,6 +145,15 @@ impl<C: Closeable> ConnManager<C> {
         let tabs: Vec<String> = self.lock().tabs.keys().cloned().collect();
         for t in tabs {
             self.close(&t);
+        }
+    }
+
+    /// Run `f` on every connected tab's connection.
+    pub fn each(&self, mut f: impl FnMut(&C)) {
+        for e in self.lock().tabs.values() {
+            if let Entry::Connected { conn, .. } = e {
+                f(conn);
+            }
         }
     }
 
@@ -224,5 +249,26 @@ mod tests {
         m.close("t1");
         assert_eq!(m.with("t1", |_| 1), None);
         m.close_all();
+    }
+}
+
+#[cfg(test)]
+mod each_tests {
+    use super::*;
+
+    struct Dummy(u32);
+    impl Closeable for Dummy {
+        fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn each_visits_connected_entries_only() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        m.start("a".into(), async { Ok::<_, ()>(Dummy(1)) }, |_| {});
+        m.start("b".into(), std::future::pending::<Result<Dummy, ()>>(), |_| {});
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut seen = Vec::new();
+        m.each(|d| seen.push(d.0));
+        assert_eq!(seen, vec![1]);
     }
 }

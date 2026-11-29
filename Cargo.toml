@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
 members = ["crates/rm-vault", "src-tauri"]
+exclude = ["third_party", "spikes"]
+
+# IronRDP's NLA crates pin pre-release rsa/pkcs1 that clash with russh. See
+# third_party/patched/README.md for the exact (minimal) changes and when to remove them.
+[patch.crates-io]
+picky = { path = "third_party/patched/picky-7.0.0-rc.26" }
+sspi = { path = "third_party/patched/sspi-0.23.0" }
+winscard = { path = "third_party/patched/winscard-0.4.0" }
 
 [workspace.package]
 version = "0.1.0"

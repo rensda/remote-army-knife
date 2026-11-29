@@ -96,7 +96,24 @@ pub struct SessionOptions {
     pub charset: Charset,
     /// Telnet: the user confirmed the "unencrypted" warning for this session.
     pub insecure_ack: bool,
+    /// RDP: desktop size.
+    pub rdp_resolution: RdpResolution,
+    /// RDP: colour depth, 16, 24 or 32.
+    pub rdp_color_depth: u8,
+    /// RDP: share clipboard text in both directions.
+    pub rdp_clipboard: bool,
 }
+
+/// RDP desktop size: follow the tab, or a fixed size that is only scaled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum RdpResolution {
+    #[default]
+    Fit,
+    Fixed { width: u16, height: u16 },
+}
+
+pub const DEFAULT_RDP_COLOR_DEPTH: u8 = 32;
 
 impl Default for SessionOptions {
     fn default() -> Self {
@@ -106,6 +123,9 @@ impl Default for SessionOptions {
             theme: TerminalTheme::default(),
             charset: Charset::default(),
             insecure_ack: false,
+            rdp_resolution: RdpResolution::Fit,
+            rdp_color_depth: DEFAULT_RDP_COLOR_DEPTH,
+            rdp_clipboard: true,
         }
     }
 }
@@ -191,6 +211,30 @@ mod tests {
             options: SessionOptions::default(),
             modified_ms: now_ms(),
         }
+    }
+
+    #[test]
+    fn old_vault_without_rdp_fields_loads_with_defaults() {
+        #[derive(serde::Serialize)]
+        struct OldOptions {
+            legacy_algorithms: bool,
+            font_size: u16,
+            insecure_ack: bool,
+        }
+        let bytes = rmp_serde::to_vec_named(&OldOptions { legacy_algorithms: false, font_size: 12, insecure_ack: true })
+            .unwrap();
+        let o: SessionOptions = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(o.font_size, 12);
+        assert_eq!(o.rdp_resolution, RdpResolution::Fit);
+        assert_eq!(o.rdp_color_depth, 32);
+        assert!(o.rdp_clipboard);
+    }
+
+    #[test]
+    fn rdp_resolution_roundtrip() {
+        let o = SessionOptions { rdp_resolution: RdpResolution::Fixed { width: 1280, height: 720 }, ..Default::default() };
+        let back: SessionOptions = rmp_serde::from_slice(&rmp_serde::to_vec_named(&o).unwrap()).unwrap();
+        assert_eq!(back, o);
     }
 
     #[test]

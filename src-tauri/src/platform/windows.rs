@@ -92,3 +92,16 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
         }
     });
 }
+
+/// KLID of the active keyboard layout of the calling thread, e.g. "00000407".
+pub fn keyboard_layout_name() -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutNameW;
+    let mut buf = [0u16; 9]; // KL_NAMELENGTH
+    // SAFETY: the buffer has room for KL_NAMELENGTH (9) UTF-16 units, as the API requires.
+    let ok = unsafe { GetKeyboardLayoutNameW(buf.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}

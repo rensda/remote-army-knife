@@ -46,6 +46,27 @@ pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, finger
     }
 }
 
+/// Trust state of an RDP server certificate that the system CAs did not vouch for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CertStatus {
+    Trusted,
+    Unknown,
+    #[serde(rename_all = "camelCase")]
+    Changed { old_fingerprint: String },
+}
+
+/// Compare a presented RDP certificate fingerprint with the one remembered for host:port.
+/// Unlike SSH, a change is not blocked; the caller asks the user (spec 7).
+pub fn check_cert(known: &[KnownHost], host: &str, port: u16, fingerprint: &str) -> CertStatus {
+    let host = normalize_host(host);
+    match known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host) {
+        Some(k) if k.fingerprint_sha256 == fingerprint => CertStatus::Trusted,
+        Some(k) => CertStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone() },
+        None => CertStatus::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +85,30 @@ mod tests {
             fingerprint_sha256: fp.into(),
             added_ms: 0,
         }
+    }
+
+    fn rdp(host: &str, port: u16, fp: &str) -> KnownHost {
+        KnownHost { kind: TrustKind::RdpCert, ..known(host, port, "x509", fp) }
+    }
+
+    #[test]
+    fn cert_unknown_then_trusted() {
+        assert_eq!(check_cert(&[], "dc", 3389, "SHA256:AA"), CertStatus::Unknown);
+        assert_eq!(check_cert(&[rdp("dc", 3389, "SHA256:AA")], "DC", 3389, "SHA256:AA"), CertStatus::Trusted);
+    }
+
+    #[test]
+    fn cert_changed_reports_old_fingerprint() {
+        assert_eq!(
+            check_cert(&[rdp("dc", 3389, "SHA256:AA")], "dc", 3389, "SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into() }
+        );
+        assert_eq!(check_cert(&[rdp("dc", 3390, "SHA256:AA")], "dc", 3389, "SHA256:BB"), CertStatus::Unknown);
+    }
+
+    #[test]
+    fn ssh_entries_do_not_count_for_rdp() {
+        assert_eq!(check_cert(&[known("dc", 3389, "x509", "SHA256:AA")], "dc", 3389, "SHA256:AA"), CertStatus::Unknown);
     }
 
     #[test]

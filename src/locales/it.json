@@ -65,6 +65,19 @@
       "no_password": "Per questa sessione non è salvata alcuna password.",
       "not_connected": "Non connesso.",
       "session_changed": "La sessione è stata modificata (host o porta) dopo la connessione di questa scheda. Riconnettiti per inviare la password."
+    },
+    "rdp": {
+      "unreachable": "Il server non è raggiungibile.",
+      "timeout": "Il server non ha risposto in tempo.",
+      "tls_failed": "Impossibile stabilire la connessione cifrata.",
+      "cert_rejected": "Il certificato del server non è stato accettato.",
+      "nla_required": "Il server non offre l'autenticazione a livello di rete (NLA). Per sicurezza sono consentite solo connessioni NLA.",
+      "auth_failed": "Accesso non riuscito: nome utente o password errati.",
+      "no_password": "Non è stata inserita alcuna password.",
+      "protocol": "La connessione RDP non è riuscita a causa di un errore di protocollo.",
+      "not_connected": "La scheda non è connessa.",
+      "disconnected": "La sessione remota è stata disconnessa.",
+      "account_restricted": "L'account è bloccato, disattivato o la password è scaduta."
     }
   },
   "welcome": {
@@ -154,7 +167,11 @@
     "sftp": "SFTP · {{target}}",
     "scp": "Modalità SCP · {{target}}",
     "telnet": "Telnet · {{target}}",
-    "unencrypted": "⚠ Non cifrato"
+    "unencrypted": "⚠ Non cifrato",
+    "rdp": "RDP · {{target}} · TLS + NLA",
+    "cert_ca": "Certificato ✔ (CA)",
+    "cert_pinned": "Certificato ⚠ (memorizzato)",
+    "scaled": "ridimensionato"
   },
   "settings": {
     "title": "Impostazioni",
@@ -209,7 +226,19 @@
     "theme_solarized": "Solarized",
     "charset": "Set di caratteri",
     "legacy": "Consenti algoritmi obsoleti",
-    "legacy_warning": "Solo per dispositivi vecchi come gli switch. Indebolisce la cifratura; la scheda mostra un avviso."
+    "legacy_warning": "Solo per dispositivi vecchi come gli switch. Indebolisce la cifratura; la scheda mostra un avviso.",
+    "rdp_resolution": "Risoluzione",
+    "rdp_fit": "Adatta alla finestra",
+    "rdp_fixed": "Fissa",
+    "rdp_width": "Larghezza",
+    "rdp_height": "Altezza",
+    "rdp_size": "Larghezza pari, da 200 a 8192 pixel per lato.",
+    "rdp_color_depth": "Profondità colore",
+    "rdp_depth_32": "32 bit (qualità migliore)",
+    "rdp_depth_24": "24 bit",
+    "rdp_depth_16": "16 bit (meno banda)",
+    "rdp_clipboard": "Condividi appunti",
+    "rdp_user_hint": "Account di dominio come DOMINIO\\utente o utente@dominio"
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -330,5 +359,27 @@
     "warning_hint": "Usa SSH ogni volta che il dispositivo lo supporta. Le password salvate vengono inviate solo quando fai clic su «Invia password».",
     "connect_anyway": "Connetti comunque",
     "not_connected": "Non connesso."
+  },
+  "rdp": {
+    "desktop_label": "Desktop remoto",
+    "send_cad": "Invia Ctrl+Alt+Canc",
+    "fullscreen": "Schermo intero (F11)",
+    "closed": "La sessione remota è terminata.",
+    "cert": {
+      "title_unknown": "Certificato sconosciuto",
+      "text_unknown": "{{host}}:{{port}} si identifica con un certificato che nessuna autorità attendibile conferma. Confronta l'impronta con quella fornita dall'amministratore del server prima di continuare.",
+      "title_changed": "Il certificato è cambiato",
+      "text_changed": "{{host}}:{{port}} presenta un certificato diverso dall'ultima volta. Qualcuno potrebbe intercettare la connessione.",
+      "renewal_hint": "Windows rinnova regolarmente da solo i certificati autofirmati. Se non ti aspettavi un cambiamento, annulla.",
+      "trust": "Considera attendibile e connetti",
+      "trust_new": "Considera attendibile il nuovo certificato",
+      "old": "Certificato memorizzato",
+      "new": "Certificato presentato",
+      "fingerprint": "Impronta (SHA-256)"
+    },
+    "login_title": "Accedi",
+    "login_user": "Nome utente",
+    "login_password": "Password",
+    "cad_hint": "Oppure premi Ctrl+Alt+Fine"
   }
 }

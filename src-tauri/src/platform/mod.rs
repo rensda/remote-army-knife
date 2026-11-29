@@ -20,3 +20,42 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     #[cfg(not(windows))]
     drop(tx);
 }
+
+/// The keyboard layout of this process as a KLID number (e.g. 0x0407 for German), sent to
+/// RDP servers so the remote side interprets the physical keys like the local keyboard.
+/// 0 where unknown (the server then uses its own default).
+pub fn keyboard_layout() -> u32 {
+    #[cfg(windows)]
+    return windows::keyboard_layout_name().and_then(|s| parse_klid(&s)).unwrap_or(0);
+    #[cfg(not(windows))]
+    0
+}
+
+/// KLID string (8 hex digits, e.g. "00000407") → number.
+pub fn parse_klid(s: &str) -> Option<u32> {
+    let s = s.trim_end_matches('\0').trim();
+    if s.is_empty() {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn klid_strings_parse_as_hex() {
+        assert_eq!(parse_klid("00000407"), Some(0x0407));
+        assert_eq!(parse_klid("00010409"), Some(0x0001_0409));
+        assert_eq!(parse_klid("0000040C\0"), Some(0x040C));
+        assert_eq!(parse_klid("xyz"), None);
+        assert_eq!(parse_klid(""), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keyboard_layout_is_known_on_windows() {
+        assert_ne!(keyboard_layout(), 0);
+    }
+}

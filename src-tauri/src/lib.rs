@@ -6,6 +6,7 @@ pub mod files;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
+pub mod rdp;
 pub mod service;
 pub mod settings;
 pub mod ssh;
@@ -56,7 +57,25 @@ fn on_drag_drop(window: &Window, e: &DragDropEvent) {
     }
 }
 
+/// Diagnostics on request only: with `RM_RDP_LOG=<file>` the RDP clipboard flow and RDP
+/// errors are appended to that file. Never content, never credentials; off by default.
+fn init_diagnostic_log() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let Some(path) = std::env::var_os("RM_RDP_LOG") else { return };
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+    let filter = tracing_subscriber::filter::Targets::new()
+        .with_target("remote_manager_lib::rdp", tracing::Level::DEBUG)
+        .with_target("ironrdp_cliprdr", tracing::Level::DEBUG)
+        .with_target("ironrdp_session", tracing::Level::WARN);
+    let _ = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::sync::Mutex::new(file)).with_ansi(false))
+        .with(filter)
+        .try_init();
+}
+
 pub fn run() {
+    init_diagnostic_log();
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
 
@@ -112,6 +131,12 @@ pub fn run() {
             commands::telnet_ack,
             commands::telnet_close,
             commands::telnet_send_password,
+            commands::rdp_connect,
+            commands::rdp_input,
+            commands::rdp_ack,
+            commands::rdp_resize,
+            commands::rdp_clipboard_poll,
+            commands::rdp_close,
             commands::session_ack_insecure,
         ])
         .setup(move |app| {
@@ -143,6 +168,7 @@ pub fn run() {
             handle.state::<AppState>().ssh.close_all();
             handle.state::<AppState>().files.close_all();
             handle.state::<AppState>().telnet.close_all();
+            handle.state::<AppState>().rdp.close_all();
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }
