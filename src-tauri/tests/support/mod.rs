@@ -15,6 +15,7 @@ use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::net::TcpListener;
 
 pub use sftp_server::SharedVfs;
+#[allow(unused_imports)]
 pub use vfs::{Vfs, HOME};
 
 /// A fresh in-memory file system with `/home/u`.

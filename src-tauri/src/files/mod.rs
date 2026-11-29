@@ -2,9 +2,12 @@
 
 pub mod fs;
 pub mod ls;
+#[cfg(test)]
+pub mod memfs;
 pub mod path;
 pub mod scp;
 pub mod sftp;
+pub mod transfer;
 
 use std::sync::Arc;
 

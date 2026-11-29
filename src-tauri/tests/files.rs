@@ -308,3 +308,64 @@ async fn scp_mkdir_rename_remove_recursive() {
     let v = vfs.lock().unwrap();
     assert!(!v.exists("/home/u/sub") && !v.exists("/home/u/new") && v.exists("/home/u/link"));
 }
+
+// ----- transfer queue over real SFTP -------------------------------------------------------
+
+mod queue {
+    use super::*;
+    use remote_manager_lib::files::transfer::{ConflictAnswer, ConflictChoice, Job, TransferEvent, TransferQueue, TransferUi};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Ui(Mutex<Vec<TransferEvent>>);
+
+    #[async_trait]
+    impl TransferUi for Ui {
+        fn event(&self, e: TransferEvent) {
+            self.0.lock().unwrap().push(e);
+        }
+        async fn conflict(&self, _t: u64, _n: &str, _d: bool) -> ConflictAnswer {
+            ConflictAnswer { choice: ConflictChoice::Cancel, all: false }
+        }
+    }
+
+    async fn wait_finished(ui: &Ui, id: u64) -> (u32, u32) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let found = ui.0.lock().unwrap().iter().find_map(|e| match e {
+                TransferEvent::Finished { id: i, files, skipped } if *i == id => Some(Ok((*files, *skipped))),
+                TransferEvent::Failed { id: i, code, .. } if *i == id => Some(Err(code.clone())),
+                TransferEvent::Cancelled { id: i } if *i == id => Some(Err("cancelled".into())),
+                _ => None,
+            });
+            if let Some(r) = found {
+                return r.unwrap();
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sftp_download_and_upload_via_queue() {
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.put("/home/u/d/one.txt", b"1", 0o644);
+            v.put("/home/u/d/two.bin", &random(1_000_000), 0o644);
+            v.put("/home/u/d/sub/three.txt", b"3", 0o644);
+        }
+        let (_s, est) = server(&vfs, true).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        let ui = Arc::new(Ui::default());
+        let q = TransferQueue::new(fs, ui.clone());
+        let local = tempfile::tempdir().unwrap();
+        let id = q.enqueue(Job::Download { sources: vec!["/home/u/d".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(wait_finished(&ui, id).await, (3, 0));
+        assert_eq!(std::fs::read(local.path().join("d/two.bin")).unwrap(), random(1_000_000));
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("d")], remote_dir: "/home/u/sub".into() });
+        assert_eq!(wait_finished(&ui, id).await, (3, 0));
+        assert_eq!(vfs.lock().unwrap().read("/home/u/sub/d/sub/three.txt").unwrap(), b"3");
+        q.shutdown();
+    }
+}
