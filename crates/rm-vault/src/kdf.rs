@@ -63,7 +63,10 @@ pub(crate) fn derive_kek(
         return Err(VaultError::EmptyPassword);
     }
     p.validate()?;
-    let normalized: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
+    // Pre-sized so the normalised copy is not reallocated (an old buffer would keep a
+    // copy of the password that Zeroizing cannot wipe).
+    let mut normalized = Zeroizing::new(String::with_capacity(password.len() * 3 + 16));
+    normalized.extend(password.nfc());
     let params = Params::new(p.m_cost_kib, p.t_cost, p.p_cost, Some(32))
         .map_err(|_| VaultError::UnsupportedKdfParams)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);

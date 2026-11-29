@@ -59,7 +59,7 @@ impl Header {
     }
 
     /// Parse and validate the header without any key derivation.
-    fn parse(bytes: &[u8]) -> Result<Header, VaultError> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Header, VaultError> {
         if bytes.len() < PAYLOAD_OFFSET + TAG_LEN {
             return Err(VaultError::Corrupt);
         }
@@ -125,21 +125,46 @@ pub(crate) fn new_header(
     Ok((header, dek))
 }
 
+/// The first `PAYLOAD_OFFSET` bytes of a file: header fields and the payload nonce.
+pub(crate) fn header_bytes(header: &Header, payload_nonce: &[u8; 24]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(PAYLOAD_OFFSET + PAD_BLOCK + TAG_LEN);
+    out.extend_from_slice(&header.prefix());
+    out.extend_from_slice(&header.wrap_nonce);
+    out.extend_from_slice(&header.wrapped_dek);
+    out.extend_from_slice(&header.revision.to_le_bytes());
+    out.extend_from_slice(payload_nonce);
+    debug_assert_eq!(out.len(), PAYLOAD_OFFSET);
+    out
+}
+
+/// Counts bytes written, keeps none.
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Serialise, pad and encrypt `data`. Every call uses a fresh payload nonce.
 pub(crate) fn encode(
     header: &Header,
     dek: &[u8; 32],
     data: &VaultData,
 ) -> Result<Vec<u8>, VaultError> {
-    let mut out = Vec::with_capacity(PAYLOAD_OFFSET + PAD_BLOCK + TAG_LEN);
-    out.extend_from_slice(&header.prefix());
-    out.extend_from_slice(&header.wrap_nonce);
-    out.extend_from_slice(&header.wrapped_dek);
-    out.extend_from_slice(&header.revision.to_le_bytes());
-    out.extend_from_slice(&random::<24>());
-    debug_assert_eq!(out.len(), PAYLOAD_OFFSET);
+    let mut out = header_bytes(header, &random::<24>());
 
-    let msg = Zeroizing::new(rmp_serde::to_vec_named(data).map_err(|_| VaultError::Serialization)?);
+    // Measure first, then serialise into a buffer of exactly that size: growing a Vec
+    // would leave earlier, unwiped copies of the plaintext on the heap.
+    let mut counter = ByteCounter(0);
+    rmp_serde::encode::write_named(&mut counter, data).map_err(|_| VaultError::Serialization)?;
+    let mut msg = Zeroizing::new(Vec::with_capacity(counter.0));
+    rmp_serde::encode::write_named(&mut *msg, data).map_err(|_| VaultError::Serialization)?;
+    debug_assert_eq!(msg.len(), counter.0);
     let len = u32::try_from(msg.len()).map_err(|_| VaultError::Serialization)?;
     let padded_len = (4 + msg.len()).div_ceil(PAD_BLOCK) * PAD_BLOCK;
     let mut plain = Zeroizing::new(Vec::with_capacity(padded_len));
