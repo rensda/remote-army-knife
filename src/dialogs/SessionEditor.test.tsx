@@ -18,6 +18,9 @@ vi.mock("../api", async (orig) => {
       copySecret: vi.fn(async () => {}),
       vaultStatus: vi.fn(async () => ({ unlocked: true, path: "p", name: "n" })),
       tree: vi.fn(async () => ({ folders: [], sessions: [] })),
+      credentialsList: vi.fn(async () => [
+        { id: "c1", name: "Domain-Admin", username: "CORP\\admin", notes: "", hasPassword: true, usedBy: [] },
+      ]),
     },
   };
 });
@@ -232,4 +235,50 @@ test("deleted_tunnel_is_shown_and_must_be_replaced_before_saving", async () => {
   expect(api.sessionSave).toHaveBeenCalledWith(
     expect.objectContaining({ options: expect.objectContaining({ vncTunnel: "ssh-1" }) }),
   );
+});
+
+async function loginTab() {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "web01");
+  await user.type(screen.getByLabelText("Host"), "web01.example");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  return user;
+}
+
+test("login_tab_offers_own_or_central_credentials", async () => {
+  await loginTab();
+  const pick = screen.getByLabelText("Credentials");
+  expect(pick).toHaveValue("");
+  expect(pick).toHaveTextContent("Own credentials");
+  expect(await screen.findByRole("option", { name: "Domain-Admin" })).toBeInTheDocument();
+});
+
+test("choosing_a_credential_hides_user_and_password", async () => {
+  const user = await loginTab();
+  await screen.findByRole("option", { name: "Domain-Admin" });
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
+  expect(screen.queryByLabelText("User name")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  expect(screen.getByText("User name: CORP\\admin")).toBeInTheDocument();
+});
+
+test("saved_session_refers_to_the_credential", async () => {
+  const user = await loginTab();
+  await screen.findByRole("option", { name: "Domain-Admin" });
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: expect.objectContaining({ kind: "credential", credentialId: "c1" }) }),
+  );
+});
+
+test("vnc_shows_only_password_capable_hint", async () => {
+  const user = await loginTab();
+  await screen.findByRole("option", { name: "Domain-Admin" });
+  await user.click(screen.getByRole("tab", { name: "General" }));
+  await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
+  expect(screen.getByText(/VNC uses only the password/)).toBeInTheDocument();
 });

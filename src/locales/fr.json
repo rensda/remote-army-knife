@@ -31,7 +31,8 @@
       "not_found": "Le dossier n’existe plus."
     },
     "input": {
-      "invalid": "Veuillez vérifier votre saisie."
+      "invalid": "Veuillez vérifier votre saisie.",
+      "duplicate_name": "Ce nom est déjà utilisé."
     },
     "clipboard": {
       "unavailable": "Le presse-papiers n’est pas disponible."
@@ -92,6 +93,10 @@
       "tunnel_session_missing": "La session SSH choisie comme tunnel n'existe plus. Choisissez-en une autre dans les paramètres de la session.",
       "tunnel_failed": "Le tunnel SSH n'a pas pu joindre le serveur VNC. Vérifiez l'hôte et le port vus depuis le serveur SSH.",
       "not_connected": "L'onglet n'est pas connecté."
+    },
+    "credentials": {
+      "not_found": "Cet identifiant n'existe plus.",
+      "merge_mismatch": "Les sessions n'ont plus le même nom d'utilisateur et le même mot de passe. Relancez la recherche."
     }
   },
   "welcome": {
@@ -158,7 +163,8 @@
     "toggle_sidebar": "Afficher la barre latérale",
     "settings": "Paramètres…",
     "about": "À propos de Remote Army Knife",
-    "known_hosts": "Hôtes connus…"
+    "known_hosts": "Hôtes connus…",
+    "credentials": "Identifiants…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -267,7 +273,12 @@
     "vnc_view_only": "Affichage seul",
     "vnc_password_hint": "VNC n'utilise que les 8 premiers caractères du mot de passe.",
     "vnc_tunnel_deleted": "(supprimée)",
-    "tunnel_missing": "Cette session SSH n'existe plus. Choisissez un autre tunnel ou aucun."
+    "tunnel_missing": "Cette session SSH n'existe plus. Choisissez un autre tunnel ou aucun.",
+    "credential": "Identifiants",
+    "credential_own": "Identifiants propres",
+    "credential_user": "Nom d'utilisateur : {{user}}",
+    "credential_manage": "Gérer les identifiants…",
+    "credential_vnc_hint": "VNC n'utilise que le mot de passe de l'identifiant."
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -322,7 +333,8 @@
     "title_passphrase": "Phrase secrète de la clé",
     "title_interactive": "Connexion",
     "attempt": "Tentative {{n}} sur 3",
-    "save": "Enregistrer le mot de passe dans le coffre"
+    "save": "Enregistrer le mot de passe dans le coffre",
+    "save_shared": "Enregistrer dans « {{name}} » – s'applique aux {{count}} sessions qui l'utilisent"
   },
   "knownhosts": {
     "title": "Hôtes connus",
@@ -416,5 +428,31 @@
     "warning_title": "Connexion VNC non chiffrée",
     "warning_text": "VNC vers {{target}} n'est généralement pas chiffré, et le mot de passe VNC est faible (8 caractères seulement, chiffrement obsolète). Tout ce qui est à l'écran et tout ce que vous tapez peut être lu sur le réseau.",
     "warning_hint": "Pour une connexion sécurisée, choisissez « Via un tunnel SSH » dans les paramètres de la session."
+  },
+  "credmgr": {
+    "title": "Identifiants",
+    "intro": "Saisissez une fois un nom d'utilisateur et un mot de passe, puis choisissez-les dans autant de sessions que vous voulez. Une modification ici s'applique à toutes.",
+    "empty": "Aucun identifiant pour l'instant.",
+    "name": "Nom",
+    "username": "Nom d'utilisateur",
+    "password": "Mot de passe",
+    "notes": "Notes",
+    "used_by": "Utilisé par",
+    "new": "Nouvel identifiant",
+    "edit": "Modifier",
+    "delete": "Supprimer",
+    "applies_to": "Les modifications s'appliquent aux {{count}} sessions qui utilisent cet identifiant.",
+    "confirm_delete": "Supprimer « {{name}} » ?",
+    "confirm_delete_used": "Supprimer « {{name}} » ? Il est utilisé par {{count}} sessions : {{sessions}}. Elles gardent le nom d'utilisateur et demanderont le mot de passe à la connexion.",
+    "duplicate": "Le même nom d'utilisateur et mot de passe existe déjà sous « {{name}} ».",
+    "use_existing": "Utiliser « {{name}} »",
+    "save_anyway": "Enregistrer quand même",
+    "merge_find": "Rechercher les identifiants identiques",
+    "merge_title": "Regrouper les identifiants identiques",
+    "merge_intro": "Ces sessions enregistrent le même nom d'utilisateur et le même mot de passe. Le regroupement crée un identifiant ; les sessions l'utilisent ensuite et leurs propres copies sont supprimées.",
+    "merge_none": "Aucune session ne partage le même nom d'utilisateur et mot de passe.",
+    "merge_name": "Nom du nouvel identifiant",
+    "merge_default_name": "Connexion partagée",
+    "merge": "Regrouper"
   }
 }

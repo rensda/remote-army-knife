@@ -14,6 +14,7 @@ import HostKeyDialog from "../dialogs/HostKeyDialog";
 import RdpCertDialog from "../dialogs/RdpCertDialog";
 import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
+import CredentialsDialog from "../dialogs/CredentialsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
@@ -45,6 +46,7 @@ type Dialog =
   | { kind: "about" }
   | { kind: "changepw" }
   | { kind: "knownhosts" }
+  | { kind: "credentials" }
   | null;
 
 const SIDEBAR_KEY = "rm.sidebarWidth";
@@ -221,6 +223,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     {
       key: "tools",
       items: [
+        { label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
         { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
         { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
@@ -319,6 +322,21 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
   // Questions of the active tab (host key, login), oldest first.
   const prompt = useSshPrompts((s) => (tabs.activeId ? s.byTab[tabs.activeId]?.[0] : undefined));
+  // A login question for a session that uses a central entry: "save" changes the entry for
+  // every session using it, and the checkbox says so.
+  const sessions = useVault((s) => s.tree.sessions);
+  const sharedId = sessions.find((x) => x.id === active?.sessionId)?.credentialId ?? null;
+  const [sharedName, setSharedName] = useState<string | null>(null);
+  useEffect(() => {
+    setSharedName(null);
+    if (!sharedId || prompt?.type !== "credentials") return;
+    api
+      .credentialsList()
+      .then((l) => setSharedName(l.find((c) => c.id === sharedId)?.name ?? null))
+      .catch(() => {});
+  }, [sharedId, prompt?.type]);
+  const sharedEntry =
+    sharedId && sharedName ? { name: sharedName, count: sessions.filter((x) => x.credentialId === sharedId).length } : null;
 
   return (
     <div className="main-window" inert={locked || undefined}>
@@ -398,7 +416,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
       {!locked && prompt && active && prompt.type === "credentials" && (
-        <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
+        <CredentialDialog
+          key={prompt.promptId}
+          event={prompt}
+          title={active.title}
+          sharedEntry={sharedEntry}
+          onDone={() => {}}
+        />
       )}
       {!locked && prompt && active && prompt.type === "rdpCertQuestion" && (
         <RdpCertDialog key={prompt.promptId} event={prompt} />
@@ -417,6 +441,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         />
       )}
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
       )}

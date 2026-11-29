@@ -31,7 +31,8 @@
       "not_found": "Der Ordner existiert nicht mehr."
     },
     "input": {
-      "invalid": "Bitte die Eingaben prüfen."
+      "invalid": "Bitte die Eingaben prüfen.",
+      "duplicate_name": "Dieser Name ist schon vergeben."
     },
     "clipboard": {
       "unavailable": "Die Zwischenablage ist nicht verfügbar."
@@ -92,6 +93,10 @@
       "tunnel_session_missing": "Die als Tunnel gewählte SSH-Sitzung gibt es nicht mehr. Wählen Sie in den Sitzungseinstellungen eine andere.",
       "tunnel_failed": "Der SSH-Tunnel konnte den VNC-Server nicht erreichen. Prüfen Sie Host und Port vom SSH-Server aus gesehen.",
       "not_connected": "Der Tab ist nicht verbunden."
+    },
+    "credentials": {
+      "not_found": "Diesen Anmeldedaten-Eintrag gibt es nicht mehr.",
+      "merge_mismatch": "Die Sessions haben nicht mehr denselben Benutzernamen und dasselbe Passwort. Bitte erneut suchen."
     }
   },
   "welcome": {
@@ -158,7 +163,8 @@
     "toggle_sidebar": "Seitenleiste anzeigen",
     "settings": "Einstellungen…",
     "about": "Über Remote Army Knife",
-    "known_hosts": "Bekannte Hosts…"
+    "known_hosts": "Bekannte Hosts…",
+    "credentials": "Anmeldedaten…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -267,7 +273,12 @@
     "vnc_view_only": "Nur ansehen",
     "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts.",
     "vnc_tunnel_deleted": "(gelöscht)",
-    "tunnel_missing": "Diese SSH-Sitzung gibt es nicht mehr. Wählen Sie einen anderen Tunnel oder keinen."
+    "tunnel_missing": "Diese SSH-Sitzung gibt es nicht mehr. Wählen Sie einen anderen Tunnel oder keinen.",
+    "credential": "Anmeldedaten",
+    "credential_own": "Eigene Anmeldedaten",
+    "credential_user": "Benutzername: {{user}}",
+    "credential_manage": "Anmeldedaten verwalten…",
+    "credential_vnc_hint": "VNC verwendet nur das Passwort des Eintrags."
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -322,7 +333,8 @@
     "title_passphrase": "Schlüssel-Passphrase",
     "title_interactive": "Anmeldung",
     "attempt": "Versuch {{n}} von 3",
-    "save": "Passwort im Tresor speichern"
+    "save": "Passwort im Tresor speichern",
+    "save_shared": "In „{{name}}“ speichern – gilt für alle {{count}} Sessions mit diesem Eintrag"
   },
   "knownhosts": {
     "title": "Bekannte Hosts",
@@ -416,5 +428,31 @@
     "warning_title": "Unverschlüsselte VNC-Verbindung",
     "warning_text": "VNC zu {{target}} ist meist unverschlüsselt, und das VNC-Passwort ist schwach (nur 8 Zeichen, veraltete Verschlüsselung). Alles auf dem Bildschirm und alles, was Sie tippen, kann auf dem Netzweg mitgelesen werden.",
     "warning_hint": "Für eine sichere Verbindung wählen Sie in den Sitzungseinstellungen „Über SSH-Tunnel“."
+  },
+  "credmgr": {
+    "title": "Anmeldedaten",
+    "intro": "Benutzername und Passwort einmal eintragen und in beliebig vielen Sessions auswählen. Eine Änderung hier gilt für alle.",
+    "empty": "Noch keine Anmeldedaten.",
+    "name": "Name",
+    "username": "Benutzername",
+    "password": "Passwort",
+    "notes": "Notizen",
+    "used_by": "Verwendet von",
+    "new": "Neuer Eintrag",
+    "edit": "Bearbeiten",
+    "delete": "Löschen",
+    "applies_to": "Änderungen gelten für alle {{count}} Sessions mit diesem Eintrag.",
+    "confirm_delete": "„{{name}}“ löschen?",
+    "confirm_delete_used": "„{{name}}“ löschen? Er wird von {{count}} Sessions verwendet: {{sessions}}. Diese behalten den Benutzernamen und fragen beim Verbinden nach dem Passwort.",
+    "duplicate": "Gleicher Benutzername und gleiches Passwort gibt es schon als „{{name}}“.",
+    "use_existing": "„{{name}}“ verwenden",
+    "save_anyway": "Trotzdem speichern",
+    "merge_find": "Gleiche Anmeldedaten suchen",
+    "merge_title": "Gleiche Anmeldedaten zusammenfassen",
+    "merge_intro": "Diese Sessions speichern denselben Benutzernamen und dasselbe Passwort. Beim Zusammenfassen entsteht ein Eintrag; die Sessions verwenden ihn danach und ihre eigenen Kopien werden entfernt.",
+    "merge_none": "Keine Sessions mit gleichem Benutzernamen und Passwort.",
+    "merge_name": "Name für den neuen Eintrag",
+    "merge_default_name": "Gemeinsame Anmeldung",
+    "merge": "Zusammenfassen"
   }
 }

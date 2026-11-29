@@ -8,11 +8,13 @@ interface Props {
   event: CredentialsEvent;
   /** Which connection asks, e.g. "admin@web01". */
   title: string;
+  /** The session uses a central entry: saving changes it for all its sessions. */
+  sharedEntry?: { name: string; count: number } | null;
   onDone: () => void;
 }
 
 /** Password, key passphrase or the server's keyboard-interactive prompts. */
-export default function CredentialDialog({ event, title, onDone }: Props) {
+export default function CredentialDialog({ event, title, sharedEntry, onDone }: Props) {
   const { t } = useTranslation();
   const [values, setValues] = useState<string[]>(() => event.prompts.map(() => ""));
   const [save, setSave] = useState(false);
@@ -60,7 +62,11 @@ export default function CredentialDialog({ event, title, onDone }: Props) {
         {event.canSave && event.kind === "password" && (
           <label className="check">
             <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-            <span>{t("credentials.save")}</span>
+            <span>
+              {sharedEntry
+                ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count })
+                : t("credentials.save")}
+            </span>
           </label>
         )}
         <div className="actions">

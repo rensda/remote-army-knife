@@ -31,7 +31,8 @@
       "not_found": "La carpeta ya no existe."
     },
     "input": {
-      "invalid": "Revise los datos introducidos."
+      "invalid": "Revise los datos introducidos.",
+      "duplicate_name": "Este nombre ya está en uso."
     },
     "clipboard": {
       "unavailable": "El portapapeles no está disponible."
@@ -92,6 +93,10 @@
       "tunnel_session_missing": "La sesión SSH elegida como túnel ya no existe. Elija otra en la configuración de la sesión.",
       "tunnel_failed": "El túnel SSH no pudo llegar al servidor VNC. Compruebe el host y el puerto vistos desde el servidor SSH.",
       "not_connected": "La pestaña no está conectada."
+    },
+    "credentials": {
+      "not_found": "Esta credencial ya no existe.",
+      "merge_mismatch": "Las sesiones ya no tienen el mismo usuario y contraseña. Vuelva a buscar."
     }
   },
   "welcome": {
@@ -158,7 +163,8 @@
     "toggle_sidebar": "Mostrar barra lateral",
     "settings": "Configuración…",
     "about": "Acerca de Remote Army Knife",
-    "known_hosts": "Hosts conocidos…"
+    "known_hosts": "Hosts conocidos…",
+    "credentials": "Credenciales…"
   },
   "tree": {
     "search_placeholder": "Buscar o user@host …",
@@ -267,7 +273,12 @@
     "vnc_view_only": "Solo ver",
     "vnc_password_hint": "VNC solo usa los primeros 8 caracteres de la contraseña.",
     "vnc_tunnel_deleted": "(eliminada)",
-    "tunnel_missing": "Esta sesión SSH ya no existe. Elija otro túnel o ninguno."
+    "tunnel_missing": "Esta sesión SSH ya no existe. Elija otro túnel o ninguno.",
+    "credential": "Credenciales",
+    "credential_own": "Credenciales propias",
+    "credential_user": "Usuario: {{user}}",
+    "credential_manage": "Gestionar credenciales…",
+    "credential_vnc_hint": "VNC solo usa la contraseña de la credencial."
   },
   "folder": {
     "new_title": "Nueva carpeta",
@@ -322,7 +333,8 @@
     "title_passphrase": "Frase de contraseña de la clave",
     "title_interactive": "Inicio de sesión",
     "attempt": "Intento {{n}} de 3",
-    "save": "Guardar la contraseña en la bóveda"
+    "save": "Guardar la contraseña en la bóveda",
+    "save_shared": "Guardar en «{{name}}»: se aplica a las {{count}} sesiones que la usan"
   },
   "knownhosts": {
     "title": "Hosts conocidos",
@@ -416,5 +428,31 @@
     "warning_title": "Conexión VNC sin cifrar",
     "warning_text": "VNC a {{target}} normalmente no está cifrado y la contraseña VNC es débil (solo 8 caracteres, cifrado obsoleto). Todo lo que hay en la pantalla y todo lo que escribe puede leerse en la red.",
     "warning_hint": "Para una conexión segura, elija «A través de túnel SSH» en la configuración de la sesión."
+  },
+  "credmgr": {
+    "title": "Credenciales",
+    "intro": "Introduzca un usuario y una contraseña una vez y elíjalos en tantas sesiones como quiera. Un cambio aquí se aplica a todas.",
+    "empty": "Todavía no hay credenciales.",
+    "name": "Nombre",
+    "username": "Usuario",
+    "password": "Contraseña",
+    "notes": "Notas",
+    "used_by": "Usada por",
+    "new": "Nueva credencial",
+    "edit": "Editar",
+    "delete": "Eliminar",
+    "applies_to": "Los cambios se aplican a las {{count}} sesiones que usan esta credencial.",
+    "confirm_delete": "¿Eliminar «{{name}}»?",
+    "confirm_delete_used": "¿Eliminar «{{name}}»? La usan {{count}} sesiones: {{sessions}}. Conservan el usuario y pedirán la contraseña al conectar.",
+    "duplicate": "El mismo usuario y contraseña ya existe como «{{name}}».",
+    "use_existing": "Usar «{{name}}»",
+    "save_anyway": "Guardar de todos modos",
+    "merge_find": "Buscar credenciales iguales",
+    "merge_title": "Unificar credenciales iguales",
+    "merge_intro": "Estas sesiones guardan el mismo usuario y contraseña. Al unificar se crea una credencial; las sesiones la usan después y se eliminan sus propias copias.",
+    "merge_none": "Ninguna sesión comparte el mismo usuario y contraseña.",
+    "merge_name": "Nombre de la nueva credencial",
+    "merge_default_name": "Inicio de sesión compartido",
+    "merge": "Unificar"
   }
 }

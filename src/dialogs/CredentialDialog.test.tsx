@@ -71,3 +71,8 @@ test("escape cancels", async () => {
   await userEvent.keyboard("{Escape}");
   expect(api.promptAnswer).toHaveBeenCalledWith(3, { kind: "cancelled" });
 });
+
+test("save_label_names_the_shared_entry", () => {
+  render(<CredentialDialog event={pw()} title="x" sharedEntry={{ name: "Domain-Admin", count: 3 }} onDone={() => {}} />);
+  expect(screen.getByText(/Save in “Domain-Admin” – applies to all 3 sessions/)).toBeInTheDocument();
+});

@@ -43,7 +43,7 @@ test("legacy toggle cleared when switching to rdp", () => {
 
 test("untouched stored password is sent as null", () => {
   const input = toSessionInput({ ...fromDetail(detail), name: "renamed" });
-  expect(input.auth).toEqual({ kind: "password", password: null, privateKey: null, passphrase: null });
+  expect(input.auth).toEqual({ kind: "password", password: null, privateKey: null, passphrase: null, credentialId: null });
   expect(input.name).toBe("renamed");
   expect(input.id).toBe("s1");
 });
