@@ -206,6 +206,8 @@ export type RdpEvent =
       port: number;
       fingerprint: string;
       oldFingerprint: string | null;
+      /** Issued for a different host name (possibly by a trusted authority). */
+      nameMismatch: boolean;
     }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }

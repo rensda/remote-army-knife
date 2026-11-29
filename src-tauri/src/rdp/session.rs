@@ -30,7 +30,15 @@ use crate::ssh::manager::Closeable;
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpEvent {
     Connecting,
-    CertQuestion { prompt_id: u64, host: String, port: u16, fingerprint: String, old_fingerprint: Option<String> },
+    CertQuestion {
+        prompt_id: u64,
+        host: String,
+        port: u16,
+        fingerprint: String,
+        old_fingerprint: Option<String>,
+        /// Issued for a different host name (possibly by a trusted authority).
+        name_mismatch: bool,
+    },
     Credentials { prompt_id: u64, username: String, failed: u32 },
     Connected { width: u16, height: u16, cert: CertState },
     /// The server can follow the tab size (DisplayControl channel is ready).
@@ -457,9 +465,11 @@ mod tests {
             port: 3389,
             fingerprint: "SHA256:AA".into(),
             old_fingerprint: None,
+            name_mismatch: true,
         })
         .unwrap();
         assert_eq!(j["type"], "certQuestion");
+        assert_eq!(j["nameMismatch"], true);
         assert_eq!(j["promptId"], 3);
         assert_eq!(j["oldFingerprint"], serde_json::Value::Null);
         let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned }).unwrap();

@@ -399,7 +399,8 @@
       "trust_new": "Neuem Zertifikat vertrauen",
       "old": "Gespeichertes Zertifikat",
       "new": "Vorgelegtes Zertifikat",
-      "fingerprint": "Fingerabdruck (SHA-256)"
+      "fingerprint": "Fingerabdruck (SHA-256)",
+      "name_mismatch": "Dieses Zertifikat wurde für einen anderen Namen als {{host}} ausgestellt. Das passiert, wenn Sie über die IP-Adresse oder einen Namen verbinden, den das Zertifikat nicht enthält – oder wenn jemand die Verbindung abfängt."
     },
     "login_title": "Anmelden",
     "login_user": "Benutzername",

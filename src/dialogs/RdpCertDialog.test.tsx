@@ -16,6 +16,7 @@ const unknown: RdpCertQuestionEvent = {
   port: 3389,
   fingerprint: "SHA256:AA:BB",
   oldFingerprint: null,
+  nameMismatch: false,
 };
 
 beforeEach(() => {
@@ -46,4 +47,14 @@ test("escape_answers_false", async () => {
   render(<RdpCertDialog event={unknown} />);
   await userEvent.keyboard("{Escape}");
   expect(api.promptAnswer).toHaveBeenCalledWith(7, { kind: "hostKey", trust: false });
+});
+
+test("name_mismatch_explains_the_wrong_name", () => {
+  render(<RdpCertDialog event={{ ...unknown, nameMismatch: true }} />);
+  expect(screen.getByRole("dialog")).toHaveTextContent("issued for a different name");
+});
+
+test("no_mismatch_text_for_an_unknown_issuer", () => {
+  render(<RdpCertDialog event={unknown} />);
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("issued for a different name");
 });

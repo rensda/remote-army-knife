@@ -399,7 +399,8 @@
       "trust_new": "Considera attendibile il nuovo certificato",
       "old": "Certificato memorizzato",
       "new": "Certificato presentato",
-      "fingerprint": "Impronta (SHA-256)"
+      "fingerprint": "Impronta (SHA-256)",
+      "name_mismatch": "Questo certificato è stato rilasciato per un nome diverso da {{host}}. Succede quando ci si connette tramite indirizzo IP o con un nome non presente nel certificato, oppure quando qualcuno intercetta la connessione."
     },
     "login_title": "Accedi",
     "login_user": "Nome utente",

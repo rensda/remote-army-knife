@@ -93,6 +93,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
             port: e.port,
             fingerprint: e.fingerprint,
             oldFingerprint: e.oldFingerprint,
+            nameMismatch: e.nameMismatch,
           });
           break;
         case "credentials":

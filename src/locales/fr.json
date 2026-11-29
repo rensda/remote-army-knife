@@ -399,7 +399,8 @@
       "trust_new": "Faire confiance au nouveau certificat",
       "old": "Certificat enregistré",
       "new": "Certificat présenté",
-      "fingerprint": "Empreinte (SHA-256)"
+      "fingerprint": "Empreinte (SHA-256)",
+      "name_mismatch": "Ce certificat a été émis pour un autre nom que {{host}}. Cela arrive si vous vous connectez par adresse IP ou par un nom que le certificat ne contient pas – ou si quelqu'un intercepte la connexion."
     },
     "login_title": "Connexion",
     "login_user": "Nom d'utilisateur",

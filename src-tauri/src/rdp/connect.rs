@@ -15,7 +15,7 @@ use ironrdp_connector::{ClientConnector, ConnectionOutcome, ConnectionResult, Co
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
-use super::cert::{CertGate, CertState, CertStatus, CertStatusLookup};
+use super::cert::{CertAsk, CertGate, CertState, CertStatus, CertStatusLookup};
 use super::config::{build_config, split_account};
 use super::RdpParams;
 
@@ -69,7 +69,7 @@ impl RdpError {
 #[async_trait]
 pub trait RdpUi: Send + Sync {
     /// Unknown or changed certificate: may we trust exactly this fingerprint?
-    async fn confirm_cert(&self, host: &str, port: u16, fingerprint: &str, old: Option<&str>) -> bool;
+    async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool;
     /// User name and password. `username` empty = ask for the user name too; `failed` =
     /// logins that failed so far. `None` = cancelled.
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer>;
@@ -83,7 +83,7 @@ pub trait RdpUi: Send + Sync {
 pub enum Step<T> {
     Done(T),
     /// TLS was refused by our certificate policy; the user has to decide.
-    AskCert { fingerprint: String, old_fingerprint: Option<String> },
+    AskCert(CertAsk),
     /// TLS is verified but we have no password yet.
     AskPassword,
     /// The server rejected the credentials.
@@ -150,13 +150,13 @@ where
         let step = attempt(confirmed.clone(), username.clone(), password.clone()).await?;
         match step {
             Step::Done(t) => return Ok((t, Login { username, password, save })),
-            Step::AskCert { fingerprint, old_fingerprint } => {
+            Step::AskCert(ask) => {
                 // A second question means the server showed a different certificate than
                 // the one the user just accepted.
-                if confirmed.is_some() || !ui.confirm_cert(host, port, &fingerprint, old_fingerprint.as_deref()).await {
+                if confirmed.is_some() || !ui.confirm_cert(host, port, &ask).await {
                     return Err(RdpError::CertRejected);
                 }
-                confirmed = Some(fingerprint);
+                confirmed = Some(ask.fingerprint);
                 continue;
             }
             Step::AskPassword => {}
@@ -298,7 +298,7 @@ async fn attempt_inner(
         Ok(v) => v,
         Err(_) => {
             return match gate.take_question() {
-                Some((fingerprint, old_fingerprint)) => Ok(Step::AskCert { fingerprint, old_fingerprint }),
+                Some(ask) => Ok(Step::AskCert(ask)),
                 None => Err(RdpError::TlsFailed),
             }
         }
@@ -382,7 +382,8 @@ mod tests {
 
     #[async_trait]
     impl RdpUi for FakeUi {
-        async fn confirm_cert(&self, host: &str, port: u16, fingerprint: &str, old: Option<&str>) -> bool {
+        async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
+            let (fingerprint, old) = (&ask.fingerprint, ask.old_fingerprint.as_deref());
             self.log.lock().unwrap().push(format!("confirm {host}:{port} {fingerprint} old={old:?}"));
             self.confirm.lock().unwrap().remove(0)
         }
@@ -423,7 +424,7 @@ mod tests {
     }
 
     fn ask(fp: &str) -> Result<Step<u32>, RdpError> {
-        Ok(Step::AskCert { fingerprint: fp.into(), old_fingerprint: None })
+        Ok(Step::AskCert(CertAsk { fingerprint: fp.into(), old_fingerprint: None, name_mismatch: false }))
     }
 
     #[tokio::test]
@@ -460,7 +461,7 @@ mod tests {
     #[tokio::test]
     async fn changed_cert_passes_old_fingerprint() {
         let ui = FakeUi { confirm: Mutex::new(vec![false]), ..Default::default() };
-        let (f, _) = script(vec![Ok(Step::AskCert { fingerprint: "NEW".into(), old_fingerprint: Some("OLD".into()) })]);
+        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk { fingerprint: "NEW".into(), old_fingerprint: Some("OLD".into()), name_mismatch: false }))]);
         let _ = drive("dc", 3389, "alice", None, &ui, f).await;
         assert_eq!(ui.log(), vec!["confirm dc:3389 NEW old=Some(\"OLD\")"]);
     }
@@ -592,7 +593,7 @@ mod username_tests {
 
     #[async_trait]
     impl RdpUi for Ui {
-        async fn confirm_cert(&self, _: &str, _: u16, _: &str, _: Option<&str>) -> bool {
+        async fn confirm_cert(&self, _: &str, _: u16, _: &CertAsk) -> bool {
             true
         }
         async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {

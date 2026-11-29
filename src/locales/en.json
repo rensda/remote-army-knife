@@ -399,7 +399,8 @@
       "trust_new": "Trust new certificate",
       "old": "Stored certificate",
       "new": "Presented certificate",
-      "fingerprint": "Fingerprint (SHA-256)"
+      "fingerprint": "Fingerprint (SHA-256)",
+      "name_mismatch": "This certificate was issued for a different name than {{host}}. That happens when you connect by IP address or by a name the certificate does not list – or when someone is intercepting the connection."
     },
     "login_title": "Sign in",
     "login_user": "User name",

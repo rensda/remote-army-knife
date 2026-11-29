@@ -399,7 +399,8 @@
       "trust_new": "Confiar en el nuevo certificado",
       "old": "Certificado guardado",
       "new": "Certificado presentado",
-      "fingerprint": "Huella (SHA-256)"
+      "fingerprint": "Huella (SHA-256)",
+      "name_mismatch": "Este certificado se emitió para un nombre distinto de {{host}}. Ocurre al conectar por dirección IP o con un nombre que el certificado no incluye, o cuando alguien intercepta la conexión."
     },
     "login_title": "Iniciar sesión",
     "login_user": "Nombre de usuario",

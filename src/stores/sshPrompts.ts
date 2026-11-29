@@ -48,6 +48,8 @@ export interface RdpCertQuestionEvent {
   fingerprint: string;
   /** Set when the certificate changed since it was remembered. */
   oldFingerprint: string | null;
+  /** Issued for a different host name (possibly by a trusted authority). */
+  nameMismatch: boolean;
 }
 
 export type PromptEvent =
