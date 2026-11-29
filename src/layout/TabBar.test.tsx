@@ -49,7 +49,7 @@ test("dragging a tab onto another reorders", () => {
   const [a, b] = screen.getAllByRole("tab");
   stubPoint(b);
   fireEvent.pointerDown(a, { button: 0, clientX: 5, clientY: 5 });
-  fireEvent.pointerMove(window, { clientX: 120, clientY: 5 });
+  fireEvent.pointerMove(window, { clientX: 120, clientY: 5, buttons: 1 });
   fireEvent.pointerUp(window, { clientX: 120, clientY: 5 });
   expect(useTabs.getState().tabs.map((t) => t.id)).toEqual(["b", "a"]);
 });

@@ -47,7 +47,7 @@ function setup() {
 function drag(from: Element, to: Element) {
   stubPoint(to);
   fireEvent.pointerDown(from, { button: 0, clientX: 5, clientY: 5 });
-  fireEvent.pointerMove(window, { clientX: 5, clientY: 60 });
+  fireEvent.pointerMove(window, { clientX: 5, clientY: 60, buttons: 1 });
   fireEvent.pointerUp(window, { clientX: 5, clientY: 60 });
 }
 

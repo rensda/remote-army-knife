@@ -49,6 +49,8 @@ export function usePointerDrag<S>(opts: PointerDragOptions<S>): (source: S) => {
       const end = () => {
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", end);
+        window.removeEventListener("blur", end);
         window.removeEventListener("keydown", key, true);
         document.body.classList.remove("dragging");
         if (dragging) latest.current.onOver?.(null);
@@ -57,6 +59,11 @@ export function usePointerDrag<S>(opts: PointerDragOptions<S>): (source: S) => {
         cleanup.current = null;
       };
       const move = (ev: PointerEvent) => {
+        // Released outside the window: no pointerup arrived, but no button is held now.
+        if (ev.buttons === 0) {
+          end();
+          return;
+        }
         if (!dragging) {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) <= threshold) return;
           dragging = true;
@@ -77,6 +84,8 @@ export function usePointerDrag<S>(opts: PointerDragOptions<S>): (source: S) => {
       };
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", end);
+      window.addEventListener("blur", end);
       window.addEventListener("keydown", key, true);
       cleanup.current = end;
     };
