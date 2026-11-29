@@ -1,4 +1,4 @@
-import { emptyForm, fromDetail, onProtocolChange, toSessionInput, validate } from "./sessionForm";
+import { emptyForm, fromDetail, onProtocolChange, rdpOptions, toSessionInput, validate } from "./sessionForm";
 import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
 const detail: SessionDetail = {
@@ -74,4 +74,30 @@ test("validate requires name, host and a valid port", () => {
   expect(validate({ ...ok, host: "" })).toHaveProperty("host");
   expect(validate({ ...ok, port: 0 })).toHaveProperty("port");
   expect(validate({ ...ok, port: 70000 })).toHaveProperty("port");
+});
+
+describe("rdp options", () => {
+  const rdpForm = (opts: Partial<typeof DEFAULT_OPTIONS> = {}) => ({
+    ...onProtocolChange({ ...emptyForm(null), name: "dc", host: "dc01" }, "rdp"),
+    options: { ...DEFAULT_OPTIONS, ...opts },
+  });
+
+  test("rdp_fixed_resolution_validates_even_width_and_range", () => {
+    expect(validate(rdpForm({ rdpResolution: { mode: "fixed", width: 1281, height: 720 } })).rdpSize).toBe("rdp_size");
+    expect(validate(rdpForm({ rdpResolution: { mode: "fixed", width: 1280, height: 150 } })).rdpSize).toBe("rdp_size");
+    expect(validate(rdpForm({ rdpResolution: { mode: "fixed", width: 9000, height: 720 } })).rdpSize).toBe("rdp_size");
+    expect(validate(rdpForm({ rdpResolution: { mode: "fixed", width: 1280, height: 720 } })).rdpSize).toBeUndefined();
+    expect(validate(rdpForm({ rdpResolution: { mode: "fit" } })).rdpSize).toBeUndefined();
+  });
+
+  test("fixed size is not checked for other protocols", () => {
+    const ssh = { ...emptyForm(null), name: "a", host: "b", options: { ...DEFAULT_OPTIONS, rdpResolution: { mode: "fixed" as const, width: 1, height: 1 } } };
+    expect(validate(ssh).rdpSize).toBeUndefined();
+  });
+
+  test("rdp_defaults_fit_32_clipboard_on", () => {
+    const o = rdpOptions(emptyForm(null).options);
+    expect(o).toEqual({ resolution: { mode: "fit" }, colorDepth: 32, clipboard: true });
+    expect(rdpOptions({ ...DEFAULT_OPTIONS, rdpColorDepth: 16, rdpClipboard: false }).clipboard).toBe(false);
+  });
 });

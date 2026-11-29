@@ -65,6 +65,18 @@
       "no_password": "No password is stored for this session.",
       "not_connected": "Not connected.",
       "session_changed": "The session was changed (host or port) since this tab connected. Reconnect to send the password."
+    },
+    "rdp": {
+      "unreachable": "The server cannot be reached.",
+      "timeout": "The server did not answer in time.",
+      "tls_failed": "The encrypted connection could not be established.",
+      "cert_rejected": "The server certificate was not accepted.",
+      "nla_required": "The server does not offer Network Level Authentication (NLA). For security reasons only NLA connections are allowed.",
+      "auth_failed": "Login failed: wrong user name or password.",
+      "no_password": "No password was entered.",
+      "protocol": "The RDP connection failed because of a protocol error.",
+      "not_connected": "The tab is not connected.",
+      "disconnected": "The remote session was disconnected."
     }
   },
   "welcome": {
@@ -213,7 +225,19 @@
     "theme_solarized": "Solarized",
     "charset": "Character set",
     "legacy": "Allow outdated algorithms",
-    "legacy_warning": "Only for old devices such as switches. Weakens the encryption; the tab shows a warning."
+    "legacy_warning": "Only for old devices such as switches. Weakens the encryption; the tab shows a warning.",
+    "rdp_resolution": "Resolution",
+    "rdp_fit": "Fit to window",
+    "rdp_fixed": "Fixed",
+    "rdp_width": "Width",
+    "rdp_height": "Height",
+    "rdp_size": "Even width, 200 to 8192 pixels per side.",
+    "rdp_color_depth": "Colour depth",
+    "rdp_depth_32": "32 bit (best quality)",
+    "rdp_depth_24": "24 bit",
+    "rdp_depth_16": "16 bit (less bandwidth)",
+    "rdp_clipboard": "Share clipboard",
+    "rdp_user_hint": "Domain account as DOMAIN\\user or user@domain"
   },
   "folder": {
     "new_title": "New folder",
@@ -339,6 +363,18 @@
     "desktop_label": "Remote desktop",
     "send_cad": "Send Ctrl+Alt+Del",
     "fullscreen": "Full screen (F11)",
-    "closed": "The remote session has ended."
+    "closed": "The remote session has ended.",
+    "cert": {
+      "title_unknown": "Unknown certificate",
+      "text_unknown": "{{host}}:{{port}} identifies itself with a certificate that no trusted authority confirms. Compare the fingerprint with the one from the server's administrator before you continue.",
+      "title_changed": "Certificate has changed",
+      "text_changed": "{{host}}:{{port}} presents a different certificate than last time. Someone may be intercepting the connection.",
+      "renewal_hint": "Windows renews self-signed certificates regularly by itself. If you did not expect a change, cancel.",
+      "trust": "Trust and connect",
+      "trust_new": "Trust new certificate",
+      "old": "Stored certificate",
+      "new": "Presented certificate",
+      "fingerprint": "Fingerprint (SHA-256)"
+    }
   }
 }

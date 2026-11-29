@@ -107,3 +107,44 @@ test("save is blocked while required fields are empty", async () => {
   expect(api.sessionSave).not.toHaveBeenCalled();
   expect(screen.getAllByText("Required").length).toBeGreaterThan(0);
 });
+
+test("rdp_options_in_advanced_tab_only_for_rdp", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  expect(screen.queryByLabelText("Resolution")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "General" }));
+  await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  expect(screen.getByLabelText("Resolution")).toHaveValue("fit");
+  expect(screen.getByLabelText("Colour depth")).toHaveValue("32");
+  expect(screen.getByLabelText("Share clipboard")).toBeChecked();
+  await user.selectOptions(screen.getByLabelText("Resolution"), "fixed");
+  expect(screen.getByLabelText("Width")).toHaveValue(1920);
+  expect(screen.getByLabelText("Height")).toHaveValue(1080);
+});
+
+test("rdp options are saved", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "dc");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
+  await user.type(screen.getByLabelText("Host"), "dc01");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  await user.selectOptions(screen.getByLabelText("Colour depth"), "16");
+  await user.click(screen.getByLabelText("Share clipboard"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: expect.objectContaining({ rdpColorDepth: 16, rdpClipboard: false, rdpResolution: { mode: "fit" } }),
+    }),
+  );
+});
+
+test("rdp login tab explains domain accounts", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
+});

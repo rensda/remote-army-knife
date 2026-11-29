@@ -65,6 +65,18 @@
       "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
       "not_connected": "Non connecté.",
       "session_changed": "La session a été modifiée (hôte ou port) depuis la connexion de cet onglet. Reconnectez-vous pour envoyer le mot de passe."
+    },
+    "rdp": {
+      "unreachable": "Le serveur est injoignable.",
+      "timeout": "Le serveur n'a pas répondu à temps.",
+      "tls_failed": "La connexion chiffrée n'a pas pu être établie.",
+      "cert_rejected": "Le certificat du serveur n'a pas été accepté.",
+      "nla_required": "Le serveur ne propose pas l'authentification au niveau du réseau (NLA). Pour des raisons de sécurité, seules les connexions NLA sont autorisées.",
+      "auth_failed": "Échec de la connexion : nom d'utilisateur ou mot de passe incorrect.",
+      "no_password": "Aucun mot de passe n'a été saisi.",
+      "protocol": "La connexion RDP a échoué à cause d'une erreur de protocole.",
+      "not_connected": "L'onglet n'est pas connecté.",
+      "disconnected": "La session distante a été déconnectée."
     }
   },
   "welcome": {
@@ -213,7 +225,19 @@
     "theme_solarized": "Solarized",
     "charset": "Jeu de caractères",
     "legacy": "Autoriser les algorithmes obsolètes",
-    "legacy_warning": "Uniquement pour d’anciens appareils comme des switchs. Affaiblit le chiffrement ; l’onglet affiche un avertissement."
+    "legacy_warning": "Uniquement pour d’anciens appareils comme des switchs. Affaiblit le chiffrement ; l’onglet affiche un avertissement.",
+    "rdp_resolution": "Résolution",
+    "rdp_fit": "Adapter à la fenêtre",
+    "rdp_fixed": "Fixe",
+    "rdp_width": "Largeur",
+    "rdp_height": "Hauteur",
+    "rdp_size": "Largeur paire, de 200 à 8192 pixels par côté.",
+    "rdp_color_depth": "Profondeur de couleur",
+    "rdp_depth_32": "32 bits (meilleure qualité)",
+    "rdp_depth_24": "24 bits",
+    "rdp_depth_16": "16 bits (moins de bande passante)",
+    "rdp_clipboard": "Partager le presse-papiers",
+    "rdp_user_hint": "Compte de domaine sous la forme DOMAINE\\utilisateur ou utilisateur@domaine"
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -339,6 +363,18 @@
     "desktop_label": "Bureau à distance",
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
-    "closed": "La session distante est terminée."
+    "closed": "La session distante est terminée.",
+    "cert": {
+      "title_unknown": "Certificat inconnu",
+      "text_unknown": "{{host}}:{{port}} s'identifie avec un certificat qu'aucune autorité de confiance ne confirme. Comparez l'empreinte avec celle fournie par l'administrateur du serveur avant de continuer.",
+      "title_changed": "Le certificat a changé",
+      "text_changed": "{{host}}:{{port}} présente un autre certificat que la dernière fois. Quelqu'un intercepte peut-être la connexion.",
+      "renewal_hint": "Windows renouvelle régulièrement les certificats auto-signés de lui-même. Si vous ne vous attendiez pas à ce changement, annulez.",
+      "trust": "Faire confiance et se connecter",
+      "trust_new": "Faire confiance au nouveau certificat",
+      "old": "Certificat enregistré",
+      "new": "Certificat présenté",
+      "fingerprint": "Empreinte (SHA-256)"
+    }
   }
 }

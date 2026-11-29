@@ -56,6 +56,9 @@ export const DEFAULT_OPTIONS: SessionOptions = {
   fontSize: 14,
   theme: "dark",
   charset: "utf-8",
+  rdpResolution: { mode: "fit" },
+  rdpColorDepth: 32,
+  rdpClipboard: true,
 };
 
 export interface SessionDetail extends SessionSummary {

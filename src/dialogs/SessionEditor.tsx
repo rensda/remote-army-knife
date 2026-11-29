@@ -13,6 +13,7 @@ import {
   fromDetail,
   KEY_CAPABLE,
   onProtocolChange,
+  rdpOptions,
   toSessionInput,
   validate,
   type FormErrors,
@@ -82,6 +83,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const setOpt = <K extends keyof SessionOptions>(k: K, v: SessionOptions[K]) =>
     setForm({ ...form, options: { ...form.options, [k]: v } });
   const keyCapable = KEY_CAPABLE.includes(form.protocol);
+  const rdp = rdpOptions(form.options);
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
@@ -276,6 +278,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 autoComplete="off"
                 spellCheck={false}
               />
+              {form.protocol === "rdp" && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
             </label>
             <label className="field">
               <span>{t("editor.auth_kind")}</span>
@@ -304,7 +307,83 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           </>
         )}
 
-        {tab === "advanced" && !TERMINAL_PROTOCOLS.includes(form.protocol) && (
+        {tab === "advanced" && form.protocol === "rdp" && (
+          <>
+            <div className="row">
+              <label className="field grow">
+                <span>{t("editor.rdp_resolution")}</span>
+                <select
+                  aria-label={t("editor.rdp_resolution")}
+                  value={rdp.resolution.mode}
+                  onChange={(e) =>
+                    setOpt(
+                      "rdpResolution",
+                      e.target.value === "fixed" ? { mode: "fixed", width: 1920, height: 1080 } : { mode: "fit" },
+                    )
+                  }
+                >
+                  <option value="fit">{t("editor.rdp_fit")}</option>
+                  <option value="fixed">{t("editor.rdp_fixed")}</option>
+                </select>
+              </label>
+              {rdp.resolution.mode === "fixed" && (
+                <>
+                  <label className="field port">
+                    <span>{t("editor.rdp_width")}</span>
+                    <input
+                      type="number"
+                      aria-label={t("editor.rdp_width")}
+                      min={200}
+                      max={8192}
+                      step={2}
+                      value={Number.isNaN(rdp.resolution.width) ? "" : rdp.resolution.width}
+                      onChange={(e) =>
+                        rdp.resolution.mode === "fixed" &&
+                        setOpt("rdpResolution", { ...rdp.resolution, width: e.target.valueAsNumber })
+                      }
+                    />
+                  </label>
+                  <label className="field port">
+                    <span>{t("editor.rdp_height")}</span>
+                    <input
+                      type="number"
+                      aria-label={t("editor.rdp_height")}
+                      min={200}
+                      max={8192}
+                      value={Number.isNaN(rdp.resolution.height) ? "" : rdp.resolution.height}
+                      onChange={(e) =>
+                        rdp.resolution.mode === "fixed" &&
+                        setOpt("rdpResolution", { ...rdp.resolution, height: e.target.valueAsNumber })
+                      }
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+            {fieldError("rdpSize")}
+            <label className="field">
+              <span>{t("editor.rdp_color_depth")}</span>
+              <select
+                aria-label={t("editor.rdp_color_depth")}
+                value={String(rdp.colorDepth)}
+                onChange={(e) => setOpt("rdpColorDepth", Number(e.target.value) as 16 | 24 | 32)}
+              >
+                <option value="32">{t("editor.rdp_depth_32")}</option>
+                <option value="24">{t("editor.rdp_depth_24")}</option>
+                <option value="16">{t("editor.rdp_depth_16")}</option>
+              </select>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={rdp.clipboard}
+                onChange={(e) => setOpt("rdpClipboard", e.target.checked)}
+              />
+              <span>{t("editor.rdp_clipboard")}</span>
+            </label>
+          </>
+        )}
+        {tab === "advanced" && !TERMINAL_PROTOCOLS.includes(form.protocol) && form.protocol !== "rdp" && (
           <p className="muted">{t("editor.advanced_later")}</p>
         )}
         {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (

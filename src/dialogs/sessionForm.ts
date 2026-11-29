@@ -5,6 +5,7 @@ import {
   type Protocol,
   type SessionDetail,
   type SessionInput,
+  type RdpResolution,
   type SessionOptions,
 } from "../types";
 
@@ -97,12 +98,33 @@ export function toSessionInput(form: FormState): SessionInput {
   };
 }
 
-export type FormErrors = Partial<Record<"name" | "host" | "port", "required" | "port_range">>;
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "rdpSize", "required" | "port_range" | "rdp_size">>;
 
 export function validate(form: FormState): FormErrors {
   const e: FormErrors = {};
   if (!form.name.trim()) e.name = "required";
   if (!form.host.trim()) e.host = "required";
   if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
+  const res = form.options.rdpResolution;
+  if (form.protocol === "rdp" && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";
   return e;
+}
+
+/** RDP options with the core's defaults filled in (older sessions may lack them). */
+export function rdpOptions(o: SessionOptions): {
+  resolution: RdpResolution;
+  colorDepth: 16 | 24 | 32;
+  clipboard: boolean;
+} {
+  return {
+    resolution: o.rdpResolution ?? { mode: "fit" },
+    colorDepth: o.rdpColorDepth ?? 32,
+    clipboard: o.rdpClipboard ?? true,
+  };
+}
+
+/** DisplayControl limits: even width, both sides 200–8192 (same rule as the core). */
+export function validRdpSize(width: number, height: number): boolean {
+  const ok = (n: number) => Number.isInteger(n) && n >= 200 && n <= 8192;
+  return ok(width) && ok(height) && width % 2 === 0;
 }
