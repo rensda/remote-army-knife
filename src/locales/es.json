@@ -107,7 +107,8 @@
     "other": "Abrir otra bóveda…",
     "new": "Crear nueva bóveda…",
     "recent": "Bóvedas recientes",
-    "in_use_by": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}). Los cambios simultáneos en dos lugares pueden entrar en conflicto."
+    "in_use_by": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}). Los cambios simultáneos en dos lugares pueden entrar en conflicto.",
+    "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia que se abre con la misma contraseña: {{path}}"
   },
   "create": {
     "title": "Crear nueva bóveda",

@@ -79,7 +79,7 @@ const desktop = () => screen.getByLabelText("Remote desktop");
 beforeEach(() => {
   vi.clearAllMocks();
   useSshPrompts.setState({ byTab: {} });
-  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } });
 });
 
 test("connects with the tab size and reports connected in the status", async () => {

@@ -42,7 +42,7 @@ test("wrong password shows translated error and clears field", async () => {
 
 test("enter unlocks and passes the result on", async () => {
   const result = {
-    status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma" },
+    status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null },
     lockHolder: null,
   };
   vi.mocked(api.vaultOpen).mockResolvedValueOnce(result);
@@ -55,4 +55,18 @@ test("enter unlocks and passes the result on", async () => {
 test("lock holder hint is shown", () => {
   render(<LockHolderNotice holder={{ host: "OFFICE-PC", pid: 4242 }} onDismiss={() => {}} />);
   expect(screen.getByText(/OFFICE-PC/)).toHaveTextContent("process 4242");
+});
+
+test("shows_where_unsaved_changes_were_kept", () => {
+  render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      recovery={"C:\\data\\recovery\\firma-1.rmvault"}
+      onUnlocked={() => {}}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  expect(screen.getByText(/could not be saved/)).toHaveTextContent("C:\\data\\recovery\\firma-1.rmvault");
 });

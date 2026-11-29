@@ -49,7 +49,7 @@ test("strong password shows no weakness warning", async () => {
 });
 
 test("submits path and password and reports the result", async () => {
-  const status = { unlocked: true, path: "C:\\v\\main.rmvault", name: "main" };
+  const status = { unlocked: true, path: "C:\\v\\main.rmvault", name: "main", recovery: null };
   vi.mocked(api.vaultCreate).mockResolvedValueOnce(status);
   const { button, onCreated, user } = setup();
   await user.type(screen.getByLabelText("Master password"), STRONG);

@@ -9,7 +9,7 @@ vi.mock("../api", async (orig) => {
 });
 
 function show(tab: Partial<Tab>) {
-  useVault.setState({ status: { unlocked: true, path: "v", name: "main" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
   useTabs.setState({
     tabs: [{ id: "t1", sessionId: "s1", protocol: "rdp", title: "dc01", state: "connected", ...tab }],
     activeId: "t1",

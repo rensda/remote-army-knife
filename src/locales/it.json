@@ -107,7 +107,8 @@
     "other": "Apri un’altra cassaforte…",
     "new": "Crea nuova cassaforte…",
     "recent": "Casseforti recenti",
-    "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto."
+    "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto.",
+    "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia che si apre con la stessa password: {{path}}"
   },
   "create": {
     "title": "Crea nuova cassaforte",

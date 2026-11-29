@@ -57,6 +57,7 @@ export default function App() {
           key={target}
           vaultPath={target}
           recent={recent}
+          recovery={status.recovery}
           onUnlocked={(r) => afterUnlock(r.lockHolder)}
           onSelectVault={(path) => setScreen({ kind: "unlock", path })}
           onCreateNew={() => setScreen({ kind: "create" })}

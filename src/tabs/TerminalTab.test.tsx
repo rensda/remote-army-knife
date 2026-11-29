@@ -104,7 +104,7 @@ function connectsAndReportsConnected(fn: typeof api.telnetConnect) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } });
 });
 
 test("telnet session without acknowledgement warns before connecting", async () => {

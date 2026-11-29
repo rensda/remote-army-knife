@@ -8,12 +8,14 @@ import type { OpenResult } from "../types";
 interface Props {
   vaultPath: string;
   recent: string[];
+  /** Copy with changes the last lock could not save. */
+  recovery?: string | null;
   onUnlocked: (result: OpenResult) => void;
   onSelectVault: (path: string) => void;
   onCreateNew: () => void;
 }
 
-export default function Unlock({ vaultPath, recent, onUnlocked, onSelectVault, onCreateNew }: Props) {
+export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSelectVault, onCreateNew }: Props) {
   const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,6 +54,7 @@ export default function Unlock({ vaultPath, recent, onUnlocked, onSelectVault, o
         <strong>{vaultName(vaultPath)}</strong>
         <div className="muted path">{vaultPath}</div>
       </div>
+      {recovery && <p className="warn-text">{t("unlock.recovery", { path: recovery })}</p>}
 
       <label className="field">
         <span>{t("unlock.password")}</span>

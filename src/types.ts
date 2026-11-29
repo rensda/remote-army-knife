@@ -116,6 +116,8 @@ export interface VaultStatus {
   unlocked: boolean;
   path: string | null;
   name: string | null;
+  /** Copy holding changes a lock could not save (same password), or null. */
+  recovery: string | null;
 }
 
 export interface LockHolder {

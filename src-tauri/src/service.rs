@@ -39,6 +39,10 @@ pub struct VaultService {
     failed_attempts: u32,
     /// Fixed KDF parameters (tests); `None` = calibrate on this machine.
     kdf_override: Option<KdfParams>,
+    /// The vault in memory holds changes the file does not (conflict or missing file).
+    unsaved: bool,
+    /// Where the last lock put such changes.
+    recovery: Option<PathBuf>,
 }
 
 /// User name of the logged-in OS user (like OpenSSH when no user is given).
@@ -126,7 +130,7 @@ fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
 impl VaultService {
     pub fn new(data_dir: PathBuf, kdf_override: Option<KdfParams>) -> Self {
         let settings = Settings::load(&data_dir);
-        VaultService { data_dir, settings, vault: None, failed_attempts: 0, kdf_override }
+        VaultService { data_dir, settings, vault: None, failed_attempts: 0, kdf_override, unsaved: false, recovery: None }
     }
 
     fn kdf(&self) -> KdfParams {
@@ -152,8 +156,14 @@ impl VaultService {
     fn commit(&mut self, before: VaultData) -> Res<()> {
         let v = self.vault_mut()?;
         match v.save() {
-            Ok(()) => Ok(()),
-            Err(e @ (VaultError::Conflict | VaultError::Missing)) => Err(e.into()),
+            Ok(()) => {
+                self.unsaved = false;
+                Ok(())
+            }
+            Err(e @ (VaultError::Conflict | VaultError::Missing)) => {
+                self.unsaved = true;
+                Err(e.into())
+            }
             Err(e) => {
                 v.data = before;
                 Err(e.into())
@@ -163,7 +173,9 @@ impl VaultService {
 
     /// Save the current in-memory state again (retry after `vault.missing`).
     pub fn vault_save(&mut self) -> Res<()> {
-        self.vault_mut()?.save().map_err(Into::into)
+        self.vault_mut()?.save()?;
+        self.unsaved = false;
+        Ok(())
     }
 
     fn remember(&mut self, path: &Path) {
@@ -183,8 +195,9 @@ impl VaultService {
                 unlocked: true,
                 path: Some(v.path().to_string_lossy().into_owned()),
                 name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
+                recovery: self.recovery_path(),
             },
-            None => VaultStatus { unlocked: false, path: None, name: None },
+            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path() },
         }
     }
 
@@ -217,9 +230,27 @@ impl VaultService {
         Ok(OpenResult { status: self.vault_status(), lock_holder })
     }
 
-    /// Forget the decrypted vault (the data key is wiped on drop).
+    fn recovery_path(&self) -> Option<String> {
+        self.recovery.as_ref().map(|p| p.to_string_lossy().into_owned())
+    }
+
+    /// Forget the decrypted vault (the data key is wiped on drop). Changes that could not
+    /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
+    /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
         if let Some(v) = self.vault.take() {
+            if std::mem::take(&mut self.unsaved) {
+                let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let dir = self.data_dir.join("recovery");
+                let dest = dir.join(format!("{stem}-{secs}.rmvault"));
+                if std::fs::create_dir_all(&dir).is_ok() && v.save_as_copy(&dest).is_ok() {
+                    self.recovery = Some(dest);
+                }
+            }
             lockfile::remove(v.path());
         }
     }
@@ -245,6 +276,7 @@ impl VaultService {
         let path = self.vault()?.path().to_path_buf();
         let fresh = UnlockedVault::open(&path, password)?;
         self.vault = Some(fresh);
+        self.unsaved = false;
         Ok(())
     }
 
@@ -1413,6 +1445,44 @@ mod tests {
         let t = f.svc.tree().unwrap();
         assert!(t.sessions.is_empty());
         assert_eq!(t.folders.len(), 1);
+    }
+
+    fn conflicted() -> Fixture {
+        let mut f = unlocked();
+        let p = f.vault_dir.join("main.rmvault");
+        let mut other = UnlockedVault::open(&p, "master").unwrap();
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.save().unwrap();
+        let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.conflict");
+        f
+    }
+
+    #[test]
+    fn lock_with_unsaved_conflict_keeps_recovery_copy() {
+        let mut f = conflicted();
+        f.svc.vault_lock();
+        let dir = f.data_dir.join("recovery");
+        let files: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].file_name().unwrap().to_string_lossy().starts_with("main-"));
+        let v = UnlockedVault::open(&files[0], "master").unwrap();
+        assert_eq!(v.data.sessions[0].name, "mine");
+        assert_eq!(f.svc.vault_status().recovery.as_deref(), Some(files[0].to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn lock_after_saving_or_reloading_writes_no_recovery_copy() {
+        let mut f = conflicted();
+        f.svc.vault_reload("master").unwrap();
+        f.svc.vault_lock();
+        let mut g = unlocked();
+        g.svc.session_save(input("ok", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        g.svc.vault_lock();
+        for d in [f.data_dir.join("recovery"), g.data_dir.join("recovery")] {
+            assert!(!d.exists(), "{d:?}");
+        }
+        assert_eq!(f.svc.vault_status().recovery, None);
     }
 
     fn set_readonly(p: &Path, ro: bool) {
