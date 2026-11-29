@@ -4,6 +4,8 @@ pub mod commands;
 pub mod desktop;
 pub mod dto;
 pub mod files;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
@@ -76,7 +78,17 @@ fn init_diagnostic_log() {
         .try_init();
 }
 
+/// Environment variables that would weaken the app. rustls (used by IronRDP) writes all
+/// TLS session keys to the file named in `SSLKEYLOGFILE`, which admins often set for
+/// Wireshark: RDP traffic must not become readable that way.
+fn scrub_environment() {
+    // Called first in `run()`, before any other thread exists (edition 2021: safe).
+    std::env::remove_var("SSLKEYLOGFILE");
+}
+
 pub fn run() {
+    scrub_environment();
+    platform::require_webview2();
     init_diagnostic_log();
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
@@ -90,6 +102,7 @@ pub fn run() {
             commands::vault_create,
             commands::vault_open,
             commands::vault_lock,
+            commands::vault_recovery_dismiss,
             commands::vault_change_password,
             commands::vault_export,
             commands::vault_save_as_copy,
@@ -152,7 +165,7 @@ pub fn run() {
             // their paths (see `on_window_event`). The UI uses pointer events for its own
             // drag & drop, because this handler disables HTML5 drag & drop on Windows.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("RemoteManager")
+                .title("RAK – Remote Army Knife")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
@@ -167,7 +180,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building RemoteManager");
+        .expect("error while building RAK");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
@@ -215,5 +228,15 @@ mod command_list_tests {
         assert_eq!(declared, registered, "build.rs vs generate_handler!");
         assert_eq!(declared, allowed, "build.rs vs capabilities/default.json");
         assert!(declared.iter().any(|c| c == "files_connect"));
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    #[test]
+    fn tls_key_log_variable_is_removed() {
+        std::env::set_var("SSLKEYLOGFILE", "keys.log");
+        super::scrub_environment();
+        assert!(std::env::var_os("SSLKEYLOGFILE").is_none());
     }
 }

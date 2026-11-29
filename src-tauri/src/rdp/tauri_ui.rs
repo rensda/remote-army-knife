@@ -6,6 +6,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
+use super::cert::CertAsk;
 use super::connect::{LoginAnswer, RdpError, RdpUi};
 use super::creds::TabCreds;
 use super::session::{RdpConn, RdpEvent};
@@ -90,14 +91,15 @@ impl TauriRdpUi {
 
 #[async_trait]
 impl RdpUi for TauriRdpUi {
-    async fn confirm_cert(&self, host: &str, port: u16, fingerprint: &str, old: Option<&str>) -> bool {
+    async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
         let a = self
             .ask(|prompt_id| RdpEvent::CertQuestion {
                 prompt_id,
                 host: host.to_string(),
                 port,
-                fingerprint: fingerprint.to_string(),
-                old_fingerprint: old.map(str::to_string),
+                fingerprint: ask.fingerprint.clone(),
+                old_fingerprint: ask.old_fingerprint.clone(),
+                name_mismatch: ask.name_mismatch,
             })
             .await;
         matches!(a, Some(PromptAnswer::HostKey { trust: true }))

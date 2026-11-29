@@ -5,3 +5,4 @@ dist/
 *.rmvault
 *.rmvault.*
 src-tauri/gen/schemas/
+dist-release/

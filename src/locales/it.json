@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Password principale errata oppure il file è danneggiato.",
       "corrupt": "Il file della cassaforte è danneggiato o è stato manomesso.",
-      "unsupported_version": "Questa cassaforte è stata creata con una versione più recente di RemoteManager. Aggiorna il programma.",
+      "unsupported_version": "Questa cassaforte è stata creata con una versione più recente di Remote Army Knife. Aggiorna il programma.",
       "unsupported_kdf": "Questa cassaforte usa impostazioni di sicurezza che questa versione non accetta.",
       "empty_password": "La password principale non può essere vuota.",
       "conflict": "Il file della cassaforte è stato modificato altrove da quando è stato aperto.",
@@ -45,7 +45,8 @@
       "cancelled": "Accesso annullato.",
       "unreachable": "Il server non è raggiungibile.",
       "protocol": "La connessione non è riuscita per un errore di protocollo.",
-      "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete."
+      "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete.",
+      "prompt_timeout": "Alla domanda non è stata data risposta in tempo. Riconnettersi per riprovare."
     },
     "files": {
       "not_found": "Il file o la cartella non esiste.",
@@ -82,7 +83,7 @@
     "vnc": {
       "unreachable": "Il server VNC non è raggiungibile.",
       "timeout": "Il server VNC non ha risposto in tempo.",
-      "unsupported_security": "Il server VNC richiede un metodo di accesso non supportato (solo senza password e password VNC).",
+      "unsupported_security": "Il server VNC richiede un metodo di accesso non supportato (solo senza password e password VNC). RealVNC Server: nelle opzioni impostare l'autenticazione su «Password VNC».",
       "auth_failed": "Password VNC errata.",
       "no_password": "Non è stata inserita alcuna password.",
       "refused": "Il server VNC ha rifiutato la connessione.",
@@ -94,7 +95,7 @@
     }
   },
   "welcome": {
-    "title": "Benvenuto in RemoteManager",
+    "title": "Benvenuto in Remote Army Knife",
     "subtitle": "Tutte le tue connessioni in un unico file cifrato da portare ovunque.",
     "create": "Crea nuova cassaforte…",
     "open": "Apri cassaforte esistente…"
@@ -107,7 +108,9 @@
     "other": "Apri un’altra cassaforte…",
     "new": "Crea nuova cassaforte…",
     "recent": "Casseforti recenti",
-    "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto."
+    "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto.",
+    "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia che si apre con la stessa password: {{path}}",
+    "recovery_dismiss": "Nascondi"
   },
   "create": {
     "title": "Crea nuova cassaforte",
@@ -154,7 +157,7 @@
     "favorite": "Preferito",
     "toggle_sidebar": "Mostra barra laterale",
     "settings": "Impostazioni…",
-    "about": "Informazioni su RemoteManager",
+    "about": "Informazioni su Remote Army Knife",
     "known_hosts": "Host noti…"
   },
   "tree": {
@@ -199,7 +202,7 @@
     "copy_on_select": "Copia automaticamente il testo selezionato nel terminale"
   },
   "about": {
-    "title": "Informazioni su RemoteManager",
+    "title": "Informazioni su Remote Army Knife",
     "version": "Versione {{version}}",
     "license": "Libero e open source con licenza MIT o Apache-2.0."
   },
@@ -262,7 +265,9 @@
     "vnc_quality_high": "Alta (32 bit)",
     "vnc_quality_low": "Bassa (16 bit, meno banda)",
     "vnc_view_only": "Solo visualizzazione",
-    "vnc_password_hint": "VNC usa solo i primi 8 caratteri della password."
+    "vnc_password_hint": "VNC usa solo i primi 8 caratteri della password.",
+    "vnc_tunnel_deleted": "(eliminata)",
+    "tunnel_missing": "Questa sessione SSH non esiste più. Scegliere un altro tunnel o nessuno."
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -399,7 +404,8 @@
       "trust_new": "Considera attendibile il nuovo certificato",
       "old": "Certificato memorizzato",
       "new": "Certificato presentato",
-      "fingerprint": "Impronta (SHA-256)"
+      "fingerprint": "Impronta (SHA-256)",
+      "name_mismatch": "Questo certificato è stato rilasciato per un nome diverso da {{host}}. Succede quando ci si connette tramite indirizzo IP o con un nome non presente nel certificato, oppure quando qualcuno intercetta la connessione."
     },
     "login_title": "Accedi",
     "login_user": "Nome utente",

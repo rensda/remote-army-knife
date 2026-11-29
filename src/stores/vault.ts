@@ -27,7 +27,10 @@ export function saveProblemOf(code: string): SaveProblem {
   return null;
 }
 
-const LOCKED: VaultStatus = { unlocked: false, path: null, name: null };
+const LOCKED: VaultStatus = { unlocked: false, path: null, name: null, recovery: null };
+
+/** The core's status after a lock (it may report a recovery copy). */
+const lockedStatus = () => api.vaultStatus().catch(() => LOCKED);
 const EMPTY_TREE: TreeDto = { folders: [], sessions: [] };
 
 export const useVault = create<VaultStore>((set, get) => ({
@@ -42,7 +45,7 @@ export const useVault = create<VaultStore>((set, get) => ({
   },
   lock: async () => {
     await api.vaultLock();
-    set({ status: LOCKED, tree: EMPTY_TREE, saveProblem: null });
+    set({ status: await lockedStatus(), tree: EMPTY_TREE, saveProblem: null });
   },
   loadSettings: async () => {
     const settings = await api.settingsGet();
@@ -69,7 +72,9 @@ export const useVault = create<VaultStore>((set, get) => ({
 
 /** React to the core locking the vault on its own (idle, Win+L, suspend). */
 export function listenForAutoLock(): Promise<() => void> {
-  return listen("vault-locked", () => {
+  return listen("vault-locked", async () => {
     useVault.setState({ status: LOCKED, tree: EMPTY_TREE, saveProblem: null });
+    const status = await lockedStatus();
+    if (!useVault.getState().status.unlocked) useVault.setState({ status });
   });
 }

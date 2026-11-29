@@ -1,0 +1,45 @@
+# Changelog
+
+## 1.0.0 – unreleased (release candidate)
+
+First release, under the new name **RAK – Remote Army Knife** (formerly "RemoteManager").
+
+### Connections
+
+- **SSH terminal**: host-key checking; password, keyboard-interactive, OpenSSH/PuTTY keys and
+  agent login; legacy algorithms per session.
+- **SFTP and SCP**: file browser with drag & drop upload, download, rename, delete, a progress
+  list and conflict handling.
+- **Telnet**: always marked as unencrypted, with a warning on the first connect.
+- **RDP**:
+  - NLA/CredSSP; certificates checked against a system CA, otherwise a pinned fingerprint.
+  - Clear text when the certificate is issued for another host name.
+  - Dynamic resolution and text clipboard; Ctrl+Alt+End stands for Ctrl+Alt+Del.
+- **VNC**: RFB 3.3–3.8, ZRLE, SSH tunnel through a stored SSH session, and view-only mode.
+  A keyboard mode for QEMU sends physical keys.
+
+### Vault and security
+
+- One encrypted vault file per user: Argon2id and XChaCha20-Poly1305, atomic writes with `.bak`.
+- Locks automatically when idle, on Win+L and on sleep.
+- Changes that cannot be saved (conflict, file gone) are kept in an encrypted recovery copy
+  when the vault locks.
+- "Copy password" clears the clipboard after 30 s and stays out of history. RDP and VNC never
+  send such a secret to the server.
+- A test checks that no secret reaches the disk.
+- Parsers are fuzzed.
+- A security review was done before release:
+  [`docs/superpowers/security/2026-11-29-review.md`](docs/superpowers/security/2026-11-29-review.md).
+- `SSLKEYLOGFILE` is ignored.
+
+### Packaging
+
+- MSI in five languages, a portable ZIP, `SHA256SUMS.txt` and CycloneDX SBOMs.
+- Clear message with a download link when the WebView2 Runtime is missing.
+- New icon.
+
+### Known limits
+
+- Not code-signed: SmartScreen warns on first start.
+- The clipboard carries text only (no files) in RDP and VNC.
+- The translations still need review by native speakers.

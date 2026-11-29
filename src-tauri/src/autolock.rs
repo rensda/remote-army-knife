@@ -27,13 +27,9 @@ pub fn remaining_secs(last_activity: Instant, now: Instant, minutes: Option<u32>
 
 fn lock_now(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let mut svc = state.svc();
-    if svc.vault_status().unlocked {
-        svc.vault_lock();
-        drop(svc);
-        crate::rdp::tauri_ui::forget_credentials(&state.rdp);
-        crate::vnc::tauri_ui::forget_vnc_credentials(&state.vnc);
-        crate::clipboard::clear_pending();
+    let unlocked = state.svc().vault_status().unlocked;
+    if unlocked {
+        state.lock_vault();
         let _ = app.emit("vault-locked", ());
     }
 }

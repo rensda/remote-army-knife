@@ -21,7 +21,9 @@ impl KdfParams {
     pub const MIN: KdfParams = KdfParams { m_cost_kib: 65_536, t_cost: 3, p_cost: 1 };
     /// Upper bounds protect against a crafted file that would make us allocate
     /// unbounded memory or spin forever before the password is even checked.
-    pub const MAX: KdfParams = KdfParams { m_cost_kib: 4_194_304, t_cost: 10, p_cost: 16 };
+    /// 1 GiB: 4x the default and far above anything calibration produces (it only goes
+    /// down from the default), yet small enough not to abort the app on allocation.
+    pub const MAX: KdfParams = KdfParams { m_cost_kib: 1_048_576, t_cost: 10, p_cost: 16 };
 
     pub fn validate(&self) -> Result<(), VaultError> {
         let ok = (Self::MIN.m_cost_kib..=Self::MAX.m_cost_kib).contains(&self.m_cost_kib)
@@ -61,7 +63,10 @@ pub(crate) fn derive_kek(
         return Err(VaultError::EmptyPassword);
     }
     p.validate()?;
-    let normalized: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
+    // Pre-sized so the normalised copy is not reallocated (an old buffer would keep a
+    // copy of the password that Zeroizing cannot wipe).
+    let mut normalized = Zeroizing::new(String::with_capacity(password.len() * 3 + 16));
+    normalized.extend(password.nfc());
     let params = Params::new(p.m_cost_kib, p.t_cost, p.p_cost, Some(32))
         .map_err(|_| VaultError::UnsupportedKdfParams)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -89,6 +94,8 @@ mod tests {
         for p in [
             KdfParams { m_cost_kib: 65_535, t_cost: 3, p_cost: 1 },
             KdfParams { m_cost_kib: 4_194_305, t_cost: 3, p_cost: 1 },
+            // 1 GiB + 1 KiB: a crafted header must not make us allocate more than 1 GiB
+            KdfParams { m_cost_kib: 1_048_577, t_cost: 3, p_cost: 1 },
             KdfParams { m_cost_kib: 65_536, t_cost: 2, p_cost: 1 },
             KdfParams { m_cost_kib: 65_536, t_cost: 11, p_cost: 1 },
             KdfParams { m_cost_kib: 65_536, t_cost: 3, p_cost: 0 },

@@ -4,10 +4,11 @@ import { vi } from "vitest";
 import Unlock from "./Unlock";
 import LockHolderNotice from "../components/LockHolderNotice";
 import { api, ApiError } from "../api";
+import { useVault } from "../stores/vault";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
-  return { ...real, api: { ...real.api, vaultOpen: vi.fn() } };
+  return { ...real, api: { ...real.api, vaultOpen: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}) } };
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn() }));
 
@@ -42,7 +43,7 @@ test("wrong password shows translated error and clears field", async () => {
 
 test("enter unlocks and passes the result on", async () => {
   const result = {
-    status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma" },
+    status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null },
     lockHolder: null,
   };
   vi.mocked(api.vaultOpen).mockResolvedValueOnce(result);
@@ -55,4 +56,37 @@ test("enter unlocks and passes the result on", async () => {
 test("lock holder hint is shown", () => {
   render(<LockHolderNotice holder={{ host: "OFFICE-PC", pid: 4242 }} onDismiss={() => {}} />);
   expect(screen.getByText(/OFFICE-PC/)).toHaveTextContent("process 4242");
+});
+
+test("shows_where_unsaved_changes_were_kept", () => {
+  render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      recovery={"C:\\data\\recovery\\firma-1.rmvault"}
+      onUnlocked={() => {}}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  const notice = screen.getByText(/could not be saved/);
+  expect(notice).toHaveTextContent("C:\\data\\recovery\\firma-1.rmvault");
+});
+
+test("recovery_notice_can_be_dismissed", async () => {
+  const user = userEvent.setup();
+  useVault.setState({ status: { unlocked: false, path: null, name: null, recovery: "C:\\r\\v-1.rmvault" } });
+  render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      recovery={"C:\\r\\v-1.rmvault"}
+      onUnlocked={() => {}}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(api.vaultRecoveryDismiss).toHaveBeenCalled();
+  expect(useVault.getState().status.recovery).toBeNull();
 });

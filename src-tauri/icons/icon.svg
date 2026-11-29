@@ -1,10 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="180" fill="#1e2127"/>
-  <rect x="64" y="64" width="896" height="150" rx="180" fill="#2f343c"/>
-  <rect x="64" y="140" width="896" height="74" fill="#2f343c"/>
-  <circle cx="190" cy="140" r="28" fill="#22c55e"/>
-  <circle cx="280" cy="140" r="28" fill="#60a5fa"/>
-  <circle cx="370" cy="140" r="28" fill="#c084fc"/>
-  <path d="M230 380 L430 540 L230 700" fill="none" stroke="#22c55e" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="490" y="660" width="300" height="80" rx="40" fill="#d7dae0"/>
+  <rect width="1024" height="1024" rx="220" fill="#0f172a"/>
+  <g transform="rotate(-62 300 640)">
+    <path d="M300 608 H700 Q790 608 820 640 Q720 674 300 674 Z" fill="#e2e8f0"/>
+  </g>
+  <g transform="rotate(-36 300 640)" fill="#cbd5e1">
+    <rect x="300" y="622" width="400" height="38" rx="19"/>
+    <rect x="680" y="568" width="170" height="124" rx="18"/>
+    <rect x="702" y="590" width="126" height="80" rx="8" fill="#0f172a"/>
+  </g>
+  <g transform="rotate(-12 300 640)" fill="#94a3b8">
+    <rect x="300" y="624" width="420" height="34" rx="17"/>
+    <rect x="700" y="596" width="96" height="90" rx="12"/>
+    <rect x="796" y="610" width="40" height="14" rx="4"/>
+    <rect x="796" y="634" width="40" height="14" rx="4"/>
+    <rect x="796" y="658" width="40" height="14" rx="4"/>
+  </g>
+  <rect x="200" y="590" width="640" height="190" rx="95" fill="#2563eb"/>
+  <circle cx="300" cy="685" r="38" fill="#1e3a8a"/>
+  <polyline points="560,640 625,685 560,730" fill="none" stroke="#ffffff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="650" y="716" width="90" height="26" rx="10" fill="#ffffff"/>
 </svg>

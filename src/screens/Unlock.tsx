@@ -2,18 +2,21 @@ import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
+import { useVault } from "../stores/vault";
 import { pickExistingVault, vaultName } from "../lib/vaultFiles";
 import type { OpenResult } from "../types";
 
 interface Props {
   vaultPath: string;
   recent: string[];
+  /** Copy with changes the last lock could not save. */
+  recovery?: string | null;
   onUnlocked: (result: OpenResult) => void;
   onSelectVault: (path: string) => void;
   onCreateNew: () => void;
 }
 
-export default function Unlock({ vaultPath, recent, onUnlocked, onSelectVault, onCreateNew }: Props) {
+export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSelectVault, onCreateNew }: Props) {
   const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,6 +48,11 @@ export default function Unlock({ vaultPath, recent, onUnlocked, onSelectVault, o
 
   const others = recent.filter((p) => p !== vaultPath);
 
+  const dismissRecovery = async () => {
+    await api.vaultRecoveryDismiss().catch(() => {});
+    useVault.setState((v) => ({ status: { ...v.status, recovery: null } }));
+  };
+
   return (
     <form className="screen-card" onSubmit={submit}>
       <h1>{t("unlock.title")}</h1>
@@ -52,6 +60,14 @@ export default function Unlock({ vaultPath, recent, onUnlocked, onSelectVault, o
         <strong>{vaultName(vaultPath)}</strong>
         <div className="muted path">{vaultPath}</div>
       </div>
+      {recovery && (
+        <div className="warn-text">
+          <p>{t("unlock.recovery", { path: recovery })}</p>
+          <button type="button" onClick={dismissRecovery}>
+            {t("unlock.recovery_dismiss")}
+          </button>
+        </div>
+      )}
 
       <label className="field">
         <span>{t("unlock.password")}</span>

@@ -211,7 +211,13 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         w.write_all(&vnc_response(pw, &challenge)).await?;
     }
     if use_auth || version == Version::V3_8 {
-        if let Err(reason) = rd.parse(|b| parse_security_result(b, version)).await? {
+        let result = match rd.parse(|b| parse_security_result(b, version)).await {
+            Ok(r) => r,
+            // Some 3.8 servers send "failed" and close without the reason string.
+            Err(VncError::Disconnected) if rd.buf.len() >= 4 && rd.buf[..4] != [0; 4] => Err(String::new()),
+            Err(e) => return Err(e),
+        };
+        if let Err(reason) = result {
             return if use_auth { Ok(Attempt::AuthFailed) } else { Err(VncError::Refused(reason)) };
         }
     }
@@ -424,7 +430,56 @@ pub fn outgoing_clipboard(text: Option<String>, last: &mut Option<[u8; 32]>, is_
         return None;
     }
     *last = Some(d);
-    Some(t.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
+    // RFB cut text ends lines with LF only.
+    Some(t.replace("\r\n", "\n").chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
+}
+
+/// The message for one key: QEMU Extended Key Event in physical mode (the guest's layout
+/// decides), else a plain key event. A key without a scan code (0) has no QEMU keycode
+/// and goes out as a plain key event even in physical mode.
+pub fn key_message(physical: bool, keysym: u32, scancode: u16, down: bool) -> Option<Vec<u8>> {
+    if physical && scancode != 0 {
+        Some(qemu_key_event(down, keysym, qemu_keycode(scancode)))
+    } else if keysym != 0 {
+        Some(key_event(down, keysym))
+    } else {
+        None
+    }
+}
+
+/// Remember pressed keys; returns the keysym to send. A release uses the keysym the key
+/// was pressed with (same scan code), even if Shift/AltGr changed in between, so the
+/// server never keeps a key down.
+pub fn track_key(pressed: &mut BTreeSet<(u32, u16)>, keysym: u32, scancode: u16, down: bool) -> u32 {
+    if down {
+        pressed.insert((keysym, scancode));
+        return keysym;
+    }
+    let held = if scancode != 0 { pressed.iter().find(|(_, s)| *s == scancode).copied() } else { None };
+    match held {
+        Some(entry) => {
+            pressed.remove(&entry);
+            entry.0
+        }
+        None => {
+            pressed.remove(&(keysym, scancode));
+            keysym
+        }
+    }
+}
+
+/// Server cut text (Latin-1, LF line ends) → local text with Windows line ends.
+pub fn incoming_clipboard(latin1: &[u8]) -> String {
+    let mut text = String::with_capacity(latin1.len() + latin1.len() / 16);
+    let mut prev = 0u8;
+    for &b in latin1 {
+        if b == b'\n' && prev != b'\r' {
+            text.push('\r');
+        }
+        text.push(char::from(b));
+        prev = b;
+    }
+    text
 }
 
 /// Start the session tasks.
@@ -522,7 +577,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
             ServerMsg::ColourMap => {}
             ServerMsg::Bell => (self.events)(VncEvent::Bell),
             ServerMsg::CutText(latin1) => {
-                let text: String = latin1.iter().map(|&b| char::from(b)).collect();
+                let text = incoming_clipboard(&latin1);
                 let mut c = lock(&self.clip);
                 if c.local.is_some() {
                     c.last = Some(digest(&text));
@@ -638,7 +693,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             return;
         }
         loop {
+            // biased: commands (close, keys) before mouse moves, in the order they came
             let ok = tokio::select! {
+                biased;
                 cmd = rx.recv() => match cmd {
                     None | Some(Cmd::Close) => {
                         // Stop reading right away: a closed session must not touch the
@@ -739,13 +796,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     }
 
     async fn key(&mut self, keysym: u32, scancode: u16, down: bool) -> std::io::Result<()> {
-        let physical = self.physical.load(Ordering::SeqCst);
-        if physical {
-            self.w.write_all(&qemu_key_event(down, keysym, qemu_keycode(scancode))).await
-        } else if keysym != 0 {
-            self.w.write_all(&key_event(down, keysym)).await
-        } else {
-            Ok(())
+        match key_message(self.physical.load(Ordering::SeqCst), keysym, scancode, down) {
+            Some(m) => self.w.write_all(&m).await,
+            None => Ok(()),
         }
     }
 
@@ -786,11 +839,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 Ok(())
             }
             VncInput::Key { keysym, scancode, down } => {
-                if down {
-                    self.pressed.insert((keysym, scancode));
-                } else {
-                    self.pressed.remove(&(keysym, scancode));
-                }
+                let keysym = track_key(&mut self.pressed, keysym, scancode, down);
                 self.key(keysym, scancode, down).await
             }
             VncInput::ReleaseAll => {
@@ -829,6 +878,57 @@ mod tests {
         crate::clipboard::set_pending_for_test(None);
         assert_eq!(out, None);
         assert_eq!(last, None, "not remembered either");
+    }
+
+    /// RFB 3.8 server with VNC auth that answers "failed" and closes without a reason.
+    async fn server_failing_without_reason(mut s: tokio::io::DuplexStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 16];
+        s.write_all(b"RFB 003.008\n").await.unwrap();
+        s.read_exact(&mut buf[..12]).await.unwrap();
+        s.write_all(&[1, 2]).await.unwrap();
+        s.read_exact(&mut buf[..1]).await.unwrap();
+        s.write_all(&[7; 16]).await.unwrap();
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&[0, 0, 0, 1]).await.unwrap();
+        // closes here: no reason string
+    }
+
+    #[tokio::test]
+    async fn v38_failure_without_reason_is_a_wrong_password() {
+        let (client, server) = tokio::io::duplex(1024);
+        tokio::spawn(server_failing_without_reason(server));
+        let r = handshake(client, None, Some("wrong"), PixelFormat::high()).await;
+        assert!(matches!(r, Ok(Attempt::AuthFailed)), "{:?}", r.err());
+    }
+
+    #[test]
+    fn physical_mode_without_scancode_sends_a_normal_key_event() {
+        assert_eq!(key_message(true, 0x61, 0x1e, true), Some(qemu_key_event(true, 0x61, 0x1e)));
+        assert_eq!(key_message(true, 0x20ac, 0, true), Some(key_event(true, 0x20ac)));
+        assert_eq!(key_message(false, 0x61, 0x1e, false), Some(key_event(false, 0x61)));
+        assert_eq!(key_message(false, 0, 0x1e, true), None);
+        assert_eq!(key_message(true, 0, 0, true), None);
+    }
+
+    #[test]
+    fn release_uses_the_keysym_of_the_press() {
+        let mut pressed = BTreeSet::new();
+        assert_eq!(track_key(&mut pressed, 0x41, 0x1e, true), 0x41); // "A" with Shift
+        assert_eq!(track_key(&mut pressed, 0x61, 0x1e, false), 0x41, "Shift was released first");
+        assert!(pressed.is_empty());
+        // keys without a scan code are matched by keysym
+        assert_eq!(track_key(&mut pressed, 0x20ac, 0, true), 0x20ac);
+        assert_eq!(track_key(&mut pressed, 0x20ac, 0, false), 0x20ac);
+        assert!(pressed.is_empty());
+    }
+
+    #[test]
+    fn line_ends_are_lf_on_the_wire_and_crlf_locally() {
+        let mut last = None;
+        assert_eq!(outgoing_clipboard(Some("a\r\nb\r\n".into()), &mut last, |_| false), Some(b"a\nb\n".to_vec()));
+        assert_eq!(incoming_clipboard(b"a\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(incoming_clipboard(b"\xfc\n"), "\u{fc}\r\n");
     }
 
     #[test]

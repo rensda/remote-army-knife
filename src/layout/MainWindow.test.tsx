@@ -12,7 +12,7 @@ vi.mock("../api", async (orig) => {
 
 test("locking closes open dialogs", async () => {
   useVault.setState({
-    status: { unlocked: true, path: "C:\v\main.rmvault", name: "main" },
+    status: { unlocked: true, path: "C:\v\main.rmvault", name: "main", recovery: null },
     tree: { folders: [], sessions: [] },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
   });

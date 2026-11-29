@@ -88,10 +88,8 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
                 return Ok(());
             }
         }
-        Auth::Password { password } if !password.is_empty() => {
-            if try_password(h, ctx, password.expose()).await? {
-                return Ok(());
-            }
+        Auth::Password { password } if !password.is_empty() && try_password(h, ctx, password.expose()).await? => {
+            return Ok(());
         }
         _ => {}
     }

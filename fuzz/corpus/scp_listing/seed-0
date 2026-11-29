@@ -1,0 +1,4 @@
+total 8
+drwxr-xr-x  2 0 0 4096 Nov 29 10:00 .
+-rw-r--r--  1 1000 1000 12 Jan  1  2025 a b.txt
+lrwxrwxrwx 1 0 0 4 Nov 29 10:00 l -> /etc

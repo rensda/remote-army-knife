@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Wrong master password, or the file has been damaged.",
       "corrupt": "The vault file is damaged or has been tampered with.",
-      "unsupported_version": "This vault was created by a newer version of RemoteManager. Please update.",
+      "unsupported_version": "This vault was created by a newer version of Remote Army Knife. Please update.",
       "unsupported_kdf": "This vault uses security settings this version does not accept.",
       "empty_password": "The master password must not be empty.",
       "conflict": "The vault file was changed elsewhere since you opened it.",
@@ -45,7 +45,8 @@
       "cancelled": "Login cancelled.",
       "unreachable": "The server could not be reached.",
       "protocol": "The connection failed because of a protocol error.",
-      "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network."
+      "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network.",
+      "prompt_timeout": "The question was not answered in time. Connect again to retry."
     },
     "files": {
       "not_found": "The file or folder does not exist.",
@@ -82,7 +83,7 @@
     "vnc": {
       "unreachable": "The VNC server cannot be reached.",
       "timeout": "The VNC server did not answer in time.",
-      "unsupported_security": "The VNC server requires a login method that is not supported (only none and VNC password).",
+      "unsupported_security": "The VNC server requires a login method that is not supported (only none and VNC password). RealVNC Server: set Authentication to “VNC password” in its options.",
       "auth_failed": "Wrong VNC password.",
       "no_password": "No password was entered.",
       "refused": "The VNC server refused the connection.",
@@ -94,7 +95,7 @@
     }
   },
   "welcome": {
-    "title": "Welcome to RemoteManager",
+    "title": "Welcome to Remote Army Knife",
     "subtitle": "All your connections in one encrypted file you can take anywhere.",
     "create": "Create new vault…",
     "open": "Open existing vault…"
@@ -107,7 +108,9 @@
     "other": "Open other vault…",
     "new": "Create new vault…",
     "recent": "Recent vaults",
-    "in_use_by": "This vault is also open on {{host}} (process {{pid}}). Changes made in two places at once can conflict."
+    "in_use_by": "This vault is also open on {{host}} (process {{pid}}). Changes made in two places at once can conflict.",
+    "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}",
+    "recovery_dismiss": "Dismiss"
   },
   "create": {
     "title": "Create new vault",
@@ -154,7 +157,7 @@
     "favorite": "Favourite",
     "toggle_sidebar": "Show sidebar",
     "settings": "Settings…",
-    "about": "About RemoteManager",
+    "about": "About Remote Army Knife",
     "known_hosts": "Known hosts…"
   },
   "tree": {
@@ -199,7 +202,7 @@
     "copy_on_select": "Copy selected terminal text automatically"
   },
   "about": {
-    "title": "About RemoteManager",
+    "title": "About Remote Army Knife",
     "version": "Version {{version}}",
     "license": "Free and open source under the MIT or Apache-2.0 licence."
   },
@@ -262,7 +265,9 @@
     "vnc_quality_high": "High (32 bit)",
     "vnc_quality_low": "Low (16 bit, less bandwidth)",
     "vnc_view_only": "View only",
-    "vnc_password_hint": "VNC only uses the first 8 characters of the password."
+    "vnc_password_hint": "VNC only uses the first 8 characters of the password.",
+    "vnc_tunnel_deleted": "(deleted)",
+    "tunnel_missing": "This SSH session no longer exists. Choose another tunnel or none."
   },
   "folder": {
     "new_title": "New folder",
@@ -399,7 +404,8 @@
       "trust_new": "Trust new certificate",
       "old": "Stored certificate",
       "new": "Presented certificate",
-      "fingerprint": "Fingerprint (SHA-256)"
+      "fingerprint": "Fingerprint (SHA-256)",
+      "name_mismatch": "This certificate was issued for a different name than {{host}}. That happens when you connect by IP address or by a name the certificate does not list – or when someone is intercepting the connection."
     },
     "login_title": "Sign in",
     "login_user": "User name",

@@ -6,7 +6,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use remote_manager_lib::rdp::cert::fingerprint;
+use remote_manager_lib::rdp::cert::{fingerprint, CertAsk};
 use remote_manager_lib::rdp::connect::{connect, ChannelSetup, LoginAnswer, RdpError, RdpUi};
 use remote_manager_lib::rdp::RdpParams;
 use rm_vault::RdpResolution;
@@ -29,7 +29,8 @@ impl TestUi {
 
 #[async_trait]
 impl RdpUi for TestUi {
-    async fn confirm_cert(&self, _host: &str, _port: u16, fingerprint: &str, old: Option<&str>) -> bool {
+    async fn confirm_cert(&self, _host: &str, _port: u16, ask: &CertAsk) -> bool {
+        let (fingerprint, old) = (&ask.fingerprint, ask.old_fingerprint.as_deref());
         self.log.lock().unwrap().push(format!("confirm {fingerprint} old={old:?}"));
         self.confirm
     }

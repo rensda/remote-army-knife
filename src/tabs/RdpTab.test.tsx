@@ -79,7 +79,7 @@ const desktop = () => screen.getByLabelText("Remote desktop");
 beforeEach(() => {
   vi.clearAllMocks();
   useSshPrompts.setState({ byTab: {} });
-  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } });
 });
 
 test("connects with the tab size and reports connected in the status", async () => {
@@ -174,6 +174,7 @@ test("F11 toggles fullscreen and is not sent to the server", async () => {
 test("resize_is_debounced", async () => {
   await connected();
   emit({ type: "resizable" });
+  vi.mocked(api.rdpResize).mockClear(); // the catch-up resize
   vi.useFakeTimers();
   try {
     for (let i = 0; i < 5; i++) {
@@ -202,12 +203,28 @@ test("no_resize_when_not_resizable", async () => {
   expect(api.rdpResize).not.toHaveBeenCalled();
 });
 
+test("background_tab_connects_with_the_default_size", async () => {
+  const w = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(0);
+  const h = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(0);
+  open();
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.rdpConnect).mock.calls[0][0]).toMatchObject({ width: 1024, height: 768 });
+  w.mockRestore();
+  h.mockRestore();
+});
+
+test("resizable_catches_up_with_the_tab_size", async () => {
+  await connected();
+  emit({ type: "resizable" });
+  expect(api.rdpResize).toHaveBeenCalledWith("t1", 800, 600, expect.any(Number));
+});
+
 test("cert_question_is_queued_as_prompt", async () => {
   open();
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
-  emit({ type: "certQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null });
+  emit({ type: "certQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true });
   expect(useSshPrompts.getState().forTab("t1")).toEqual([
-    { type: "rdpCertQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null },
+    { type: "rdpCertQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true },
   ]);
 });
 

@@ -116,6 +116,8 @@ export interface VaultStatus {
   unlocked: boolean;
   path: string | null;
   name: string | null;
+  /** Copy holding changes a lock could not save (same password), or null. */
+  recovery: string | null;
 }
 
 export interface LockHolder {
@@ -157,6 +159,8 @@ export interface KnownHost {
 export interface Settings {
   language: string | null;
   recentVaults: string[];
+  /** Owned by the core: recovery copy not yet opened or dismissed. */
+  pendingRecovery?: string | null;
   autolockMinutes: number | null;
   copyOnSelect: boolean;
 }
@@ -206,6 +210,8 @@ export type RdpEvent =
       port: number;
       fingerprint: string;
       oldFingerprint: string | null;
+      /** Issued for a different host name (possibly by a trusted authority). */
+      nameMismatch: boolean;
     }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }

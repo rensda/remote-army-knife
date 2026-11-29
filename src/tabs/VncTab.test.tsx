@@ -90,7 +90,7 @@ const desktop = () => screen.getByLabelText("Remote desktop");
 beforeEach(() => {
   vi.clearAllMocks();
   useSshPrompts.setState({ byTab: {} });
-  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } });
 });
 
 test("connects_after_warning_without_tunnel", async () => {

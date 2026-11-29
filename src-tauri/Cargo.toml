@@ -8,7 +8,8 @@ publish = false
 
 [lib]
 name = "remote_manager_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: the staticlib/cdylib types of the Tauri template are for mobile builds.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -54,9 +55,15 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Power",
   "Win32_System_RemoteDesktop",
+  "Win32_System_Registry",
+  "Win32_Globalization",
+  "Win32_UI_Shell",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# Same versions as wry uses: ask the WebView2 loader whether a runtime is usable.
+webview2-com = "0.39.1"
+windows-core = "0.62"
 
 [dev-dependencies]
 async-trait = "0.1.92"
@@ -68,3 +75,7 @@ des = "0.9"
 flate2 = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }
+
+[features]
+# Fuzz entry points (src/fuzz.rs, rm_vault::fuzz) for cargo-fuzz and tests/fuzz_smoke.rs.
+fuzzing = ["rm-vault/fuzzing"]

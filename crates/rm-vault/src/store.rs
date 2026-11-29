@@ -181,6 +181,26 @@ impl UnlockedVault {
         Ok(())
     }
 
+    /// Whether the vault file at `path` uses this vault's key (same salt and wrapped data
+    /// key), e.g. a copy made with [`Self::save_as_copy`]. Unreadable files: `false`.
+    pub fn shares_key_with(&self, path: &Path) -> bool {
+        fs::read(path)
+            .ok()
+            .and_then(|b| Header::parse(&b).ok())
+            .is_some_and(|h| h.salt == self.header.salt && h.wrapped_dek == self.header.wrapped_dek)
+    }
+
+    /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
+    /// place and without a `.bak`.
+    pub fn rekey_file(path: &Path, old_password: &str, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
+        let v = UnlockedVault::open(path, old_password)?;
+        let (mut header, dek) = new_header(new_password, kdf)?;
+        header.revision = v.header.revision + 1;
+        let bytes = encode(&header, &dek, &v.data)?;
+        write_atomic(path, &bytes)?;
+        Ok(())
+    }
+
     /// Copy the encrypted vault file as it is on disk to `dest`.
     pub fn export_backup(&self, dest: &Path) -> Result<(), VaultError> {
         let bytes = self.current_file_unchanged()?;

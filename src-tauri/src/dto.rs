@@ -171,6 +171,9 @@ pub struct VaultStatus {
     pub unlocked: bool,
     pub path: Option<String>,
     pub name: Option<String>,
+    /// A locked vault held changes that could not be saved (conflict, file gone): they
+    /// were written to this copy, which opens with the same password.
+    pub recovery: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

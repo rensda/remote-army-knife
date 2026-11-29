@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Falsches Master-Passwort oder die Datei ist beschädigt.",
       "corrupt": "Die Tresor-Datei ist beschädigt oder wurde manipuliert.",
-      "unsupported_version": "Dieser Tresor wurde mit einer neueren Version von RemoteManager erstellt. Bitte aktualisieren.",
+      "unsupported_version": "Dieser Tresor wurde mit einer neueren Version von Remote Army Knife erstellt. Bitte aktualisieren.",
       "unsupported_kdf": "Dieser Tresor verwendet Sicherheitseinstellungen, die diese Version nicht akzeptiert.",
       "empty_password": "Das Master-Passwort darf nicht leer sein.",
       "conflict": "Die Tresor-Datei wurde seit dem Öffnen an anderer Stelle geändert.",
@@ -45,7 +45,8 @@
       "cancelled": "Anmeldung abgebrochen.",
       "unreachable": "Der Server ist nicht erreichbar.",
       "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
-      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust."
+      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust.",
+      "prompt_timeout": "Die Rückfrage wurde nicht rechtzeitig beantwortet. Verbinden Sie erneut, um es nochmals zu versuchen."
     },
     "files": {
       "not_found": "Die Datei oder der Ordner existiert nicht.",
@@ -82,7 +83,7 @@
     "vnc": {
       "unreachable": "Der VNC-Server ist nicht erreichbar.",
       "timeout": "Der VNC-Server hat nicht rechtzeitig geantwortet.",
-      "unsupported_security": "Der VNC-Server verlangt eine Anmeldeart, die nicht unterstützt wird (nur ohne Passwort und VNC-Passwort).",
+      "unsupported_security": "Der VNC-Server verlangt eine Anmeldeart, die nicht unterstützt wird (nur ohne Passwort und VNC-Passwort). RealVNC Server: In den Optionen unter Authentifizierung „VNC-Passwort“ wählen.",
       "auth_failed": "Falsches VNC-Passwort.",
       "no_password": "Es wurde kein Passwort eingegeben.",
       "refused": "Der VNC-Server hat die Verbindung abgelehnt.",
@@ -94,7 +95,7 @@
     }
   },
   "welcome": {
-    "title": "Willkommen bei RemoteManager",
+    "title": "Willkommen bei Remote Army Knife",
     "subtitle": "Alle Verbindungen in einer verschlüsselten Datei, die du überallhin mitnehmen kannst.",
     "create": "Neuen Tresor anlegen…",
     "open": "Vorhandenen Tresor öffnen…"
@@ -107,7 +108,9 @@
     "other": "Anderen Tresor öffnen…",
     "new": "Neuen Tresor anlegen…",
     "recent": "Zuletzt verwendet",
-    "in_use_by": "Dieser Tresor ist auch auf {{host}} geöffnet (Prozess {{pid}}). Gleichzeitige Änderungen an zwei Stellen können zu Konflikten führen."
+    "in_use_by": "Dieser Tresor ist auch auf {{host}} geöffnet (Prozess {{pid}}). Gleichzeitige Änderungen an zwei Stellen können zu Konflikten führen.",
+    "recovery": "Änderungen, die vor dem letzten Sperren nicht gespeichert werden konnten, liegen in einer Kopie, die sich mit demselben Passwort öffnen lässt: {{path}}",
+    "recovery_dismiss": "Ausblenden"
   },
   "create": {
     "title": "Neuen Tresor anlegen",
@@ -154,7 +157,7 @@
     "favorite": "Favorit",
     "toggle_sidebar": "Seitenleiste anzeigen",
     "settings": "Einstellungen…",
-    "about": "Über RemoteManager",
+    "about": "Über Remote Army Knife",
     "known_hosts": "Bekannte Hosts…"
   },
   "tree": {
@@ -199,7 +202,7 @@
     "copy_on_select": "Markierten Terminal-Text automatisch kopieren"
   },
   "about": {
-    "title": "Über RemoteManager",
+    "title": "Über Remote Army Knife",
     "version": "Version {{version}}",
     "license": "Frei und quelloffen unter der MIT- oder Apache-2.0-Lizenz."
   },
@@ -262,7 +265,9 @@
     "vnc_quality_high": "Hoch (32 Bit)",
     "vnc_quality_low": "Niedrig (16 Bit, weniger Bandbreite)",
     "vnc_view_only": "Nur ansehen",
-    "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts."
+    "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts.",
+    "vnc_tunnel_deleted": "(gelöscht)",
+    "tunnel_missing": "Diese SSH-Sitzung gibt es nicht mehr. Wählen Sie einen anderen Tunnel oder keinen."
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -399,7 +404,8 @@
       "trust_new": "Neuem Zertifikat vertrauen",
       "old": "Gespeichertes Zertifikat",
       "new": "Vorgelegtes Zertifikat",
-      "fingerprint": "Fingerabdruck (SHA-256)"
+      "fingerprint": "Fingerabdruck (SHA-256)",
+      "name_mismatch": "Dieses Zertifikat wurde für einen anderen Namen als {{host}} ausgestellt. Das passiert, wenn Sie über die IP-Adresse oder einen Namen verbinden, den das Zertifikat nicht enthält – oder wenn jemand die Verbindung abfängt."
     },
     "login_title": "Anmelden",
     "login_user": "Benutzername",

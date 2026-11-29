@@ -37,6 +37,12 @@ pub struct MemFs {
     pub knobs: Arc<Mutex<Knobs>>,
 }
 
+impl Default for MemFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MemFs {
     pub fn new() -> MemFs {
         MemFs { vfs: Arc::new(Mutex::new(Vfs::default())), knobs: Arc::default() }

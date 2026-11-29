@@ -16,6 +16,7 @@
     "allow-vault-create",
     "allow-vault-open",
     "allow-vault-lock",
+    "allow-vault-recovery-dismiss",
     "allow-vault-change-password",
     "allow-vault-export",
     "allow-vault-save-as-copy",

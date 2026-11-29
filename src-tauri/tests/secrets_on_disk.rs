@@ -1,0 +1,181 @@
+//! Spec 14: no secret reaches the disk in clear text. A full round (create a vault, store
+//! a session password, connect over SSH with it, trust the host key, lock, save settings)
+//! runs in a temp folder; afterwards no file in the data folder, the vault folder or the
+//! new files in %TEMP% may contain either canary, in UTF-8 or UTF-16LE.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use remote_manager_lib::dto::{AuthInput, AuthKind, SessionInput, SessionOptionsDto};
+use remote_manager_lib::service::VaultService;
+use remote_manager_lib::ssh::client::{
+    connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi,
+};
+use rm_vault::{KdfParams, Protocol};
+use support::*;
+
+const MASTER: &str = "Kanarienvogel-M4ster!";
+const SESSION_PW: &str = "Kanarienvogel-Sitzung!";
+
+#[derive(Default)]
+struct Ui {
+    output: std::sync::Mutex<Vec<u8>>,
+}
+
+#[async_trait::async_trait]
+impl SshUi for Ui {
+    async fn host_key(&self, _q: HostKeyQuestion) -> bool {
+        true
+    }
+    async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
+        None
+    }
+    fn output(&self, utf8: Vec<u8>) {
+        self.output.lock().unwrap().extend_from_slice(&utf8);
+    }
+    fn closed(&self, _reason: DisconnectReason) {}
+    fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, _fingerprint: &str) {}
+    fn password_to_save(&self, _password: zeroize::Zeroizing<String>) {}
+}
+
+fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => files_below(&p, out),
+            Ok(t) if t.is_file() => out.push(p),
+            _ => {}
+        }
+    }
+}
+
+fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Every file in `roots` (recursively) and every file in the temp folder changed since
+/// `since`, that contains a canary.
+fn leaks(roots: &[&Path], since: SystemTime, canaries: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    for r in roots {
+        files_below(r, &mut files);
+    }
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in entries.flatten() {
+            let fresh = e.metadata().and_then(|m| m.modified()).map(|t| t >= since).unwrap_or(false);
+            match e.file_type() {
+                Ok(t) if fresh && t.is_file() => files.push(e.path()),
+                Ok(t) if fresh && t.is_dir() => files_below(&e.path(), &mut files),
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    let needles: Vec<Vec<u8>> = canaries
+        .iter()
+        .flat_map(|c| [c.as_bytes().to_vec(), utf16(c)])
+        .collect();
+    let mut found = Vec::new();
+    for f in files {
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        if needles.iter().any(|n| contains(&bytes, n)) {
+            found.push(f.display().to_string());
+        }
+    }
+    found
+}
+
+fn canary_session(port: u16) -> SessionInput {
+    SessionInput {
+        id: None,
+        folder_id: None,
+        name: "canary".into(),
+        protocol: Protocol::Ssh,
+        host: "127.0.0.1".into(),
+        port,
+        username: Some(USER.into()),
+        favorite: false,
+        notes: String::new(),
+        auth: AuthInput {
+            kind: AuthKind::Password,
+            password: Some(SESSION_PW.into()),
+            private_key: None,
+            passphrase: None,
+        },
+        options: SessionOptionsDto::default(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_secret_reaches_the_disk() {
+    let since = SystemTime::now() - Duration::from_secs(1);
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let vault_dir = dir.path().join("vaults");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+
+    let server = start(ServerOptions { password: SESSION_PW, ..Default::default() }).await;
+
+    let mut svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
+    svc.vault_create(&vault_dir.join("main.rmvault"), MASTER).unwrap();
+    let id = svc.session_save(canary_session(server.port)).unwrap();
+
+    // Connect with the stored password (the vault's copy, as the app does).
+    let params = svc.connect_params(&id, 80, 24).unwrap();
+    let ui = Arc::new(Ui::default());
+    let conn = connect(params, vec![], ui.clone()).await.expect("login with the stored password");
+    conn.input(b"echo hello\r".to_vec());
+    for _ in 0..100 {
+        if contains(&ui.output.lock().unwrap(), b"hello") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    svc.known_host_trust("127.0.0.1", server.port, "ssh-ed25519", "SHA256:canary-test").unwrap();
+    conn.close();
+
+    // Someone else saves the file: our next change cannot be saved, and the lock keeps
+    // it in an (encrypted) recovery copy in the data folder.
+    let vault_file = vault_dir.join("main.rmvault");
+    let mut other = rm_vault::UnlockedVault::open(&vault_file, MASTER).unwrap();
+    other.data.folders.clear();
+    other.save().unwrap();
+    drop(other);
+    let mut again = canary_session(server.port);
+    again.name = "canary-2".into();
+    assert!(svc.session_save(again).is_err(), "conflict");
+
+    // Lock, then save settings (written after locking, as on app exit).
+    svc.vault_lock();
+    let settings = svc.settings_get();
+    svc.settings_set(settings).unwrap();
+    drop(svc);
+
+    let found = leaks(&[&data_dir, &vault_dir], since, &[MASTER, SESSION_PW]);
+    assert!(found.is_empty(), "canary found in: {found:?}");
+    // the test really wrote something there
+    assert!(vault_dir.join("main.rmvault").is_file());
+    assert!(data_dir.join("settings.json").is_file());
+    assert_eq!(std::fs::read_dir(data_dir.join("recovery")).unwrap().count(), 1, "recovery copy written");
+}
+
+/// The scan itself works: a file with the canary is reported.
+#[test]
+fn scan_finds_a_planted_canary() {
+    let since = SystemTime::now() - Duration::from_secs(1);
+    let dir = tempfile::tempdir().unwrap();
+    // its own canary: tests run in parallel and the other one also scans %TEMP%
+    const PLANTED: &str = "Kanarienvogel-gepflanzt!";
+    std::fs::write(dir.path().join("utf16.txt"), utf16(PLANTED)).unwrap();
+    let found = leaks(&[dir.path()], since, &[PLANTED]);
+    assert_eq!(found.len(), 1, "{found:?}");
+}

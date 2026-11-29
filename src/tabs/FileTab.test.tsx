@@ -73,7 +73,7 @@ beforeEach(() => {
     (args.events as unknown as { onmessage: (e: SshEvent) => void }).onmessage({ type: "connected", legacy: false, mode: "sftp" });
   });
   useTabs.setState({ tabs: [tab], activeId: "t1" });
-  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } });
 });
 
 /** Like MainWindow: the tab prop comes from the store, so state updates re-render. */

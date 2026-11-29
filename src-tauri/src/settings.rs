@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
 const PORTABLE_FLAG: &str = "portable.flag";
+const DATA_DIR: &str = "RAK";
+const LEGACY_DATA_DIR: &str = "RemoteManager";
 const MAX_RECENT: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,9 +24,18 @@ impl AppPaths {
     /// then kept in `<exe_dir>/data`, nothing goes to the user profile.
     pub fn detect(exe_dir: &Path, appdata: &Path) -> AppPaths {
         let portable = exe_dir.join(PORTABLE_FLAG).is_file();
-        let data_dir =
-            if portable { exe_dir.join("data") } else { appdata.join("RemoteManager") };
+        let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
         AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir }
+    }
+
+    /// `detect`, plus taking over the settings of the old name when installed. A failed
+    /// copy only means starting with defaults.
+    pub fn prepare(exe_dir: &Path, appdata: &Path) -> AppPaths {
+        let p = AppPaths::detect(exe_dir, appdata);
+        if !p.portable {
+            let _ = migrate_legacy(appdata);
+        }
+        p
     }
 
     /// Resolve from the running executable and the OS config directory.
@@ -38,8 +49,22 @@ impl AppPaths {
             .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| exe_dir.clone());
-        AppPaths::detect(&exe_dir, &appdata)
+        AppPaths::prepare(&exe_dir, &appdata)
     }
+}
+
+/// Copies the known files of `%APPDATA%\RemoteManager` (the app's earlier name) into
+/// `%APPDATA%\RAK` once, if `RAK` does not exist yet. Vaults live elsewhere and are not
+/// touched; the WebView cache is rebuilt. Returns whether anything was copied.
+pub fn migrate_legacy(appdata: &Path) -> io::Result<bool> {
+    let old = appdata.join(LEGACY_DATA_DIR);
+    let new = appdata.join(DATA_DIR);
+    if new.exists() || !old.join(SETTINGS_FILE).is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&new)?;
+    fs::copy(old.join(SETTINGS_FILE), new.join(SETTINGS_FILE))?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +76,9 @@ pub struct Settings {
     /// Minutes of inactivity before the vault locks; `None` = never.
     pub autolock_minutes: Option<u32>,
     pub copy_on_select: bool,
+    /// A recovery copy (unsaved changes kept by a lock) the user has not opened or
+    /// dismissed yet; shown on the unlock screen, also after a restart.
+    pub pending_recovery: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -60,6 +88,7 @@ impl Default for Settings {
             recent_vaults: Vec::new(),
             autolock_minutes: Some(15),
             copy_on_select: true,
+            pending_recovery: None,
         }
     }
 }
@@ -73,10 +102,24 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Atomic: a crash or full disk mid-write never leaves a truncated `settings.json`.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
+        self.save_with(dir, |tmp, dest| fs::rename(tmp, dest))
+    }
+
+    fn save_with(&self, dir: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        fs::write(dir.join(SETTINGS_FILE), json)
+        let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
+        let written = fs::File::create(&tmp).and_then(|mut f| {
+            io::Write::write_all(&mut f, &json)?;
+            f.sync_all()
+        });
+        let result = written.and_then(|()| rename(&tmp, &dir.join(SETTINGS_FILE)));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 
     pub fn push_recent(&mut self, p: PathBuf) {
@@ -102,13 +145,88 @@ mod tests {
     }
 
     #[test]
-    fn installed_uses_appdata() {
+    fn save_replaces_the_file_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), b"{\"language\":\"it\"}").unwrap();
+        let s = Settings { language: Some("de".into()), ..Settings::default() };
+        s.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("de"));
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        assert!(s.save_with(dir.path(), |_tmp, _dest| Err(io::Error::other("rename failed"))).is_err());
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("de"), "old file intact");
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "temp file removed after a failed rename: {names:?}");
+    }
+
+    #[test]
+    fn default_data_dir_is_rak() {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
         let p = AppPaths::detect(exe.path(), appdata.path());
         assert!(!p.portable);
-        assert_eq!(p.data_dir, appdata.path().join("RemoteManager"));
-        assert_eq!(p.webview_dir, appdata.path().join("RemoteManager").join("webview"));
+        assert_eq!(p.data_dir, appdata.path().join("RAK"));
+        assert_eq!(p.webview_dir, appdata.path().join("RAK").join("webview"));
+    }
+
+    #[test]
+    fn migrates_old_settings_once() {
+        let appdata = tempfile::tempdir().unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(old.join("webview")).unwrap();
+        fs::write(old.join("settings.json"), br#"{"language":"de"}"#).unwrap();
+        fs::write(old.join("webview").join("cache"), b"x").unwrap();
+        assert!(migrate_legacy(appdata.path()).unwrap());
+        let new = appdata.path().join("RAK");
+        assert_eq!(fs::read(new.join("settings.json")).unwrap(), br#"{"language":"de"}"#);
+        assert!(!new.join("webview").exists(), "only known files are copied");
+        assert!(old.join("settings.json").is_file(), "copied, not moved");
+        // second call: RAK exists, nothing is overwritten
+        fs::write(new.join("settings.json"), br#"{"language":"fr"}"#).unwrap();
+        assert!(!migrate_legacy(appdata.path()).unwrap());
+        assert_eq!(fs::read(new.join("settings.json")).unwrap(), br#"{"language":"fr"}"#);
+    }
+
+    #[test]
+    fn migration_without_old_dir_does_nothing() {
+        let appdata = tempfile::tempdir().unwrap();
+        assert!(!migrate_legacy(appdata.path()).unwrap());
+        assert!(!appdata.path().join("RAK").exists());
+    }
+
+    #[test]
+    fn portable_never_touches_appdata() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.json"), b"{}").unwrap();
+        let p = AppPaths::prepare(exe.path(), appdata.path());
+        assert!(p.portable);
+        assert!(!appdata.path().join("RAK").exists());
+    }
+
+    #[test]
+    fn installed_prepare_migrates() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.json"), b"{}").unwrap();
+        let p = AppPaths::prepare(exe.path(), appdata.path());
+        assert!(!p.portable);
+        assert!(p.data_dir.join("settings.json").is_file());
+    }
+
+    #[test]
+    fn tauri_conf_names_rak() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["productName"], "Remote Army Knife");
+        assert_eq!(conf["mainBinaryName"], "RAK");
+        assert_eq!(conf["version"], "1.0.0");
+        assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 
     #[test]
@@ -123,9 +241,7 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Settings::default();
-        s.language = Some("de".into());
-        s.autolock_minutes = None;
+        let s = Settings { language: Some("de".into()), autolock_minutes: None, ..Settings::default() };
         s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
     }
@@ -152,7 +268,7 @@ mod tests {
         s.push_recent(PathBuf::from("v5.rmvault"));
         assert_eq!(s.recent_vaults.len(), 10);
         assert_eq!(s.recent_vaults[0], PathBuf::from("v5.rmvault"));
-        assert_eq!(s.recent_vaults.iter().filter(|p| **p == PathBuf::from("v5.rmvault")).count(), 1);
+        assert_eq!(s.recent_vaults.iter().filter(|p| p.as_path() == std::path::Path::new("v5.rmvault")).count(), 1);
         assert_eq!(s.recent_vaults[1], PathBuf::from("v11.rmvault"));
     }
 
@@ -161,6 +277,6 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "recentVaults"]);
+        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "pendingRecovery", "recentVaults"]);
     }
 }

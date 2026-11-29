@@ -49,9 +49,26 @@ pub fn decide(status: &CertStatus, fingerprint: &str, confirmed: Option<&str>) -
     CertDecision::Ask { fingerprint: fingerprint.to_string(), old_fingerprint }
 }
 
+/// What the user is asked after the strict check failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertAsk {
+    pub fingerprint: String,
+    /// Set when the certificate changed since it was remembered.
+    pub old_fingerprint: Option<String>,
+    /// The certificate is not issued for the host name we connect to (it may still come
+    /// from a trusted authority): the dialog says so.
+    pub name_mismatch: bool,
+}
+
+/// rustls reports a wrong host name as `NotValidForName` (older) or "not valid for name".
+pub fn is_name_mismatch(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("notvalidforname") || e.contains("not valid for name")
+}
+
 #[derive(Default)]
 struct GateState {
-    question: Option<(String, Option<String>)>,
+    question: Option<CertAsk>,
     pinned: bool,
 }
 
@@ -71,7 +88,7 @@ impl CertGate {
     /// Called by `ironrdp_tls` only when the strict check (system CA + hostname) failed.
     pub fn callback(&self) -> TlsCallback {
         let gate = self.clone();
-        Arc::new(move |der: &[u8], _endpoint: &str, _error: &str| {
+        Arc::new(move |der: &[u8], _endpoint: &str, error: &str| {
             let fp = fingerprint(der);
             let decision = decide(&(gate.lookup)(&fp), &fp, gate.confirmed.as_deref());
             let mut s = gate.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -81,15 +98,15 @@ impl CertGate {
                     true
                 }
                 CertDecision::Ask { fingerprint, old_fingerprint } => {
-                    s.question = Some((fingerprint, old_fingerprint));
+                    s.question = Some(CertAsk { fingerprint, old_fingerprint, name_mismatch: is_name_mismatch(error) });
                     false
                 }
             }
         })
     }
 
-    /// The question recorded by a rejected handshake: (fingerprint, old fingerprint).
-    pub fn take_question(&self) -> Option<(String, Option<String>)> {
+    /// The question recorded by a rejected handshake.
+    pub fn take_question(&self) -> Option<CertAsk> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).question.take()
     }
 
@@ -146,9 +163,25 @@ mod tests {
         let gate = CertGate::new(lookup(CertStatus::Unknown), None);
         let cb = gate.callback();
         assert!(!cb(b"der-bytes", "dc01", "UnknownIssuer"));
-        assert_eq!(gate.take_question(), Some((fingerprint(b"der-bytes"), None)));
+        assert_eq!(
+            gate.take_question(),
+            Some(CertAsk { fingerprint: fingerprint(b"der-bytes"), old_fingerprint: None, name_mismatch: false })
+        );
         assert_eq!(gate.take_question(), None, "taken once");
         assert!(!gate.pinned());
+    }
+
+    #[test]
+    fn gate_records_a_name_mismatch() {
+        let gate = CertGate::new(lookup(CertStatus::Unknown), None);
+        let cb = gate.callback();
+        assert!(!cb(b"der", "dc01", "invalid peer certificate: NotValidForName"));
+        assert!(gate.take_question().unwrap().name_mismatch);
+        let msg = "invalid peer certificate: certificate not valid for name \"dc01\"; certificate is only valid for DnsName(\"dc02\")";
+        assert!(!cb(b"der", "dc01", msg));
+        assert!(gate.take_question().unwrap().name_mismatch);
+        assert!(!cb(b"der", "dc01", "invalid peer certificate: UnknownIssuer"));
+        assert!(!gate.take_question().unwrap().name_mismatch);
     }
 
     #[test]
@@ -163,7 +196,7 @@ mod tests {
     fn gate_accepts_only_the_confirmed_fingerprint() {
         let gate = CertGate::new(lookup(CertStatus::Unknown), Some(fingerprint(b"shown")));
         assert!(!gate.callback()(b"other", "dc01", "UnknownIssuer"));
-        assert_eq!(gate.take_question().map(|q| q.0), Some(fingerprint(b"other")));
+        assert_eq!(gate.take_question().map(|q| q.fingerprint), Some(fingerprint(b"other")));
         assert!(gate.callback()(b"shown", "dc01", "UnknownIssuer"));
         assert!(gate.pinned());
     }

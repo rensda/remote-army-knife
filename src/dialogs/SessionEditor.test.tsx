@@ -206,3 +206,30 @@ test("vnc password hint about 8 characters", async () => {
   await user.click(screen.getByRole("tab", { name: "Login" }));
   expect(screen.getByText(/first 8 characters/)).toBeInTheDocument();
 });
+
+test("deleted_tunnel_is_shown_and_must_be_replaced_before_saving", async () => {
+  const user = userEvent.setup();
+  useVault.setState({ tree: { folders: [], sessions } as never });
+  vi.mocked(api.sessionGet).mockResolvedValueOnce({
+    ...detail,
+    protocol: "vnc",
+    port: 5900,
+    authKind: "password",
+    options: { ...DEFAULT_OPTIONS, vncTunnel: "gone" },
+  });
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={() => {}} />);
+  await screen.findByDisplayValue("web01");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  const picker = screen.getByLabelText("SSH tunnel");
+  expect(picker).toHaveValue("gone");
+  expect(picker).toHaveTextContent("(deleted)");
+  await user.click(screen.getByRole("tab", { name: "General" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  expect(await screen.findByText(/no longer exists/)).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ options: expect.objectContaining({ vncTunnel: "ssh-1" }) }),
+  );
+});

@@ -1,0 +1,70 @@
+[package]
+name = "rak-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+remote-manager = { path = "../src-tauri", features = ["fuzzing"] }
+rm-vault = { path = "../crates/rm-vault", features = ["fuzzing"] }
+
+# Own workspace: cargo-fuzz builds with nightly and sanitizer flags, separately from the app.
+[workspace]
+members = ["."]
+
+# Same patches as the main workspace (see ../third_party/patched/README.md).
+[patch.crates-io]
+picky = { path = "../third_party/patched/picky-7.0.0-rc.26" }
+sspi = { path = "../third_party/patched/sspi-0.23.0" }
+winscard = { path = "../third_party/patched/winscard-0.4.0" }
+
+[profile.release]
+debug = 1
+
+
+[[bin]]
+name = "vault_header"
+path = "fuzz_targets/vault_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_payload"
+path = "fuzz_targets/vault_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telnet"
+path = "fuzz_targets/telnet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_messages"
+path = "fuzz_targets/rfb_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zrle"
+path = "fuzz_targets/zrle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scp_listing"
+path = "fuzz_targets/scp_listing.rs"
+test = false
+doc = false
+bench = false
