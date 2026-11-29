@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 – unreleased
+## 1.1.0 – 2026-11-29
 
 ### Credentials
 
@@ -38,7 +38,7 @@
 
 - **Help → About** has "Support RAK" (PayPal link and a QR code, drawn by RAK itself, nothing is loaded from the internet) and "Send a feature request" (opens a new mail with the RAK version).
 
-## 1.0.0 – unreleased (release candidate)
+## 1.0.0 – not published (release candidate)
 
 First release, under the new name **RAK – Remote Army Knife** (formerly "RemoteManager").
 
