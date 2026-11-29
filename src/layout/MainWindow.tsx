@@ -87,7 +87,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         await mutate(fn);
       } catch (e) {
         const code = e instanceof ApiError ? e.code : "unknown";
-        // conflict / missing file are handled by the save-problem dialog
+        // a change waiting in the core (conflict, busy, upgrade question, …): save-problem dialog
         if (!saveProblemOf(code)) setNotice(t(errorKey(code)));
       }
     },
@@ -212,23 +212,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     }
   };
 
-  const toggleFavorite = async (id: string) => {
-    const d = await api.sessionGet(id);
-    await run(() =>
-      api.sessionSave({
-        id: d.id,
-        folderId: d.folderId,
-        name: d.name,
-        protocol: d.protocol,
-        host: d.host,
-        port: d.port,
-        username: d.username,
-        favorite: !d.favorite,
-        notes: d.notes,
-        auth: { kind: d.authKind, password: null, privateKey: null, passphrase: null },
-        options: d.options,
-      }),
-    );
+  /** The tree shows this user's star (personal in a team vault); only that changes. */
+  const toggleFavorite = (id: string) => {
+    const s = session(id);
+    if (s) void run(() => api.sessionSetFavorite(id, !s.favorite));
   };
 
   const exportBackup = async () => {

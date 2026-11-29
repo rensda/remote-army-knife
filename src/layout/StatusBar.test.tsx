@@ -1,12 +1,22 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import StatusBar from "./StatusBar";
 import { useTabs, type Tab } from "../stores/tabs";
-import { useVault } from "../stores/vault";
+import { listenForVaultEvents, useVault } from "../stores/vault";
+
+const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => unknown>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => unknown) => {
+    listeners.set(name, cb);
+    return () => listeners.delete(name);
+  }),
+}));
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return { ...real, api: { ...real.api, autolockRemaining: vi.fn(async () => null) } };
 });
+
+beforeEach(() => useVault.setState({ lastRefresh: null, restored: null }));
 
 function show(tab: Partial<Tab>) {
   useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
@@ -47,4 +57,31 @@ test("vnc_status_tunnel", () => {
 test("recording_shows_in_the_status_line", () => {
   show({ protocol: "ssh", info: { target: "admin@web01:22", recording: "web01_2026-11-29_16-40-12.txt" } });
   expect(screen.getByText(/· ● Session Log: web01_2026-11-29_16-40-12.txt$/)).toBeInTheDocument();
+});
+
+test("shows_who_refreshed_the_vault", async () => {
+  vi.useFakeTimers();
+  try {
+    useVault.setState({ lastRefresh: { by: "b@pc2", at: new Date(2026, 10, 29, 16, 40).getTime() } });
+    show({});
+    await act(async () => {}); // the auto-lock poll answers
+    expect(screen.getByText(/^Vault refreshed \(by b@pc2, .*40.*\)$/)).toBeInTheDocument();
+    // visible for 10 s
+    act(() => vi.advanceTimersByTime(9_000));
+    expect(screen.getByText(/Vault refreshed/)).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.queryByText(/Vault refreshed/)).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("shows_restored_records", async () => {
+  const stop = await listenForVaultEvents();
+  await act(async () => {
+    await listeners.get("vault-restored")!({ payload: { names: ["Kunde Müller", "Domain-Admin"] } });
+  });
+  show({});
+  expect(screen.getByText("Restored because still in use: Kunde Müller, Domain-Admin")).toBeInTheDocument();
+  stop();
 });

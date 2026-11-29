@@ -5,10 +5,25 @@ import { useTabs } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 
 const POLL_MS = 30_000;
+/** How long a note about the shared vault stays in the status line. */
+const VAULT_NOTE_MS = 10_000;
+
+/** `value` for 10 s after it was set; every event sets a new object. */
+function useBriefly<T>(value: T | null): T | null {
+  const [expired, setExpired] = useState<T | null>(null);
+  useEffect(() => {
+    if (value === null) return;
+    const id = window.setTimeout(() => setExpired(value), VAULT_NOTE_MS);
+    return () => window.clearTimeout(id);
+  }, [value]);
+  return value !== expired ? value : null;
+}
 
 export default function StatusBar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { status } = useVault();
+  const refreshed = useBriefly(useVault((s) => s.lastRefresh));
+  const restored = useBriefly(useVault((s) => s.restored));
   const activeTab = useTabs((s) => s.tabs.find((x) => x.id === s.activeId));
   const [remaining, setRemaining] = useState<number | null>(null);
 
@@ -95,10 +110,20 @@ export default function StatusBar() {
     left = parts.join(" · ");
   }
 
+  let refreshLine: string | null = null;
+  if (refreshed) {
+    const time = new Date(refreshed.at).toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
+    refreshLine = refreshed.by
+      ? t("status.refreshed", { who: refreshed.by, time })
+      : t("status.refreshed_unknown", { time });
+  }
+
   return (
     <footer className="statusbar">
       <span>{left}</span>
       {warn && <span className="warn-text">{warn}</span>}
+      {refreshLine && <span role="status">{refreshLine}</span>}
+      {restored && <span role="status">{t("status.restored", { names: restored.join(", ") })}</span>}
       <span className="spacer" />
       <span>{t("status.vault", { name: status.name ?? "" })}</span>
       <span>

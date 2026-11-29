@@ -608,6 +608,29 @@ button.danger.primary {
   overflow: auto;
 }
 
+/* Records changed on both sides of a shared vault, one choice each. */
+.merge-conflicts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.merge-conflicts li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.merge-conflicts .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
 /* A recording is running for this tab. */
 .rec-dot {
   color: var(--danger);

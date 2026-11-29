@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { useVault } from "../stores/vault";
+import { keepsChange, useVault } from "../stores/vault";
 import { PROTOCOLS, type CredentialDto, type FolderDto, type Protocol, type SecretField, type SessionOptions } from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
@@ -65,6 +65,10 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [manageCredentials, setManageCredentials] = useState(false);
   /** The session's own auth kind before an entry was chosen ("own" brings it back). */
   const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
+  /** `modifiedMs` of the session as it was opened: a colleague's change since is asked about. */
+  const [baseModifiedMs, setBaseModifiedMs] = useState<number | null>(null);
+  /** Changed elsewhere since it was opened: who, while the question is open. */
+  const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null } | null>(null);
 
   const loadCredentials = () =>
     api
@@ -81,6 +85,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       .sessionGet(target.sessionId)
       .then((d) => {
         setForm(fromDetail(d));
+        setBaseModifiedMs(d.modifiedMs);
         setStored({ password: d.hasPassword, privateKey: d.hasPrivateKey, passphrase: d.hasPassphrase });
       })
       .catch((e) => setError(e instanceof ApiError ? e.code : "unknown"));
@@ -104,7 +109,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
-  const save = async () => {
+  const save = async (overwrite = false) => {
+    setChangedElsewhere(null);
     const e = validate(
       form,
       sshSessions.map((s) => s.id),
@@ -115,11 +121,20 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       return;
     }
     try {
-      const id = await useVault.getState().mutate(() => api.sessionSave(toSessionInput(form)));
+      const input = { ...toSessionInput(form), baseModifiedMs, overwrite };
+      const id = await useVault.getState().mutate(() => api.sessionSave(input));
       onSaved?.(id);
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.code : "unknown");
+      if (err instanceof ApiError && err.code === "session.changed_elsewhere") {
+        setChangedElsewhere({ who: err.who });
+      } else if (keepsChange(err)) {
+        // The change waits in the core; the save-problem dialog decides. Saving again
+        // from here would apply it a second time.
+        onClose();
+      } else {
+        setError(err instanceof ApiError ? err.code : "unknown");
+      }
     }
   };
 
@@ -583,9 +598,22 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
 
       {info && <p className="muted">{info}</p>}
       {error && <p className="error-text">{t(errorKey(error))}</p>}
+      {changedElsewhere && (
+        <div className="notice warn" role="alertdialog">
+          <span>
+            {changedElsewhere.who
+              ? t("team.changed_elsewhere", { who: changedElsewhere.who })
+              : t("team.changed_elsewhere_unknown")}
+          </span>
+          <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
+          <button className="primary" onClick={() => save(true)}>
+            {t("common.yes")}
+          </button>
+        </div>
+      )}
       <div className="actions">
         <button onClick={onClose}>{t("common.cancel")}</button>
-        <button className="primary" onClick={save}>
+        <button className="primary" onClick={() => save()}>
           {t("common.save")}
         </button>
       </div>

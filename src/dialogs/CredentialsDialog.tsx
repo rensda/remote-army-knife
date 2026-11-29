@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { useVault } from "../stores/vault";
+import { keepsChange, useVault } from "../stores/vault";
 import type { CredentialDto, CredentialInput, MergeGroup } from "../types";
 
 /** Entry being edited. `password: null` = keep the stored one. */
@@ -14,6 +14,8 @@ interface Draft {
   password: string | null;
   notes: string;
   hasStored: boolean;
+  /** `modifiedMs` of the entry as the form showed it (null: new entry). */
+  baseModifiedMs: number | null;
 }
 
 /**
@@ -34,26 +36,42 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   const [groupNames, setGroupNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  /** Changed elsewhere since the form showed it: who, and the save to repeat. */
+  const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null; allowDuplicate: boolean } | null>(
+    null,
+  );
 
-  const fail = (e: unknown) => setError(e instanceof ApiError ? e.code : "unknown");
+  // A change waiting in the core is the save-problem dialog's business; the list shows it.
+  const fail = (e: unknown) => (keepsChange(e) ? void load() : setError(e instanceof ApiError ? e.code : "unknown"));
   const load = () => api.credentialsList().then(setList).catch(fail);
   // Sessions changed (merge, delete): the session tree must show the new auth kinds.
   const refreshTree = () => useVault.getState().refresh().catch(() => {});
 
+  // Again after a colleague's save was taken over; an open form keeps its input.
+  const lastRefresh = useVault((s) => s.lastRefresh);
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [lastRefresh]);
 
   const edit = (c: CredentialDto | null) => {
     setError(null);
     setInfo(null);
     setDuplicate(null);
+    setChangedElsewhere(null);
     setRevealed(false);
     setDraft(
       c
-        ? { id: c.id, name: c.name, username: c.username, password: null, notes: c.notes, hasStored: c.hasPassword }
-        : { id: null, name: "", username: "", password: "", notes: "", hasStored: false },
+        ? {
+            id: c.id,
+            name: c.name,
+            username: c.username,
+            password: null,
+            notes: c.notes,
+            hasStored: c.hasPassword,
+            baseModifiedMs: c.modifiedMs,
+          }
+        : { id: null, name: "", username: "", password: "", notes: "", hasStored: false, baseModifiedMs: null },
     );
   };
 
@@ -68,8 +86,9 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
     void save(false);
   };
 
-  const save = async (allowDuplicate: boolean) => {
+  const save = async (allowDuplicate: boolean, overwrite = false) => {
     setConfirmPassword(null);
+    setChangedElsewhere(null);
     if (!draft) return;
     const input: CredentialInput = {
       id: draft.id,
@@ -78,6 +97,8 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
       password: draft.password,
       notes: draft.notes,
       allowDuplicate,
+      baseModifiedMs: draft.baseModifiedMs,
+      overwrite,
     };
     try {
       const r = await useVault.getState().mutate(() => api.credentialSave(input));
@@ -89,7 +110,14 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
       setDuplicate(null);
       await load();
     } catch (e) {
-      fail(e);
+      if (e instanceof ApiError && e.code === "credential.changed_elsewhere") {
+        setChangedElsewhere({ who: e.who, allowDuplicate });
+      } else {
+        // A change waiting in the core closes the form: saving a new entry again from
+        // here would create it twice.
+        if (keepsChange(e)) setDraft(null);
+        fail(e);
+      }
     }
   };
 
@@ -278,6 +306,19 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
               </div>
               <button onClick={() => setConfirmPassword(null)}>{t("common.no")}</button>
               <button className="primary" onClick={() => save(false)}>
+                {t("common.yes")}
+              </button>
+            </div>
+          )}
+          {changedElsewhere && (
+            <div className="notice warn" role="alertdialog">
+              <span>
+                {changedElsewhere.who
+                  ? t("team.changed_elsewhere", { who: changedElsewhere.who })
+                  : t("team.changed_elsewhere_unknown")}
+              </span>
+              <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
+              <button className="primary" onClick={() => save(changedElsewhere.allowDuplicate, true)}>
                 {t("common.yes")}
               </button>
             </div>

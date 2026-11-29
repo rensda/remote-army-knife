@@ -25,6 +25,9 @@ vi.mock("../api", async (orig) => {
       credentialsList: vi.fn(async () => []),
       credentialMergeCandidates: vi.fn(async () => []),
       openTabWindow: vi.fn(async () => {}),
+      sessionSetFavorite: vi.fn(async () => {}),
+      sessionGet: vi.fn(),
+      sessionSave: vi.fn(),
     },
   };
 });
@@ -175,4 +178,24 @@ test("session_set_to_its_own_window_can_still_connect_here", async () => {
   await userEvent.click(screen.getByRole("menuitem", { name: "Connect in this window" }));
   expect(api.openTabWindow).not.toHaveBeenCalled();
   expect(useTabs.getState().tabs).toHaveLength(1);
+});
+
+test("favorite_toggle_uses_the_personal_command", async () => {
+  useVault.setState({
+    status: { unlocked: true, path: "v", name: "v", recovery: null },
+    tree: {
+      folders: [],
+      sessions: [
+        { id: "s1", folderId: null, name: "Testserver", protocol: "rdp", host: "dc01", port: 3389, username: "admin", favorite: false, authKind: "password" },
+      ],
+    },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByText("Testserver"));
+  await userEvent.click(screen.getByRole("menuitem", { name: "☆ Favourite" }));
+  await waitFor(() => expect(api.sessionSetFavorite).toHaveBeenCalledWith("s1", true));
+  expect(api.sessionGet).not.toHaveBeenCalled();
+  expect(api.sessionSave).not.toHaveBeenCalled();
 });

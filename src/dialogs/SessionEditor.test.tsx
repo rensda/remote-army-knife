@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import SessionEditor from "./SessionEditor";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
@@ -40,9 +40,43 @@ const detail: SessionDetail = {
   hasPrivateKey: false,
   hasPassphrase: false,
   options: DEFAULT_OPTIONS,
+  modifiedMs: 1000,
+  modifiedBy: "a@pc1",
+  personal: { favorite: false, fontSize: null, insecureAck: false },
 };
 
 beforeEach(() => vi.clearAllMocks());
+
+test("changed_elsewhere_asks_then_overwrites", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(detail);
+  vi.mocked(api.sessionSave).mockRejectedValueOnce(new ApiError("session.changed_elsewhere", "b@pc2"));
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={onClose} />);
+  await screen.findByDisplayValue("web01");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("b@pc2 has changed this in the meantime. Save your version?")).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Yes" }));
+  expect(api.sessionSave).toHaveBeenCalledTimes(2);
+  expect(api.sessionSave).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "s1", baseModifiedMs: 1000, overwrite: false }));
+  expect(api.sessionSave).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "s1", baseModifiedMs: 1000, overwrite: true }));
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("a_change_the_core_keeps_closes_the_editor_without_resending", async () => {
+  vi.mocked(api.sessionSave).mockRejectedValueOnce(new ApiError("vault.upgrade_question"));
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "new");
+  await user.type(screen.getByLabelText("Host"), "h");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(onClose).toHaveBeenCalled();
+  expect(api.sessionSave).toHaveBeenCalledTimes(1);
+  expect(api.sessionSave).toHaveBeenCalledWith(expect.objectContaining({ baseModifiedMs: null, overwrite: false }));
+  expect(useVault.getState().saveProblem).toBe("upgrade");
+});
 
 test("key auth not offered for rdp", async () => {
   const user = userEvent.setup();

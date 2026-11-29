@@ -9,7 +9,7 @@ import Modal from "../components/Modal";
 import PasswordStrength from "../components/PasswordStrength";
 import { errorKey, LANGUAGE_NAMES, LANGUAGES } from "../i18n";
 import i18n, { detectLanguage } from "../i18n";
-import { useVault } from "../stores/vault";
+import { keepsChange, useVault } from "../stores/vault";
 
 /** Ask for a folder name (new folder or rename). */
 export function FolderDialog({
@@ -33,7 +33,10 @@ export function FolderDialog({
       await onSubmit(name.trim());
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.code : "unknown");
+      // A change waiting in the core is decided in the save-problem dialog; submitting a
+      // new folder again would create it twice.
+      if (keepsChange(err)) onClose();
+      else setError(err instanceof ApiError ? err.code : "unknown");
     }
   };
   return (

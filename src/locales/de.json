@@ -22,10 +22,15 @@
       "backup_not_rotated": "Das Master-Passwort wurde geändert, aber die alte Sicherungsdatei (.bak) ist in Benutzung und konnte nicht ersetzt werden. Sie öffnet sich noch mit dem alten Passwort; bitte löschen, sobald sie frei ist.",
       "io": "Die Datei konnte nicht gelesen oder geschrieben werden. Ist sie schreibgeschützt oder in Benutzung?",
       "serialization": "Der Inhalt des Tresors konnte nicht gelesen werden.",
-      "locked": "Der Tresor ist gesperrt."
+      "locked": "Der Tresor ist gesperrt.",
+      "upgrade_question": "Der Tresor muss für den Teambetrieb umgestellt werden, bevor diese Änderung gespeichert werden kann.",
+      "merge_conflict": "Jemand anderes hat dieselben Einträge geändert. Wählen Sie, welche Version gilt.",
+      "busy": "Der Tresor wird gerade auf einem anderen Rechner gespeichert. Versuchen Sie es gleich noch einmal.",
+      "password_changed": "Das Master-Passwort dieses Tresors wurde geändert. Geben Sie das neue ein, um zu speichern."
     },
     "session": {
-      "not_found": "Die Sitzung existiert nicht mehr."
+      "not_found": "Die Sitzung existiert nicht mehr.",
+      "changed_elsewhere": "Die Sitzung wurde inzwischen anderswo geändert."
     },
     "folder": {
       "not_found": "Der Ordner existiert nicht mehr."
@@ -101,6 +106,9 @@
     "log": {
       "write_failed": "Die Aufzeichnung konnte nicht geschrieben werden und wurde beendet (Datenträger voll oder Ordner nicht beschreibbar?).",
       "start_failed": "Die Aufzeichnung konnte nicht gestartet werden: Der Ordner ist nicht beschreibbar."
+    },
+    "credential": {
+      "changed_elsewhere": "Der Eintrag wurde inzwischen anderswo geändert."
     }
   },
   "welcome": {
@@ -142,7 +150,9 @@
     "password": "Master-Passwort",
     "missing_title": "Tresor-Datei nicht gefunden",
     "missing_text": "Die Tresor-Datei wurde nicht gefunden, zum Beispiel weil der USB-Stick abgezogen wurde. Deine Änderungen sind noch da. Laufwerk wieder anschließen und erneut versuchen, oder als Kopie speichern.",
-    "retry": "Erneut versuchen"
+    "retry": "Erneut versuchen",
+    "busy_title": "Tresor wird gespeichert",
+    "busy_text": "Tresor wird gerade von {{who}} gespeichert. Ihre Änderung ist noch da; versuchen Sie es gleich noch einmal."
   },
   "menu": {
     "file": "Datei",
@@ -202,7 +212,10 @@
     "scaled": "skaliert",
     "vnc": "VNC · {{target}}",
     "vnc_tunnel": "über SSH-Tunnel {{name}}",
-    "view_only": "Nur ansehen"
+    "view_only": "Nur ansehen",
+    "refreshed": "Tresor aktualisiert (von {{who}}, {{time}})",
+    "refreshed_unknown": "Tresor aktualisiert ({{time}})",
+    "restored": "Wiederhergestellt, weil noch verwendet: {{names}}"
   },
   "settings": {
     "title": "Einstellungen",
@@ -498,5 +511,33 @@
   },
   "detached": {
     "locked": "Der Tresor ist gesperrt. Entsperren Sie ihn im Hauptfenster."
+  },
+  "team": {
+    "upgrade_title": "Tresor für den Teambetrieb",
+    "upgrade_text": "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.2 und neuer öffnen. Umstellen?",
+    "upgrade_hint": "Teambetrieb: Gleichzeitige Änderungen werden zusammengeführt, Favoriten bleiben persönlich. Nein: Diese Änderung wird im bisherigen Format gespeichert, und beim nächsten Öffnen werden Sie erneut gefragt.",
+    "merge_title": "Gleichzeitig geändert",
+    "merge_text": "Diese Einträge wurden gleichzeitig von Ihnen und von jemand anderem geändert. Wählen Sie, welche Version gilt.",
+    "merge_again": "Inzwischen wurde erneut gespeichert. Bitte wählen Sie noch einmal.",
+    "kind_Folder": "Ordner",
+    "kind_Session": "Sitzung",
+    "kind_Credential": "Anmeldedaten",
+    "kind_KnownHost": "Bekannter Host",
+    "conflict_modified": "Auf beiden Seiten geändert",
+    "conflict_deleted_theirs": "Anderswo gelöscht, von Ihnen geändert",
+    "conflict_deleted_mine": "Von Ihnen gelöscht, anderswo geändert",
+    "mine": "Meine Version",
+    "theirs": "Version von {{who}}",
+    "theirs_unknown": "Andere Version",
+    "all_mine": "Alle meine",
+    "all_theirs": "Alle von {{who}}",
+    "all_theirs_unknown": "Alle anderen",
+    "save_choice": "Auswahl speichern",
+    "password_title": "Master-Passwort geändert",
+    "password_text": "Das Master-Passwort dieses Tresors wurde auf einem anderen Rechner geändert. Geben Sie das neue Passwort ein, um weiterzuarbeiten. Bis dahin wird nichts gespeichert; Ihre Änderungen bleiben erhalten.",
+    "password_new": "Neues Master-Passwort",
+    "password_continue": "Weiter",
+    "changed_elsewhere": "{{who}} hat das inzwischen geändert. Ihre Version speichern?",
+    "changed_elsewhere_unknown": "Das wurde inzwischen anderswo geändert. Ihre Version speichern?"
   }
 }
