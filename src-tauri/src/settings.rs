@@ -237,9 +237,7 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Settings::default();
-        s.language = Some("de".into());
-        s.autolock_minutes = None;
+        let s = Settings { language: Some("de".into()), autolock_minutes: None, ..Settings::default() };
         s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
     }
@@ -266,7 +264,7 @@ mod tests {
         s.push_recent(PathBuf::from("v5.rmvault"));
         assert_eq!(s.recent_vaults.len(), 10);
         assert_eq!(s.recent_vaults[0], PathBuf::from("v5.rmvault"));
-        assert_eq!(s.recent_vaults.iter().filter(|p| **p == PathBuf::from("v5.rmvault")).count(), 1);
+        assert_eq!(s.recent_vaults.iter().filter(|p| p.as_path() == std::path::Path::new("v5.rmvault")).count(), 1);
         assert_eq!(s.recent_vaults[1], PathBuf::from("v11.rmvault"));
     }
 

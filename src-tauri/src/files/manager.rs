@@ -46,7 +46,7 @@ pub fn child_path(dir: &str, name: &str) -> Result<String, CommandError> {
 
 /// Recursive delete only of absolute paths, never of `/` itself.
 pub fn check_delete_paths(paths: &[String]) -> Result<(), CommandError> {
-    let ok = !paths.is_empty() && paths.iter().all(|p| p.starts_with('/') && p.trim_end_matches('/') != "");
+    let ok = !paths.is_empty() && paths.iter().all(|p| p.starts_with('/') && !p.trim_end_matches('/').is_empty());
     if ok {
         Ok(())
     } else {

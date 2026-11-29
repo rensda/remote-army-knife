@@ -14,29 +14,29 @@ use crate::vnc::proto::{self, PixelFormat, RectHeader, Version};
 pub fn telnet(data: &[u8]) {
     let Some((&first, rest)) = data.split_first() else { return };
     let mut t = Telnet::new("xterm-256color");
-    black_box(t.initial());
+    let _ = black_box(t.initial());
     for chunk in rest.chunks(usize::from(first % 32) + 1) {
-        black_box(t.feed(chunk));
-        black_box(t.remote_echo());
-        black_box(t.sb_len());
+        let _ = black_box(t.feed(chunk));
+        let _ = black_box(t.remote_echo());
+        let _ = black_box(t.sb_len());
     }
-    black_box(t.encode_input(rest));
+    let _ = black_box(t.encode_input(rest));
     if rest.len() >= 4 {
-        black_box(t.resize(u16::from_be_bytes([rest[0], rest[1]]), u16::from_be_bytes([rest[2], rest[3]])));
+        let _ = black_box(t.resize(u16::from_be_bytes([rest[0], rest[1]]), u16::from_be_bytes([rest[2], rest[3]])));
     }
 }
 
 /// Every handshake parser on the input, then a stream of server messages.
 pub fn rfb(data: &[u8]) {
     if let Some(v) = data.get(..12) {
-        black_box(proto::parse_version(v.try_into().expect("12 bytes")));
+        let _ = black_box(proto::parse_version(v.try_into().expect("12 bytes")));
     }
-    black_box(proto::parse_server_init(data));
-    black_box(proto::parse_reason(data));
-    black_box(proto::parse_security_types(data));
-    black_box(proto::parse_security_v33(data));
+    let _ = black_box(proto::parse_server_init(data));
+    let _ = black_box(proto::parse_reason(data));
+    let _ = black_box(proto::parse_security_types(data));
+    let _ = black_box(proto::parse_security_v33(data));
     for v in [Version::V3_3, Version::V3_7, Version::V3_8] {
-        black_box(proto::parse_security_result(data, v));
+        let _ = black_box(proto::parse_security_result(data, v));
     }
     let mut rest = data;
     while let Ok(Some((_, used))) = proto::parse_server_msg(rest) {
@@ -64,7 +64,7 @@ pub fn zrle(data: &[u8]) {
     let stream = &data[5..];
     let mut fb = Framebuffer::new(256, 256);
     let mut dec = Decoder::new(pf);
-    black_box(dec.raw(&mut fb, &r, stream));
+    let _ = black_box(dec.raw(&mut fb, &r, stream));
     if data[4] & 1 != 0 {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let half = stream.len() / 2;
@@ -74,22 +74,22 @@ pub fn zrle(data: &[u8]) {
         z.write_all(&stream[half..]).expect("in-memory");
         z.flush().expect("in-memory");
         let second = z.get_ref()[first.len()..].to_vec();
-        black_box(dec.zrle(&mut fb, &r, &first));
-        black_box(dec.zrle(&mut fb, &r, &second));
+        let _ = black_box(dec.zrle(&mut fb, &r, &first));
+        let _ = black_box(dec.zrle(&mut fb, &r, &second));
     } else {
         let half = stream.len() / 2;
-        black_box(dec.zrle(&mut fb, &r, &stream[..half]));
-        black_box(dec.zrle(&mut fb, &r, &stream[half..]));
+        let _ = black_box(dec.zrle(&mut fb, &r, &stream[..half]));
+        let _ = black_box(dec.zrle(&mut fb, &r, &stream[half..]));
     }
-    black_box(&fb);
+    let _ = black_box(&fb);
 }
 
 /// An `ls -lan` listing as an SCP server could send it.
 pub fn scp_listing(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     for line in text.lines() {
-        black_box(parse_ls_line(line));
-        black_box(mode_from_ls(line));
+        let _ = black_box(parse_ls_line(line));
+        let _ = black_box(mode_from_ls(line));
     }
 }
 
