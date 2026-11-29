@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "RemoteManager",
-  "version": "0.1.0",
-  "identifier": "dev.remotemanager.app",
+  "productName": "Remote Army Knife",
+  "mainBinaryName": "RAK",
+  "version": "1.0.0",
+  "identifier": "app.rak.remote-army-knife",
   "build": {
     "beforeDevCommand": "npm run vite:dev",
     "devUrl": "http://localhost:1420",

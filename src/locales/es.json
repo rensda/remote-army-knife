@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "Aceptar",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Contraseña maestra incorrecta o el archivo está dañado.",
       "corrupt": "El archivo de la bóveda está dañado o ha sido manipulado.",
-      "unsupported_version": "Esta bóveda se creó con una versión más reciente de RemoteManager. Actualice el programa.",
+      "unsupported_version": "Esta bóveda se creó con una versión más reciente de Remote Army Knife. Actualice el programa.",
       "unsupported_kdf": "Esta bóveda usa ajustes de seguridad que esta versión no acepta.",
       "empty_password": "La contraseña maestra no puede estar vacía.",
       "conflict": "El archivo de la bóveda se modificó en otro lugar desde que lo abrió.",
@@ -94,7 +94,7 @@
     }
   },
   "welcome": {
-    "title": "Bienvenido a RemoteManager",
+    "title": "Bienvenido a Remote Army Knife",
     "subtitle": "Todas sus conexiones en un único archivo cifrado que puede llevar a cualquier parte.",
     "create": "Crear nueva bóveda…",
     "open": "Abrir bóveda existente…"
@@ -154,7 +154,7 @@
     "favorite": "Favorito",
     "toggle_sidebar": "Mostrar barra lateral",
     "settings": "Configuración…",
-    "about": "Acerca de RemoteManager",
+    "about": "Acerca de Remote Army Knife",
     "known_hosts": "Hosts conocidos…"
   },
   "tree": {
@@ -199,7 +199,7 @@
     "copy_on_select": "Copiar automáticamente el texto seleccionado del terminal"
   },
   "about": {
-    "title": "Acerca de RemoteManager",
+    "title": "Acerca de Remote Army Knife",
     "version": "Versión {{version}}",
     "license": "Libre y de código abierto bajo la licencia MIT o Apache-2.0."
   },

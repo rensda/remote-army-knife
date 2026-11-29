@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
 const PORTABLE_FLAG: &str = "portable.flag";
+const DATA_DIR: &str = "RAK";
+const LEGACY_DATA_DIR: &str = "RemoteManager";
 const MAX_RECENT: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,9 +24,18 @@ impl AppPaths {
     /// then kept in `<exe_dir>/data`, nothing goes to the user profile.
     pub fn detect(exe_dir: &Path, appdata: &Path) -> AppPaths {
         let portable = exe_dir.join(PORTABLE_FLAG).is_file();
-        let data_dir =
-            if portable { exe_dir.join("data") } else { appdata.join("RemoteManager") };
+        let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
         AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir }
+    }
+
+    /// `detect`, plus taking over the settings of the old name when installed. A failed
+    /// copy only means starting with defaults.
+    pub fn prepare(exe_dir: &Path, appdata: &Path) -> AppPaths {
+        let p = AppPaths::detect(exe_dir, appdata);
+        if !p.portable {
+            let _ = migrate_legacy(appdata);
+        }
+        p
     }
 
     /// Resolve from the running executable and the OS config directory.
@@ -38,8 +49,22 @@ impl AppPaths {
             .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| exe_dir.clone());
-        AppPaths::detect(&exe_dir, &appdata)
+        AppPaths::prepare(&exe_dir, &appdata)
     }
+}
+
+/// Copies the known files of `%APPDATA%\RemoteManager` (the app's earlier name) into
+/// `%APPDATA%\RAK` once, if `RAK` does not exist yet. Vaults live elsewhere and are not
+/// touched; the WebView cache is rebuilt. Returns whether anything was copied.
+pub fn migrate_legacy(appdata: &Path) -> io::Result<bool> {
+    let old = appdata.join(LEGACY_DATA_DIR);
+    let new = appdata.join(DATA_DIR);
+    if new.exists() || !old.join(SETTINGS_FILE).is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(&new)?;
+    fs::copy(old.join(SETTINGS_FILE), new.join(SETTINGS_FILE))?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,13 +127,73 @@ mod tests {
     }
 
     #[test]
-    fn installed_uses_appdata() {
+    fn default_data_dir_is_rak() {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
         let p = AppPaths::detect(exe.path(), appdata.path());
         assert!(!p.portable);
-        assert_eq!(p.data_dir, appdata.path().join("RemoteManager"));
-        assert_eq!(p.webview_dir, appdata.path().join("RemoteManager").join("webview"));
+        assert_eq!(p.data_dir, appdata.path().join("RAK"));
+        assert_eq!(p.webview_dir, appdata.path().join("RAK").join("webview"));
+    }
+
+    #[test]
+    fn migrates_old_settings_once() {
+        let appdata = tempfile::tempdir().unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(old.join("webview")).unwrap();
+        fs::write(old.join("settings.json"), br#"{"language":"de"}"#).unwrap();
+        fs::write(old.join("webview").join("cache"), b"x").unwrap();
+        assert!(migrate_legacy(appdata.path()).unwrap());
+        let new = appdata.path().join("RAK");
+        assert_eq!(fs::read(new.join("settings.json")).unwrap(), br#"{"language":"de"}"#);
+        assert!(!new.join("webview").exists(), "only known files are copied");
+        assert!(old.join("settings.json").is_file(), "copied, not moved");
+        // second call: RAK exists, nothing is overwritten
+        fs::write(new.join("settings.json"), br#"{"language":"fr"}"#).unwrap();
+        assert!(!migrate_legacy(appdata.path()).unwrap());
+        assert_eq!(fs::read(new.join("settings.json")).unwrap(), br#"{"language":"fr"}"#);
+    }
+
+    #[test]
+    fn migration_without_old_dir_does_nothing() {
+        let appdata = tempfile::tempdir().unwrap();
+        assert!(!migrate_legacy(appdata.path()).unwrap());
+        assert!(!appdata.path().join("RAK").exists());
+    }
+
+    #[test]
+    fn portable_never_touches_appdata() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.json"), b"{}").unwrap();
+        let p = AppPaths::prepare(exe.path(), appdata.path());
+        assert!(p.portable);
+        assert!(!appdata.path().join("RAK").exists());
+    }
+
+    #[test]
+    fn installed_prepare_migrates() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        let old = appdata.path().join("RemoteManager");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.json"), b"{}").unwrap();
+        let p = AppPaths::prepare(exe.path(), appdata.path());
+        assert!(!p.portable);
+        assert!(p.data_dir.join("settings.json").is_file());
+    }
+
+    #[test]
+    fn tauri_conf_names_rak() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["productName"], "Remote Army Knife");
+        assert_eq!(conf["mainBinaryName"], "RAK");
+        assert_eq!(conf["version"], "1.0.0");
+        assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 
     #[test]

@@ -101,7 +101,7 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
         },
         domain: account.domain.clone(),
         client_build: 0,
-        client_name: "RemoteManager".to_owned(),
+        client_name: "RAK".to_owned(),
         keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!((c.desktop_size.width, c.desktop_size.height), (1280, 720));
         assert_eq!(c.desktop_scale_factor, 125);
         assert_eq!(c.bitmap.as_ref().map(|b| b.color_depth), Some(24));
-        assert_eq!(c.client_name, "RemoteManager");
+        assert_eq!(c.client_name, "RAK");
         assert_eq!(c.keyboard_layout, 0x0407, "client layout goes to the server");
         match &c.credentials {
             ironrdp_connector::Credentials::UsernamePassword { username, .. } => assert_eq!(username, "alice"),

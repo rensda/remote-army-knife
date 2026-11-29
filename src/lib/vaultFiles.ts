@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 
-const FILTERS = [{ name: "RemoteManager vault", extensions: ["rmvault"] }];
+const FILTERS = [{ name: "RAK vault", extensions: ["rmvault"] }];
 
 export async function pickExistingVault(): Promise<string | null> {
   const r = await open({ multiple: false, directory: false, filters: FILTERS });

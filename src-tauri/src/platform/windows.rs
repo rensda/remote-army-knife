@@ -55,7 +55,7 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
         return; // already running
     }
     std::thread::spawn(|| unsafe {
-        let class = wide("RemoteManagerSessionWatcher");
+        let class = wide("RAKSessionWatcher");
         let hinstance = GetModuleHandleW(std::ptr::null());
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(wndproc);
@@ -80,10 +80,10 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
             return;
         }
         if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
-            eprintln!("RemoteManager: session lock notifications unavailable");
+            eprintln!("RAK: session lock notifications unavailable");
         }
         if RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) == 0 {
-            eprintln!("RemoteManager: suspend notifications unavailable");
+            eprintln!("RAK: suspend notifications unavailable");
         }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

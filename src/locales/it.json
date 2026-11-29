@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Password principale errata oppure il file è danneggiato.",
       "corrupt": "Il file della cassaforte è danneggiato o è stato manomesso.",
-      "unsupported_version": "Questa cassaforte è stata creata con una versione più recente di RemoteManager. Aggiorna il programma.",
+      "unsupported_version": "Questa cassaforte è stata creata con una versione più recente di Remote Army Knife. Aggiorna il programma.",
       "unsupported_kdf": "Questa cassaforte usa impostazioni di sicurezza che questa versione non accetta.",
       "empty_password": "La password principale non può essere vuota.",
       "conflict": "Il file della cassaforte è stato modificato altrove da quando è stato aperto.",
@@ -94,7 +94,7 @@
     }
   },
   "welcome": {
-    "title": "Benvenuto in RemoteManager",
+    "title": "Benvenuto in Remote Army Knife",
     "subtitle": "Tutte le tue connessioni in un unico file cifrato da portare ovunque.",
     "create": "Crea nuova cassaforte…",
     "open": "Apri cassaforte esistente…"
@@ -154,7 +154,7 @@
     "favorite": "Preferito",
     "toggle_sidebar": "Mostra barra laterale",
     "settings": "Impostazioni…",
-    "about": "Informazioni su RemoteManager",
+    "about": "Informazioni su Remote Army Knife",
     "known_hosts": "Host noti…"
   },
   "tree": {
@@ -199,7 +199,7 @@
     "copy_on_select": "Copia automaticamente il testo selezionato nel terminale"
   },
   "about": {
-    "title": "Informazioni su RemoteManager",
+    "title": "Informazioni su Remote Army Knife",
     "version": "Versione {{version}}",
     "license": "Libero e open source con licenza MIT o Apache-2.0."
   },

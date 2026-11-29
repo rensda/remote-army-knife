@@ -69,3 +69,9 @@ test("every core error code has a translation", () => {
     expect(lookup(en, `errors.${c}`), c).toBeTruthy();
   }
 });
+
+test("no_visible_text_says_remotemanager", () => {
+  for (const [name, l] of Object.entries({ en, de, fr, es, it })) {
+    for (const k of flatKeys(l)) expect(lookup(l, k) as string, `${name}:${k}`).not.toMatch(/RemoteManager/);
+  }
+});

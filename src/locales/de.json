@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Falsches Master-Passwort oder die Datei ist beschädigt.",
       "corrupt": "Die Tresor-Datei ist beschädigt oder wurde manipuliert.",
-      "unsupported_version": "Dieser Tresor wurde mit einer neueren Version von RemoteManager erstellt. Bitte aktualisieren.",
+      "unsupported_version": "Dieser Tresor wurde mit einer neueren Version von Remote Army Knife erstellt. Bitte aktualisieren.",
       "unsupported_kdf": "Dieser Tresor verwendet Sicherheitseinstellungen, die diese Version nicht akzeptiert.",
       "empty_password": "Das Master-Passwort darf nicht leer sein.",
       "conflict": "Die Tresor-Datei wurde seit dem Öffnen an anderer Stelle geändert.",
@@ -94,7 +94,7 @@
     }
   },
   "welcome": {
-    "title": "Willkommen bei RemoteManager",
+    "title": "Willkommen bei Remote Army Knife",
     "subtitle": "Alle Verbindungen in einer verschlüsselten Datei, die du überallhin mitnehmen kannst.",
     "create": "Neuen Tresor anlegen…",
     "open": "Vorhandenen Tresor öffnen…"
@@ -154,7 +154,7 @@
     "favorite": "Favorit",
     "toggle_sidebar": "Seitenleiste anzeigen",
     "settings": "Einstellungen…",
-    "about": "Über RemoteManager",
+    "about": "Über Remote Army Knife",
     "known_hosts": "Bekannte Hosts…"
   },
   "tree": {
@@ -199,7 +199,7 @@
     "copy_on_select": "Markierten Terminal-Text automatisch kopieren"
   },
   "about": {
-    "title": "Über RemoteManager",
+    "title": "Über Remote Army Knife",
     "version": "Version {{version}}",
     "license": "Frei und quelloffen unter der MIT- oder Apache-2.0-Lizenz."
   },

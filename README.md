@@ -1,4 +1,4 @@
-# RemoteManager
+# RAK – Remote Army Knife
 
 A free, open-source connection manager for **SSH, Telnet, SCP/SFTP, RDP and VNC** with tabs,
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one

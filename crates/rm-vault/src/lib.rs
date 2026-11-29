@@ -1,4 +1,4 @@
-//! Encrypted, portable session vault for RemoteManager.
+//! Encrypted, portable session vault for RAK – Remote Army Knife.
 
 pub mod error;
 pub(crate) mod format;

@@ -152,7 +152,7 @@ pub fn run() {
             // their paths (see `on_window_event`). The UI uses pointer events for its own
             // drag & drop, because this handler disables HTML5 drag & drop on Windows.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("RemoteManager")
+                .title("RAK – Remote Army Knife")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
@@ -167,7 +167,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building RemoteManager");
+        .expect("error while building RAK");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

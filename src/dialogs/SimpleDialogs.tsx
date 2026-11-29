@@ -154,7 +154,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t("about.title")} onClose={onClose} width={380}>
       <p>
-        <strong>RemoteManager</strong>
+        <strong>RAK – Remote Army Knife</strong>
       </p>
       <p>{t("about.version", { version })}</p>
       <p className="muted">{t("about.license")}</p>

@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Wrong master password, or the file has been damaged.",
       "corrupt": "The vault file is damaged or has been tampered with.",
-      "unsupported_version": "This vault was created by a newer version of RemoteManager. Please update.",
+      "unsupported_version": "This vault was created by a newer version of Remote Army Knife. Please update.",
       "unsupported_kdf": "This vault uses security settings this version does not accept.",
       "empty_password": "The master password must not be empty.",
       "conflict": "The vault file was changed elsewhere since you opened it.",
@@ -94,7 +94,7 @@
     }
   },
   "welcome": {
-    "title": "Welcome to RemoteManager",
+    "title": "Welcome to Remote Army Knife",
     "subtitle": "All your connections in one encrypted file you can take anywhere.",
     "create": "Create new vault…",
     "open": "Open existing vault…"
@@ -154,7 +154,7 @@
     "favorite": "Favourite",
     "toggle_sidebar": "Show sidebar",
     "settings": "Settings…",
-    "about": "About RemoteManager",
+    "about": "About Remote Army Knife",
     "known_hosts": "Known hosts…"
   },
   "tree": {
@@ -199,7 +199,7 @@
     "copy_on_select": "Copy selected terminal text automatically"
   },
   "about": {
-    "title": "About RemoteManager",
+    "title": "About Remote Army Knife",
     "version": "Version {{version}}",
     "license": "Free and open source under the MIT or Apache-2.0 licence."
   },

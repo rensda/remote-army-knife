@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "RemoteManager"
+    "title": "RAK – Remote Army Knife"
   },
   "common": {
     "ok": "OK",
@@ -14,7 +14,7 @@
     "vault": {
       "wrong_password": "Mot de passe maître incorrect, ou le fichier est endommagé.",
       "corrupt": "Le fichier du coffre est endommagé ou a été modifié.",
-      "unsupported_version": "Ce coffre a été créé avec une version plus récente de RemoteManager. Veuillez mettre à jour.",
+      "unsupported_version": "Ce coffre a été créé avec une version plus récente de Remote Army Knife. Veuillez mettre à jour.",
       "unsupported_kdf": "Ce coffre utilise des paramètres de sécurité que cette version n’accepte pas.",
       "empty_password": "Le mot de passe maître ne doit pas être vide.",
       "conflict": "Le fichier du coffre a été modifié ailleurs depuis son ouverture.",
@@ -94,7 +94,7 @@
     }
   },
   "welcome": {
-    "title": "Bienvenue dans RemoteManager",
+    "title": "Bienvenue dans Remote Army Knife",
     "subtitle": "Toutes vos connexions dans un seul fichier chiffré, à emporter partout.",
     "create": "Créer un nouveau coffre…",
     "open": "Ouvrir un coffre existant…"
@@ -154,7 +154,7 @@
     "favorite": "Favori",
     "toggle_sidebar": "Afficher la barre latérale",
     "settings": "Paramètres…",
-    "about": "À propos de RemoteManager",
+    "about": "À propos de Remote Army Knife",
     "known_hosts": "Hôtes connus…"
   },
   "tree": {
@@ -199,7 +199,7 @@
     "copy_on_select": "Copier automatiquement le texte sélectionné du terminal"
   },
   "about": {
-    "title": "À propos de RemoteManager",
+    "title": "À propos de Remote Army Knife",
     "version": "Version {{version}}",
     "license": "Libre et open source sous licence MIT ou Apache-2.0."
   },
