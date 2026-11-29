@@ -35,7 +35,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 
 ## Install
 
-**Download:** [latest release](https://github.com/rensda/remote-manager/releases/latest) (Windows 10/11, x64).
+**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11, x64).
 
 Every release provides:
 
