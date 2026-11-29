@@ -524,13 +524,30 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// Create a new part file next to `target` (`name.rmpart`, `name.1.rmpart`, …); never
+    /// opens an existing file, so nothing of the user's is truncated or later deleted.
+    async fn create_local_part(&self, target: &Path) -> R<(PathBuf, tokio::fs::File)> {
+        let base = target.file_name().unwrap_or_default().to_os_string();
+        for i in 0..MAX_KEEP_BOTH {
+            let mut name = base.clone();
+            if i > 0 {
+                name.push(format!(".{i}"));
+            }
+            name.push(PART_SUFFIX);
+            let part = target.with_file_name(name);
+            match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
+                Ok(f) => return Ok((part, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(io_stop(LOCAL, &self.file)),
+            }
+        }
+        Err(io_stop("files.exists", &self.file))
+    }
+
     async fn download_file(&mut self, remote: &str, target: &Path, _size: u64, mtime: Option<i64>) -> R<()> {
-        let mut part_name = target.file_name().unwrap_or_default().to_os_string();
-        part_name.push(PART_SUFFIX);
-        let part = target.with_file_name(part_name);
+        let mut reader = self.fs.open_read(remote).await.map_err(remote_err(&self.file.clone()))?;
+        let (part, mut f) = self.create_local_part(target).await?;
         let r: R<()> = async {
-            let mut reader = self.fs.open_read(remote).await.map_err(remote_err(&self.file.clone()))?;
-            let mut f = tokio::fs::File::create(&part).await.map_err(|_| io_stop(LOCAL, &self.file))?;
             self.copy(&mut reader, &mut f, REMOTE, LOCAL).await?;
             f.flush().await.map_err(|_| io_stop(LOCAL, &self.file))?;
             let f = f.into_std().await;
@@ -925,6 +942,21 @@ mod tests {
         assert_eq!(finished(ui.wait_end(id).await), (1, 0));
         assert_eq!(fs.v().read("/home/u/.a.txt.rmpart").unwrap(), b"someone else's");
         assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn existing_local_part_file_is_not_clobbered() {
+        let fs = MemFs::new();
+        fs.v().put("/r/video.mp4", b"remote", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("video.mp4.rmpart"), b"keep me").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/r/video.mp4".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(std::fs::read(local.path().join("video.mp4.rmpart")).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(local.path().join("video.mp4")).unwrap(), b"remote");
+        assert_eq!(all_files(local.path()), ["video.mp4", "video.mp4.rmpart"]);
     }
 
     #[tokio::test]
