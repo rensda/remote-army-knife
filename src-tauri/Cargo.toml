@@ -44,6 +44,8 @@ ironrdp-tokio = "0.12"
 ironrdp-tls = { version = "0.3", features = ["rustls-ring"] }
 sha2 = "0.10"
 tracing = "0.1"
+des = { version = "0.9", features = ["zeroize"] }
+flate2 = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [target.'cfg(windows)'.dependencies]

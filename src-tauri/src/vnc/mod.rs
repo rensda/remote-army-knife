@@ -22,3 +22,6 @@ pub struct VncParams {
     /// Stored session, for "save password"; `None` for quick connect.
     pub session_id: Option<String>,
 }
+
+pub mod auth;
+pub mod proto;

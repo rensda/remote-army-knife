@@ -4655,7 +4655,9 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "des",
  "encoding_rs",
+ "flate2",
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
