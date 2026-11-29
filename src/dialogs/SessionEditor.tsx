@@ -285,6 +285,14 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               <input type="checkbox" checked={form.favorite} onChange={(e) => set("favorite", e.target.checked)} />
               <span>{t("editor.favorite")}</span>
             </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={form.options.openInWindow ?? false}
+                onChange={(e) => setOpt("openInWindow", e.target.checked)}
+              />
+              <span>{t("editor.open_in_window")}</span>
+            </label>
           </>
         )}
 

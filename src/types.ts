@@ -35,6 +35,8 @@ export interface SessionSummary {
   authKind: AuthKind;
   /** Set when authKind is "credential". */
   credentialId?: string | null;
+  /** Connects in a window of its own (session option). */
+  openInWindow?: boolean;
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized";
@@ -61,6 +63,8 @@ export interface SessionOptions {
   logEnabled?: boolean;
   /** Absolute folder for recordings; null = default folder. */
   logDir?: string | null;
+  /** Connect in a window of its own instead of a tab in the main window. */
+  openInWindow?: boolean;
 }
 
 /** What a separate tab window shows (it connects on its own). */

@@ -316,3 +316,15 @@ test("switching_back_to_own_credentials_keeps_the_key_setup", async () => {
     expect.objectContaining({ auth: expect.objectContaining({ kind: "key", privateKey: null, credentialId: null }) }),
   );
 });
+
+test("open_in_window_option_is_saved", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "dc01");
+  await user.type(screen.getByLabelText("Host"), "dc01.example");
+  await user.click(screen.getByLabelText("Always open in its own window"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ options: expect.objectContaining({ openInWindow: true }) }),
+  );
+});

@@ -168,7 +168,9 @@
     "settings": "Settings…",
     "about": "About Remote Army Knife",
     "known_hosts": "Known hosts…",
-    "credentials": "Credentials…"
+    "credentials": "Credentials…",
+    "connect_new_window": "Connect in new window",
+    "connect_here": "Connect in this window"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -286,7 +288,8 @@
     "log_enabled": "Session Log on every connection",
     "log_dir": "Session Log folder",
     "log_dir_default": "Default: Documents\\RAK\\Logs",
-    "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked."
+    "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked.",
+    "open_in_window": "Always open in its own window"
   },
   "folder": {
     "new_title": "New folder",

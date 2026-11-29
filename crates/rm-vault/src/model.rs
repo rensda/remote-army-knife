@@ -131,6 +131,8 @@ pub struct SessionOptions {
     pub log_enabled: bool,
     /// SSH/Telnet: folder for recordings; `None` = the default folder.
     pub log_dir: Option<String>,
+    /// Connect in a window of its own instead of a tab in the main window.
+    pub open_in_window: bool,
 }
 
 /// RDP desktop size: follow the tab, or a fixed size that is only scaled.
@@ -170,6 +172,7 @@ impl Default for SessionOptions {
             vnc_tunnel: None,
             log_enabled: false,
             log_dir: None,
+            open_in_window: false,
         }
     }
 }

@@ -5,7 +5,8 @@ import { useTabs, type Tab } from "../stores/tabs";
 import { PROTOCOL_BADGE } from "../types";
 
 interface Props {
-  onNewTab: () => void;
+  /** Without it there is no "+" (a tab window shows only its own tab). */
+  onNewTab?: () => void;
   /** Right click on a tab (screen coordinates). */
   onTabContextMenu?: (tab: Tab, x: number, y: number) => void;
 }
@@ -78,9 +79,11 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
           </button>
         </div>
       ))}
-      <button className="tab-new" onClick={onNewTab} aria-label={t("tabs.new")} title={t("tabs.new")}>
-        ＋
-      </button>
+      {onNewTab && (
+        <button className="tab-new" onClick={onNewTab} aria-label={t("tabs.new")} title={t("tabs.new")}>
+          ＋
+        </button>
+      )}
     </div>
   );
 }

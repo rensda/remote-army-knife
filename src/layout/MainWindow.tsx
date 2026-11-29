@@ -98,9 +98,17 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const folder = (id: string) => tree.folders.find((f) => f.id === id);
 
   /** `asFiles`: open an SSH session as a file-transfer (SFTP) tab. */
-  const connect = (sessionId: string, asFiles = false) => {
+  /** Open a session as a tab here, or in a window of its own ("window"). Without `where`
+   *  the session's own setting decides; the file view always opens here. */
+  const connect = (sessionId: string, asFiles = false, where?: "here" | "window") => {
     const s = session(sessionId);
     if (!s) return;
+    if (!asFiles && (where ?? (s.openInWindow ? "window" : "here")) === "window") {
+      api
+        .openTabWindow({ protocol: s.protocol, title: s.name, sessionId, target: null })
+        .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+      return;
+    }
     const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
     const protocol = asFiles ? "sftp" : s.protocol;
     tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
@@ -288,6 +296,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       const s = session(sel.id);
       items = [
         { label: t("menu.connect"), onSelect: () => connect(sel.id) },
+      s?.openInWindow
+        ? { label: t("menu.connect_here"), onSelect: () => connect(sel.id, false, "here") }
+        : { label: t("menu.connect_new_window"), onSelect: () => connect(sel.id, false, "window") },
         ...(s?.protocol === "ssh" ? [{ label: t("files.open_files"), onSelect: () => connect(sel.id, true) }] : []),
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },

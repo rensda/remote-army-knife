@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 import DetachedWindow from "./DetachedWindow";
@@ -78,4 +79,16 @@ test("closing_the_last_tab_closes_the_window", async () => {
   const tab = await screen.findByRole("tab", { name: /dc01/ });
   fireEvent.mouseDown(tab, { button: 1 });
   await waitFor(() => expect(close).toHaveBeenCalled());
+});
+
+test("strict_mode_double_start_opens_the_tab_once", async () => {
+  render(
+    <StrictMode>
+      <DetachedWindow />
+    </StrictMode>,
+  );
+  await screen.findByRole("tab", { name: /dc01/ });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "New connection" })).not.toBeInTheDocument();
 });

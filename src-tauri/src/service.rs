@@ -92,6 +92,7 @@ fn summary(s: &Session) -> SessionSummary {
             Auth::Credential { id } => Some(id.to_string()),
             _ => None,
         },
+        open_in_window: s.options.open_in_window,
     }
 }
 
@@ -1786,6 +1787,19 @@ mod tests {
         assert_eq!(s.language.as_deref(), Some("fr"));
         assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
+    }
+
+    #[test]
+    fn open_in_window_is_stored_and_shown_in_the_tree() {
+        let mut f = unlocked();
+        let mut i = input("rdp", Protocol::Rdp, pw("x"));
+        i.options.open_in_window = true;
+        let id = f.svc.session_save(i).unwrap();
+        assert!(f.svc.session_get(&id).unwrap().options.open_in_window);
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.iter().find(|s| s.id == id).unwrap().open_in_window);
+        let plain = f.svc.session_save(input("ssh", Protocol::Ssh, pw("x"))).unwrap();
+        assert!(!f.svc.tree().unwrap().sessions.iter().find(|s| s.id == plain).unwrap().open_in_window);
     }
 
     #[test]

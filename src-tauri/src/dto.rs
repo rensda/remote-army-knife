@@ -39,6 +39,8 @@ pub struct SessionSummary {
     pub auth_kind: AuthKind,
     /// Set when `auth_kind` is `Credential`.
     pub credential_id: Option<String>,
+    /// Connect in a window of its own (session option).
+    pub open_in_window: bool,
 }
 
 /// Per-session options as the UI sees them (camelCase); stored as
@@ -65,6 +67,9 @@ pub struct SessionOptionsDto {
     /// Absolute folder for recordings; empty or missing = default folder.
     #[serde(default)]
     pub log_dir: Option<String>,
+    /// Connect in a window of its own instead of a tab in the main window.
+    #[serde(default)]
+    pub open_in_window: bool,
 }
 
 impl Default for SessionOptionsDto {
@@ -90,6 +95,7 @@ impl From<SessionOptions> for SessionOptionsDto {
             vnc_tunnel: o.vnc_tunnel.map(|u| u.to_string()),
             log_enabled: o.log_enabled,
             log_dir: o.log_dir,
+            open_in_window: o.open_in_window,
         }
     }
 }
@@ -111,6 +117,7 @@ impl From<SessionOptionsDto> for SessionOptions {
             vnc_tunnel: o.vnc_tunnel.as_deref().and_then(|s| rm_vault::Uuid::parse_str(s).ok()),
             log_enabled: o.log_enabled,
             log_dir: o.log_dir.filter(|d| !d.trim().is_empty()),
+            open_in_window: o.open_in_window,
         }
     }
 }

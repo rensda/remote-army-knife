@@ -31,10 +31,12 @@ export default function DetachedWindow() {
     const refresh = () => useVault.getState().refresh().catch(() => {});
     void refresh();
     const subs = [listen("vault-locked", refresh), listen("vault-unlocked", refresh)];
+    // StrictMode (dev) starts this effect twice: only the run still mounted opens the tab.
+    let cancelled = false;
     api
       .windowTabSpec()
       .then((spec) => {
-        if (!spec) return;
+        if (!spec || cancelled) return;
         useTabs.getState().open({
           id: crypto.randomUUID(),
           sessionId: spec.sessionId,
@@ -48,6 +50,7 @@ export default function DetachedWindow() {
       })
       .catch(() => {});
     return () => {
+      cancelled = true;
       stopTracking();
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
@@ -86,7 +89,7 @@ export default function DetachedWindow() {
   return (
     <div className="main-window detached-window">
       <main className="tab-area">
-        <TabBar onNewTab={() => {}} onTabContextMenu={openTabMenu} />
+        <TabBar onTabContextMenu={openTabMenu} />
         <div className="tab-content" inert={locked || undefined}>
           {tabs.tabs.map((tb) => {
             const R = tabRenderers[tb.protocol];

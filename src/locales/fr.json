@@ -168,7 +168,9 @@
     "settings": "Paramètres…",
     "about": "À propos de Remote Army Knife",
     "known_hosts": "Hôtes connus…",
-    "credentials": "Identifiants…"
+    "credentials": "Identifiants…",
+    "connect_new_window": "Se connecter dans une nouvelle fenêtre",
+    "connect_here": "Se connecter dans cette fenêtre"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -286,7 +288,8 @@
     "log_enabled": "Session Log à chaque connexion",
     "log_dir": "Dossier des Session Logs",
     "log_dir_default": "Par défaut : Documents\\RAK\\Logs",
-    "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués."
+    "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués.",
+    "open_in_window": "Toujours ouvrir dans une fenêtre séparée"
   },
   "folder": {
     "new_title": "Nouveau dossier",
