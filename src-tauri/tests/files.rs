@@ -1,0 +1,194 @@
+//! File-transfer backends (SFTP, SCP fallback) against the in-process test server.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use remote_manager_lib::files::fs::{remove_recursive, EntryKind, FsError, FsMode, RemoteFs};
+use remote_manager_lib::files::sftp::SftpFs;
+use remote_manager_lib::ssh::client::{
+    establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion,
+    SshUi,
+};
+use rm_vault::{Auth, Charset, Secret};
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeroize::Zeroizing;
+
+struct TrustAll;
+
+#[async_trait]
+impl SshUi for TrustAll {
+    async fn host_key(&self, _q: HostKeyQuestion) -> bool {
+        true
+    }
+    async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
+        None
+    }
+    fn output(&self, _utf8: Vec<u8>) {}
+    fn closed(&self, _reason: DisconnectReason) {}
+    fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+    fn password_to_save(&self, _p: Zeroizing<String>) {}
+}
+
+fn params(port: u16) -> ConnectParams {
+    ConnectParams {
+        host: "127.0.0.1".into(),
+        port,
+        username: USER.into(),
+        auth: Auth::Password { password: Secret::new(PASSWORD.into()) },
+        legacy: false,
+        charset: Charset::Utf8,
+        cols: 80,
+        rows: 24,
+        can_save: false,
+        connect_timeout: Duration::from_secs(15),
+    }
+}
+
+/// `/home/u`: a.txt (3 bytes, 0644), sub/ (0755), link -> a.txt
+fn fixture() -> SharedVfs {
+    let vfs = new_vfs();
+    {
+        let mut v = vfs.lock().unwrap();
+        v.put("/home/u/a.txt", b"abc", 0o644);
+        v.mkdir("/home/u/sub").unwrap();
+        v.symlink("/home/u/link", "a.txt").unwrap();
+    }
+    vfs
+}
+
+async fn server(vfs: &SharedVfs, sftp: bool) -> (TestServer, Established) {
+    let s = start(ServerOptions { vfs: Some(vfs.clone()), sftp, ..Default::default() }).await;
+    let est = establish(&params(s.port), vec![], Arc::new(TrustAll)).await.unwrap();
+    (s, est)
+}
+
+async fn sftp(vfs: &SharedVfs) -> (TestServer, Established, SftpFs) {
+    let (s, est) = server(vfs, true).await;
+    let fs = SftpFs::open(&est).await.unwrap().expect("server offers sftp");
+    (s, est, fs)
+}
+
+fn random(len: usize) -> Vec<u8> {
+    let mut x: u32 = 0x1234_5678;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+async fn write_file(fs: &dyn RemoteFs, path: &str, data: &[u8]) {
+    let mut w = fs.open_write(path, data.len() as u64).await.unwrap();
+    w.write_all(data).await.unwrap();
+    w.shutdown().await.unwrap();
+}
+
+async fn read_file(fs: &dyn RemoteFs, path: &str) -> Vec<u8> {
+    let mut r = fs.open_read(path).await.unwrap();
+    let mut out = Vec::new();
+    r.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_lists_home_with_kinds_sizes_and_modes() {
+    let vfs = fixture();
+    let (_s, _est, fs) = sftp(&vfs).await;
+    assert_eq!(fs.mode(), FsMode::Sftp);
+    assert_eq!(fs.canonicalize(".").await.unwrap(), HOME);
+    let list = fs.list(HOME).await.unwrap();
+    assert_eq!(list.len(), 3, "{list:?}");
+    let get = |n: &str| list.iter().find(|e| e.name == n).unwrap().clone();
+    let a = get("a.txt");
+    assert_eq!((a.kind, a.size, a.mode.unwrap() & 0o777), (EntryKind::File, 3, 0o644));
+    assert_eq!(a.modified, Some(1_700_000_000));
+    assert_eq!(get("sub").kind, EntryKind::Dir);
+    let link = get("link");
+    assert_eq!((link.kind, link.link_target_kind), (EntryKind::Symlink, Some(EntryKind::File)));
+    assert_eq!(fs.stat("/home/u/link").await.unwrap().kind, EntryKind::File);
+    assert_eq!(fs.lstat("/home/u/link").await.unwrap().kind, EntryKind::Symlink);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_write_then_read_roundtrip_large() {
+    let vfs = fixture();
+    let (_s, _est, fs) = sftp(&vfs).await;
+    let data = random(5 * 1024 * 1024);
+    write_file(&fs, "/home/u/big.bin", &data).await;
+    assert_eq!(vfs.lock().unwrap().read("/home/u/big.bin").unwrap(), data);
+    assert_eq!(read_file(&fs, "/home/u/big.bin").await, data);
+    fs.set_modified("/home/u/big.bin", 1_600_000_000).await.unwrap();
+    assert_eq!(vfs.lock().unwrap().stat("/home/u/big.bin").unwrap().mtime, 1_600_000_000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_mkdir_rename_remove() {
+    let vfs = fixture();
+    let (_s, _est, fs) = sftp(&vfs).await;
+    fs.mkdir("/home/u/d").await.unwrap();
+    assert_eq!(fs.mkdir("/home/u/d").await.unwrap_err(), FsError::Exists);
+    vfs.lock().unwrap().put("/home/u/b.txt", b"b", 0o644);
+    assert_eq!(fs.rename("/home/u/a.txt", "/home/u/b.txt").await.unwrap_err(), FsError::Exists);
+    fs.rename("/home/u/a.txt", "/home/u/c.txt").await.unwrap();
+    fs.remove_file("/home/u/c.txt").await.unwrap();
+    fs.remove_dir("/home/u/d").await.unwrap();
+    let v = vfs.lock().unwrap();
+    assert!(!v.exists("/home/u/a.txt") && !v.exists("/home/u/c.txt") && !v.exists("/home/u/d"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_errors_map_to_codes() {
+    let vfs = fixture();
+    vfs.lock().unwrap().put("/home/u/secret/x", b"x", 0o600);
+    vfs.lock().unwrap().deny.push("/home/u/secret".into());
+    let (_s, _est, fs) = sftp(&vfs).await;
+    assert_eq!(fs.list("/nope").await.unwrap_err(), FsError::NotFound);
+    assert_eq!(fs.list("/home/u/secret").await.unwrap_err(), FsError::PermissionDenied);
+    assert_eq!(fs.open_read("/home/u/secret/x").await.err().unwrap(), FsError::PermissionDenied);
+    assert_eq!(FsError::NotFound.code(), "files.not_found");
+    assert_eq!(FsError::Io("x".into()).code(), "files.remote_io");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_removes_symlink_not_target() {
+    let vfs = fixture();
+    {
+        let mut v = vfs.lock().unwrap();
+        v.symlink("/home/u/sub/loop", "..").unwrap();
+        v.put("/home/u/sub/f.txt", b"f", 0o644);
+    }
+    let (_s, _est, fs) = sftp(&vfs).await;
+    let n = tokio::time::timeout(Duration::from_secs(10), remove_recursive(&fs, "/home/u/sub")).await.unwrap().unwrap();
+    assert_eq!(n, 3);
+    let v = vfs.lock().unwrap();
+    assert!(!v.exists("/home/u/sub"));
+    assert!(v.exists("/home/u/a.txt") && v.exists("/home/u/link"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_sftp_subsystem_returns_none() {
+    let vfs = fixture();
+    let (_s, est) = server(&vfs, false).await;
+    assert!(SftpFs::open(&est).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_drop_fails_transfer_cleanly() {
+    let vfs = fixture();
+    vfs.lock().unwrap().put("/home/u/huge.bin", &random(20 * 1024 * 1024), 0o644);
+    let (s, _est, fs) = sftp(&vfs).await;
+    let mut r = fs.open_read("/home/u/huge.bin").await.unwrap();
+    let mut first = vec![0u8; 1024 * 1024];
+    r.read_exact(&mut first).await.unwrap();
+    s.disconnect_all().await;
+    let mut rest = Vec::new();
+    let res = tokio::time::timeout(Duration::from_secs(5), r.read_to_end(&mut rest)).await.expect("read hangs");
+    assert!(res.is_err(), "read after disconnect must fail, got {} more bytes", rest.len());
+}

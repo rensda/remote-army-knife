@@ -1,13 +1,25 @@
 //! In-process SSH server for the SSH client tests.
 #![allow(dead_code)]
 
+pub mod sftp_server;
+pub mod vfs;
+
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use russh::keys::{PrivateKey, PublicKey};
 use russh::server::{Auth, Msg, Response, Server as _, Session};
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Preferred};
+use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::net::TcpListener;
+
+pub use sftp_server::SharedVfs;
+pub use vfs::{Vfs, HOME};
+
+/// A fresh in-memory file system with `/home/u`.
+pub fn new_vfs() -> SharedVfs {
+    Arc::new(Mutex::new(Vfs::default()))
+}
 
 pub const USER: &str = "u";
 pub const PASSWORD: &str = "pw";
@@ -33,11 +45,15 @@ pub struct ServerOptions {
     pub methods: Methods,
     pub legacy_only: bool,
     pub echo: bool,
+    /// Offer the `sftp` subsystem (needs `vfs`).
+    pub sftp: bool,
+    /// File system behind SFTP/SCP.
+    pub vfs: Option<SharedVfs>,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true }
+        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true, sftp: true, vfs: None }
     }
 }
 
@@ -46,6 +62,8 @@ pub struct Shared {
     pub pty_size: Mutex<Option<(u32, u32)>>,
     /// Bytes received on the shell channel (any input).
     pub received: std::sync::atomic::AtomicUsize,
+    /// Every client session, for `disconnect_all`.
+    pub sessions: Mutex<Vec<russh::server::Handle>>,
 }
 
 pub struct TestServer {
@@ -54,7 +72,16 @@ pub struct TestServer {
     pub shared: Arc<Shared>,
 }
 
-#[derive(Clone)]
+impl TestServer {
+    /// Drop every client connection (simulates a network failure / server going away).
+    pub async fn disconnect_all(&self) {
+        let handles: Vec<_> = self.shared.sessions.lock().unwrap().drain(..).collect();
+        for h in handles {
+            let _ = h.disconnect(Disconnect::ByApplication, "bye".into(), "en".into()).await;
+        }
+    }
+}
+
 struct Handler {
     opts: ServerOptions,
     allowed_keys: Arc<Vec<PublicKey>>,
@@ -62,12 +89,23 @@ struct Handler {
     /// Echo queue: like a real sshd, output is sent by a separate writer that waits for
     /// the client's window instead of blocking the receive path.
     echo: Option<tokio::sync::mpsc::UnboundedSender<(ChannelId, Vec<u8>)>>,
+    /// Opened session channels not yet claimed by exec/subsystem.
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    /// Channels running the interactive shell (echo applies only to these).
+    shells: HashSet<ChannelId>,
 }
 
 impl russh::server::Server for Handler {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
-        self.clone()
+        Handler {
+            opts: self.opts.clone(),
+            allowed_keys: self.allowed_keys.clone(),
+            shared: self.shared.clone(),
+            echo: None,
+            channels: HashMap::new(),
+            shells: HashSet::new(),
+        }
     }
 }
 
@@ -143,11 +181,26 @@ impl russh::server::Handler for Handler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: russh::server::ChannelOpenHandle,
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shared.sessions.lock().unwrap().push(session.handle());
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
+        let ch = self.channels.remove(&channel);
+        match (name, ch, &self.opts.vfs) {
+            ("sftp", Some(ch), Some(vfs)) if self.opts.sftp => {
+                session.channel_success(channel)?;
+                let handler = sftp_server::SftpHandler::new(vfs.clone());
+                tokio::spawn(russh_sftp::server::run(ch.into_stream(), handler));
+            }
+            _ => session.channel_failure(channel)?,
+        }
         Ok(())
     }
 
@@ -167,7 +220,10 @@ impl russh::server::Handler for Handler {
         Ok(())
     }
 
-    async fn shell_request(&mut self, _channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+        // The shell is served through the `data` callback; nobody reads the channel object.
+        self.channels.remove(&channel);
+        self.shells.insert(channel);
         Ok(())
     }
 
@@ -187,6 +243,7 @@ impl russh::server::Handler for Handler {
     /// `exec`: `echo <text>` prints `<text>\n` and exits 0; anything else exits 127.
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).to_string();
+        self.channels.remove(&channel);
         session.channel_success(channel)?;
         let handle = session.handle();
         tokio::spawn(async move {
@@ -207,6 +264,9 @@ impl russh::server::Handler for Handler {
     /// Echo, plus a few commands: `big` (10 MB), `utf8` (ü split in two packets),
     /// `size` (report PTY size), `bye` (exit status 3 and close).
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        if !self.shells.contains(&channel) {
+            return Ok(());
+        }
         self.shared.received.fetch_add(data.len(), std::sync::atomic::Ordering::SeqCst);
         if !self.opts.echo {
             return Ok(());
@@ -291,7 +351,14 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         ..Default::default()
     });
     let shared = Arc::new(Shared::default());
-    let mut handler = Handler { opts, allowed_keys: Arc::new(allowed), shared: shared.clone(), echo: None };
+    let mut handler = Handler {
+        opts,
+        allowed_keys: Arc::new(allowed),
+        shared: shared.clone(),
+        echo: None,
+        channels: HashMap::new(),
+        shells: HashSet::new(),
+    };
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
     tokio::spawn(async move {
