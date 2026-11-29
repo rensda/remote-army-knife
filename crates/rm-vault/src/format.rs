@@ -27,7 +27,9 @@ use crate::kdf::derive_kek;
 use crate::{KdfParams, VaultData, VaultError};
 
 pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
-pub(crate) const FORMAT_VERSION: u16 = 1;
+/// 1: original format. 2: same layout, used for vaults with central credentials so that
+/// RAK 1.0 (which knows only 1) refuses them instead of dropping data on save.
+pub(crate) const FORMAT_VERSION: u16 = 2;
 const KDF_ARGON2ID: u8 = 1;
 const PREFIX_LEN: usize = 55;
 const REVISION_OFFSET: usize = 127;
@@ -35,31 +37,46 @@ pub(crate) const PAYLOAD_OFFSET: usize = 159;
 pub(crate) const TAG_LEN: usize = 16;
 pub(crate) const PAD_BLOCK: usize = 4096;
 
+/// The data key wrapped with the KEK for one format version (the version is part of the
+/// wrap's AAD). Not secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wrap {
+    pub nonce: [u8; 24],
+    pub wrapped: [u8; 48],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
     pub version: u16,
     pub kdf: KdfParams,
     pub salt: [u8; 32],
     pub revision: u64,
-    pub wrap_nonce: [u8; 24],
-    pub wrapped_dek: [u8; 48],
+    /// Wrap per format version (index = version - 1). The one of `version` is always
+    /// present; the other one only where the KEK was known (create, open, password change).
+    pub wraps: [Option<Wrap>; 2],
 }
 
 impl Header {
-    fn prefix(&self) -> [u8; PREFIX_LEN] {
-        let mut b = [0u8; PREFIX_LEN];
-        b[0..8].copy_from_slice(MAGIC);
-        b[8..10].copy_from_slice(&self.version.to_le_bytes());
-        b[10] = KDF_ARGON2ID;
-        b[11..15].copy_from_slice(&self.kdf.m_cost_kib.to_le_bytes());
-        b[15..19].copy_from_slice(&self.kdf.t_cost.to_le_bytes());
-        b[19..23].copy_from_slice(&self.kdf.p_cost.to_le_bytes());
-        b[23..55].copy_from_slice(&self.salt);
-        b
+    fn wrap(&self) -> &Wrap {
+        self.wraps[usize::from(self.version) - 1].as_ref().expect("wrap of the header's own version")
+    }
+
+    /// The header to write `data` with: version 2 if it uses central credentials.
+    pub(crate) fn for_data(&self, data: &VaultData) -> Result<Header, VaultError> {
+        let version = if data.needs_v2() { 2 } else { 1 };
+        if self.wraps[usize::from(version) - 1].is_none() {
+            return Err(VaultError::Corrupt);
+        }
+        Ok(Header { version, ..self.clone() })
     }
 
     /// Parse and validate the header without any key derivation.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Header, VaultError> {
+        Self::parse_with_max(bytes, FORMAT_VERSION)
+    }
+
+    /// As [`Self::parse`], for a reader that knows versions up to `max` (tests: RAK 1.0).
+    pub(crate) fn parse_with_max(bytes: &[u8], max: u16) -> Result<Header, VaultError> {
         if bytes.len() < PAYLOAD_OFFSET + TAG_LEN {
             return Err(VaultError::Corrupt);
         }
@@ -67,10 +84,10 @@ impl Header {
             return Err(VaultError::Corrupt);
         }
         let version = u16::from_le_bytes([bytes[8], bytes[9]]);
-        if version > FORMAT_VERSION {
+        if version > max {
             return Err(VaultError::UnsupportedVersion(version));
         }
-        if version != FORMAT_VERSION {
+        if version == 0 {
             return Err(VaultError::Corrupt);
         }
         if bytes[10] != KDF_ARGON2ID {
@@ -79,15 +96,41 @@ impl Header {
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
+        let mut wraps = [None, None];
+        wraps[usize::from(version) - 1] =
+            Some(Wrap { nonce: bytes[55..79].try_into().unwrap(), wrapped: bytes[79..127].try_into().unwrap() });
         Ok(Header {
             version,
             kdf,
             salt: bytes[23..55].try_into().unwrap(),
-            wrap_nonce: bytes[55..79].try_into().unwrap(),
-            wrapped_dek: bytes[79..127].try_into().unwrap(),
             revision: u64::from_le_bytes(bytes[127..135].try_into().unwrap()),
+            wraps,
         })
     }
+}
+
+/// Header bytes 0..55: the AAD of the wrapped data key (and the start of the payload AAD).
+fn prefix_for(version: u16, kdf: &KdfParams, salt: &[u8; 32]) -> [u8; PREFIX_LEN] {
+    let mut b = [0u8; PREFIX_LEN];
+    b[0..8].copy_from_slice(MAGIC);
+    b[8..10].copy_from_slice(&version.to_le_bytes());
+    b[10] = KDF_ARGON2ID;
+    b[11..15].copy_from_slice(&kdf.m_cost_kib.to_le_bytes());
+    b[15..19].copy_from_slice(&kdf.t_cost.to_le_bytes());
+    b[19..23].copy_from_slice(&kdf.p_cost.to_le_bytes());
+    b[23..55].copy_from_slice(salt);
+    b
+}
+
+/// Wrap `dek` with `kek` for one format version, with a fresh nonce.
+fn wrap_for(version: u16, kek: &[u8; 32], dek: &[u8; 32], kdf: &KdfParams, salt: &[u8; 32]) -> Result<Wrap, VaultError> {
+    let nonce = random::<24>();
+    let ct = cipher(kek)
+        .encrypt(&XNonce::from(nonce), Payload { msg: dek.as_ref(), aad: &prefix_for(version, kdf, salt) })
+        .map_err(|_| VaultError::Corrupt)?;
+    let mut wrapped = [0u8; 48];
+    wrapped.copy_from_slice(&ct);
+    Ok(Wrap { nonce, wrapped })
 }
 
 fn random<const N: usize>() -> [u8; N] {
@@ -100,37 +143,25 @@ fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
     XChaCha20Poly1305::new(&(*key).into())
 }
 
-/// New header with fresh random salt, DEK and wrap nonce; revision 0.
+/// New header (version 1) with fresh random salt and DEK, wrapped for both versions;
+/// revision 0.
 pub(crate) fn new_header(
     password: &str,
     kdf: KdfParams,
 ) -> Result<(Header, Zeroizing<[u8; 32]>), VaultError> {
     let dek = Zeroizing::new(random::<32>());
-    let mut header = Header {
-        version: FORMAT_VERSION,
-        kdf,
-        salt: random(),
-        revision: 0,
-        wrap_nonce: random(),
-        wrapped_dek: [0u8; 48],
-    };
-    let kek = derive_kek(password, &header.salt, &kdf)?;
-    let wrapped = cipher(&kek)
-        .encrypt(
-            &XNonce::from(header.wrap_nonce),
-            Payload { msg: dek.as_ref(), aad: &header.prefix() },
-        )
-        .map_err(|_| VaultError::Corrupt)?;
-    header.wrapped_dek.copy_from_slice(&wrapped);
-    Ok((header, dek))
+    let salt = random::<32>();
+    let kek = derive_kek(password, &salt, &kdf)?;
+    let wraps = [Some(wrap_for(1, &kek, &dek, &kdf, &salt)?), Some(wrap_for(2, &kek, &dek, &kdf, &salt)?)];
+    Ok((Header { version: 1, kdf, salt, revision: 0, wraps }, dek))
 }
 
 /// The first `PAYLOAD_OFFSET` bytes of a file: header fields and the payload nonce.
 pub(crate) fn header_bytes(header: &Header, payload_nonce: &[u8; 24]) -> Vec<u8> {
     let mut out = Vec::with_capacity(PAYLOAD_OFFSET + PAD_BLOCK + TAG_LEN);
-    out.extend_from_slice(&header.prefix());
-    out.extend_from_slice(&header.wrap_nonce);
-    out.extend_from_slice(&header.wrapped_dek);
+    out.extend_from_slice(&prefix_for(header.version, &header.kdf, &header.salt));
+    out.extend_from_slice(&header.wrap().nonce);
+    out.extend_from_slice(&header.wrap().wrapped);
     out.extend_from_slice(&header.revision.to_le_bytes());
     out.extend_from_slice(payload_nonce);
     debug_assert_eq!(out.len(), PAYLOAD_OFFSET);
@@ -187,17 +218,19 @@ pub(crate) fn decode(
 ) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
     let kek = derive_kek(password, &header.salt, &header.kdf)?;
+    let own = header.wrap();
     let dek_vec = Zeroizing::new(
         cipher(&kek)
-            .decrypt(
-                &XNonce::from(header.wrap_nonce),
-                Payload { msg: &header.wrapped_dek, aad: &bytes[..PREFIX_LEN] },
-            )
+            .decrypt(&XNonce::from(own.nonce), Payload { msg: &own.wrapped, aad: &bytes[..PREFIX_LEN] })
             .map_err(|_| VaultError::WrongPasswordOrCorrupt)?,
     );
     let mut dek = Zeroizing::new([0u8; 32]);
     dek.copy_from_slice(&dek_vec);
-    let (header, data) = decode_with_dek(bytes, &dek)?;
+    let (mut header, data) = decode_with_dek(bytes, &dek)?;
+    // The KEK is known only now: prepare the wrap of the other version, so a later save
+    // can switch between 1 and 2 without asking for the password.
+    let other = 3 - header.version;
+    header.wraps[usize::from(other) - 1] = Some(wrap_for(other, &kek, &dek, &header.kdf, &header.salt)?);
     Ok((header, dek, data))
 }
 
@@ -318,10 +351,49 @@ mod tests {
     }
 
     #[test]
+    fn old_reader_rejects_v2_with_unsupported_version() {
+        let (h, dek) = new_header("pw", fast()).unwrap();
+        let mut data = VaultData::default();
+        data.credentials.push(crate::Credential {
+            id: Uuid::new_v4(),
+            name: "c".into(),
+            username: "u".into(),
+            password: Secret::new("p".into()),
+            notes: String::new(),
+            modified_ms: 0,
+        });
+        let bytes = encode(&h.for_data(&data).unwrap(), &dek, &data).unwrap();
+        assert!(matches!(Header::parse_with_max(&bytes, 1), Err(VaultError::UnsupportedVersion(2))));
+        assert!(Header::parse(&bytes).is_ok());
+    }
+
+    #[test]
+    fn v1_vault_without_credentials_field_loads() {
+        #[derive(serde::Serialize)]
+        struct OldData {
+            schema: u32,
+            folders: Vec<Folder>,
+            sessions: Vec<Session>,
+            known_hosts: Vec<KnownHost>,
+        }
+        let old = OldData { schema: 1, folders: vec![], sessions: vec![], known_hosts: vec![] };
+        let msg = rmp_serde::to_vec_named(&old).unwrap();
+        let data: VaultData = rmp_serde::from_slice(&msg).unwrap();
+        assert!(data.credentials.is_empty());
+    }
+
+    #[test]
+    fn credential_auth_roundtrips() {
+        let a = Auth::Credential { id: Uuid::from_u128(7) };
+        let b: Auth = rmp_serde::from_slice(&rmp_serde::to_vec_named(&a).unwrap()).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
     fn future_version_rejected() {
         let mut b = sealed("pw", &data_with(1));
-        b[8] = 2;
-        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(2))));
+        b[8] = 3;
+        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(3))));
     }
 
     #[test]

@@ -46,6 +46,23 @@ pub enum Auth {
         passphrase: Option<Secret>,
     },
     Agent,
+    /// Username and password come from a central entry in [`VaultData::credentials`].
+    Credential {
+        id: Uuid,
+    },
+}
+
+/// A central username/password pair that sessions refer to (`Auth::Credential`). The
+/// password exists only here, never as a copy in a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credential {
+    pub id: Uuid,
+    pub name: String,
+    pub username: String,
+    pub password: Secret,
+    #[serde(default)]
+    pub notes: String,
+    pub modified_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +209,21 @@ pub struct VaultData {
     pub folders: Vec<Folder>,
     pub sessions: Vec<Session>,
     pub known_hosts: Vec<KnownHost>,
+    /// Central credentials (missing in vaults written before 1.1).
+    #[serde(default)]
+    pub credentials: Vec<Credential>,
+}
+
+impl VaultData {
+    /// Vaults that use central credentials are written as format version 2, so that
+    /// RAK 1.0 refuses them instead of dropping the entries on its next save.
+    pub fn needs_v2(&self) -> bool {
+        !self.credentials.is_empty() || self.sessions.iter().any(|s| matches!(s.auth, Auth::Credential { .. }))
+    }
+
+    pub fn credential(&self, id: Uuid) -> Option<&Credential> {
+        self.credentials.iter().find(|c| c.id == id)
+    }
 }
 
 impl Default for VaultData {
@@ -201,6 +233,7 @@ impl Default for VaultData {
             folders: Vec::new(),
             sessions: Vec::new(),
             known_hosts: Vec::new(),
+            credentials: Vec::new(),
         }
     }
 }

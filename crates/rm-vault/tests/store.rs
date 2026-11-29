@@ -288,3 +288,97 @@ fn export_backup_opens_with_same_password() {
     v.export_backup(&dest).unwrap();
     assert_eq!(UnlockedVault::open(&dest, "pw").unwrap().data.sessions.len(), 1);
 }
+
+fn credential(name: &str, pw: &str) -> Credential {
+    Credential {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        username: "admin".into(),
+        password: Secret::new(pw.into()),
+        notes: String::new(),
+        modified_ms: 0,
+    }
+}
+
+fn version_byte(p: &Path) -> u16 {
+    let b = fs::read(p).unwrap();
+    u16::from_le_bytes([b[8], b[9]])
+}
+
+#[test]
+fn credentials_switch_the_file_to_v2_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    assert_eq!(version_byte(&p), 1);
+    v.data.credentials.push(credential("Domain-Admin", "geheim"));
+    v.save().unwrap();
+    assert_eq!(version_byte(&p), 2);
+    let mut again = UnlockedVault::open(&p, "pw").unwrap();
+    assert_eq!(again.data.credentials[0].name, "Domain-Admin");
+    again.data.credentials.clear();
+    again.save().unwrap();
+    assert_eq!(version_byte(&p), 1);
+    assert!(UnlockedVault::open(&p, "pw").unwrap().data.credentials.is_empty());
+}
+
+#[test]
+fn a_session_referring_to_a_credential_also_needs_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut s = session("web");
+    s.auth = Auth::Credential { id: Uuid::new_v4() };
+    v.data.sessions.push(s);
+    v.save().unwrap();
+    assert_eq!(version_byte(&p), 2);
+    let back = UnlockedVault::open(&p, "pw").unwrap();
+    assert!(matches!(back.data.sessions[0].auth, Auth::Credential { .. }));
+}
+
+#[test]
+fn change_password_keeps_both_versions_openable() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "alt", kdf()).unwrap();
+    v.data.credentials.push(credential("x", "y"));
+    v.save().unwrap();
+    v.change_password("neu", kdf()).unwrap();
+    assert_eq!(version_byte(&p), 2);
+    v.data.credentials.clear();
+    v.save().unwrap();
+    assert_eq!(version_byte(&p), 1);
+    assert!(UnlockedVault::open(&p, "neu").is_ok());
+    assert!(UnlockedVault::open(&p, "alt").is_err());
+    v.data.credentials.push(credential("x", "y"));
+    v.save().unwrap();
+    assert_eq!(version_byte(&p), 2);
+    assert!(UnlockedVault::open(&p, "neu").is_ok());
+    assert!(UnlockedVault::open(&p, "alt").is_err());
+}
+
+#[test]
+fn tampered_version_byte_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    v.data.credentials.push(credential("x", "y"));
+    v.save().unwrap();
+    let mut b = fs::read(&p).unwrap();
+    b[8] = 1;
+    fs::write(&p, &b).unwrap();
+    assert!(UnlockedVault::open(&p, "pw").is_err(), "downgraded header must not open");
+}
+
+#[test]
+fn recovery_copy_shares_key_across_version_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let copy = dir.path().join("copy.rmvault");
+    v.save_as_copy(&copy).unwrap();
+    v.data.credentials.push(credential("x", "y"));
+    v.save().unwrap();
+    let reopened = UnlockedVault::open(&p, "pw").unwrap();
+    assert!(reopened.shares_key_with(&copy));
+}
