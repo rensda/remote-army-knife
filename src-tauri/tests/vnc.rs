@@ -473,3 +473,38 @@ mod tunnel {
         panic!("tunnel channel still open");
     }
 }
+
+/// `REAL_VNC_HOST=… REAL_VNC_PORT=5900 [REAL_VNC_PASSWORD=…] cargo test --test vnc real_vnc -- --ignored --nocapture`
+/// View-only: sends no input to the real machine.
+#[tokio::test]
+#[ignore]
+async fn real_vnc_first_frame() {
+    let host = std::env::var("REAL_VNC_HOST").expect("REAL_VNC_HOST");
+    let port: u16 = std::env::var("REAL_VNC_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5900);
+    let password = std::env::var("REAL_VNC_PASSWORD").ok();
+    let p = VncParams { host: host.clone(), ..params(port, password.as_deref()) };
+    let (h, _) = connect(tcp_factory(host, port), &p, &Ui::default()).await.expect("connect");
+    println!("server: '{}' {}x{}", h.init.name, h.init.width, h.init.height);
+    let (ftx, mut frames) = unbounded_channel::<Vec<u8>>();
+    let (etx, mut events) = unbounded_channel();
+    let conn = run(
+        h,
+        Box::new(move |p| {
+            let _ = ftx.send(p);
+        }),
+        Arc::new(move |e| {
+            let _ = etx.send(e);
+        }),
+        VncOpts { view_only: true, clipboard: None, frame_high_water: 32 << 20 },
+    );
+    let marker = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.unwrap().unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("first frame").unwrap();
+    let (x, y, w, hh) = header(&first);
+    println!("marker {:?}, first rect {x},{y} {w}x{hh} ({} bytes)", header(&marker), first.len());
+    conn.ack(marker.len() + first.len());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(e) = events.try_recv() {
+        println!("event: {e:?}");
+    }
+    assert!(w > 0 && hh > 0);
+}
