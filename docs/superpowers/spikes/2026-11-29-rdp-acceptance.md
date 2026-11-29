@@ -65,4 +65,4 @@ Ergebnis gegen die VM `192.168.1.90` (Windows Server 2022, Desktop Experience, e
 
 Ziel ≥ 30 fps bei 1080p beim Scrollen in Explorer/Browser, gemessen mit dem Overlay (Strg+Umschalt+F9) im Release-Build.
 
-Ergebnis: **offen**.
+Ergebnis: **47 fps**, Ziel erfüllt. Gemessen vom Auftraggeber mit dem Release-Build gegen die VM (Desktop Experience, 1080p), Overlay Strg+Umschalt+F9. Übertragung weiter als Roh-RGBA über den Tauri-Channel; Komprimierung oder eigenes URI-Schema sind nicht nötig.
