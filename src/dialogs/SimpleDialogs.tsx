@@ -1,6 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import QrCode from "../components/QrCode";
+import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import PasswordStrength from "../components/PasswordStrength";
@@ -152,12 +155,35 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
     getVersion().then(setVersion).catch(() => setVersion("?"));
   }, []);
   return (
-    <Modal title={t("about.title")} onClose={onClose} width={380}>
+    <Modal title={t("about.title")} onClose={onClose} width={440}>
       <p>
         <strong>RAK – Remote Army Knife</strong>
       </p>
       <p>{t("about.version", { version })}</p>
       <p className="muted">{t("about.license")}</p>
+      <section className="about-section">
+        <h3>{t("about.support_title")}</h3>
+        <div className="about-support">
+          <div>
+            <p>{t("about.support_text")}</p>
+            <button onClick={() => openUrl(SUPPORT_URL).catch(() => {})}>{t("about.support_button")}</button>
+          </div>
+          <figure>
+            <QrCode text={SUPPORT_URL} label={t("about.support_qr", { url: SUPPORT_URL.replace("https://", "") })} />
+            <figcaption className="muted">{t("about.support_scan")}</figcaption>
+          </figure>
+        </div>
+      </section>
+      <section className="about-section">
+        <h3>{t("about.feedback_title")}</h3>
+        <p>{t("about.feedback_text")}</p>
+        <div className="about-feedback">
+          <button onClick={() => openUrl(featureRequestMailto(version || "?")).catch(() => {})}>
+            {t("about.feedback_button")}
+          </button>
+          <span className="selectable">{FEEDBACK_MAIL}</span>
+        </div>
+      </section>
       <div className="actions">
         <button className="primary" onClick={onClose} autoFocus>
           {t("common.close")}
