@@ -98,10 +98,24 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Atomic: a crash or full disk mid-write never leaves a truncated `settings.json`.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
+        self.save_with(dir, |tmp, dest| fs::rename(tmp, dest))
+    }
+
+    fn save_with(&self, dir: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        fs::write(dir.join(SETTINGS_FILE), json)
+        let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
+        let written = fs::File::create(&tmp).and_then(|mut f| {
+            io::Write::write_all(&mut f, &json)?;
+            f.sync_all()
+        });
+        let result = written.and_then(|()| rename(&tmp, &dir.join(SETTINGS_FILE)));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 
     pub fn push_recent(&mut self, p: PathBuf) {
@@ -124,6 +138,21 @@ mod tests {
         assert!(p.portable);
         assert_eq!(p.data_dir, exe.path().join("data"));
         assert_eq!(p.webview_dir, exe.path().join("data").join("webview"));
+    }
+
+    #[test]
+    fn save_replaces_the_file_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), b"{\"language\":\"it\"}").unwrap();
+        let s = Settings { language: Some("de".into()), ..Settings::default() };
+        s.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("de"));
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        assert!(s.save_with(dir.path(), |_tmp, _dest| Err(io::Error::other("rename failed"))).is_err());
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("de"), "old file intact");
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "temp file removed after a failed rename: {names:?}");
     }
 
     #[test]

@@ -821,7 +821,10 @@ impl VaultService {
         self.settings.clone()
     }
 
-    pub fn settings_set(&mut self, settings: Settings) -> Res<()> {
+    /// Settings from the UI. The list of recent vaults belongs to the core (it changes on
+    /// every open): a dialog opened earlier must not reset it with its old copy.
+    pub fn settings_set(&mut self, mut settings: Settings) -> Res<()> {
+        settings.recent_vaults = self.settings.recent_vaults.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -1445,6 +1448,17 @@ mod tests {
         let t = f.svc.tree().unwrap();
         assert!(t.sessions.is_empty());
         assert_eq!(t.folders.len(), 1);
+    }
+
+    #[test]
+    fn settings_from_the_ui_do_not_overwrite_recent_vaults() {
+        let mut f = unlocked();
+        let stale = Settings { recent_vaults: vec![], language: Some("fr".into()), ..f.svc.settings_get() };
+        f.svc.settings_set(stale).unwrap();
+        let s = f.svc.settings_get();
+        assert_eq!(s.language.as_deref(), Some("fr"));
+        assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
+        assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
     }
 
     fn conflicted() -> Fixture {
