@@ -69,6 +69,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [baseModifiedMs, setBaseModifiedMs] = useState<number | null>(null);
   /** Changed elsewhere since it was opened: who, while the question is open. */
   const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null } | null>(null);
+  /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
+  const [saving, setSaving] = useState(false);
 
   const loadCredentials = () =>
     api
@@ -110,6 +112,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const original = target.sessionId !== null;
 
   const save = async (overwrite = false) => {
+    if (saving) return;
     setChangedElsewhere(null);
     const e = validate(
       form,
@@ -120,6 +123,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       setTab(e.name || e.host || e.port ? "general" : "advanced");
       return;
     }
+    setSaving(true);
     try {
       const input = { ...toSessionInput(form), baseModifiedMs, overwrite };
       const id = await useVault.getState().mutate(() => api.sessionSave(input));
@@ -135,6 +139,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       } else {
         setError(err instanceof ApiError ? err.code : "unknown");
       }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -606,14 +612,14 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               : t("team.changed_elsewhere_unknown")}
           </span>
           <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
-          <button className="primary" onClick={() => save(true)}>
+          <button className="primary" onClick={() => save(true)} disabled={saving}>
             {t("common.yes")}
           </button>
         </div>
       )}
       <div className="actions">
         <button onClick={onClose}>{t("common.cancel")}</button>
-        <button className="primary" onClick={() => save()}>
+        <button className="primary" onClick={() => save()} disabled={saving}>
           {t("common.save")}
         </button>
       </div>

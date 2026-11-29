@@ -40,6 +40,8 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null; allowDuplicate: boolean } | null>(
     null,
   );
+  /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
+  const [saving, setSaving] = useState(false);
 
   // A change waiting in the core is the save-problem dialog's business; the list shows it.
   const fail = (e: unknown) => (keepsChange(e) ? void load() : setError(e instanceof ApiError ? e.code : "unknown"));
@@ -87,9 +89,9 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   };
 
   const save = async (allowDuplicate: boolean, overwrite = false) => {
+    if (!draft || saving) return;
     setConfirmPassword(null);
     setChangedElsewhere(null);
-    if (!draft) return;
     const input: CredentialInput = {
       id: draft.id,
       name: draft.name.trim(),
@@ -100,6 +102,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
       baseModifiedMs: draft.baseModifiedMs,
       overwrite,
     };
+    setSaving(true);
     try {
       const r = await useVault.getState().mutate(() => api.credentialSave(input));
       if (r.kind === "duplicate") {
@@ -118,6 +121,8 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
         if (keepsChange(e)) setDraft(null);
         fail(e);
       }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -305,7 +310,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
                 </ul>
               </div>
               <button onClick={() => setConfirmPassword(null)}>{t("common.no")}</button>
-              <button className="primary" onClick={() => save(false)}>
+              <button className="primary" onClick={() => save(false)} disabled={saving}>
                 {t("common.yes")}
               </button>
             </div>
@@ -318,7 +323,11 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
                   : t("team.changed_elsewhere_unknown")}
               </span>
               <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
-              <button className="primary" onClick={() => save(changedElsewhere.allowDuplicate, true)}>
+              <button
+                className="primary"
+                onClick={() => save(changedElsewhere.allowDuplicate, true)}
+                disabled={saving}
+              >
                 {t("common.yes")}
               </button>
             </div>
@@ -334,12 +343,14 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
               >
                 {t("credmgr.use_existing", { name: duplicate.name })}
               </button>
-              <button onClick={() => save(true)}>{t("credmgr.save_anyway")}</button>
+              <button onClick={() => save(true)} disabled={saving}>
+                {t("credmgr.save_anyway")}
+              </button>
             </div>
           )}
           <div className="actions">
             <button onClick={() => setDraft(null)}>{t("common.cancel")}</button>
-            <button className="primary" disabled={!valid} onClick={requestSave}>
+            <button className="primary" disabled={!valid || saving} onClick={requestSave}>
               {t("common.save")}
             </button>
           </div>

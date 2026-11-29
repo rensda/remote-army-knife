@@ -215,7 +215,9 @@
     "view_only": "Nur ansehen",
     "refreshed": "Tresor aktualisiert (von {{who}}, {{time}})",
     "refreshed_unknown": "Tresor aktualisiert ({{time}})",
-    "restored": "Wiederhergestellt, weil noch verwendet: {{names}}"
+    "restored": "Wiederhergestellt, weil noch verwendet: {{names}}",
+    "pending": "Eine Änderung ist noch nicht gespeichert.",
+    "save_again": "Erneut speichern"
   },
   "settings": {
     "title": "Einstellungen",
@@ -326,7 +328,8 @@
     "old": "Aktuelles Master-Passwort",
     "new": "Neues Master-Passwort",
     "repeat": "Neues Master-Passwort wiederholen",
-    "done": "Das Master-Passwort wurde geändert."
+    "done": "Das Master-Passwort wurde geändert.",
+    "busy": "Der Tresor wird gerade von {{who}} gespeichert. Versuchen Sie es gleich noch einmal."
   },
   "export": {
     "done": "Sicherungskopie gespeichert."
@@ -538,6 +541,7 @@
     "password_new": "Neues Master-Passwort",
     "password_continue": "Weiter",
     "changed_elsewhere": "{{who}} hat das inzwischen geändert. Ihre Version speichern?",
-    "changed_elsewhere_unknown": "Das wurde inzwischen anderswo geändert. Ihre Version speichern?"
+    "changed_elsewhere_unknown": "Das wurde inzwischen anderswo geändert. Ihre Version speichern?",
+    "upgrade_later": "Später entscheiden"
   }
 }

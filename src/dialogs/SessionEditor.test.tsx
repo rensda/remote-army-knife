@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import SessionEditor from "./SessionEditor";
@@ -361,4 +361,22 @@ test("open_in_window_option_is_saved", async () => {
   expect(api.sessionSave).toHaveBeenCalledWith(
     expect.objectContaining({ options: expect.objectContaining({ openInWindow: true }) }),
   );
+});
+
+test("save_is_disabled_while_saving", async () => {
+  // saving may wait up to 5 s for the write lock
+  let finish!: (id: string) => void;
+  vi.mocked(api.sessionSave).mockImplementationOnce(() => new Promise<string>((r) => (finish = r)));
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "new");
+  await user.type(screen.getByLabelText("Host"), "h");
+  const save = screen.getByRole("button", { name: "Save" });
+  await user.click(save);
+  expect(save).toBeDisabled();
+  await user.click(save);
+  expect(api.sessionSave).toHaveBeenCalledTimes(1);
+  await act(async () => finish("new-id"));
+  expect(onClose).toHaveBeenCalled();
 });

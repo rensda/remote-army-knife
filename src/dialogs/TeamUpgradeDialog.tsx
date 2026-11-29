@@ -8,12 +8,13 @@ import { useVault } from "../stores/vault";
 /**
  * The first save of a vault without team format (`vault.upgrade_question`). Yes: format
  * version 3, merging saves, personal favorites. No: this change is saved as in 1.1 and the
- * question comes back the next time the vault is opened. The change waits until answered,
- * so the dialog cannot be dismissed.
+ * question comes back the next time the vault is opened. Later: the change waits in memory
+ * and the next save asks again.
  */
 export default function TeamUpgradeDialog() {
   const { t } = useTranslation();
   const answer = useVault((s) => s.answer);
+  const dismissProblem = useVault((s) => s.dismissProblem);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,11 +31,14 @@ export default function TeamUpgradeDialog() {
   };
 
   return (
-    <Modal title={t("team.upgrade_title")}>
+    <Modal title={t("team.upgrade_title")} onClose={dismissProblem}>
       <p>{t("team.upgrade_text")}</p>
       <p className="muted small">{t("team.upgrade_hint")}</p>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
+        <button onClick={dismissProblem} disabled={busy}>
+          {t("team.upgrade_later")}
+        </button>
         <button onClick={() => reply(false)} disabled={busy}>
           {t("common.no")}
         </button>

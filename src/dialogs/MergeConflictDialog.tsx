@@ -23,33 +23,35 @@ function conflictText(c: MergeConflict): string {
 export default function MergeConflictDialog() {
   const { t } = useTranslation();
   const answer = useVault((s) => s.answer);
+  const dismissProblem = useVault((s) => s.dismissProblem);
   const setSaveProblem = useVault((s) => s.setSaveProblem);
   const [conflicts, setConflicts] = useState<MergeConflict[] | null>(null);
+  /** Saving can wait for the write lock: one answer at a time. */
+  const [resolving, setResolving] = useState(false);
   const [picks, setPicks] = useState<Record<string, Side>>({});
   const [again, setAgain] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const close = useCallback(() => setSaveProblem(null), [setSaveProblem]);
-
   const load = useCallback(async () => {
     try {
       const list = await api.vaultConflicts();
-      // Answered in another window meanwhile: nothing left to decide.
-      if (list.length === 0) return close();
+      // Answered elsewhere meanwhile: nothing left to decide.
+      if (list.length === 0) return setSaveProblem(null);
       setConflicts(list);
       setPicks({});
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "unknown");
     }
-  }, [close]);
+  }, [setSaveProblem]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const resolve = async (all?: Side) => {
-    if (!conflicts) return;
+    if (!conflicts || resolving) return;
     setError(null);
+    setResolving(true);
     try {
       const left = await answer(() =>
         api.vaultResolve(conflicts.map((c) => ({ kind: c.kind, key: c.key, side: all ?? picks[id(c)] }))),
@@ -60,6 +62,8 @@ export default function MergeConflictDialog() {
       }
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "unknown");
+    } finally {
+      setResolving(false);
     }
   };
 
@@ -71,7 +75,7 @@ export default function MergeConflictDialog() {
   const complete = !!conflicts && conflicts.every((c) => picks[id(c)]);
 
   return (
-    <Modal title={t("team.merge_title")} onClose={close} width={560}>
+    <Modal title={t("team.merge_title")} onClose={dismissProblem} width={560}>
       <p>{t("team.merge_text")}</p>
       {again && <p className="warn-text">{t("team.merge_again")}</p>}
       {conflicts && (
@@ -103,14 +107,14 @@ export default function MergeConflictDialog() {
       )}
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
-        <button onClick={close}>{t("common.cancel")}</button>
-        <button onClick={() => resolve("Mine")} disabled={!conflicts}>
+        <button onClick={dismissProblem}>{t("common.cancel")}</button>
+        <button onClick={() => resolve("Mine")} disabled={!conflicts || resolving}>
           {t("team.all_mine")}
         </button>
-        <button onClick={() => resolve("Theirs")} disabled={!conflicts}>
+        <button onClick={() => resolve("Theirs")} disabled={!conflicts || resolving}>
           {allTheirs}
         </button>
-        <button className="primary" onClick={() => resolve()} disabled={!complete}>
+        <button className="primary" onClick={() => resolve()} disabled={!complete || resolving}>
           {t("team.save_choice")}
         </button>
       </div>

@@ -54,6 +54,10 @@ pub struct VaultService {
     unsaved: bool,
     /// The user said no to the team upgrade: saved like 1.1 until the vault is opened again.
     upgrade_declined: bool,
+    /// The team-upgrade question is open (the last save returned `vault.upgrade_question`).
+    /// Only then does `vault_team_upgrade` act: an answer from a dialog another window
+    /// still shows must not convert the vault after the user said no.
+    upgrade_pending: bool,
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
     /// Deleted records that saves brought back because something still uses them (names),
@@ -265,6 +269,7 @@ impl VaultService {
             kdf_override,
             unsaved: false,
             upgrade_declined: false,
+            upgrade_pending: false,
             conflicts: Vec::new(),
             restored: Vec::new(),
         }
@@ -295,8 +300,10 @@ impl VaultService {
         let Some(v) = self.vault.as_mut() else { return Err((CommandError::locked(), false)) };
         if v.data.vault_id.is_none() && !self.upgrade_declined {
             self.unsaved = true;
+            self.upgrade_pending = true;
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
+        self.upgrade_pending = false;
         match v.save_with(picks) {
             Ok(outcome) => {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
@@ -349,10 +356,14 @@ impl VaultService {
 
     /// The answer to `vault.upgrade_question`. Yes: the vault gets a `vault_id` (format
     /// version 3, merging saves, personal values in the local settings) and is saved. No:
-    /// saved like 1.1; asked again the next time it is opened.
+    /// saved like 1.1; asked again the next time it is opened. Without an open question
+    /// (answered already, e.g. in another window) nothing happens.
     pub fn vault_team_upgrade(&mut self, accept: bool) -> Res<()> {
+        self.vault()?;
+        if !std::mem::take(&mut self.upgrade_pending) {
+            return Ok(());
+        }
         if !accept {
-            self.vault()?;
             self.upgrade_declined = true;
             return self.vault_save();
         }
@@ -422,8 +433,9 @@ impl VaultService {
                 path: Some(v.path().to_string_lossy().into_owned()),
                 name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
                 recovery: self.recovery_path(),
+                unsaved: self.unsaved,
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path() },
+            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false },
         }
     }
 
@@ -494,6 +506,7 @@ impl VaultService {
     /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
         self.upgrade_declined = false;
+        self.upgrade_pending = false;
         self.conflicts.clear();
         self.restored.clear();
         if let Some(v) = self.vault.take() {
@@ -547,6 +560,7 @@ impl VaultService {
         let fresh = UnlockedVault::open(&path, password)?;
         self.install(fresh);
         self.unsaved = false;
+        self.upgrade_pending = false;
         self.conflicts.clear();
         Ok(())
     }
@@ -1529,12 +1543,12 @@ mod tests {
     }
 
     /// A vault as RAK 1.1 left it (no `vault_id`), opened by the service; the user declined
-    /// the team upgrade, so it saves like 1.1 until it is opened again.
+    /// the team upgrade (as after "Nein"), so it saves like 1.1 until it is opened again.
     fn unlocked() -> Fixture {
         let mut f = fixture();
         UnlockedVault::create(&f.path(), "master", KdfParams::MIN).unwrap();
         f.svc.vault_open(&f.path(), "master").unwrap();
-        f.svc.vault_team_upgrade(false).unwrap();
+        f.svc.upgrade_declined = true;
         f
     }
 
@@ -2723,6 +2737,32 @@ mod tests {
         assert_eq!(f.svc.session_save(ssh("dns")).unwrap_err().code, "vault.upgrade_question");
     }
 
+    #[test]
+    fn stale_upgrade_answer_after_no_does_not_convert() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create(&p, "master", KdfParams::MIN).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
+        assert!(f.svc.vault_status().unsaved);
+        f.svc.vault_team_upgrade(false).unwrap(); // "Nein" in one window
+        assert!(!f.svc.vault_status().unsaved);
+        f.svc.vault_team_upgrade(true).unwrap(); // the other window's dialog still said "Ja"
+        assert_eq!(format_version(&p), 1);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_none());
+        assert_eq!(v.data.sessions.len(), 1);
+        // opened again, nothing asked yet: an answer does nothing either
+        f.svc.vault_lock();
+        f.svc.vault_open(&p, "master").unwrap();
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 1);
+        // asked, then answered: converted
+        assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 3);
+    }
+
     fn stamp_of(f: &Fixture) -> FileStamp {
         rm_vault::file_stamp(&f.path()).unwrap()
     }
@@ -3011,6 +3051,7 @@ mod tests {
         let id = f.svc.session_save(i).unwrap();
         f.svc.vault_lock();
         f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
         let fav = |svc: &VaultService| svc.tree().unwrap().sessions[0].favorite;
         assert!(fav(&f.svc));

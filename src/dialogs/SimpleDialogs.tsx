@@ -26,9 +26,12 @@ export function FolderDialog({
   const { t } = useTranslation();
   const [name, setName] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  /** Saving can wait for the write lock: a second Enter must not create a second folder. */
+  const [saving, setSaving] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || saving) return;
+    setSaving(true);
     try {
       await onSubmit(name.trim());
       onClose();
@@ -37,6 +40,8 @@ export function FolderDialog({
       // new folder again would create it twice.
       if (keepsChange(err)) onClose();
       else setError(err instanceof ApiError ? err.code : "unknown");
+    } finally {
+      setSaving(false);
     }
   };
   return (
@@ -51,7 +56,7 @@ export function FolderDialog({
           <button type="button" onClick={onClose}>
             {t("common.cancel")}
           </button>
-          <button type="submit" className="primary" disabled={!name.trim()}>
+          <button type="submit" className="primary" disabled={!name.trim() || saving}>
             {t("common.ok")}
           </button>
         </div>
@@ -202,20 +207,22 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
   const [next, setNext] = useState("");
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
   const ok = old.length > 0 && next.length > 0 && next === repeat && !busy;
 
+  // Not a save that leaves a change waiting: every error (also a busy write lock) stays in
+  // this form, and trying again means changing the password again.
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!ok) return;
     setBusy(true);
     setError(null);
     try {
-      await useVault.getState().mutate(() => api.vaultChangePassword(old, next));
+      await api.vaultChangePassword(old, next);
       onDone();
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.code : "unknown");
+      setError(err instanceof ApiError ? err : new ApiError("unknown"));
     } finally {
       setBusy(false);
     }
@@ -243,7 +250,13 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
           />
         </label>
         {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        {error && (
+          <p className="error-text">
+            {error.code === "vault.busy" && error.who
+              ? t("changepw.busy", { who: error.who })
+              : t(errorKey(error.code))}
+          </p>
+        )}
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.cancel")}

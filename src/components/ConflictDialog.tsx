@@ -33,16 +33,17 @@ export default function ConflictDialog() {
  */
 function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "password" | null> }) {
   const { t } = useTranslation();
-  const { problemWho, setSaveProblem, refresh, answer } = useVault();
+  const { problemWho, dismissProblem, answer } = useVault();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  /** Without an answer (the change waits; the status bar offers to save it), or after reload. */
   const close = () => {
     setPassword("");
     setError(null);
     setCopied(false);
-    setSaveProblem(null);
+    dismissProblem();
   };
 
   const run = async (fn: () => Promise<void>) => {
@@ -58,7 +59,6 @@ function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" 
     run(async () => {
       await api.vaultReload(password);
       close();
-      await refresh();
     });
 
   // Saves the change waiting in memory again; still busy → this dialog names the new holder.

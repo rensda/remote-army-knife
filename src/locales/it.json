@@ -215,7 +215,9 @@
     "view_only": "Solo visualizzazione",
     "refreshed": "Cassaforte aggiornata (da {{who}}, {{time}})",
     "refreshed_unknown": "Cassaforte aggiornata ({{time}})",
-    "restored": "Ripristinato perché ancora in uso: {{names}}"
+    "restored": "Ripristinato perché ancora in uso: {{names}}",
+    "pending": "Una modifica non è ancora stata salvata.",
+    "save_again": "Salva di nuovo"
   },
   "settings": {
     "title": "Impostazioni",
@@ -326,7 +328,8 @@
     "old": "Password principale attuale",
     "new": "Nuova password principale",
     "repeat": "Ripeti nuova password principale",
-    "done": "La password principale è stata cambiata."
+    "done": "La password principale è stata cambiata.",
+    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo."
   },
   "export": {
     "done": "Copia di backup salvata."
@@ -538,6 +541,7 @@
     "password_new": "Nuova password principale",
     "password_continue": "Continua",
     "changed_elsewhere": "{{who}} ha modificato questo elemento nel frattempo. Salvare la tua versione?",
-    "changed_elsewhere_unknown": "Questo elemento è stato modificato altrove nel frattempo. Salvare la tua versione?"
+    "changed_elsewhere_unknown": "Questo elemento è stato modificato altrove nel frattempo. Salvare la tua versione?",
+    "upgrade_later": "Decidi più tardi"
   }
 }

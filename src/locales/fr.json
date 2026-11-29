@@ -215,7 +215,9 @@
     "view_only": "Affichage seul",
     "refreshed": "Coffre actualisé (par {{who}}, {{time}})",
     "refreshed_unknown": "Coffre actualisé ({{time}})",
-    "restored": "Restauré car encore utilisé : {{names}}"
+    "restored": "Restauré car encore utilisé : {{names}}",
+    "pending": "Une modification n’est pas encore enregistrée.",
+    "save_again": "Enregistrer à nouveau"
   },
   "settings": {
     "title": "Paramètres",
@@ -326,7 +328,8 @@
     "old": "Mot de passe maître actuel",
     "new": "Nouveau mot de passe maître",
     "repeat": "Répéter le nouveau mot de passe maître",
-    "done": "Le mot de passe maître a été changé."
+    "done": "Le mot de passe maître a été changé.",
+    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant."
   },
   "export": {
     "done": "Copie de sauvegarde enregistrée."
@@ -538,6 +541,7 @@
     "password_new": "Nouveau mot de passe maître",
     "password_continue": "Continuer",
     "changed_elsewhere": "{{who}} a modifié cet élément entre-temps. Enregistrer votre version ?",
-    "changed_elsewhere_unknown": "Cet élément a été modifié ailleurs entre-temps. Enregistrer votre version ?"
+    "changed_elsewhere_unknown": "Cet élément a été modifié ailleurs entre-temps. Enregistrer votre version ?",
+    "upgrade_later": "Décider plus tard"
   }
 }

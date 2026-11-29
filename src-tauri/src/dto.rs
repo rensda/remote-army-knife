@@ -346,6 +346,9 @@ pub struct VaultStatus {
     /// A locked vault held changes that could not be saved (conflict, file gone): they
     /// were written to this copy, which opens with the same password.
     pub recovery: Option<String>,
+    /// A change waits in memory for a save (team-upgrade question, merge conflict, write
+    /// lock busy, …); the status bar offers to save it again.
+    pub unsaved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

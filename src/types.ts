@@ -224,6 +224,8 @@ export interface VaultStatus {
   name: string | null;
   /** Copy holding changes a lock could not save (same password), or null. */
   recovery: string | null;
+  /** A change waits in memory for a save (its dialog was closed); missing = false. */
+  unsaved?: boolean;
 }
 
 export interface LockHolder {

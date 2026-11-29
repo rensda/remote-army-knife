@@ -12,7 +12,7 @@ import { useVault } from "../stores/vault";
 export default function PasswordChangedDialog() {
   const { t } = useTranslation();
   const answer = useVault((s) => s.answer);
-  const setSaveProblem = useVault((s) => s.setSaveProblem);
+  const dismissProblem = useVault((s) => s.dismissProblem);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +32,7 @@ export default function PasswordChangedDialog() {
   };
 
   return (
-    <Modal title={t("team.password_title")} onClose={() => setSaveProblem(null)}>
+    <Modal title={t("team.password_title")} onClose={dismissProblem}>
       <form onSubmit={submit} className="dialog-form">
         <p>{t("team.password_text")}</p>
         <label className="field">
@@ -41,7 +41,7 @@ export default function PasswordChangedDialog() {
         </label>
         {error && <p className="error-text">{t(errorKey(error))}</p>}
         <div className="actions">
-          <button type="button" onClick={() => setSaveProblem(null)}>
+          <button type="button" onClick={dismissProblem}>
             {t("common.close")}
           </button>
           <button type="submit" className="primary" disabled={!password || busy}>

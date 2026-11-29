@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { api, ApiError } from "../api";
 import type { Settings, TreeDto, VaultStatus } from "../types";
 
@@ -44,10 +44,27 @@ interface VaultStore {
   mutate: <T>(fn: () => Promise<T>) => Promise<T>;
   /**
    * Answer the save-problem dialog with `fn` (vault_save, vault_resolve, …). Saved: the
-   * dialog closes. Still waiting (busy again, a new conflict, …): that problem's dialog.
-   * Returns the problem left; other errors are thrown for the dialog to show.
+   * dialog closes, here and in every other window. Still waiting (busy again, a new
+   * conflict, …): that problem's dialog. Returns the problem left; other errors are thrown
+   * for the dialog to show.
    */
   answer: (fn: () => Promise<void>) => Promise<SaveProblem>;
+  /**
+   * Close the save-problem dialog without an answer, here and in every other window. The
+   * core keeps the change and asks again with the next save; meanwhile the status bar
+   * offers to save it again (`status.unsaved`).
+   */
+  dismissProblem: () => void;
+}
+
+/** A save problem was answered or put off in one window: the others close the dialog they
+ *  show for the same waiting change. The UI sends it itself, to all windows. */
+const PROBLEM_CLEARED = "vault-save-problem-cleared";
+/** Tells this window's own `PROBLEM_CLEARED` from the other windows'. */
+const WINDOW_ID = crypto.randomUUID();
+
+function tellOtherWindows() {
+  emit(PROBLEM_CLEARED, { from: WINDOW_ID }).catch(() => {});
 }
 
 /** Error codes that open the save-problem dialog instead of a plain notice. */
@@ -84,55 +101,71 @@ const EMPTY_TREE: TreeDto = { folders: [], sessions: [] };
 /** Nothing of the closed vault stays on screen. */
 const CLEARED = { saveProblem: null, problemWho: null, lastRefresh: null, restored: null };
 
-export const useVault = create<VaultStore>((set, get) => ({
-  status: LOCKED,
-  tree: EMPTY_TREE,
-  settings: null,
-  saveProblem: null,
-  problemWho: null,
-  lastRefresh: null,
-  restored: null,
-  refresh: async () => {
-    const status = await api.vaultStatus();
-    const tree = status.unlocked ? await api.tree() : EMPTY_TREE;
-    set({ status, tree });
-  },
-  lock: async () => {
-    await api.vaultLock();
-    set({ status: await lockedStatus(), tree: EMPTY_TREE, ...CLEARED });
-  },
-  loadSettings: async () => {
-    const settings = await api.settingsGet();
-    set({ settings });
-    return settings;
-  },
-  saveSettings: async (settings) => {
-    await api.settingsSet(settings);
-    set({ settings });
-  },
-  setSaveProblem: (saveProblem) => set({ saveProblem, ...(saveProblem ? {} : { problemWho: null }) }),
-  mutate: async (fn) => {
+export const useVault = create<VaultStore>((set, get) => {
+  /** A saving call: flags a change left waiting, refreshes afterwards. `answering`: it
+   *  answers the save-problem dialog. Once saved, the other windows hear it. */
+  async function saving<T>(fn: () => Promise<T>, answering: boolean): Promise<T> {
+    const waited = get().status.unsaved === true;
+    let result: T;
     try {
-      return await fn();
+      result = await fn();
     } catch (e) {
       const problem = e instanceof ApiError ? saveProblemOf(e.code) : null;
       if (problem) set({ saveProblem: problem, problemWho: (e as ApiError).who });
-      throw e;
-    } finally {
       await get().refresh().catch(() => {});
-    }
-  },
-  answer: async (fn) => {
-    try {
-      await get().mutate(fn);
-    } catch (e) {
-      if (keepsChange(e)) return get().saveProblem;
       throw e;
     }
-    set({ saveProblem: null, problemWho: null });
-    return null;
-  },
-}));
+    await get().refresh().catch(() => {});
+    if (answering) set({ saveProblem: null, problemWho: null });
+    // Answered, or the waiting change was saved along with this one.
+    if (answering || (waited && !get().status.unsaved)) tellOtherWindows();
+    return result;
+  }
+
+  return {
+    status: LOCKED,
+    tree: EMPTY_TREE,
+    settings: null,
+    saveProblem: null,
+    problemWho: null,
+    lastRefresh: null,
+    restored: null,
+    refresh: async () => {
+      const status = await api.vaultStatus();
+      const tree = status.unlocked ? await api.tree() : EMPTY_TREE;
+      set({ status, tree });
+    },
+    lock: async () => {
+      await api.vaultLock();
+      set({ status: await lockedStatus(), tree: EMPTY_TREE, ...CLEARED });
+    },
+    loadSettings: async () => {
+      const settings = await api.settingsGet();
+      set({ settings });
+      return settings;
+    },
+    saveSettings: async (settings) => {
+      await api.settingsSet(settings);
+      set({ settings });
+    },
+    setSaveProblem: (saveProblem) => set({ saveProblem, ...(saveProblem ? {} : { problemWho: null }) }),
+    mutate: (fn) => saving(fn, false),
+    answer: async (fn) => {
+      try {
+        await saving(fn, true);
+        return null;
+      } catch (e) {
+        if (keepsChange(e)) return get().saveProblem;
+        throw e;
+      }
+    },
+    dismissProblem: () => {
+      set({ saveProblem: null, problemWho: null });
+      tellOtherWindows();
+      void get().refresh().catch(() => {});
+    },
+  };
+});
 
 /** React to the core locking the vault on its own (idle, Win+L, suspend). */
 export function listenForAutoLock(): Promise<() => void> {
@@ -146,7 +179,8 @@ export function listenForAutoLock(): Promise<() => void> {
 /**
  * Events of the shared vault, in every window (main and tab windows): a colleague's save
  * taken over in the background, the master password changed elsewhere, a save made while
- * connecting that waits for a decision, deleted records brought back.
+ * connecting that waits for a decision, deleted records brought back, a save problem
+ * answered or put off in another window.
  */
 export function listenForVaultEvents(): Promise<() => void> {
   const subs = [
@@ -162,6 +196,12 @@ export function listenForVaultEvents(): Promise<() => void> {
     listen<{ names: string[] } | null>("vault-restored", (e) => {
       const names = e.payload?.names ?? [];
       if (names.length) useVault.setState({ restored: names });
+    }),
+    // Answered or put off in another window: close the same dialog here.
+    listen<{ from: string } | null>(PROBLEM_CLEARED, (e) => {
+      if (e.payload?.from === WINDOW_ID) return;
+      useVault.setState({ saveProblem: null, problemWho: null });
+      return useVault.getState().refresh().catch(() => {});
     }),
   ];
   return Promise.all(subs).then((stops) => () => stops.forEach((stop) => stop()));

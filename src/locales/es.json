@@ -215,7 +215,9 @@
     "view_only": "Solo ver",
     "refreshed": "Bóveda actualizada (por {{who}}, {{time}})",
     "refreshed_unknown": "Bóveda actualizada ({{time}})",
-    "restored": "Restaurado porque aún se usa: {{names}}"
+    "restored": "Restaurado porque aún se usa: {{names}}",
+    "pending": "Un cambio aún no se ha guardado.",
+    "save_again": "Guardar de nuevo"
   },
   "settings": {
     "title": "Configuración",
@@ -326,7 +328,8 @@
     "old": "Contraseña maestra actual",
     "new": "Nueva contraseña maestra",
     "repeat": "Repetir nueva contraseña maestra",
-    "done": "Se ha cambiado la contraseña maestra."
+    "done": "Se ha cambiado la contraseña maestra.",
+    "busy": "{{who}} está guardando la bóveda en este momento. Inténtelo de nuevo en un momento."
   },
   "export": {
     "done": "Copia de seguridad guardada."
@@ -538,6 +541,7 @@
     "password_new": "Nueva contraseña maestra",
     "password_continue": "Continuar",
     "changed_elsewhere": "{{who}} ha modificado esto mientras tanto. ¿Guardar su versión?",
-    "changed_elsewhere_unknown": "Esto se modificó en otro lugar mientras tanto. ¿Guardar su versión?"
+    "changed_elsewhere_unknown": "Esto se modificó en otro lugar mientras tanto. ¿Guardar su versión?",
+    "upgrade_later": "Decidir más tarde"
   }
 }

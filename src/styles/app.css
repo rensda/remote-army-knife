@@ -391,6 +391,13 @@ button.link {
   flex: 1;
 }
 
+/* "Save again" for a change that waits: as small as the status text. */
+.statusbar .statusbar-action {
+  padding: 0 8px;
+  font-size: inherit;
+  line-height: 1.4;
+}
+
 /* ---------- menus ---------- */
 .context-menu {
   position: fixed;

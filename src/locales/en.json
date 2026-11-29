@@ -215,7 +215,9 @@
     "view_only": "View only",
     "refreshed": "Vault refreshed (by {{who}}, {{time}})",
     "refreshed_unknown": "Vault refreshed ({{time}})",
-    "restored": "Restored because still in use: {{names}}"
+    "restored": "Restored because still in use: {{names}}",
+    "pending": "A change has not been saved yet.",
+    "save_again": "Save again"
   },
   "settings": {
     "title": "Settings",
@@ -326,7 +328,8 @@
     "old": "Current master password",
     "new": "New master password",
     "repeat": "Repeat new master password",
-    "done": "The master password has been changed."
+    "done": "The master password has been changed.",
+    "busy": "The vault is being saved by {{who}} right now. Try again in a moment."
   },
   "export": {
     "done": "Backup copy saved."
@@ -538,6 +541,7 @@
     "password_new": "New master password",
     "password_continue": "Continue",
     "changed_elsewhere": "{{who}} has changed this in the meantime. Save your version?",
-    "changed_elsewhere_unknown": "This was changed elsewhere in the meantime. Save your version?"
+    "changed_elsewhere_unknown": "This was changed elsewhere in the meantime. Save your version?",
+    "upgrade_later": "Decide later"
   }
 }

@@ -1,4 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import ConflictDialog from "../components/ConflictDialog";
+import { api } from "../api";
 import StatusBar from "./StatusBar";
 import { useTabs, type Tab } from "../stores/tabs";
 import { listenForVaultEvents, useVault } from "../stores/vault";
@@ -9,11 +12,21 @@ vi.mock("@tauri-apps/api/event", () => ({
     listeners.set(name, cb);
     return () => listeners.delete(name);
   }),
+  emit: vi.fn(async () => {}),
 }));
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
-  return { ...real, api: { ...real.api, autolockRemaining: vi.fn(async () => null) } };
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      autolockRemaining: vi.fn(async () => null),
+      vaultStatus: vi.fn(),
+      tree: vi.fn(async () => ({ folders: [], sessions: [] })),
+      vaultSave: vi.fn(async () => {}),
+    },
+  };
 });
 
 beforeEach(() => useVault.setState({ lastRefresh: null, restored: null }));
@@ -84,4 +97,26 @@ test("shows_restored_records", async () => {
   show({});
   expect(screen.getByText("Restored because still in use: Kunde Müller, Domain-Admin")).toBeInTheDocument();
   stop();
+});
+
+test("status_bar_shows_a_pending_change_after_dismiss", async () => {
+  const user = userEvent.setup();
+  // the core keeps the change while the write lock is busy
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "main", recovery: null, unsaved: true });
+  useVault.setState({ saveProblem: "busy", problemWho: "b@pc2" });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(
+    <>
+      <ConflictDialog />
+      <StatusBar />
+    </>,
+  );
+  expect(screen.queryByText("A change has not been saved yet.")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(await screen.findByText("A change has not been saved yet.")).toBeInTheDocument();
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "main", recovery: null, unsaved: false });
+  await user.click(screen.getByRole("button", { name: "Save again" }));
+  expect(api.vaultSave).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByText("A change has not been saved yet.")).not.toBeInTheDocument());
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

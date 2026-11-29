@@ -1,9 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import CredentialsDialog from "./CredentialsDialog";
 import { api, ApiError } from "../api";
-import type { CredentialDto } from "../types";
+import type { CredentialDto, CredentialSaveResult } from "../types";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -224,4 +224,22 @@ test("a_new_entry_the_core_keeps_is_not_sent_twice", async () => {
   // the change waits in the core; the save-problem dialog takes over, the form is gone
   expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
   expect(api.credentialSave).toHaveBeenCalledTimes(1);
+});
+
+test("save_is_disabled_while_saving", async () => {
+  const user = userEvent.setup();
+  let finish!: (r: CredentialSaveResult) => void;
+  vi.mocked(api.credentialSave).mockImplementationOnce(() => new Promise<CredentialSaveResult>((r) => (finish = r)));
+  render(<CredentialsDialog onClose={() => {}} />);
+  await screen.findByText("Domain-Admin");
+  await user.click(screen.getByRole("button", { name: "New entry" }));
+  await user.type(screen.getByLabelText("Name"), "root Unraid");
+  await user.type(screen.getByLabelText("User name"), "root");
+  const save = screen.getByRole("button", { name: "Save" });
+  await user.click(save);
+  expect(save).toBeDisabled();
+  await user.click(save);
+  expect(api.credentialSave).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ kind: "saved", id: "c2" }));
+  expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
 });
