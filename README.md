@@ -2,35 +2,89 @@
 
 A free, open-source connection manager for **SSH, Telnet, SCP/SFTP, RDP and VNC** with tabs,
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one
-encrypted vault file** (Argon2id + XChaCha20-Poly1305) protected by a master password, so you
-can carry it anywhere.
+encrypted vault file** protected by a master password, so you can carry it anywhere.
 
-- Windows first (MSI installer + portable ZIP), architecture ready for macOS/Linux
+- Windows (MSI installer or portable ZIP); the architecture is ready for macOS/Linux
 - UI languages: English, Deutsch, Français, Español, Italiano
 - No telemetry, no account, no cloud
 
-> **Status:** early development. Working: encrypted vault, session tree, tabs, **SSH terminal**
-> (host-key checking, password / keyboard-interactive / OpenSSH + PuTTY keys / agent) and
-> **SFTP file transfer** with SCP fallback (browse, upload by drag & drop from Explorer or by
-> dialog, download, rename, delete, progress list, conflict handling) and **Telnet** (always
-> marked as unencrypted, warning on first connect, stored passwords only sent on request).
-> Not yet: RDP, VNC, installer.
+## Features
 
-## Design
+- **SSH terminal**
+  - Checks host keys.
+  - Logs in with a password, keyboard-interactive, OpenSSH or PuTTY keys, or the SSH agent.
+  - Offers legacy algorithms only when you enable them per session.
+- **SFTP file transfer**, with SCP as a fallback
+  - Browse, upload by drag & drop from Explorer, download, rename and delete.
+  - Shows progress and asks what to do on conflicts.
+- **Telnet**: always marked as unencrypted. A stored password is sent only when you ask for it.
+- **RDP** (IronRDP)
+  - Login with NLA/CredSSP.
+  - Certificates are checked against a system CA, otherwise a pinned fingerprint.
+  - Resolution follows the window; text clipboard; Ctrl+Alt+End for Ctrl+Alt+Del.
+- **VNC**: RFB 3.3–3.8 with ZRLE, an optional SSH tunnel through a stored SSH session, and view-only mode.
+- **Vault**
+  - Encryption: Argon2id with XChaCha20-Poly1305.
+  - Writes are atomic and keep a `.bak` copy.
+  - Locks automatically when idle, on Win+L and on sleep.
+  - "Copy password" clears the clipboard after 30 s and stays out of clipboard history.
 
-- Design spec: [`docs/superpowers/specs/2026-11-28-remote-manager-design.md`](docs/superpowers/specs/2026-11-28-remote-manager-design.md)
-- Implementation plans: [`docs/superpowers/plans/`](docs/superpowers/plans/)
+## Install
+
+Every release provides:
+
+| File | What it is |
+|------|------------|
+| `RAK_<version>_x64_<language>.msi` | Installer (en-US, de-DE, fr-FR, es-ES, it-IT). Settings in `%APPDATA%\RAK`. |
+| `RAK_<version>_x64_portable.zip` | Unzip anywhere (also a USB stick). Everything stays in `.\data` next to `RAK.exe`. |
+| `SHA256SUMS.txt` | Checksums of all files. |
+| `sbom-rust.cdx.json`, `sbom-npm.cdx.json` | Software bill of materials (CycloneDX). |
+
+**RAK is not code-signed.** Windows SmartScreen will warn about an unknown publisher on the first
+start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
+
+```powershell
+Get-FileHash .\RAK_1.0.0_x64_de-DE.msi -Algorithm SHA256
+```
+
+The hash must equal the line for that file in `SHA256SUMS.txt`.
+
+RAK needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10/11. The installer adds it
+if it is missing; the portable version shows a message with the download link.
+
+Vaults (`*.rmvault`) are files you choose; uninstalling RAK never deletes them. Settings of
+earlier builds named "RemoteManager" are taken over on first start.
+
+## Security model in short
+
+- The vault is the only place where secrets are stored, always encrypted. A test checks that no
+  password reaches the disk in clear text.
+- New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
+  A changed SSH key is refused.
+- Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
+- Parsers for server data are fuzzed (`fuzz/`). Dependencies are checked with `cargo audit`,
+  `cargo deny` and `npm audit` on every build.
+- Details: [`docs/superpowers/specs/2026-11-28-remote-manager-design.md`](docs/superpowers/specs/2026-11-28-remote-manager-design.md),
+  review: [`docs/superpowers/security/2026-11-29-review.md`](docs/superpowers/security/2026-11-29-review.md).
 
 ## Building
 
-Requirements: Rust (stable, MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools,
-`cargo install --locked tauri-cli cargo-deny`.
+Requirements: Rust (stable, MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
 
-```sh
-npm install
-npm run dev     # run the app
-npm run check   # all tests, licence/advisory check, type check
+```powershell
+cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
 ```
+
+Then:
+
+```powershell
+npm install
+npm run dev       # run the app
+npm run check     # all tests, smoke fuzzing, licences, advisories, clippy, type check
+npm run release   # MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
+```
+
+Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
 
 ## Licence
 
