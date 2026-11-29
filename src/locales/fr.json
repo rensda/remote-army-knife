@@ -78,6 +78,19 @@
       "not_connected": "L'onglet n'est pas connecté.",
       "disconnected": "La session distante a été déconnectée.",
       "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré."
+    },
+    "vnc": {
+      "unreachable": "Le serveur VNC est injoignable.",
+      "timeout": "Le serveur VNC n'a pas répondu à temps.",
+      "unsupported_security": "Le serveur VNC exige une méthode de connexion non prise en charge (seulement sans mot de passe et mot de passe VNC).",
+      "auth_failed": "Mot de passe VNC incorrect.",
+      "no_password": "Aucun mot de passe n'a été saisi.",
+      "refused": "Le serveur VNC a refusé la connexion.",
+      "protocol": "La connexion VNC a échoué à cause d'une erreur de protocole.",
+      "disconnected": "La connexion VNC a été fermée.",
+      "tunnel_session_missing": "La session SSH choisie comme tunnel n'existe plus. Choisissez-en une autre dans les paramètres de la session.",
+      "tunnel_failed": "Le tunnel SSH n'a pas pu joindre le serveur VNC. Vérifiez l'hôte et le port vus depuis le serveur SSH.",
+      "not_connected": "L'onglet n'est pas connecté."
     }
   },
   "welcome": {
@@ -241,7 +254,15 @@
     "rdp_depth_24": "24 bits",
     "rdp_depth_16": "16 bits (moins de bande passante)",
     "rdp_clipboard": "Partager le presse-papiers",
-    "rdp_user_hint": "Compte de domaine sous la forme DOMAINE\\utilisateur ou utilisateur@domaine"
+    "rdp_user_hint": "Compte de domaine sous la forme DOMAINE\\utilisateur ou utilisateur@domaine",
+    "vnc_tunnel": "Tunnel SSH",
+    "vnc_no_tunnel": "Pas de tunnel (non chiffré)",
+    "vnc_tunnel_hint": "L'hôte et le port s'entendent depuis le serveur SSH (généralement localhost et 5900).",
+    "vnc_quality": "Qualité",
+    "vnc_quality_high": "Haute (32 bits)",
+    "vnc_quality_low": "Basse (16 bits, moins de bande passante)",
+    "vnc_view_only": "Affichage seul",
+    "vnc_password_hint": "VNC n'utilise que les 8 premiers caractères du mot de passe."
   },
   "folder": {
     "new_title": "Nouveau dossier",

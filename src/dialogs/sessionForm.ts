@@ -128,3 +128,18 @@ export function validRdpSize(width: number, height: number): boolean {
   const ok = (n: number) => Number.isInteger(n) && n >= 200 && n <= 8192;
   return ok(width) && ok(height) && width % 2 === 0;
 }
+
+/** VNC options with the core's defaults filled in (older sessions may lack them). */
+export function vncOptions(o: SessionOptions): {
+  quality: "high" | "low";
+  viewOnly: boolean;
+  clipboard: boolean;
+  tunnel: string | null;
+} {
+  return {
+    quality: o.vncQuality ?? "high",
+    viewOnly: o.vncViewOnly ?? false,
+    clipboard: o.vncClipboard ?? true,
+    tunnel: o.vncTunnel ?? null,
+  };
+}

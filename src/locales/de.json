@@ -78,6 +78,19 @@
       "not_connected": "Der Tab ist nicht verbunden.",
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
       "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen."
+    },
+    "vnc": {
+      "unreachable": "Der VNC-Server ist nicht erreichbar.",
+      "timeout": "Der VNC-Server hat nicht rechtzeitig geantwortet.",
+      "unsupported_security": "Der VNC-Server verlangt eine Anmeldeart, die nicht unterstützt wird (nur ohne Passwort und VNC-Passwort).",
+      "auth_failed": "Falsches VNC-Passwort.",
+      "no_password": "Es wurde kein Passwort eingegeben.",
+      "refused": "Der VNC-Server hat die Verbindung abgelehnt.",
+      "protocol": "Die VNC-Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
+      "disconnected": "Die VNC-Verbindung wurde beendet.",
+      "tunnel_session_missing": "Die als Tunnel gewählte SSH-Sitzung gibt es nicht mehr. Wählen Sie in den Sitzungseinstellungen eine andere.",
+      "tunnel_failed": "Der SSH-Tunnel konnte den VNC-Server nicht erreichen. Prüfen Sie Host und Port vom SSH-Server aus gesehen.",
+      "not_connected": "Der Tab ist nicht verbunden."
     }
   },
   "welcome": {
@@ -241,7 +254,15 @@
     "rdp_depth_24": "24 Bit",
     "rdp_depth_16": "16 Bit (weniger Bandbreite)",
     "rdp_clipboard": "Zwischenablage teilen",
-    "rdp_user_hint": "Domänenkonto als DOMÄNE\\benutzer oder benutzer@domäne"
+    "rdp_user_hint": "Domänenkonto als DOMÄNE\\benutzer oder benutzer@domäne",
+    "vnc_tunnel": "SSH-Tunnel",
+    "vnc_no_tunnel": "Kein Tunnel (unverschlüsselt)",
+    "vnc_tunnel_hint": "Host und Port gelten vom SSH-Server aus gesehen (meist localhost und 5900).",
+    "vnc_quality": "Qualität",
+    "vnc_quality_high": "Hoch (32 Bit)",
+    "vnc_quality_low": "Niedrig (16 Bit, weniger Bandbreite)",
+    "vnc_view_only": "Nur ansehen",
+    "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts."
   },
   "folder": {
     "new_title": "Neuer Ordner",

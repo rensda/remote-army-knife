@@ -14,6 +14,7 @@ import {
   KEY_CAPABLE,
   onProtocolChange,
   rdpOptions,
+  vncOptions,
   toSessionInput,
   validate,
   type FormErrors,
@@ -84,6 +85,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     setForm({ ...form, options: { ...form.options, [k]: v } });
   const keyCapable = KEY_CAPABLE.includes(form.protocol);
   const rdp = rdpOptions(form.options);
+  const vnc = vncOptions(form.options);
+  const sshSessions = useVault.getState().tree.sessions.filter((s) => s.protocol === "ssh");
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
@@ -294,6 +297,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </select>
             </label>
             {form.authKind === "password" && secretInput("password", t("editor.password"))}
+            {form.protocol === "vnc" && <p className="muted small">{t("editor.vnc_password_hint")}</p>}
             {form.authKind === "key" && (
               <>
                 {secretInput("privateKey", t("editor.private_key"), true)}
@@ -383,8 +387,44 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </label>
           </>
         )}
-        {tab === "advanced" && !TERMINAL_PROTOCOLS.includes(form.protocol) && form.protocol !== "rdp" && (
-          <p className="muted">{t("editor.advanced_later")}</p>
+        {tab === "advanced" && form.protocol === "vnc" && (
+          <>
+            <label className="field">
+              <span>{t("editor.vnc_tunnel")}</span>
+              <select
+                aria-label={t("editor.vnc_tunnel")}
+                value={vnc.tunnel ?? ""}
+                onChange={(e) => setOpt("vncTunnel", e.target.value || null)}
+              >
+                <option value="">{t("editor.vnc_no_tunnel")}</option>
+                {sshSessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {vnc.tunnel && <p className="muted small">{t("editor.vnc_tunnel_hint")}</p>}
+            <label className="field">
+              <span>{t("editor.vnc_quality")}</span>
+              <select
+                aria-label={t("editor.vnc_quality")}
+                value={vnc.quality}
+                onChange={(e) => setOpt("vncQuality", e.target.value as "high" | "low")}
+              >
+                <option value="high">{t("editor.vnc_quality_high")}</option>
+                <option value="low">{t("editor.vnc_quality_low")}</option>
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={vnc.viewOnly} onChange={(e) => setOpt("vncViewOnly", e.target.checked)} />
+              <span>{t("editor.vnc_view_only")}</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={vnc.clipboard} onChange={(e) => setOpt("vncClipboard", e.target.checked)} />
+              <span>{t("editor.rdp_clipboard")}</span>
+            </label>
+          </>
         )}
         {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (
           <>
