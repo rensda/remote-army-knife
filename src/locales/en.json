@@ -83,7 +83,7 @@
     "vnc": {
       "unreachable": "The VNC server cannot be reached.",
       "timeout": "The VNC server did not answer in time.",
-      "unsupported_security": "The VNC server requires a login method that is not supported (only none and VNC password).",
+      "unsupported_security": "The VNC server requires a login method that is not supported (only none and VNC password). RealVNC Server: set Authentication to “VNC password” in its options.",
       "auth_failed": "Wrong VNC password.",
       "no_password": "No password was entered.",
       "refused": "The VNC server refused the connection.",

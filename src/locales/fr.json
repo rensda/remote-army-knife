@@ -83,7 +83,7 @@
     "vnc": {
       "unreachable": "Le serveur VNC est injoignable.",
       "timeout": "Le serveur VNC n'a pas répondu à temps.",
-      "unsupported_security": "Le serveur VNC exige une méthode de connexion non prise en charge (seulement sans mot de passe et mot de passe VNC).",
+      "unsupported_security": "Le serveur VNC exige une méthode de connexion non prise en charge (seulement sans mot de passe et mot de passe VNC). RealVNC Server : dans ses options, choisissez « Mot de passe VNC » comme authentification.",
       "auth_failed": "Mot de passe VNC incorrect.",
       "no_password": "Aucun mot de passe n'a été saisi.",
       "refused": "Le serveur VNC a refusé la connexion.",

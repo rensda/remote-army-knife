@@ -83,7 +83,7 @@
     "vnc": {
       "unreachable": "Der VNC-Server ist nicht erreichbar.",
       "timeout": "Der VNC-Server hat nicht rechtzeitig geantwortet.",
-      "unsupported_security": "Der VNC-Server verlangt eine Anmeldeart, die nicht unterstützt wird (nur ohne Passwort und VNC-Passwort).",
+      "unsupported_security": "Der VNC-Server verlangt eine Anmeldeart, die nicht unterstützt wird (nur ohne Passwort und VNC-Passwort). RealVNC Server: In den Optionen unter Authentifizierung „VNC-Passwort“ wählen.",
       "auth_failed": "Falsches VNC-Passwort.",
       "no_password": "Es wurde kein Passwort eingegeben.",
       "refused": "Der VNC-Server hat die Verbindung abgelehnt.",
