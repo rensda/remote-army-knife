@@ -2,7 +2,9 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
   KnownHost,
+  Listing,
   OpenResult,
+  TransferEvent,
   PromptAnswer,
   SshEvent,
   SecretField,
@@ -75,6 +77,27 @@ export const api = {
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
   knownHostDelete: (id: string) => call<void>("known_host_delete", { id }),
+
+  // File tabs. Local paths never come from the UI: the core opens the dialogs.
+  filesConnect: (args: {
+    tabId: string;
+    sessionId: string | null;
+    quick: { host: string; port: number; user: string | null } | null;
+    events: Channel<SshEvent>;
+    transfers: Channel<TransferEvent>;
+  }) => call<void>("files_connect", { ...args }),
+  filesList: (tabId: string, path: string) => call<Listing>("files_list", { tabId, path }),
+  filesMkdir: (tabId: string, dir: string, name: string) => call<void>("files_mkdir", { tabId, dir, name }),
+  filesRename: (tabId: string, dir: string, from: string, to: string) =>
+    call<void>("files_rename", { tabId, dir, from, to }),
+  filesDelete: (tabId: string, paths: string[]) => call<number>("files_delete", { tabId, paths }),
+  filesUploadPick: (tabId: string, remoteDir: string, folders: boolean) =>
+    call<number | null>("files_upload_pick", { tabId, remoteDir, folders }),
+  filesUploadDrop: (tabId: string, dropId: number, remoteDir: string) =>
+    call<number>("files_upload_drop", { tabId, dropId, remoteDir }),
+  filesDownload: (tabId: string, paths: string[]) => call<number | null>("files_download", { tabId, paths }),
+  filesCancel: (tabId: string, transferId: number) => call<void>("files_cancel", { tabId, transferId }),
+  filesClose: (tabId: string) => call<void>("files_close", { tabId }),
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),

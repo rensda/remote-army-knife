@@ -46,6 +46,17 @@
       "unreachable": "The server could not be reached.",
       "protocol": "The connection failed because of a protocol error.",
       "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network."
+    },
+    "files": {
+      "not_found": "The file or folder does not exist.",
+      "permission_denied": "Permission denied on the server.",
+      "exists": "An item with this name already exists.",
+      "invalid_name": "This name is not allowed (no “/”, not “.” or “..”).",
+      "local_io": "Could not read or write the file on this computer.",
+      "remote_io": "The server reported an error.",
+      "unsupported": "The server does not support this.",
+      "not_connected": "Not connected.",
+      "drop_expired": "The dropped files are no longer available. Please drop them again."
     }
   },
   "welcome": {
@@ -131,7 +142,9 @@
     "host_key_ok": "Host key ✔",
     "legacy": "⚠ Outdated algorithms",
     "disconnected": "Disconnected",
-    "connecting": "Connecting…"
+    "connecting": "Connecting…",
+    "sftp": "SFTP · {{target}}",
+    "scp": "SCP mode · {{target}}"
   },
   "settings": {
     "title": "Settings",
@@ -254,5 +267,47 @@
     "remove": "Remove",
     "confirm_remove": "Remove the stored key of {{host}}:{{port}}? You will be asked to confirm the key again on the next connection.",
     "empty": "No known hosts yet."
+  },
+  "files": {
+    "path": "Path",
+    "up": "Up",
+    "refresh": "Refresh",
+    "home": "Home folder",
+    "new_folder": "New folder",
+    "upload_files": "Upload files…",
+    "upload_folder": "Upload folder…",
+    "download": "Download…",
+    "rename": "Rename…",
+    "delete": "Delete",
+    "copy_path": "Copy path",
+    "open": "Open",
+    "col_name": "Name",
+    "col_size": "Size",
+    "col_modified": "Modified",
+    "col_rights": "Permissions",
+    "empty": "This folder is empty.",
+    "loading": "Loading…",
+    "new_folder_title": "New folder",
+    "rename_title": "Rename",
+    "delete_confirm": "Delete {{count}} item(s) on the server? Folders are deleted with everything in them. This cannot be undone.",
+    "scp_mode": "SCP mode: the server does not offer SFTP. Modification times are not shown.",
+    "open_files": "Open file transfer (SFTP)",
+    "drop_here": "Drop files here to upload them to {{dir}}",
+    "transfers": "Transfers",
+    "clear_finished": "Remove finished",
+    "cancel_transfer": "Cancel transfer",
+    "queued": "Waiting…",
+    "done": "{{files}} file(s) transferred",
+    "done_skipped": "{{files}} file(s) transferred, {{skipped}} skipped",
+    "cancelled": "Cancelled",
+    "failed": "Failed: {{error}}",
+    "conflict_title": "Already exists",
+    "conflict_file": "“{{name}}” already exists in the target folder.",
+    "conflict_dir": "The folder “{{name}}” already exists in the target folder.",
+    "overwrite": "Overwrite",
+    "merge": "Merge",
+    "skip": "Skip",
+    "keep_both": "Keep both",
+    "apply_all": "Do this for all remaining conflicts"
   }
 }

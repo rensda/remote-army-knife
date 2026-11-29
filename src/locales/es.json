@@ -46,6 +46,17 @@
       "unreachable": "No se puede contactar con el servidor.",
       "protocol": "La conexión falló por un error de protocolo.",
       "no_common_algorithm": "El servidor solo admite algoritmos obsoletos. Active «Permitir algoritmos obsoletos» en esta sesión si confía en la red."
+    },
+    "files": {
+      "not_found": "El archivo o la carpeta no existe.",
+      "permission_denied": "Permiso denegado en el servidor.",
+      "exists": "Ya existe un elemento con este nombre.",
+      "invalid_name": "Este nombre no está permitido (sin «/», ni «.» ni «..»).",
+      "local_io": "No se pudo leer ni escribir el archivo en este equipo.",
+      "remote_io": "El servidor informó de un error.",
+      "unsupported": "El servidor no lo admite.",
+      "not_connected": "No conectado.",
+      "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo."
     }
   },
   "welcome": {
@@ -131,7 +142,9 @@
     "host_key_ok": "Clave de host ✔",
     "legacy": "⚠ Algoritmos obsoletos",
     "disconnected": "Desconectado",
-    "connecting": "Conectando…"
+    "connecting": "Conectando…",
+    "sftp": "SFTP · {{target}}",
+    "scp": "Modo SCP · {{target}}"
   },
   "settings": {
     "title": "Configuración",
@@ -254,5 +267,47 @@
     "remove": "Eliminar",
     "confirm_remove": "¿Eliminar la clave guardada de {{host}}:{{port}}? En la próxima conexión tendrá que confirmar la clave de nuevo.",
     "empty": "Aún no hay hosts conocidos."
+  },
+  "files": {
+    "path": "Ruta",
+    "up": "Carpeta superior",
+    "refresh": "Actualizar",
+    "home": "Carpeta personal",
+    "new_folder": "Nueva carpeta",
+    "upload_files": "Subir archivos…",
+    "upload_folder": "Subir carpeta…",
+    "download": "Descargar…",
+    "rename": "Cambiar nombre…",
+    "delete": "Eliminar",
+    "copy_path": "Copiar ruta",
+    "open": "Abrir",
+    "col_name": "Nombre",
+    "col_size": "Tamaño",
+    "col_modified": "Modificado",
+    "col_rights": "Permisos",
+    "empty": "Esta carpeta está vacía.",
+    "loading": "Cargando…",
+    "new_folder_title": "Nueva carpeta",
+    "rename_title": "Cambiar nombre",
+    "delete_confirm": "¿Eliminar {{count}} elemento(s) en el servidor? Las carpetas se eliminan con todo su contenido. No se puede deshacer.",
+    "scp_mode": "Modo SCP: el servidor no ofrece SFTP. No se muestran las fechas de modificación.",
+    "open_files": "Abrir transferencia de archivos (SFTP)",
+    "drop_here": "Suelte archivos aquí para subirlos a {{dir}}",
+    "transfers": "Transferencias",
+    "clear_finished": "Quitar terminadas",
+    "cancel_transfer": "Cancelar transferencia",
+    "queued": "En espera…",
+    "done": "{{files}} archivo(s) transferido(s)",
+    "done_skipped": "{{files}} archivo(s) transferido(s), {{skipped}} omitido(s)",
+    "cancelled": "Cancelada",
+    "failed": "Error: {{error}}",
+    "conflict_title": "Ya existe",
+    "conflict_file": "«{{name}}» ya existe en la carpeta de destino.",
+    "conflict_dir": "La carpeta «{{name}}» ya existe en la carpeta de destino.",
+    "overwrite": "Sobrescribir",
+    "merge": "Combinar",
+    "skip": "Omitir",
+    "keep_both": "Conservar ambos",
+    "apply_all": "Aplicar a todos los conflictos restantes"
   }
 }

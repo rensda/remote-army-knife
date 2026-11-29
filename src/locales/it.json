@@ -46,6 +46,17 @@
       "unreachable": "Il server non è raggiungibile.",
       "protocol": "La connessione non è riuscita per un errore di protocollo.",
       "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete."
+    },
+    "files": {
+      "not_found": "Il file o la cartella non esiste.",
+      "permission_denied": "Permesso negato sul server.",
+      "exists": "Esiste già un elemento con questo nome.",
+      "invalid_name": "Questo nome non è consentito (niente «/», né «.» o «..»).",
+      "local_io": "Impossibile leggere o scrivere il file su questo computer.",
+      "remote_io": "Il server ha segnalato un errore.",
+      "unsupported": "Il server non lo supporta.",
+      "not_connected": "Non connesso.",
+      "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo."
     }
   },
   "welcome": {
@@ -131,7 +142,9 @@
     "host_key_ok": "Chiave host ✔",
     "legacy": "⚠ Algoritmi obsoleti",
     "disconnected": "Disconnesso",
-    "connecting": "Connessione…"
+    "connecting": "Connessione…",
+    "sftp": "SFTP · {{target}}",
+    "scp": "Modalità SCP · {{target}}"
   },
   "settings": {
     "title": "Impostazioni",
@@ -254,5 +267,47 @@
     "remove": "Rimuovi",
     "confirm_remove": "Rimuovere la chiave salvata di {{host}}:{{port}}? Alla prossima connessione dovrai confermare di nuovo la chiave.",
     "empty": "Ancora nessun host noto."
+  },
+  "files": {
+    "path": "Percorso",
+    "up": "Cartella superiore",
+    "refresh": "Aggiorna",
+    "home": "Cartella home",
+    "new_folder": "Nuova cartella",
+    "upload_files": "Carica file…",
+    "upload_folder": "Carica cartella…",
+    "download": "Scarica…",
+    "rename": "Rinomina…",
+    "delete": "Elimina",
+    "copy_path": "Copia percorso",
+    "open": "Apri",
+    "col_name": "Nome",
+    "col_size": "Dimensione",
+    "col_modified": "Modificato",
+    "col_rights": "Permessi",
+    "empty": "Questa cartella è vuota.",
+    "loading": "Caricamento…",
+    "new_folder_title": "Nuova cartella",
+    "rename_title": "Rinomina",
+    "delete_confirm": "Eliminare {{count}} elemento/i sul server? Le cartelle vengono eliminate con tutto il loro contenuto. L’operazione non può essere annullata.",
+    "scp_mode": "Modalità SCP: il server non offre SFTP. Le date di modifica non vengono mostrate.",
+    "open_files": "Apri trasferimento file (SFTP)",
+    "drop_here": "Rilascia qui i file per caricarli in {{dir}}",
+    "transfers": "Trasferimenti",
+    "clear_finished": "Rimuovi completati",
+    "cancel_transfer": "Annulla trasferimento",
+    "queued": "In attesa…",
+    "done": "{{files}} file trasferiti",
+    "done_skipped": "{{files}} file trasferiti, {{skipped}} saltati",
+    "cancelled": "Annullato",
+    "failed": "Non riuscito: {{error}}",
+    "conflict_title": "Esiste già",
+    "conflict_file": "«{{name}}» esiste già nella cartella di destinazione.",
+    "conflict_dir": "La cartella «{{name}}» esiste già nella cartella di destinazione.",
+    "overwrite": "Sovrascrivi",
+    "merge": "Unisci",
+    "skip": "Salta",
+    "keep_both": "Mantieni entrambi",
+    "apply_all": "Applica a tutti i conflitti rimanenti"
   }
 }

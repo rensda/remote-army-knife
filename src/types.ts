@@ -115,13 +115,14 @@ import type { PromptEvent } from "./stores/sshPrompts";
 export type SshEvent =
   | { type: "connecting" }
   | PromptEvent
-  | { type: "connected"; legacy: boolean; mode?: "sftp" | "scp" }
+  | { type: "connected"; legacy: boolean; mode?: FileMode }
   | { type: "closed"; reason: "server" | "network" | "user"; exitStatus?: number | null; message?: string | null }
   | { type: "error"; code: string };
 
 export type PromptAnswer =
   | { kind: "hostKey"; trust: boolean }
   | { kind: "credentials"; values: string[]; save: boolean }
+  | { kind: "conflict"; choice: ConflictChoice; all: boolean }
   | { kind: "cancelled" };
 
 export interface KnownHost {
@@ -140,3 +141,35 @@ export interface Settings {
   autolockMinutes: number | null;
   copyOnSelect: boolean;
 }
+
+// ----- file tabs (src-tauri/src/files) ---------------------------------------------------
+
+export type EntryKind = "file" | "dir" | "symlink" | "other";
+
+export interface Entry {
+  name: string;
+  kind: EntryKind;
+  size: number;
+  /** Unix seconds; `null` in SCP mode. */
+  modified: number | null;
+  /** POSIX mode including type bits. */
+  mode: number | null;
+  linkTargetKind: EntryKind | null;
+}
+
+export interface Listing {
+  path: string;
+  entries: Entry[];
+}
+
+export type FileMode = "sftp" | "scp";
+
+export type TransferEvent =
+  | { type: "queued"; id: number; direction: "up" | "down"; label: string }
+  | { type: "progress"; id: number; doneBytes: number; totalBytes: number; file: string }
+  | { type: "finished"; id: number; files: number; skipped: number }
+  | { type: "failed"; id: number; code: string; file: string | null }
+  | { type: "cancelled"; id: number }
+  | { type: "conflict"; promptId: number; id: number; name: string; isDir: boolean };
+
+export type ConflictChoice = "overwrite" | "skip" | "keepboth" | "cancel";

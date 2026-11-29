@@ -1,0 +1,172 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import FileTab from "./FileTab";
+import { api, ApiError } from "../api";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import type { Entry, Listing, SshEvent } from "../types";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
+
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      filesConnect: vi.fn(async () => {}),
+      filesList: vi.fn(),
+      filesMkdir: vi.fn(async () => {}),
+      filesRename: vi.fn(async () => {}),
+      filesDelete: vi.fn(async () => 1),
+      filesDownload: vi.fn(async () => 1),
+      filesUploadPick: vi.fn(async () => 1),
+      filesClose: vi.fn(async () => {}),
+    },
+  };
+});
+
+const entry = (name: string, kind: Entry["kind"] = "file", size = 10): Entry => ({
+  name,
+  kind,
+  size,
+  modified: 1_700_000_000,
+  mode: kind === "dir" ? 0o40755 : 0o100644,
+  linkTargetKind: null,
+});
+
+const listings: Record<string, Listing> = {
+  "": { path: "/home/u", entries: [entry("docs", "dir"), entry("a.txt"), entry("b.txt")] },
+  "/home/u": { path: "/home/u", entries: [entry("docs", "dir"), entry("a.txt"), entry("b.txt")] },
+  "/home/u/docs": { path: "/home/u/docs", entries: [entry("inner.pdf")] },
+  "/home": { path: "/home", entries: [entry("u", "dir")] },
+};
+
+const tab: Tab = { id: "t1", sessionId: "s1", protocol: "sftp", title: "files", state: "placeholder" };
+
+beforeEach(() => {
+  vi.mocked(api.filesList).mockReset();
+  vi.mocked(api.filesList).mockImplementation(async (_tab, path) => {
+    const l = listings[path];
+    if (!l) throw new ApiError("files.not_found");
+    return l;
+  });
+  vi.mocked(api.filesConnect).mockImplementation(async (args) => {
+    (args.events as unknown as { onmessage: (e: SshEvent) => void }).onmessage({ type: "connected", legacy: false, mode: "sftp" });
+  });
+  useTabs.setState({ tabs: [tab], activeId: "t1" });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+});
+
+/** Like MainWindow: the tab prop comes from the store, so state updates re-render. */
+function Harness() {
+  const current = useTabs((s) => s.tabs[0]);
+  return <FileTab tab={current} />;
+}
+
+async function connected() {
+  render(<Harness />);
+  await screen.findByText("a.txt");
+}
+
+test("lists home after connect and navigates into a folder on double click", async () => {
+  await connected();
+  expect(api.filesList).toHaveBeenCalledWith("t1", "");
+  expect(screen.getByDisplayValue("/home/u")).toBeInTheDocument();
+  expect(useTabs.getState().tabs[0].state).toBe("connected");
+  fireEvent.doubleClick(screen.getByText("docs"));
+  await screen.findByText("inner.pdf");
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u/docs");
+  await userEvent.click(screen.getByRole("button", { name: "Up" }));
+  await screen.findByText("a.txt");
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
+  await userEvent.click(screen.getByRole("button", { name: "Up" }));
+  await screen.findByText("u");
+});
+
+test("shows permissions and sizes", async () => {
+  await connected();
+  const row = screen.getByText("docs").closest("[role=row]") as HTMLElement;
+  expect(within(row).getByText("drwxr-xr-x")).toBeInTheDocument();
+  const file = screen.getByText("a.txt").closest("[role=row]") as HTMLElement;
+  expect(within(file).getByText("10 B")).toBeInTheDocument();
+});
+
+test("path field navigates on Enter and shows error code on failure", async () => {
+  await connected();
+  const input = screen.getByLabelText("Path");
+  await userEvent.clear(input);
+  await userEvent.type(input, "/nope{Enter}");
+  expect(await screen.findByText("The file or folder does not exist.")).toBeInTheDocument();
+  // the old listing stays
+  expect(screen.getByText("a.txt")).toBeInTheDocument();
+});
+
+test("double click on a file downloads it", async () => {
+  await connected();
+  fireEvent.doubleClick(screen.getByText("a.txt"));
+  await waitFor(() => expect(api.filesDownload).toHaveBeenCalledWith("t1", ["/home/u/a.txt"]));
+});
+
+test("delete asks with count and calls filesDelete", async () => {
+  await connected();
+  fireEvent.click(screen.getByText("a.txt"));
+  fireEvent.click(screen.getByText("b.txt"), { ctrlKey: true });
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "Delete" });
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("2");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Yes" }));
+  await waitFor(() => expect(api.filesDelete).toHaveBeenCalledWith("t1", ["/home/u/a.txt", "/home/u/b.txt"]));
+});
+
+test("rename via F2 calls filesRename with dir, from, to", async () => {
+  await connected();
+  await userEvent.click(screen.getByText("a.txt"));
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
+  const dialog = await screen.findByRole("dialog");
+  const input = within(dialog).getByRole("textbox");
+  await userEvent.clear(input);
+  await userEvent.type(input, "c.txt{Enter}");
+  await waitFor(() => expect(api.filesRename).toHaveBeenCalledWith("t1", "/home/u", "a.txt", "c.txt"));
+});
+
+test("new folder calls filesMkdir in the current dir", async () => {
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "New folder" }));
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.type(within(dialog).getByRole("textbox"), "neu{Enter}");
+  await waitFor(() => expect(api.filesMkdir).toHaveBeenCalledWith("t1", "/home/u", "neu"));
+});
+
+test("upload button calls filesUploadPick with current dir", async () => {
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "Upload files…" }));
+  expect(api.filesUploadPick).toHaveBeenCalledWith("t1", "/home/u", false);
+  await userEvent.click(screen.getByRole("button", { name: "Upload folder…" }));
+  expect(api.filesUploadPick).toHaveBeenCalledWith("t1", "/home/u", true);
+});
+
+test("renders_only_visible_rows", async () => {
+  const many = Array.from({ length: 10_000 }, (_, i) => entry(`f${i}.txt`));
+  vi.mocked(api.filesList).mockResolvedValue({ path: "/big", entries: many });
+  render(<Harness />);
+  await screen.findByText("f0.txt");
+  expect(screen.getAllByRole("row").length).toBeLessThan(100);
+});
+
+test("disconnect shows reconnect overlay", async () => {
+  let events: { onmessage: (e: SshEvent) => void } | null = null;
+  vi.mocked(api.filesConnect).mockImplementation(async (args) => {
+    events = args.events as unknown as typeof events;
+    events!.onmessage({ type: "connected", legacy: false, mode: "scp" });
+  });
+  await connected();
+  expect(useTabs.getState().tabs[0].info?.mode).toBe("scp");
+  act(() => events!.onmessage({ type: "closed", reason: "network", message: "reset" }));
+  expect(await screen.findByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});

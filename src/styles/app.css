@@ -686,3 +686,115 @@ body.dragging * {
   cursor: grabbing !important;
   user-select: none;
 }
+
+/* ---------- file tab (SFTP / SCP) ---------- */
+.file-tab {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.file-toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  align-items: center;
+  flex: none;
+}
+
+.file-toolbar .file-path {
+  flex: 1;
+  min-width: 120px;
+}
+
+.file-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.file-list:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.file-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 90px 150px 100px;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.file-header {
+  flex: none;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.file-header button,
+.file-header span {
+  background: none;
+  border: none;
+  padding: 0 4px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+.file-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.file-spacer {
+  position: relative;
+  min-height: 100%;
+}
+
+.file-spacer .file-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.file-spacer .file-row:hover {
+  background: var(--panel-2);
+}
+
+.file-spacer .file-row.selected {
+  background: var(--selected);
+}
+
+.file-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+
+.file-row .col-size {
+  text-align: right;
+}
+
+.file-icon {
+  margin-right: 6px;
+}
+
+.file-empty {
+  position: absolute;
+  top: 90px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  pointer-events: none;
+}

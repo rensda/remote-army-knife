@@ -46,6 +46,17 @@
       "unreachable": "Der Server ist nicht erreichbar.",
       "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
       "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust."
+    },
+    "files": {
+      "not_found": "Die Datei oder der Ordner existiert nicht.",
+      "permission_denied": "Keine Berechtigung auf dem Server.",
+      "exists": "Ein Element mit diesem Namen existiert bereits.",
+      "invalid_name": "Dieser Name ist nicht erlaubt (kein „/“, nicht „.“ oder „..“).",
+      "local_io": "Die Datei konnte auf diesem Computer nicht gelesen oder geschrieben werden.",
+      "remote_io": "Der Server hat einen Fehler gemeldet.",
+      "unsupported": "Der Server unterstützt das nicht.",
+      "not_connected": "Nicht verbunden.",
+      "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen."
     }
   },
   "welcome": {
@@ -131,7 +142,9 @@
     "host_key_ok": "Host-Key ✔",
     "legacy": "⚠ Veraltete Algorithmen",
     "disconnected": "Getrennt",
-    "connecting": "Verbinde…"
+    "connecting": "Verbinde…",
+    "sftp": "SFTP · {{target}}",
+    "scp": "SCP-Modus · {{target}}"
   },
   "settings": {
     "title": "Einstellungen",
@@ -254,5 +267,47 @@
     "remove": "Entfernen",
     "confirm_remove": "Gespeicherten Schlüssel von {{host}}:{{port}} entfernen? Beim nächsten Verbinden musst du den Schlüssel erneut bestätigen.",
     "empty": "Noch keine bekannten Hosts."
+  },
+  "files": {
+    "path": "Pfad",
+    "up": "Übergeordneter Ordner",
+    "refresh": "Aktualisieren",
+    "home": "Home-Verzeichnis",
+    "new_folder": "Neuer Ordner",
+    "upload_files": "Dateien hochladen…",
+    "upload_folder": "Ordner hochladen…",
+    "download": "Herunterladen…",
+    "rename": "Umbenennen…",
+    "delete": "Löschen",
+    "copy_path": "Pfad kopieren",
+    "open": "Öffnen",
+    "col_name": "Name",
+    "col_size": "Größe",
+    "col_modified": "Geändert",
+    "col_rights": "Rechte",
+    "empty": "Dieser Ordner ist leer.",
+    "loading": "Wird geladen…",
+    "new_folder_title": "Neuer Ordner",
+    "rename_title": "Umbenennen",
+    "delete_confirm": "{{count}} Element(e) auf dem Server löschen? Ordner werden mit allem Inhalt gelöscht. Das lässt sich nicht rückgängig machen.",
+    "scp_mode": "SCP-Modus: Der Server bietet kein SFTP an. Änderungszeiten werden nicht angezeigt.",
+    "open_files": "Dateitransfer öffnen (SFTP)",
+    "drop_here": "Dateien hier ablegen, um sie nach {{dir}} hochzuladen",
+    "transfers": "Übertragungen",
+    "clear_finished": "Erledigte entfernen",
+    "cancel_transfer": "Übertragung abbrechen",
+    "queued": "Wartet…",
+    "done": "{{files}} Datei(en) übertragen",
+    "done_skipped": "{{files}} Datei(en) übertragen, {{skipped}} übersprungen",
+    "cancelled": "Abgebrochen",
+    "failed": "Fehlgeschlagen: {{error}}",
+    "conflict_title": "Bereits vorhanden",
+    "conflict_file": "„{{name}}“ ist im Zielordner bereits vorhanden.",
+    "conflict_dir": "Der Ordner „{{name}}“ ist im Zielordner bereits vorhanden.",
+    "overwrite": "Überschreiben",
+    "merge": "Zusammenführen",
+    "skip": "Überspringen",
+    "keep_both": "Beide behalten",
+    "apply_all": "Für alle weiteren Konflikte übernehmen"
   }
 }
