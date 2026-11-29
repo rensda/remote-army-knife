@@ -11,45 +11,43 @@ use rm_vault::KnownHost;
 use super::client::{BoxFut, KeepAlive, VncError};
 use crate::ssh::client::{establish, ConnectParams, Established, SshUi};
 
-/// Keeps the SSH connection of a tunnel alive.
-pub struct Tunnel {
-    _ssh: Established,
-}
-
 /// Fresh list of known host keys (it may change between attempts when the user trusts one).
 pub type KnownHosts = Arc<dyn Fn() -> Vec<KnownHost> + Send + Sync>;
 
-/// Open the SSH connection and the channel to `host:port`.
-pub async fn open(
-    ssh: &ConnectParams,
-    known: Vec<KnownHost>,
-    ui: Arc<dyn SshUi>,
-    host: &str,
-    port: u16,
-) -> Result<(Tunnel, ChannelStream<Msg>), VncError> {
-    let est = establish(ssh, known, ui).await.map_err(|e| VncError::Tunnel(e.code()))?;
-    let channel = est
-        .handle
-        .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
-        .await
-        .map_err(|_| VncError::Tunnel("vnc.tunnel_failed"))?;
-    Ok((Tunnel { _ssh: est }, channel.into_stream()))
-}
-
-/// Streams for [`super::client::connect`]: a new tunnel per attempt; the tunnel is the
-/// session's [`KeepAlive`].
+/// Streams for [`super::client::connect`]. The SSH login happens once per connect; every
+/// attempt (e.g. after a wrong VNC password) opens a new channel on the same connection,
+/// which is the session's [`KeepAlive`]. Opening a channel waits at most `open_timeout`.
 pub fn tunnel_factory(
     ssh: ConnectParams,
     known: KnownHosts,
     ui: Arc<dyn SshUi>,
     host: String,
     port: u16,
+    open_timeout: std::time::Duration,
 ) -> impl FnMut() -> BoxFut<Result<(ChannelStream<Msg>, KeepAlive), VncError>> {
+    let login: Arc<tokio::sync::Mutex<Option<Arc<Established>>>> = Arc::default();
     move || {
-        let (ssh, known, ui, host) = (ssh.clone(), known(), ui.clone(), host.clone());
+        let (ssh, known, ui, host, login) = (ssh.clone(), known.clone(), ui.clone(), host.clone(), login.clone());
         Box::pin(async move {
-            let (tunnel, stream) = open(&ssh, known, ui, &host, port).await?;
-            Ok((stream, Some(Box::new(tunnel) as Box<dyn std::any::Any + Send>)))
+            let est = {
+                let mut g = login.lock().await;
+                match g.as_ref() {
+                    Some(e) => e.clone(),
+                    None => {
+                        let e = Arc::new(establish(&ssh, known(), ui).await.map_err(|e| VncError::Tunnel(e.code()))?);
+                        *g = Some(e.clone());
+                        e
+                    }
+                }
+            };
+            let channel = tokio::time::timeout(
+                open_timeout,
+                est.handle.channel_open_direct_tcpip(host.as_str(), u32::from(port), "127.0.0.1", 0),
+            )
+            .await
+            .map_err(|_| VncError::Timeout)?
+            .map_err(|_| VncError::Tunnel("vnc.tunnel_failed"))?;
+            Ok((channel.into_stream(), Some(Box::new(est) as Box<dyn std::any::Any + Send>)))
         })
     }
 }

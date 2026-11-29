@@ -45,6 +45,8 @@ pub struct Opts {
     pub oversized_cut: bool,
     /// Close the connection after the first update.
     pub close_after_first: bool,
+    /// When the client closes its side, send this clipboard text before closing.
+    pub cut_on_close: Option<Vec<u8>>,
 }
 
 impl Default for Opts {
@@ -61,6 +63,7 @@ impl Default for Opts {
             cut_text: None,
             oversized_cut: false,
             close_after_first: false,
+            cut_on_close: None,
         }
     }
 }
@@ -200,6 +203,13 @@ async fn serve(mut s: TcpStream, o: Opts, msgs: Arc<Mutex<Vec<Msg>>>) -> std::io
     loop {
         let mut kind = [0u8; 1];
         if s.read_exact(&mut kind).await.is_err() {
+            if let Some(t) = &o.cut_on_close {
+                let mut m = vec![3, 0, 0, 0];
+                m.extend_from_slice(&(t.len() as u32).to_be_bytes());
+                m.extend_from_slice(t);
+                let _ = s.write_all(&m).await;
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
             return Ok(());
         }
         match kind[0] {

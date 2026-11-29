@@ -411,7 +411,7 @@ mod tunnel {
     fn factory(ssh_port: u16, pw: &str, vnc_port: u16) -> impl FnMut() -> remote_manager_lib::vnc::client::BoxFut<
         Result<(russh::ChannelStream<russh::client::Msg>, remote_manager_lib::vnc::client::KeepAlive), VncError>,
     > {
-        tunnel_factory(ssh(ssh_port, pw), Arc::new(Vec::new), Arc::new(TrustingUi), "127.0.0.1".into(), vnc_port)
+        tunnel_factory(ssh(ssh_port, pw), Arc::new(Vec::new), Arc::new(TrustingUi), "127.0.0.1".into(), vnc_port, Duration::from_secs(15))
     }
 
     #[tokio::test]
@@ -440,6 +440,7 @@ mod tunnel {
         assert!(r.err().map(|e| e.code()).is_some_and(|c| c.starts_with("ssh.")));
     }
 
+#[tokio::test]    async fn wrong_vnc_password_reuses_one_ssh_login() {        let sshd = support::start(support::ServerOptions::default()).await;        let vnc = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;        let ui = Ui { answers: Mutex::new(vec![Some(("Geheim12", false))]), ..Default::default() };        let r = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, Some("falsch")), &ui).await;        assert!(r.is_ok());        assert_eq!(vnc.connections.load(std::sync::atomic::Ordering::SeqCst), 2, "two VNC attempts");        assert_eq!(sshd.shared.clients.load(std::sync::atomic::Ordering::SeqCst), 1, "one SSH login");    }    #[tokio::test]    async fn unanswered_tunnel_channel_times_out() {        let sshd = support::start(support::ServerOptions::default()).await;        let f = tunnel_factory(ssh(sshd.port, support::PASSWORD), Arc::new(Vec::new), Arc::new(TrustingUi), "blackhole".into(), 5900, Duration::from_millis(300));        let started = std::time::Instant::now();        let r = connect(f, &params(5900, None), &Ui::default()).await;        assert_eq!(r.err().map(|e| e.code()), Some("vnc.timeout"));        assert!(started.elapsed() < Duration::from_secs(5));    }
     #[tokio::test]
     async fn closing_vnc_closes_tunnel() {
         let sshd = support::start(support::ServerOptions::default()).await;
@@ -507,4 +508,40 @@ async fn real_vnc_first_frame() {
         println!("event: {e:?}");
     }
     assert!(w > 0 && hh > 0);
+}
+
+#[tokio::test]
+async fn qemu_extended_keys_use_0x80_for_e0_prefixed_keys() {
+    let (s, mut v) = open(Opts { qemu_keys: true, ..Default::default() }, None, Run::default()).await;
+    let _ = v.event(|e| *e == VncEvent::Keyboard { physical: true }).await;
+    v.conn.input(VncInput::Key { keysym: 0xffff, scancode: 0xe053, down: true });
+    assert!(s.wait_for(|m| m.contains(&Msg::QemuKey { down: true, keysym: 0xffff, scancode: 0xd3 })).await);
+    v.conn.input(VncInput::CtrlAltDel);
+    let want = [0x1d, 0x38, 0xd3, 0xd3, 0x38, 0x1d];
+    assert!(
+        s.wait_for(|m| {
+            let codes: Vec<u32> = m
+                .iter()
+                .filter_map(|x| if let Msg::QemuKey { scancode, .. } = x { Some(*scancode) } else { None })
+                .collect();
+            codes.ends_with(&want)
+        })
+        .await
+    );
+}
+
+#[tokio::test]
+async fn closing_stops_reading_so_late_server_clipboard_is_ignored() {
+    let clip = FakeClip::default();
+    let (_s, mut v) = open(
+        Opts { cut_on_close: Some(b"late".to_vec()), ..Default::default() },
+        None,
+        Run { clip: Some(clip.clone()), ..Default::default() },
+    )
+    .await;
+    let _ = v.frame().await;
+    remote_manager_lib::ssh::manager::Closeable::close(&v.conn);
+    let _ = v.event(|e| matches!(e, VncEvent::Closed)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(clip.sets.lock().unwrap().is_empty(), "the closed session must not touch the clipboard");
 }

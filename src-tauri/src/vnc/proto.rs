@@ -186,7 +186,8 @@ pub fn client_cut_text(latin1: &[u8]) -> Vec<u8> {
     m
 }
 
-/// QEMU Extended Key Event: keysym plus the physical XT scan code (`0xE0xx` = extended).
+/// QEMU Extended Key Event: keysym plus the QEMU keycode ("qnum": extended keys as
+/// `0x80 | code`, see `client::qemu_keycode`).
 pub fn qemu_key_event(down: bool, keysym: u32, scancode: u32) -> Vec<u8> {
     let mut m = vec![255, 0];
     m.extend_from_slice(&u16::from(down).to_be_bytes());

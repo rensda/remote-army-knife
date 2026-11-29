@@ -71,6 +71,8 @@ pub struct Shared {
     pub sessions: Mutex<Vec<russh::server::Handle>>,
     /// direct-tcpip channels that have ended (tunnel tests).
     pub tunnels_closed: std::sync::atomic::AtomicUsize,
+    /// SSH client connections accepted (tunnel tests).
+    pub clients: std::sync::atomic::AtomicUsize,
 }
 
 pub struct TestServer {
@@ -105,6 +107,7 @@ struct Handler {
 impl russh::server::Server for Handler {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+        self.shared.clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Handler {
             opts: self.opts.clone(),
             allowed_keys: self.allowed_keys.clone(),
@@ -210,6 +213,14 @@ impl russh::server::Handler for Handler {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if host_to_connect == "blackhole" {
+            // Never answer the channel open (unroutable target on the SSH side).
+            tokio::spawn(async move {
+                let _reply = reply;
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            });
+            return Ok(());
+        }
         let target = format!("{host_to_connect}:{port_to_connect}");
         match tokio::net::TcpStream::connect(target).await {
             Ok(mut tcp) => {

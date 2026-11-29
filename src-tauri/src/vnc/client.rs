@@ -288,7 +288,8 @@ pub enum VncInput {
     Button { button: u8, down: bool },
     /// 120 per notch; positive = up / right.
     Wheel { delta: i16, horizontal: bool },
-    /// X11 keysym plus the physical scan code (`0xE0xx` = extended) for QEMU servers.
+    /// X11 keysym plus the physical scan code (set 1, `0xE0xx` = extended); QEMU servers get
+    /// it converted by [`qemu_keycode`].
     Key { keysym: u32, scancode: u16, down: bool },
     ReleaseAll,
     CtrlAltDel,
@@ -382,6 +383,15 @@ struct Picture {
 }
 
 impl Picture {
+    /// New desktop size: clear the image, tell the UI (in order with the pixels) and forget
+    /// areas remembered in the old coordinates; the whole new picture goes out when acked.
+    fn resize(&mut self, w: u16, h: u16) {
+        self.fb.resize(w, h);
+        let Picture { sink, frames, .. } = self;
+        sink.resize_marker(w, h, frames);
+        sink.reset(w, h);
+    }
+
     fn changed(&mut self, r: &RectHeader) {
         if r.w == 0 || r.h == 0 {
             return;
@@ -443,17 +453,21 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(h: Handshaked<S>, frames:
         events: events.clone(),
         tx,
     };
-    let closing_r = closing.clone();
+    // Exactly one end event per session, from whoever ends it first.
+    let ended = Arc::new(AtomicBool::new(false));
+    let (closing_r, ended_r) = (closing.clone(), ended.clone());
     let ev = events.clone();
-    tokio::spawn(async move {
+    let reader = tokio::spawn(async move {
         let tx = reader_task.tx.clone();
         let end = reader_task.run().await;
         let _ = tx.send(Cmd::ReaderEnded);
-        ev(if closing_r.load(Ordering::SeqCst) {
-            VncEvent::Closed
-        } else {
-            VncEvent::Error { code: end.code().to_string() }
-        });
+        if !ended_r.swap(true, Ordering::SeqCst) {
+            ev(if closing_r.load(Ordering::SeqCst) {
+                VncEvent::Closed
+            } else {
+                VncEvent::Error { code: end.code().to_string() }
+            });
+        }
     });
 
     let control = Control {
@@ -471,7 +485,8 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(h: Handshaked<S>, frames:
         want: false,
         want_full: false,
     };
-    tokio::spawn(control.run(rx, mouse, moved, closing, keep));
+    let end = SessionEnd { closing, ended, reader: reader.abort_handle(), events };
+    tokio::spawn(control.run(rx, mouse, moved, end, keep));
     conn
 }
 
@@ -559,9 +574,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
             ENC_DESKTOP_SIZE => {
                 check_size(r.w, r.h)?;
                 let mut p = lock(&self.picture);
-                p.fb.resize(r.w, r.h);
-                let Picture { sink, frames, .. } = &mut *p;
-                sink.resize_marker(r.w, r.h, frames);
+                p.resize(r.w, r.h);
                 drop(p);
                 (self.events)(VncEvent::Resized { width: r.w, height: r.h });
                 return Ok(true);
@@ -585,6 +598,13 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
     }
 }
 
+/// How a session ends: the close flag, the reader to stop, and the one end event.
+struct SessionEnd {
+    closing: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+    reader: tokio::task::AbortHandle,
+    events: EventOut,
+}
 struct Control<W> {
     w: W,
     pf: PixelFormat,
@@ -609,7 +629,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         mut rx: mpsc::UnboundedReceiver<Cmd>,
         mouse: Arc<Mutex<Option<(u16, u16)>>>,
         moved: Arc<Notify>,
-        closing: Arc<AtomicBool>,
+        end: SessionEnd,
         keep: KeepAlive,
     ) {
         let _keep = keep;
@@ -620,8 +640,14 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             let ok = tokio::select! {
                 cmd = rx.recv() => match cmd {
                     None | Some(Cmd::Close) => {
-                        closing.store(true, Ordering::SeqCst);
+                        // Stop reading right away: a closed session must not touch the
+                        // clipboard or the picture any more.
+                        end.closing.store(true, Ordering::SeqCst);
+                        end.reader.abort();
                         let _ = self.w.shutdown().await;
+                        if !end.ended.swap(true, Ordering::SeqCst) {
+                            (end.events)(VncEvent::Closed);
+                        }
                         return;
                     }
                     Some(Cmd::ReaderEnded) => return,
@@ -714,7 +740,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     async fn key(&mut self, keysym: u32, scancode: u16, down: bool) -> std::io::Result<()> {
         let physical = self.physical.load(Ordering::SeqCst);
         if physical {
-            self.w.write_all(&qemu_key_event(down, keysym, u32::from(scancode))).await
+            self.w.write_all(&qemu_key_event(down, keysym, qemu_keycode(scancode))).await
         } else if keysym != 0 {
             self.w.write_all(&key_event(down, keysym)).await
         } else {
@@ -818,5 +844,39 @@ mod tests {
         assert_eq!(VncError::Refused("x".into()).code(), "vnc.refused");
         assert_eq!(VncError::Tunnel("ssh.auth_failed").code(), "ssh.auth_failed");
         assert_eq!(VncError::from(ProtoError::OutOfBounds).code(), "vnc.protocol");
+    }
+}
+
+/// Scan code set 1 as we keep it (`0xE0xx` = extended) → the QEMU Extended Key Event
+/// keycode ("qnum"): extended keys are `0x80 | code` (Delete `0xE053` → `0xD3`).
+pub fn qemu_keycode(scancode: u16) -> u32 {
+    if scancode & 0xff00 == 0xe000 {
+        0x80 | u32::from(scancode & 0x7f)
+    } else {
+        u32::from(scancode)
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_while_ui_is_behind_does_not_panic() {
+        let sent = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let s = sent.clone();
+        let mut p = Picture {
+            fb: Framebuffer::new(64, 48),
+            sink: FrameSink::with_high_water(100),
+            frames: Box::new(move |pkt| s.lock().unwrap().push(pkt)),
+        };
+        let full = RectHeader { x: 0, y: 0, w: 64, h: 48, encoding: 0 };
+        p.changed(&full); // sent, UI now behind
+        p.changed(&full); // remembered as dirty (old coordinates)
+        p.resize(32, 16);
+        let Picture { fb, sink, frames } = &mut p;
+        sink.ack(usize::MAX, &fb.rgba, fb.width, frames);
+        let last = sent.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(u16::from_le_bytes([last[4], last[5]]), 32, "flushed with the new size");
     }
 }

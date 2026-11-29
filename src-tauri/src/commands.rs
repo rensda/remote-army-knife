@@ -725,7 +725,14 @@ pub fn vnc_connect(
                     let known: crate::vnc::tunnel::KnownHosts =
                         Arc::new(move || known_app.state::<AppState>().svc().known_hosts_raw().unwrap_or_default());
                     let factory =
-                        crate::vnc::tunnel::tunnel_factory(ssh, known, ssh_ui, params.host.clone(), params.port);
+                        crate::vnc::tunnel::tunnel_factory(
+                        ssh,
+                        known,
+                        ssh_ui,
+                        params.host.clone(),
+                        params.port,
+                        crate::vnc::client::TCP_TIMEOUT,
+                    );
                     vnc_open(factory, &params, ui.clone(), frames).await
                 }
             };
