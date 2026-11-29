@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use remote_manager_lib::files::fs::{remove_recursive, EntryKind, FsError, FsMode, RemoteFs};
+use remote_manager_lib::files::open_remote_fs;
 use remote_manager_lib::files::sftp::SftpFs;
 use remote_manager_lib::ssh::client::{
     establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion,
@@ -191,4 +192,119 @@ async fn connection_drop_fails_transfer_cleanly() {
     let mut rest = Vec::new();
     let res = tokio::time::timeout(Duration::from_secs(5), r.read_to_end(&mut rest)).await.expect("read hangs");
     assert!(res.is_err(), "read after disconnect must fail, got {} more bytes", rest.len());
+}
+
+// ----- SCP fallback -----------------------------------------------------------------------
+
+async fn scp(vfs: &SharedVfs) -> (TestServer, Established, Arc<dyn RemoteFs>) {
+    let (s, est) = server(vfs, false).await;
+    let fs = open_remote_fs(&est).await.unwrap();
+    (s, est, fs)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_is_preferred_when_available() {
+    let vfs = fixture();
+    let (_s, est) = server(&vfs, true).await;
+    assert_eq!(open_remote_fs(&est).await.unwrap().mode(), FsMode::Sftp);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn falls_back_to_scp_and_lists() {
+    let vfs = fixture();
+    let (_s, _est, fs) = scp(&vfs).await;
+    assert_eq!(fs.mode(), FsMode::Scp);
+    assert_eq!(fs.canonicalize(".").await.unwrap(), HOME);
+    let list = fs.list(HOME).await.unwrap();
+    assert_eq!(list.len(), 3, "{list:?}");
+    let get = |n: &str| list.iter().find(|e| e.name == n).unwrap().clone();
+    let a = get("a.txt");
+    assert_eq!((a.kind, a.size, a.mode), (EntryKind::File, 3, Some(0o100644)));
+    assert_eq!(a.modified, None);
+    assert_eq!(get("sub").kind, EntryKind::Dir);
+    let link = get("link");
+    assert_eq!((link.kind, link.link_target_kind), (EntryKind::Symlink, Some(EntryKind::File)));
+    assert_eq!(fs.stat("/home/u/link").await.unwrap().kind, EntryKind::File);
+    assert_eq!(fs.lstat("/home/u/link").await.unwrap().kind, EntryKind::Symlink);
+    assert_eq!(fs.lstat("/home/u/link").await.unwrap().name, "link");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_roundtrip_with_odd_names() {
+    let vfs = fixture();
+    let (_s, _est, fs) = scp(&vfs).await;
+    let data = random(2 * 1024 * 1024);
+    let path = "/home/u/it's a ü.txt";
+    write_file(fs.as_ref(), path, &data).await;
+    assert_eq!(vfs.lock().unwrap().read(path).unwrap(), data);
+    assert_eq!(read_file(fs.as_ref(), path).await, data);
+    assert_eq!(fs.set_modified(path, 1).await.unwrap_err(), FsError::Unsupported);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_write_with_wrong_size_fails() {
+    let vfs = fixture();
+    let (_s, _est, fs) = scp(&vfs).await;
+    let mut w = fs.open_write("/home/u/short.bin", 10).await.unwrap();
+    w.write_all(b"12345").await.unwrap();
+    assert!(w.shutdown().await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_source_rejects_path_in_record() {
+    let vfs = fixture();
+    // The test shell answers `scp -f` for this file with the header "C0644 3 ../evil".
+    vfs.lock().unwrap().put("/home/u/evil-record", b"abc", 0o644);
+    let (_s, _est, fs) = scp(&vfs).await;
+    let res = match fs.open_read("/home/u/evil-record").await {
+        Err(e) => Err(e.code().to_string()),
+        Ok(mut r) => {
+            let mut out = Vec::new();
+            r.read_to_end(&mut out).await.map_err(|e| e.to_string())
+        }
+    };
+    assert!(res.is_err(), "malicious header accepted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_errors_map_to_codes() {
+    let vfs = fixture();
+    vfs.lock().unwrap().put("/home/u/secret/x", b"x", 0o600);
+    vfs.lock().unwrap().deny.push("/home/u/secret".into());
+    let (_s, _est, fs) = scp(&vfs).await;
+    assert_eq!(fs.list("/nope").await.unwrap_err(), FsError::NotFound);
+    assert_eq!(fs.list("/home/u/secret").await.unwrap_err(), FsError::PermissionDenied);
+    assert_eq!(fs.mkdir("/home/u/sub").await.unwrap_err(), FsError::Exists);
+    vfs.lock().unwrap().put("/home/u/b.txt", b"b", 0o644);
+    assert_eq!(fs.rename("/home/u/a.txt", "/home/u/b.txt").await.unwrap_err(), FsError::Exists);
+    let res = match fs.open_read("/home/u/nope.txt").await {
+        Err(e) => Err(e),
+        Ok(mut r) => {
+            let mut out = Vec::new();
+            r.read_to_end(&mut out).await.map(|_| ()).map_err(|_| FsError::Io("read".into()))
+        }
+    };
+    assert!(res.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_mkdir_rename_remove_recursive() {
+    let vfs = fixture();
+    {
+        let mut v = vfs.lock().unwrap();
+        v.symlink("/home/u/sub/loop", "..").unwrap();
+        v.put("/home/u/sub/f.txt", b"f", 0o644);
+    }
+    let (_s, _est, fs) = scp(&vfs).await;
+    fs.mkdir("/home/u/new").await.unwrap();
+    fs.rename("/home/u/a.txt", "/home/u/new/a2.txt").await.unwrap();
+    let n = tokio::time::timeout(Duration::from_secs(10), remove_recursive(fs.as_ref(), "/home/u/sub"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, 3);
+    fs.remove_file("/home/u/new/a2.txt").await.unwrap();
+    fs.remove_dir("/home/u/new").await.unwrap();
+    let v = vfs.lock().unwrap();
+    assert!(!v.exists("/home/u/sub") && !v.exists("/home/u/new") && v.exists("/home/u/link"));
 }

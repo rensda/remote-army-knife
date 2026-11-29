@@ -1,6 +1,7 @@
 //! In-process SSH server for the SSH client tests.
 #![allow(dead_code)]
 
+pub mod scp_shell;
 pub mod sftp_server;
 pub mod vfs;
 
@@ -240,11 +241,16 @@ impl russh::server::Handler for Handler {
         Ok(())
     }
 
-    /// `exec`: `echo <text>` prints `<text>\n` and exits 0; anything else exits 127.
+    /// `exec`: `echo <text>` prints `<text>\n` and exits 0. With a file system, the SCP
+    /// backend's commands are served by [`scp_shell`]; anything else exits 127.
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).to_string();
-        self.channels.remove(&channel);
+        let ch = self.channels.remove(&channel);
         session.channel_success(channel)?;
+        if let (false, Some(ch), Some(vfs)) = (cmd.starts_with("echo "), ch, &self.opts.vfs) {
+            tokio::spawn(scp_shell::run(cmd, ch, vfs.clone()));
+            return Ok(());
+        }
         let handle = session.handle();
         tokio::spawn(async move {
             let status = match cmd.strip_prefix("echo ") {
