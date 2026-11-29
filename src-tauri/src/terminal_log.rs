@@ -85,6 +85,8 @@ pub fn mask(line: &str, secrets: &[Zeroizing<String>]) -> String {
 struct Recorder {
     file: BufWriter<File>,
     secrets: Vec<Zeroizing<String>>,
+    /// The stored session, to pick up a password changed during the recording.
+    session_id: Option<String>,
 }
 
 impl Recorder {
@@ -127,7 +129,7 @@ impl TerminalLogs {
         fs::create_dir_all(dir)?;
         let path = unique_path(dir, &log_file_name(&target.host, at));
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-        let mut r = Recorder { file: BufWriter::new(file), secrets };
+        let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };
         r.line(&format!("RAK – Remote Army Knife {version} – session recording"))?;
         if let Some(name) = &target.session_name {
             r.line(&format!("Session: {name}"))?;
@@ -172,6 +174,23 @@ impl TerminalLogs {
     pub fn stop_all(&self, reason: &str, at: LocalTime) {
         for (_, r) in self.lock().drain() {
             r.finish(reason, at);
+        }
+    }
+
+    /// The stored session a recording belongs to.
+    pub fn session_of(&self, tab: &str) -> Option<String> {
+        self.lock().get(tab).and_then(|r| r.session_id.clone())
+    }
+
+    /// Also mask these (e.g. a password saved or changed during the recording). Secrets
+    /// already known stay: an old password must not appear either.
+    pub fn add_secrets(&self, tab: &str, secrets: Vec<Zeroizing<String>>) {
+        if let Some(r) = self.lock().get_mut(tab) {
+            for s in secrets {
+                if !s.is_empty() && !r.secrets.iter().any(|k| k.as_str() == s.as_str()) {
+                    r.secrets.push(s);
+                }
+            }
         }
     }
 

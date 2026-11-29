@@ -66,6 +66,17 @@ impl AppState {
         clipboard::clear_pending();
     }
 
+    /// Write recorded lines; the session's current secrets are read first, so a password
+    /// changed during the recording is masked as well (when the vault is unlocked).
+    pub fn log_write(&self, tab: &str, lines: &[String]) -> std::io::Result<()> {
+        if let Some(id) = self.logs.session_of(tab) {
+            if let Ok(secrets) = self.svc().session_log_secrets(&id) {
+                self.logs.add_secrets(tab, secrets);
+            }
+        }
+        self.logs.write(tab, lines)
+    }
+
     pub fn lock_vault(&self) {
         self.svc().vault_lock();
         self.forget_vault_secrets();
@@ -274,7 +285,7 @@ pub fn terminal_log_start(state: State<'_, AppState>, tab_id: String, target: cr
 
 #[tauri::command(async)]
 pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<String>) -> Res<()> {
-    state.logs.write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
+    state.log_write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
 }
 
 /// `reason`: "disconnected", "closed" (tab closed) or "stopped" (by the user).
@@ -1017,6 +1028,63 @@ mod lock_tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn a_password_changed_during_a_recording_is_masked_too() {
+        use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
+        let cred_input = |id: Option<String>, pw: &str| CredentialInput {
+            id,
+            name: "A".into(),
+            username: "u".into(),
+            password: Some(pw.into()),
+            notes: String::new(),
+            allow_duplicate: false,
+        };
+        let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap() else {
+            panic!()
+        };
+        let session = state
+            .svc()
+            .session_save(SessionInput {
+                id: None,
+                folder_id: None,
+                name: "s".into(),
+                protocol: rm_vault::Protocol::Ssh,
+                host: "h".into(),
+                port: 22,
+                username: None,
+                favorite: false,
+                notes: String::new(),
+                auth: AuthInput {
+                    kind: AuthKind::Credential,
+                    password: None,
+                    private_key: None,
+                    passphrase: None,
+                    credential_id: Some(cred.clone()),
+                },
+                options: SessionOptionsDto::default(),
+            })
+            .unwrap();
+        let target = crate::terminal_log::LogTarget {
+            session_id: Some(session.clone()),
+            session_name: None,
+            protocol: "ssh".into(),
+            host: "h".into(),
+            port: 22,
+            user: None,
+        };
+        let at = crate::platform::local_time();
+        let secrets = state.svc().session_log_secrets(&session).unwrap();
+        let path = state.logs.start("t1", &target, dir.path(), secrets, at, "1.1.0").unwrap();
+        state.svc().credential_save(cred_input(Some(cred), "Neues-Geheimnis")).unwrap();
+        state.log_write("t1", &["Neues-Geheimnis".into(), "Altes-Geheimnis".into()]).unwrap();
+        state.logs.stop("t1", "disconnected", at);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(!text.contains("Geheimnis"), "{text}");
     }
 
     #[test]

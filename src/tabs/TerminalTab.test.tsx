@@ -51,6 +51,10 @@ vi.mock("@xterm/xterm", () => ({
       alternate: { length: 0, getLine: () => undefined },
       onBufferChange: () => ({ dispose() {} }),
     };
+    parser = { registerCsiHandler: () => ({ dispose() {} }) };
+    registerMarker() {
+      return { line: screenState.cursorY, isDisposed: false, dispose() {} };
+    }
     onLineFeed(cb: () => void) {
       screenState.feeds.push(cb);
       return { dispose: () => (screenState.feeds = screenState.feeds.filter((f) => f !== cb)) };

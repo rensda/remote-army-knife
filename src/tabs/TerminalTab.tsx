@@ -17,7 +17,6 @@ import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
-import { xtermSource } from "./terminal/xtermSource";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
@@ -110,7 +109,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         user: d?.username ?? tab.target?.user ?? null,
       });
       if (recorder.current) return;
-      recorder.current = new LineRecorder(xtermSource(tm), (lines) => {
+      recorder.current = new LineRecorder(tm, (lines) => {
         if (recordFailed.current) return;
         queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
       });
