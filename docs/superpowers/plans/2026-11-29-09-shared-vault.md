@@ -201,7 +201,7 @@
   - `credential_save_over_a_change_elsewhere_asks_first`
   - `lock_with_pending_merge_conflict_keeps_a_recovery_copy`
   - `missing_log_dir_on_this_pc_falls_back_to_default`: `session_log_dir` liefert den Standardordner, wenn der gespeicherte Ordner auf diesem Rechner nicht existiert.
-  - `restored_records_are_reported`: Speichern, das eine Löschung zurücknimmt, liefert die Namen in `SaveReport.restored` (Rückgabe der ändernden Befehle bleibt `()`; der Kern sendet stattdessen `vault-restored { names }`).
+  - `restored_records_are_reported`: Speichern, das eine Löschung zurücknimmt, liefert die Namen in `SaveOutcome.restored` (Rückgabe der ändernden Befehle bleibt `()`; der Kern sendet stattdessen `vault-restored { names }`).
 - [ ] **Step 2: Run** `cd src-tauri && cargo test --lib` — Expected: FAIL.
 - [ ] **Step 3: Implementieren**, inkl. Allow-Liste der 5 neuen Befehle (`vault_conflicts`, `vault_resolve`, `vault_team_upgrade`, `vault_reopen`, `session_set_favorite`) und Spec-Anpassung.
 - [ ] **Step 4: Run** `cd src-tauri && cargo test --lib && cargo clippy --workspace --all-targets -- -D warnings` — Expected: PASS.
