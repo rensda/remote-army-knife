@@ -2,6 +2,7 @@ pub mod autolock;
 pub mod clipboard;
 pub mod commands;
 pub mod dto;
+pub mod files;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
