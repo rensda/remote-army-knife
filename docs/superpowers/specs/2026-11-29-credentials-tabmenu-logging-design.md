@@ -24,7 +24,7 @@ Drei Erweiterungen, gewünscht vom Auftraggeber für die tägliche Admin- und Su
 
 ### Ziele
 - Zentrale Einträge mit Benutzername und Passwort, verwaltet in einem eigenen Dialog. Sessions verweisen darauf.
-- Tab-Kontextmenü mit Sitzung beenden, Erneut verbinden, Duplizieren, Bearbeiten, Schließen, Aufzeichnung und Schriftgröße.
+- Tab-Kontextmenü mit Sitzung beenden, Erneut verbinden, Strg+Alt+Entf senden (RDP, VNC), Duplizieren, Bearbeiten, Schließen, Aufzeichnung und Schriftgröße.
 - Lesbare Logdateien für SSH und Telnet, auch mitten in einer Sitzung start- und stoppbar.
 
 ### Nicht-Ziele (später, nicht jetzt)
@@ -125,6 +125,7 @@ Rechtsklick auf einen Tab. Es erscheinen nur die Einträge, die für Protokoll u
 |---|---|---|---|---|---|---|
 | Sitzung beenden | ✔ | ✔ | ✔ | ✔ | ✔ | Verbindung beenden, der Tab bleibt mit „Erneut verbinden“. Bei SSH/Telnet endet damit die Shell. Bei RDP läuft die Windows-Sitzung auf dem Server weiter (wie bei mstsc „Trennen“). |
 | Erneut verbinden | ✔ | ✔ | ✔ | ✔ | ✔ | Nur im getrennten Zustand, oder als „trennen und neu verbinden“. |
+| Strg+Alt+Entf senden | – | – | – | ✔ | ✔ | Sendet Strg+Alt+Entf an den entfernten Rechner, wie Strg+Alt+Ende oder der vorhandene Knopf (A). Ausgegraut, solange die Verbindung nicht steht und bei VNC „nur anzeigen“. |
 | Aufzeichnung starten / beenden | ✔ | ✔ | – | – | – | Siehe 5.3. |
 | Schriftgröße für diese Session speichern | ✔ | ✔ | – | – | – | Siehe 5.4; nur bei gespeicherten Sessions. |
 | Duplizieren | ✔ | ✔ | ✔ | ✔ | ✔ | Neuer Tab mit derselben Session bzw. demselben Schnellverbindungsziel. |
