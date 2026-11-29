@@ -12,8 +12,9 @@ can carry it anywhere.
 > **Status:** early development. Working: encrypted vault, session tree, tabs, **SSH terminal**
 > (host-key checking, password / keyboard-interactive / OpenSSH + PuTTY keys / agent) and
 > **SFTP file transfer** with SCP fallback (browse, upload by drag & drop from Explorer or by
-> dialog, download, rename, delete, progress list, conflict handling).
-> Not yet: Telnet, RDP, VNC, installer.
+> dialog, download, rename, delete, progress list, conflict handling) and **Telnet** (always
+> marked as unencrypted, warning on first connect, stored passwords only sent on request).
+> Not yet: RDP, VNC, installer.
 
 ## Design
 

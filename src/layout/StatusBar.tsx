@@ -48,6 +48,18 @@ export default function StatusBar() {
       left = `${base} · ${t("status.disconnected")}`;
     }
   }
+  if (activeTab?.protocol === "telnet") {
+    const base = t("status.telnet", { target: activeTab.info?.target ?? activeTab.title });
+    const state =
+      activeTab.state === "connected"
+        ? ""
+        : activeTab.state === "connecting"
+          ? ` · ${t("status.connecting")}`
+          : ` · ${t("status.disconnected")}`;
+    left = `${base}${state}`;
+    // spec 7: always visible
+    warn = t("status.unencrypted");
+  }
 
   return (
     <footer className="statusbar">

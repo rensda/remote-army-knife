@@ -46,6 +46,11 @@ export default function TabBar({ onNewTab }: { onNewTab: () => void }) {
           <span className={`badge ${tab.protocol}`}>{PROTOCOL_BADGE[tab.protocol]}</span>
           <span className="tab-title">{tab.title}</span>
           {tab.info?.legacy && <span className="warn-text" title="⚠">⚠</span>}
+          {tab.protocol === "telnet" && (
+            <span className="warn-text" title={t("telnet.unencrypted")}>
+              ⚠
+            </span>
+          )}
           <button
             className="tab-close"
             aria-label={t("tabs.close")}

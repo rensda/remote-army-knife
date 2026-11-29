@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -13,7 +13,9 @@ import { errorKey } from "../i18n";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
-import { DEFAULT_OPTIONS, type SessionOptions, type SshEvent } from "../types";
+import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
+import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
+import { terminalBackend } from "./terminal/backend";
 import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
@@ -21,14 +23,21 @@ import { xtermTheme } from "./terminal/themes";
 
 const RESIZE_DELAY_MS = 100;
 
-/** SSH terminal of one tab. Stays mounted while the tab exists (also when hidden/locked). */
+/** SSH or Telnet terminal of one tab. Stays mounted while the tab exists (also when hidden/locked). */
 export default function TerminalTab({ tab }: { tab: Tab }) {
   const { t } = useTranslation();
+  const isTelnet = tab.protocol === "telnet";
+  const backend = useMemo(() => terminalBackend(isTelnet ? "telnet" : "ssh"), [isTelnet]);
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
   const search = useRef<SearchAddon | null>(null);
   const [options, setOptions] = useState<SessionOptions | null>(tab.sessionId ? null : DEFAULT_OPTIONS);
+  const [detail, setDetail] = useState<SessionDetail | null>(null);
+  /** Telnet: the "unencrypted" question is open. */
+  const [warning, setWarning] = useState(false);
+  const acknowledged = useRef(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [pasteText, setPasteText] = useState<string | null>(null);
@@ -42,7 +51,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (!tab.sessionId) return;
     api
       .sessionGet(tab.sessionId)
-      .then((d) => setOptions(d.options))
+      .then((d) => {
+        setDetail(d);
+        acknowledged.current = d.options.insecureAck === true;
+        setOptions(d.options);
+      })
       .catch(() => setOptions(DEFAULT_OPTIONS));
   }, [tab.sessionId]);
 
@@ -56,7 +69,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     data.onmessage = (buf) => {
       const bytes = new Uint8Array(buf);
       tm.write(bytes, () => {
-        api.sshAck(tab.id, bytes.length).catch(() => {});
+        backend.ack(tab.id, bytes.length).catch(() => {});
       });
     };
     const events = new Channel<SshEvent>();
@@ -97,8 +110,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           break;
       }
     };
-    api
-      .sshConnect({
+    backend
+      .connect({
         tabId: tab.id,
         sessionId: tab.sessionId,
         quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: tab.target.user ?? null } : null,
@@ -111,7 +124,44 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
       });
-  }, [tab.id, tab.sessionId, tab.target, update, t]);
+  }, [tab.id, tab.sessionId, tab.target, update, t, backend]);
+
+  /** Connect, but for Telnet first ask (spec 7): once per stored session, always for quick connect. */
+  const start = useCallback(() => {
+    if (isTelnet && !(tab.sessionId && acknowledged.current)) {
+      setWarning(true);
+      return;
+    }
+    connect();
+  }, [isTelnet, tab.sessionId, connect]);
+
+  const confirmInsecure = () => {
+    setWarning(false);
+    if (tab.sessionId) {
+      acknowledged.current = true;
+      api.sessionAckInsecure(tab.sessionId).catch(() => {});
+    }
+    connect();
+  };
+
+  const cancelInsecure = () => {
+    setWarning(false);
+    setFailure(null);
+    update(tab.id, { state: "disconnected", info: { message: t("telnet.not_connected") } });
+  };
+
+  const userName = detail?.username ?? tab.target?.user ?? null;
+  const sendUser = () => {
+    if (userName) backend.input(tab.id, `${userName}\r`).catch(() => {});
+    term.current?.focus();
+  };
+  const sendPassword = () => {
+    setBannerError(null);
+    api
+      .telnetSendPassword(tab.id)
+      .catch((e) => setBannerError(e instanceof ApiError ? e.code : "unknown"))
+      .finally(() => term.current?.focus());
+  };
 
   const doPaste = useCallback(async () => {
     const text = sanitizePaste(await navigator.clipboard.readText().catch(() => ""));
@@ -149,10 +199,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     search.current = sa;
 
     tm.onData((d) => {
-      api.sshInput(tab.id, d).catch(() => {});
+      backend.input(tab.id, d).catch(() => {});
     });
     tm.onResize(({ cols, rows }) => {
-      api.sshResize(tab.id, cols, rows).catch(() => {});
+      backend.resize(tab.id, cols, rows).catch(() => {});
     });
     tm.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
@@ -182,12 +232,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     });
     ro.observe(host.current);
 
-    connect();
+    start();
 
     return () => {
       ro.disconnect();
       window.clearTimeout(timer);
-      api.sshClose(tab.id).catch(() => {});
+      backend.close(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
       tm.dispose();
       term.current = null;
@@ -209,6 +259,16 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
 
   return (
     <div className="terminal-tab">
+      {isTelnet && (
+        <div className="insecure-banner" role="note">
+          <span>⚠ {t("telnet.banner")}</span>
+          {bannerError && <span className="error-text">{t(errorKey(bannerError))}</span>}
+          {tab.state === "connected" && userName && <button onClick={sendUser}>{t("telnet.send_user")}</button>}
+          {tab.state === "connected" && detail?.hasPassword && (
+            <button onClick={sendPassword}>{t("telnet.send_password")}</button>
+          )}
+        </div>
+      )}
       {searchOpen && (
         <div className="terminal-search">
           <input
@@ -252,7 +312,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
             {failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}
           </p>
           {unlocked ? (
-            <button className="primary" onClick={connect}>
+            <button className="primary" onClick={start}>
               {t("terminal.reconnect")}
             </button>
           ) : (
@@ -261,6 +321,13 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         </div>
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {warning && (
+        <InsecureWarningDialog
+          target={detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 23}`}
+          onConnect={confirmInsecure}
+          onCancel={cancelInsecure}
+        />
+      )}
       {preview && pasteText && (
         <Modal title={t("terminal.paste_title")} onClose={() => setPasteText(null)}>
           <p>{t("terminal.paste_text", { count: preview.lines.length + preview.more })}</p>

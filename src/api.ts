@@ -74,6 +74,25 @@ export const api = {
   sshResize: (tabId: string, cols: number, rows: number) => call<void>("ssh_resize", { tabId, cols, rows }),
   sshAck: (tabId: string, bytes: number) => call<void>("ssh_ack", { tabId, bytes }),
   sshClose: (tabId: string) => call<void>("ssh_close", { tabId }),
+
+  // Telnet: same channels as SSH. Credentials are never sent automatically.
+  telnetConnect: (args: {
+    tabId: string;
+    sessionId: string | null;
+    quick: { host: string; port: number; user: string | null } | null;
+    cols: number;
+    rows: number;
+    data: Channel<ArrayBuffer>;
+    events: Channel<SshEvent>;
+  }) => call<void>("telnet_connect", { ...args }),
+  telnetInput: (tabId: string, data: string) => call<void>("telnet_input", { tabId, data }),
+  telnetResize: (tabId: string, cols: number, rows: number) => call<void>("telnet_resize", { tabId, cols, rows }),
+  telnetAck: (tabId: string, bytes: number) => call<void>("telnet_ack", { tabId, bytes }),
+  telnetClose: (tabId: string) => call<void>("telnet_close", { tabId }),
+  /** The core types the stored password (+ Enter); it never passes through the UI. */
+  telnetSendPassword: (tabId: string) => call<void>("telnet_send_password", { tabId }),
+  sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
+
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
   knownHostDelete: (id: string) => call<void>("known_host_delete", { id }),
