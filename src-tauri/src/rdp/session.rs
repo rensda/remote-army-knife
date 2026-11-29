@@ -15,7 +15,11 @@ use tokio::sync::{mpsc, Notify};
 
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
 
+use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_cliprdr::CliprdrClient;
+
 use super::cert::CertState;
+use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
 use super::connect::{Connected, RdpError};
 use super::frames::{FrameSink, Rect};
 use super::input::{to_operations, RdpInput};
@@ -102,14 +106,21 @@ pub fn terminate_event(reason: &GracefulDisconnectReason) -> RdpEvent {
 }
 
 /// Start the session task for an established connection.
-/// `fit`: the desktop follows the tab size (resolution option "fit").
-pub fn run(c: Connected, frames: FrameOut, events: EventOut, fit: bool) -> RdpConn {
+/// Per-session options for [`run`].
+pub struct SessionOpts {
+    /// The desktop follows the tab size (resolution option "fit").
+    pub fit: bool,
+    /// Shared clipboard: the queue the CLIPRDR backend writes to (see `config::channel_setup`).
+    pub clip: Option<ClipQueue>,
+}
+
+pub fn run(c: Connected, frames: FrameOut, events: EventOut, opts: SessionOpts) -> RdpConn {
     let (tx, rx) = mpsc::unbounded_channel();
     let mouse = Arc::new(Mutex::new(None));
     let mouse_moved = Arc::new(Notify::new());
     let conn = RdpConn { cmd: tx, mouse: mouse.clone(), mouse_moved: mouse_moved.clone() };
     tokio::spawn(async move {
-        let end = Session::new(c, frames, events.clone(), fit).run(rx, mouse, mouse_moved).await;
+        let end = Session::new(c, frames, events.clone(), opts).run(rx, mouse, mouse_moved).await;
         events(end);
     });
     conn
@@ -126,6 +137,7 @@ struct Session {
     pointer_visible: bool,
     resizable_sent: bool,
     fit: bool,
+    clip: Option<ClipQueue>,
     activation: ConnectionActivationFactory,
 }
 
@@ -143,7 +155,7 @@ fn protocol_end(_: impl std::fmt::Display) -> RdpEvent {
 }
 
 impl Session {
-    fn new(c: Connected, frames: FrameOut, events: EventOut, fit: bool) -> Self {
+    fn new(c: Connected, frames: FrameOut, events: EventOut, opts: SessionOpts) -> Self {
         let r = c.result;
         let activation = r.activation_factory;
         let image = DecodedImage::new(PixelFormat::RgbA32, r.desktop_size.width, r.desktop_size.height);
@@ -168,7 +180,8 @@ impl Session {
             events,
             pointer_visible: true,
             resizable_sent: false,
-            fit,
+            fit: opts.fit,
+            clip: opts.clip,
             activation,
         }
     }
@@ -218,7 +231,10 @@ impl Session {
             Ok(o) => o,
             Err(e) => return Flow::End(protocol_end(e)),
         };
-        let flow = self.outputs(outputs).await;
+        let mut flow = self.outputs(outputs).await;
+        if matches!(flow, Flow::Continue) {
+            flow = self.clipboard_out().await;
+        }
         if self.fit && !self.resizable_sent && self.stage.display_control_ready() == Some(true) {
             self.resizable_sent = true;
             (self.events)(RdpEvent::Resizable);
@@ -307,6 +323,31 @@ impl Session {
         }
     }
 
+    /// Send what the clipboard backend queued (format list, data, paste request).
+    async fn clipboard_out(&mut self) -> Flow {
+        let Some(queue) = self.clip.clone() else { return Flow::Continue };
+        for m in queue.take() {
+            let Some(c) = self.stage.get_svc_processor_mut::<CliprdrClient>() else { break };
+            let msgs = match m {
+                ClipboardMessage::SendInitiateCopy(formats) => c.initiate_copy(&formats),
+                ClipboardMessage::SendFormatData(data) => c.submit_format_data(data),
+                ClipboardMessage::SendInitiatePaste(format) => c.initiate_paste(format),
+                _ => continue,
+            };
+            let Ok(msgs) = msgs else { continue };
+            let frame = match self.stage.process_svc_processor_messages(msgs) {
+                Ok(f) => f,
+                Err(e) => return Flow::End(protocol_end(e)),
+            };
+            if !frame.is_empty() {
+                if let Flow::End(e) = self.write(&frame).await {
+                    return Flow::End(e);
+                }
+            }
+        }
+        Flow::Continue
+    }
+
     fn pointer(&mut self, visible: bool) -> Flow {
         if self.pointer_visible != visible {
             self.pointer_visible = visible;
@@ -325,7 +366,16 @@ impl Session {
                 Flow::Continue
             }
             Cmd::Resize { width, height, scale } => self.resize(width, height, scale).await,
-            Cmd::ClipboardPoll => Flow::Continue,
+            Cmd::ClipboardPoll => {
+                if let Some(b) = self
+                    .stage
+                    .get_svc_processor_mut::<CliprdrClient>()
+                    .and_then(|c| c.downcast_backend_mut::<ClipBridge<SystemClipboard>>())
+                {
+                    b.poll();
+                }
+                self.clipboard_out().await
+            }
             Cmd::Close => unreachable!("handled by the loop"),
         }
     }

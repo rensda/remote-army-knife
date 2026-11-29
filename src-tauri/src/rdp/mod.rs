@@ -26,3 +26,4 @@ pub mod input;
 pub mod session;
 pub mod creds;
 pub mod tauri_ui;
+pub mod clipboard;

@@ -65,12 +65,19 @@ pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
         .unwrap_or(100)
 }
 
-/// Static channels for a new connector: DRDYNVC with DisplayControl (dynamic resolution);
-/// `clipboard` adds CLIPRDR (task 6).
-pub fn channel_setup(_clipboard: bool) -> crate::rdp::connect::ChannelSetup {
-    std::sync::Arc::new(|c: ironrdp_connector::ClientConnector| {
+/// Static channels for a new connector: DRDYNVC with DisplayControl (dynamic resolution),
+/// and CLIPRDR (text clipboard) only if the session shares the clipboard. Called for every
+/// connection attempt; all attempts feed the same queue.
+pub fn channel_setup(clip: Option<crate::rdp::clipboard::ClipQueue>) -> crate::rdp::connect::ChannelSetup {
+    std::sync::Arc::new(move |c: ironrdp_connector::ClientConnector| {
         let display = ironrdp_displaycontrol::client::DisplayControlClient::new(|_caps| Ok(Vec::new()));
-        c.with_static_channel(ironrdp_dvc::DrdynvcClient::new().with_dynamic_channel(display))
+        let c = c.with_static_channel(ironrdp_dvc::DrdynvcClient::new().with_dynamic_channel(display));
+        match &clip {
+            Some(q) => c.with_static_channel(ironrdp_cliprdr::CliprdrClient::new(Box::new(
+                crate::rdp::clipboard::ClipBridge::new(crate::rdp::clipboard::SystemClipboard, q.clone()),
+            ))),
+            None => c,
+        }
     })
 }
 
@@ -222,11 +229,16 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) mod channel_tests_support {
+    pub(crate) use super::channel_tests::connector;
+}
+
+#[cfg(test)]
 mod channel_tests {
     use super::*;
 
-    fn connector(clipboard: bool) -> ironrdp_connector::ClientConnector {
-        let setup = channel_setup(clipboard);
+    pub(crate) fn connector(clipboard: bool) -> ironrdp_connector::ClientConnector {
+        let setup = channel_setup(clipboard.then(crate::rdp::clipboard::ClipQueue::default));
         setup(ironrdp_connector::ClientConnector::new(
             build_config(
                 &crate::rdp::RdpParams {
@@ -272,5 +284,16 @@ mod size_tests {
     fn desktop_size_fixed_ignores_tab() {
         let fixed = RdpResolution::Fixed { width: 1280, height: 720 };
         assert_eq!(desktop_size(fixed, 300, 200, 2.0), (1280, 720));
+    }
+}
+
+#[cfg(test)]
+mod clip_channel_tests {
+    use super::channel_tests_support::connector;
+
+    #[test]
+    fn disabled_clipboard_registers_no_channel() {
+        assert!(connector(false).static_channels.get_by_type::<ironrdp_cliprdr::CliprdrClient>().is_none());
+        assert!(connector(true).static_channels.get_by_type::<ironrdp_cliprdr::CliprdrClient>().is_some());
     }
 }

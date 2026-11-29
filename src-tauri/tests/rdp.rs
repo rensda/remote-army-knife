@@ -187,7 +187,7 @@ async fn real_host_first_frame_and_close() {
     let (c, _) = connect(&p, (1280, 720), 100, &ui, no_channels()).await.expect("login");
     let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel::<RdpEvent>();
-    let conn = run(c, Box::new(move |p| { let _ = ftx.send(p); }), Arc::new(move |e| { let _ = etx.send(e); }), true);
+    let conn = run(c, Box::new(move |p| { let _ = ftx.send(p); }), Arc::new(move |e| { let _ = etx.send(e); }), remote_manager_lib::rdp::session::SessionOpts { fit: true, clip: None });
     let first = tokio::time::timeout(std::time::Duration::from_secs(15), frx.recv()).await.expect("frame in time").unwrap();
     let w = u16::from_le_bytes([first[4], first[5]]);
     let h = u16::from_le_bytes([first[6], first[7]]);

@@ -563,7 +563,8 @@ pub fn rdp_connect(
     state.rdp.start(
         tab_id,
         async move {
-            let channels = rdp_config::channel_setup(params.clipboard);
+            let clip = params.clipboard.then(crate::rdp::clipboard::ClipQueue::default);
+            let channels = rdp_config::channel_setup(clip.clone());
             let (c, login) = rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await?;
             if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
                 let _ = app.state::<AppState>().svc().session_store_password(id, pw);
@@ -578,7 +579,7 @@ pub fn rdp_connect(
                 let _ = frames.send(InvokeResponseBody::Raw(p));
             });
             let ev = ui.clone();
-            let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), fit);
+            let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), rdp_session::SessionOpts { fit, clip });
             Ok(RdpTab { conn, session_id: params.session_id.clone(), creds })
         },
         move |e: RdpError| ui2.send(RdpEvent::Error { code: e.code().to_string() }),
