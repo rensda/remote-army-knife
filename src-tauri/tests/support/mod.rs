@@ -3,6 +3,7 @@
 
 pub mod scp_shell;
 pub mod sftp_server;
+pub mod telnet_server;
 pub mod vfs;
 
 use std::borrow::Cow;
