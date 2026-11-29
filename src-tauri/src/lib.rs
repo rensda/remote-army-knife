@@ -4,6 +4,8 @@ pub mod commands;
 pub mod desktop;
 pub mod dto;
 pub mod files;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
@@ -76,7 +78,16 @@ fn init_diagnostic_log() {
         .try_init();
 }
 
+/// Environment variables that would weaken the app. rustls (used by IronRDP) writes all
+/// TLS session keys to the file named in `SSLKEYLOGFILE`, which admins often set for
+/// Wireshark: RDP traffic must not become readable that way.
+fn scrub_environment() {
+    // Called first in `run()`, before any other thread exists (edition 2021: safe).
+    std::env::remove_var("SSLKEYLOGFILE");
+}
+
 pub fn run() {
+    scrub_environment();
     platform::require_webview2();
     init_diagnostic_log();
     let paths = AppPaths::from_environment();
@@ -216,5 +227,15 @@ mod command_list_tests {
         assert_eq!(declared, registered, "build.rs vs generate_handler!");
         assert_eq!(declared, allowed, "build.rs vs capabilities/default.json");
         assert!(declared.iter().any(|c| c == "files_connect"));
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    #[test]
+    fn tls_key_log_variable_is_removed() {
+        std::env::set_var("SSLKEYLOGFILE", "keys.log");
+        super::scrub_environment();
+        assert!(std::env::var_os("SSLKEYLOGFILE").is_none());
     }
 }
