@@ -1,7 +1,7 @@
 //! Thin Tauri command wrappers around [`VaultService`]. All logic lives in the service.
 //! Commands are `async` so Argon2 and the unlock back-off never block the UI thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -54,6 +54,30 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Everything that must not outlive an unlocked vault besides the vault itself: the
+    /// RDP/VNC tabs' copies of passwords and a secret on the clipboard.
+    pub fn forget_vault_secrets(&self) {
+        forget_credentials(&self.rdp);
+        forget_vnc_credentials(&self.vnc);
+        clipboard::clear_pending();
+    }
+
+    pub fn lock_vault(&self) {
+        self.svc().vault_lock();
+        self.forget_vault_secrets();
+    }
+
+    /// Opening or creating a vault locks the current one first: same clean-up as a lock.
+    pub fn open_vault(&self, path: &Path, password: &str) -> Res<OpenResult> {
+        self.forget_vault_secrets();
+        self.svc().vault_open(path, password)
+    }
+
+    pub fn create_vault(&self, path: &Path, password: &str) -> Res<VaultStatus> {
+        self.forget_vault_secrets();
+        self.svc().vault_create(path, password)
+    }
+
     pub fn new(svc: VaultService) -> Self {
         // One broker for terminal and file tabs: `prompt_answer` serves both.
         let prompts = Prompts::default();
@@ -94,7 +118,7 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 #[tauri::command(async)]
 pub fn vault_create(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
-    let r = state.svc().vault_create(&path, &password);
+    let r = state.create_vault(&path, &password);
     state.touch();
     r
 }
@@ -102,7 +126,7 @@ pub fn vault_create(state: State<'_, AppState>, path: PathBuf, password: String)
 #[tauri::command(async)]
 pub fn vault_open(state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
-    let r = state.svc().vault_open(&path, &password);
+    let r = state.open_vault(&path, &password);
     state.touch();
     r
 }
@@ -126,10 +150,7 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 
 #[tauri::command(async)]
 pub fn vault_lock(state: State<'_, AppState>) {
-    state.svc().vault_lock();
-    forget_credentials(&state.rdp);
-    forget_vnc_credentials(&state.vnc);
-    clipboard::clear_pending();
+    state.lock_vault();
 }
 
 #[tauri::command(async)]
@@ -878,4 +899,32 @@ pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<(
 #[tauri::command(async)]
 pub fn session_ack_insecure(state: State<'_, AppState>, id: String) -> Res<()> {
     state.svc().session_ack_insecure(&id)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::rdp::creds::TabCreds;
+    use rm_vault::KdfParams;
+
+    fn creds() -> TabCreds {
+        TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[tokio::test]
+    async fn opening_another_vault_forgets_tab_passwords_of_the_previous_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let (a, b) = (dir.path().join("a.rmvault"), dir.path().join("b.rmvault"));
+        state.create_vault(&b, "zwei").unwrap();
+        state.create_vault(&a, "eins").unwrap();
+        state.rdp.start("r".into(), async { Ok::<_, ()>(RdpTab { conn: None, session_id: None, creds: creds() }) }, |_| {});
+        state.vnc.start("v".into(), async { Ok::<_, ()>(VncTab { conn: None, session_id: None, creds: creds() }) }, |_| {});
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        state.open_vault(&b, "zwei").unwrap();
+        let mut empty = Vec::new();
+        state.rdp.each(|t| empty.push(t.creds.is_empty()));
+        state.vnc.each(|t| empty.push(t.creds.is_empty()));
+        assert_eq!(empty, vec![true, true]);
+    }
 }
