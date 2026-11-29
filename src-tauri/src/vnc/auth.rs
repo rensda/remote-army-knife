@@ -16,7 +16,8 @@ pub fn vnc_response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
     }
     let des = Des::new_from_slice(key.as_slice()).expect("8-byte key");
     let mut out = *challenge;
-    for block in out.chunks_exact_mut(8) {
+    let (first, second) = out.split_at_mut(8);
+    for block in [first, second] {
         des.encrypt_block(block.try_into().expect("8-byte block"));
     }
     out

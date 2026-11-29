@@ -25,3 +25,4 @@ pub struct VncParams {
 
 pub mod auth;
 pub mod proto;
+pub mod decode;
