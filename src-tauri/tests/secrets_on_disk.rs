@@ -220,6 +220,73 @@ async fn no_secret_reaches_the_disk() {
     assert_eq!(std::fs::read_dir(data_dir.join("recovery")).unwrap().count(), 1, "recovery copy written");
 }
 
+/// Plan 9: two services (two PCs, each with its own data folder) share one team vault. A
+/// merge conflict arises and is resolved, a favorite and a font size are set (personal,
+/// local settings). Neither the vault folder (with `.lock`, `.writing`, `.bak`), nor either
+/// data folder, nor %TEMP% may contain a secret in clear text.
+#[test]
+fn team_vault_round_leaves_no_secret_on_the_disk() {
+    use rm_vault::{RecordKind, Side};
+    use remote_manager_lib::dto::PickDto;
+
+    let since = SystemTime::now() - Duration::from_secs(1);
+    let dir = tempfile::tempdir().unwrap();
+    let data_a = dir.path().join("data-a");
+    let data_b = dir.path().join("data-b");
+    let vault_dir = dir.path().join("share");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    let vault_file = vault_dir.join("team.rmvault");
+
+    let mut a = VaultService::new(data_a.clone(), Some(KdfParams::MIN));
+    a.vault_create(&vault_file, MASTER).unwrap();
+    let id = a.session_save(canary_session(22)).unwrap();
+
+    let mut b = VaultService::new(data_b.clone(), Some(KdfParams::MIN));
+    b.vault_open(&vault_file, MASTER).unwrap();
+
+    // A saves first; B changes the same session from its older state: merge conflict.
+    let mut change_a = canary_session(22);
+    change_a.id = Some(id.clone());
+    change_a.name = "canary-a".into();
+    a.session_save(change_a).unwrap();
+    let mut change_b = canary_session(22);
+    change_b.id = Some(id.clone());
+    change_b.name = "canary-b".into();
+    assert_eq!(b.session_save(change_b).unwrap_err().code, "vault.merge_conflict");
+    let conflicts = b.vault_conflicts();
+    assert_eq!(conflicts.len(), 1);
+    b.vault_resolve(vec![PickDto { kind: RecordKind::Session, key: conflicts[0].key.clone(), side: Side::Mine }]).unwrap();
+
+    // Personal values go to the local settings only.
+    b.session_set_favorite(&id, true).unwrap();
+    b.session_set_font_size(&id, 18).unwrap();
+
+    // While both are open: lock file and write-lock traces are on the share, no secret in them.
+    let mut names: Vec<String> = std::fs::read_dir(&vault_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(names.iter().any(|n| n == "team.rmvault.lock"), "lock file present: {names:?}");
+    let found = leaks(&[&data_a, &data_b, &vault_dir], since, &[MASTER, SESSION_PW]);
+    assert!(found.is_empty(), "canary found while open in: {found:?}");
+
+    a.vault_lock();
+    b.vault_lock();
+    let settings = b.settings_get();
+    b.settings_set(settings).unwrap();
+    drop((a, b));
+
+    let found = leaks(&[&data_a, &data_b, &vault_dir], since, &[MASTER, SESSION_PW]);
+    assert!(found.is_empty(), "canary found in: {found:?}");
+    // the test really wrote the personal values, and the vault is on the share
+    assert!(vault_file.is_file());
+    let settings_b = std::fs::read_to_string(data_b.join("settings.json")).unwrap();
+    assert!(settings_b.contains("personal"), "personal values in the local settings: {settings_b}");
+    assert!(!settings_b.contains(MASTER) && !settings_b.contains(SESSION_PW));
+}
+
 /// The scan itself works: a file with the canary is reported.
 #[test]
 fn scan_finds_a_planted_canary() {
