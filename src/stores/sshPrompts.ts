@@ -39,7 +39,23 @@ export interface TransferConflictEvent {
   isDir: boolean;
 }
 
-export type PromptEvent = HostKeyQuestionEvent | HostKeyChangedEvent | CredentialsEvent | TransferConflictEvent;
+/** An RDP server certificate the system does not vouch for (spec 7). */
+export interface RdpCertQuestionEvent {
+  type: "rdpCertQuestion";
+  promptId: number;
+  host: string;
+  port: number;
+  fingerprint: string;
+  /** Set when the certificate changed since it was remembered. */
+  oldFingerprint: string | null;
+}
+
+export type PromptEvent =
+  | HostKeyQuestionEvent
+  | HostKeyChangedEvent
+  | CredentialsEvent
+  | TransferConflictEvent
+  | RdpCertQuestionEvent;
 
 interface SshPromptsStore {
   byTab: Record<string, PromptEvent[]>;

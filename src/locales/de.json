@@ -154,7 +154,11 @@
     "sftp": "SFTP · {{target}}",
     "scp": "SCP-Modus · {{target}}",
     "telnet": "Telnet · {{target}}",
-    "unencrypted": "⚠ Unverschlüsselt"
+    "unencrypted": "⚠ Unverschlüsselt",
+    "rdp": "RDP · {{target}} · TLS + NLA",
+    "cert_ca": "Zertifikat ✔ (CA)",
+    "cert_pinned": "Zertifikat ⚠ (gemerkt)",
+    "scaled": "skaliert"
   },
   "settings": {
     "title": "Einstellungen",
@@ -330,5 +334,11 @@
     "warning_hint": "Verwenden Sie SSH, wann immer das Gerät es unterstützt. Gespeicherte Passwörter werden nur gesendet, wenn Sie auf „Passwort senden“ klicken.",
     "connect_anyway": "Trotzdem verbinden",
     "not_connected": "Nicht verbunden."
+  },
+  "rdp": {
+    "desktop_label": "Entfernter Desktop",
+    "send_cad": "Strg+Alt+Entf senden",
+    "fullscreen": "Vollbild (F11)",
+    "closed": "Die entfernte Sitzung wurde beendet."
   }
 }

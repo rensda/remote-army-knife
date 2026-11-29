@@ -154,7 +154,11 @@
     "sftp": "SFTP · {{target}}",
     "scp": "Modo SCP · {{target}}",
     "telnet": "Telnet · {{target}}",
-    "unencrypted": "⚠ Sin cifrar"
+    "unencrypted": "⚠ Sin cifrar",
+    "rdp": "RDP · {{target}} · TLS + NLA",
+    "cert_ca": "Certificado ✔ (CA)",
+    "cert_pinned": "Certificado ⚠ (recordado)",
+    "scaled": "escalado"
   },
   "settings": {
     "title": "Configuración",
@@ -330,5 +334,11 @@
     "warning_hint": "Use SSH siempre que el dispositivo lo admita. Las contraseñas guardadas solo se envían al hacer clic en «Enviar contraseña».",
     "connect_anyway": "Conectar de todos modos",
     "not_connected": "No conectado."
+  },
+  "rdp": {
+    "desktop_label": "Escritorio remoto",
+    "send_cad": "Enviar Ctrl+Alt+Supr",
+    "fullscreen": "Pantalla completa (F11)",
+    "closed": "La sesión remota ha terminado."
   }
 }

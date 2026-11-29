@@ -26,7 +26,7 @@ vi.mock("./api", async (orig) => {
 
 test("locked with open tabs keeps the main window mounted but hidden", async () => {
   useTabs.setState({
-    tabs: [{ id: "t1", sessionId: null, protocol: "rdp", title: "dc01", state: "placeholder" }],
+    tabs: [{ id: "t1", sessionId: null, protocol: "vnc", title: "dc01", state: "placeholder" }],
     activeId: "t1",
   });
   render(<App />);

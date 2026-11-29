@@ -1,0 +1,286 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, ApiError } from "../api";
+import { errorKey } from "../i18n";
+import { useSshPrompts } from "../stores/sshPrompts";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import type { RdpEvent, RdpInput } from "../types";
+import { FramePainter, toRemote } from "./rdp/canvas";
+import { scancodeFor } from "./rdp/scancodes";
+
+/** At most one resize request per this many ms (the server re-activates the session each time). */
+const RESIZE_DELAY_MS = 300;
+/** Local clipboard check while the tab has focus. */
+const CLIPBOARD_POLL_MS = 1000;
+const WHEEL_STEP = 120;
+
+const nextFrame = (cb: () => void) =>
+  typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(cb) : window.setTimeout(cb, 16);
+
+/** Remote desktop of one RDP tab: canvas, input, dynamic resolution, toolbar. */
+export default function RdpTab({ tab }: { tab: Tab }) {
+  const { t } = useTranslation();
+  const box = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const remote = useRef({ w: 0, h: 0 });
+  const resizable = useRef(false);
+  const painter = useMemo(() => new FramePainter(), []);
+  const drawScheduled = useRef(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [pointerVisible, setPointerVisible] = useState(true);
+  const unlocked = useVault((s) => s.status.unlocked);
+  const update = useTabs((s) => s.update);
+
+  const send = useCallback((e: RdpInput) => api.rdpInput(tab.id, e).catch(() => {}), [tab.id]);
+
+  const setDesktop = useCallback((w: number, h: number) => {
+    remote.current = { w, h };
+    if (canvas.current) {
+      canvas.current.width = w;
+      canvas.current.height = h;
+    }
+  }, []);
+
+  const draw = useCallback(() => {
+    drawScheduled.current = false;
+    const ctx = canvas.current?.getContext("2d");
+    if (!ctx) return;
+    const bytes = painter.flush(ctx);
+    if (bytes > 0) api.rdpAck(tab.id, bytes).catch(() => {});
+  }, [painter, tab.id]);
+
+  const connect = useCallback(() => {
+    setFailure(null);
+    const frames = new Channel<ArrayBuffer>();
+    frames.onmessage = (buf) => {
+      painter.push(buf);
+      if (!drawScheduled.current) {
+        drawScheduled.current = true;
+        nextFrame(draw);
+      }
+    };
+    const events = new Channel<RdpEvent>();
+    const prompts = useSshPrompts.getState();
+    events.onmessage = (e) => {
+      switch (e.type) {
+        case "connecting":
+          resizable.current = false;
+          update(tab.id, { state: "connecting", info: { message: undefined } });
+          break;
+        case "certQuestion":
+          prompts.push(tab.id, {
+            type: "rdpCertQuestion",
+            promptId: e.promptId,
+            host: e.host,
+            port: e.port,
+            fingerprint: e.fingerprint,
+            oldFingerprint: e.oldFingerprint,
+          });
+          break;
+        case "credentials":
+          prompts.push(tab.id, {
+            type: "credentials",
+            promptId: e.promptId,
+            kind: "password",
+            prompts: [{ text: "", echo: false }],
+            attempt: e.failed + 1,
+            canSave: tab.sessionId != null,
+          });
+          break;
+        case "connected":
+          setDesktop(e.width, e.height);
+          update(tab.id, {
+            state: "connected",
+            info: { cert: e.cert, size: `${e.width}×${e.height}`, scaled: true, message: undefined },
+          });
+          box.current?.focus();
+          break;
+        case "resizable":
+          resizable.current = true;
+          update(tab.id, { info: { scaled: false } });
+          break;
+        case "resized":
+          setDesktop(e.width, e.height);
+          update(tab.id, { info: { size: `${e.width}×${e.height}` } });
+          break;
+        case "pointer":
+          setPointerVisible(e.visible);
+          break;
+        case "error":
+          useSshPrompts.getState().clearTab(tab.id);
+          update(tab.id, { state: "disconnected" });
+          setFailure(e.code);
+          break;
+        case "closed":
+          useSshPrompts.getState().clearTab(tab.id);
+          update(tab.id, { state: "disconnected", info: { message: t("rdp.closed") } });
+          break;
+      }
+    };
+    const el = box.current;
+    api
+      .rdpConnect({
+        tabId: tab.id,
+        sessionId: tab.sessionId,
+        quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: tab.target.user ?? null } : null,
+        width: el?.clientWidth ?? 1024,
+        height: el?.clientHeight ?? 768,
+        dpr: window.devicePixelRatio || 1,
+        frames,
+        events,
+      })
+      .catch((err) => {
+        update(tab.id, { state: "disconnected" });
+        setFailure(err instanceof ApiError ? err.code : "unknown");
+      });
+  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, setDesktop]);
+
+  // Connect once; close the session when the tab goes away.
+  useEffect(() => {
+    connect();
+    return () => {
+      api.rdpClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Follow the tab size (only if the server supports it; otherwise the canvas just scales).
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let timer: number | undefined;
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        // Hidden tabs have no size; resizing them would shrink the remote desktop.
+        if (!resizable.current || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+        api.rdpResize(tab.id, el.clientWidth, el.clientHeight, window.devicePixelRatio || 1).catch(() => {});
+      }, RESIZE_DELAY_MS);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [tab.id]);
+
+  // Nothing may stay pressed on the server when we lose the keyboard.
+  const releaseAll = useCallback(() => send({ type: "releaseAll" }), [send]);
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") releaseAll();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => document.removeEventListener("visibilitychange", onHidden);
+  }, [releaseAll]);
+
+  // Offer new local clipboard text to the server while the tab has focus.
+  const clipTimer = useRef<number | undefined>(undefined);
+  const onFocus = () => {
+    api.rdpClipboardPoll(tab.id).catch(() => {});
+    window.clearInterval(clipTimer.current);
+    clipTimer.current = window.setInterval(() => api.rdpClipboardPoll(tab.id).catch(() => {}), CLIPBOARD_POLL_MS);
+  };
+  const onBlur = () => {
+    window.clearInterval(clipTimer.current);
+    releaseAll();
+  };
+  useEffect(() => () => window.clearInterval(clipTimer.current), []);
+
+  const toggleFullscreen = async () => {
+    const w = getCurrentWindow();
+    await w.setFullscreen(!(await w.isFullscreen().catch(() => false))).catch(() => {});
+  };
+
+  const key = (e: KeyboardEvent, down: boolean) => {
+    if (e.code === "F11" || e.key === "F11") {
+      e.preventDefault();
+      if (down) void toggleFullscreen();
+      return;
+    }
+    e.preventDefault();
+    if (tab.state !== "connected") return;
+    const scancode = scancodeFor(e.code);
+    if (scancode !== undefined) send({ type: "key", scancode, down });
+    else if ([...e.key].length === 1) send({ type: "unicode", ch: e.key, down });
+  };
+
+  const position = (e: PointerEvent | WheelEvent) => {
+    const r = canvas.current?.getBoundingClientRect();
+    if (!r || remote.current.w === 0) return null;
+    return toRemote(e.clientX, e.clientY, r, remote.current.w, remote.current.h);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    const p = position(e);
+    if (p && tab.state === "connected") send({ type: "move", ...p });
+  };
+
+  const onPointerButton = (e: PointerEvent, down: boolean) => {
+    if (tab.state !== "connected") return;
+    if (down) {
+      box.current?.focus();
+      try {
+        (e.target as Element).setPointerCapture?.(e.pointerId);
+      } catch {
+        // not capturable (synthetic event)
+      }
+    }
+    const p = position(e);
+    if (p) send({ type: "move", ...p });
+    send({ type: "button", button: e.button, down });
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    if (tab.state !== "connected") return;
+    if (e.deltaY !== 0) send({ type: "wheel", delta: -Math.sign(e.deltaY) * WHEEL_STEP, horizontal: false });
+    if (e.deltaX !== 0) send({ type: "wheel", delta: Math.sign(e.deltaX) * WHEEL_STEP, horizontal: true });
+  };
+
+  return (
+    <div className="rdp-tab">
+      <div className="rdp-toolbar">
+        <button onClick={() => send({ type: "ctrlAltDel" })} disabled={tab.state !== "connected"}>
+          {t("rdp.send_cad")}
+        </button>
+        <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>
+      </div>
+      <div
+        ref={box}
+        className="rdp-desktop"
+        tabIndex={0}
+        role="application"
+        aria-label={t("rdp.desktop_label")}
+        style={{ cursor: pointerVisible ? "default" : "none" }}
+        onKeyDown={(e) => key(e, true)}
+        onKeyUp={(e) => key(e, false)}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        onPointerMove={onPointerMove}
+        onPointerDown={(e) => onPointerButton(e, true)}
+        onPointerUp={(e) => onPointerButton(e, false)}
+        onWheel={onWheel}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <canvas ref={canvas} className="rdp-canvas" />
+      </div>
+      {tab.state === "disconnected" && (
+        <div className="terminal-overlay">
+          <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>
+          {unlocked ? (
+            <button className="primary" onClick={connect}>
+              {t("terminal.reconnect")}
+            </button>
+          ) : (
+            <p className="muted">{t("terminal.unlock_to_reconnect")}</p>
+          )}
+        </div>
+      )}
+      {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+    </div>
+  );
+}

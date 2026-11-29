@@ -13,7 +13,16 @@ export interface Tab {
   /** Quick-connect target, when `sessionId` is null. */
   target?: { host: string; port: number; user?: string };
   /** Shown in the status bar / disconnect overlay. */
-  info?: { legacy?: boolean; message?: string; target?: string; mode?: "sftp" | "scp" };
+  info?: {
+    legacy?: boolean;
+    message?: string;
+    target?: string;
+    mode?: "sftp" | "scp";
+    /** RDP: how the certificate was accepted, desktop size, only scaled. */
+    cert?: "ca" | "pinned";
+    size?: string;
+    scaled?: boolean;
+  };
 }
 
 interface TabsStore {

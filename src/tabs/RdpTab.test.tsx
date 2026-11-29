@@ -1,0 +1,206 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import RdpTab from "./RdpTab";
+import { api } from "../api";
+import { useSshPrompts } from "../stores/sshPrompts";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import type { RdpEvent } from "../types";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
+
+const setFullscreen = vi.fn(async () => {});
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ setFullscreen, isFullscreen: async () => false }),
+}));
+
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  const fn = () => vi.fn(async () => {});
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      rdpConnect: fn(),
+      rdpInput: fn(),
+      rdpAck: fn(),
+      rdpResize: fn(),
+      rdpClipboardPoll: fn(),
+      rdpClose: fn(),
+    },
+  };
+});
+
+let resizeCallback: (() => void) | null = null;
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    constructor(cb: () => void) {
+      resizeCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+  },
+);
+Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 800 });
+Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+
+function Harness() {
+  const current = useTabs((s) => s.tabs[0]);
+  return current ? <RdpTab tab={current} /> : null;
+}
+
+let emit: (e: RdpEvent) => void = () => {};
+
+function open(tab: Partial<Tab> = {}) {
+  vi.mocked(api.rdpConnect).mockImplementation(async (args) => {
+    emit = (e) => act(() => (args.events as unknown as { onmessage: (e: RdpEvent) => void }).onmessage(e));
+  });
+  useTabs.setState({
+    tabs: [{ id: "t1", sessionId: "s1", protocol: "rdp", title: "dc01", state: "placeholder", ...tab }],
+    activeId: "t1",
+  });
+  render(<Harness />);
+}
+
+async function connected() {
+  open();
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
+  emit({ type: "connected", width: 1024, height: 768, cert: "pinned" });
+}
+
+const desktop = () => screen.getByLabelText("Remote desktop");
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useSshPrompts.setState({ byTab: {} });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+});
+
+test("connects with the tab size and reports connected in the status", async () => {
+  await connected();
+  expect(api.rdpConnect).toHaveBeenCalledWith(
+    expect.objectContaining({ tabId: "t1", sessionId: "s1", quick: null, width: 800, height: 600, dpr: 1 }),
+  );
+  const t = useTabs.getState().tabs[0];
+  expect(t.state).toBe("connected");
+  expect(t.info).toMatchObject({ cert: "pinned", size: "1024×768", scaled: true });
+});
+
+test("quick_connect_tab_passes_host_port_and_user", async () => {
+  open({ sessionId: null, target: { host: "server01", port: 3390, user: "alice" } });
+  await waitFor(() =>
+    expect(api.rdpConnect).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: null, quick: { host: "server01", port: 3390, user: "alice" } }),
+    ),
+  );
+});
+
+test("keys go out as scan codes, characters without one as unicode", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "KeyA", key: "a" });
+  fireEvent.keyUp(desktop(), { code: "ArrowLeft", key: "ArrowLeft" });
+  fireEvent.keyDown(desktop(), { code: "", key: "€" });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0x1e, down: true });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0xe04b, down: false });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "€", down: true });
+});
+
+test("blur_releases_all_pressed_keys", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "ControlLeft", key: "Control" });
+  fireEvent.blur(desktop());
+  expect(api.rdpInput).toHaveBeenLastCalledWith("t1", { type: "releaseAll" });
+});
+
+test("ctrl_alt_del_button_sends_ctrlaltdel", async () => {
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "Send Ctrl+Alt+Del" }));
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
+});
+
+test("F11 toggles fullscreen and is not sent to the server", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "F11", key: "F11" });
+  await waitFor(() => expect(setFullscreen).toHaveBeenCalledWith(true));
+  expect(api.rdpInput).not.toHaveBeenCalled();
+});
+
+test("resize_is_debounced", async () => {
+  await connected();
+  emit({ type: "resizable" });
+  vi.useFakeTimers();
+  try {
+    for (let i = 0; i < 5; i++) {
+      resizeCallback?.();
+      vi.advanceTimersByTime(50);
+    }
+    expect(api.rdpResize).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(api.rdpResize).toHaveBeenCalledTimes(1);
+    expect(api.rdpResize).toHaveBeenCalledWith("t1", 800, 600, 1);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(useTabs.getState().tabs[0].info?.scaled).toBe(false);
+});
+
+test("no_resize_when_not_resizable", async () => {
+  await connected();
+  vi.useFakeTimers();
+  try {
+    resizeCallback?.();
+    vi.advanceTimersByTime(1000);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(api.rdpResize).not.toHaveBeenCalled();
+});
+
+test("cert_question_is_queued_as_prompt", async () => {
+  open();
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
+  emit({ type: "certQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null });
+  expect(useSshPrompts.getState().forTab("t1")).toEqual([
+    { type: "rdpCertQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null },
+  ]);
+});
+
+test("credentials_event_becomes_password_prompt", async () => {
+  open();
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
+  emit({ type: "credentials", promptId: 5, username: "CORP\\alice", failed: 1 });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
+    type: "credentials",
+    promptId: 5,
+    kind: "password",
+    attempt: 2,
+    canSave: true,
+    prompts: [{ text: "", echo: false }],
+  });
+});
+
+test("disconnected_shows_reconnect", async () => {
+  await connected();
+  emit({ type: "error", code: "rdp.disconnected" });
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
+});
+
+test("hidden server pointer hides the local cursor", async () => {
+  await connected();
+  emit({ type: "pointer", visible: false });
+  expect(desktop()).toHaveStyle({ cursor: "none" });
+});
+
+test("closing the tab closes the session", async () => {
+  await connected();
+  act(() => useTabs.setState({ tabs: [], activeId: null }));
+  expect(api.rdpClose).toHaveBeenCalledWith("t1");
+});

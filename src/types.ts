@@ -45,6 +45,10 @@ export interface SessionOptions {
   charset: Charset;
   /** Telnet: "unencrypted" warning confirmed (set only by the core). */
   insecureAck?: boolean;
+  /** RDP (missing in older data → core defaults: fit, 32, on). */
+  rdpResolution?: RdpResolution;
+  rdpColorDepth?: 16 | 24 | 32;
+  rdpClipboard?: boolean;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {
@@ -175,3 +179,35 @@ export type TransferEvent =
   | { type: "conflict"; promptId: number; id: number; name: string; isDir: boolean };
 
 export type ConflictChoice = "overwrite" | "skip" | "keepboth" | "cancel";
+
+/** RDP desktop size: follow the tab, or fixed (only scaled). */
+export type RdpResolution = { mode: "fit" } | { mode: "fixed"; width: number; height: number };
+
+/** Events of an RDP tab (core → UI). */
+export type RdpEvent =
+  | { type: "connecting" }
+  | {
+      type: "certQuestion";
+      promptId: number;
+      host: string;
+      port: number;
+      fingerprint: string;
+      oldFingerprint: string | null;
+    }
+  | { type: "credentials"; promptId: number; username: string; failed: number }
+  | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }
+  | { type: "resizable" }
+  | { type: "resized"; width: number; height: number }
+  | { type: "pointer"; visible: boolean }
+  | { type: "error"; code: string }
+  | { type: "closed" };
+
+/** Input of an RDP tab (UI → core). Coordinates in remote desktop pixels. */
+export type RdpInput =
+  | { type: "move"; x: number; y: number }
+  | { type: "button"; button: number; down: boolean }
+  | { type: "wheel"; delta: number; horizontal: boolean }
+  | { type: "key"; scancode: number; down: boolean }
+  | { type: "unicode"; ch: string; down: boolean }
+  | { type: "releaseAll" }
+  | { type: "ctrlAltDel" };

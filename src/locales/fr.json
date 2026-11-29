@@ -154,7 +154,11 @@
     "sftp": "SFTP · {{target}}",
     "scp": "Mode SCP · {{target}}",
     "telnet": "Telnet · {{target}}",
-    "unencrypted": "⚠ Non chiffré"
+    "unencrypted": "⚠ Non chiffré",
+    "rdp": "RDP · {{target}} · TLS + NLA",
+    "cert_ca": "Certificat ✔ (AC)",
+    "cert_pinned": "Certificat ⚠ (mémorisé)",
+    "scaled": "mis à l'échelle"
   },
   "settings": {
     "title": "Paramètres",
@@ -330,5 +334,11 @@
     "warning_hint": "Utilisez SSH dès que l’appareil le permet. Les mots de passe enregistrés ne sont envoyés que lorsque vous cliquez sur « Envoyer le mot de passe ».",
     "connect_anyway": "Se connecter quand même",
     "not_connected": "Non connecté."
+  },
+  "rdp": {
+    "desktop_label": "Bureau à distance",
+    "send_cad": "Envoyer Ctrl+Alt+Suppr",
+    "fullscreen": "Plein écran (F11)",
+    "closed": "La session distante est terminée."
   }
 }
