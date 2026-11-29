@@ -56,7 +56,8 @@
       "remote_io": "Il server ha segnalato un errore.",
       "unsupported": "Il server non lo supporta.",
       "not_connected": "Non connesso.",
-      "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo."
+      "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
+      "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli)."
     }
   },
   "welcome": {

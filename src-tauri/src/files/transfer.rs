@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
-use super::fs::{Entry, EntryKind, FsError, RemoteFs};
+use super::fs::{Entry, EntryKind, FsError, RemoteFs, MAX_DEPTH};
 use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name};
 
 const BUF: usize = 256 * 1024;
@@ -287,7 +287,7 @@ fn mtime_of(m: &std::fs::Metadata) -> Option<i64> {
 
 /// Walk local sources (blocking). Symlinks to files count as files; symlinks and
 /// junctions to directories are skipped (`std` reports both as symlinks).
-fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32) -> R<Option<Node<PathBuf>>> {
+fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<Option<Node<PathBuf>>> {
     if cancel.is_set() {
         return Err(Stop::Cancelled);
     }
@@ -313,12 +313,15 @@ fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32) -> R<Option<Node<Pat
         *skipped += 1;
         return Ok(None);
     }
+    if depth >= MAX_DEPTH {
+        return Err(io_stop("files.too_deep", &shown));
+    }
     let mut entries: Vec<PathBuf> =
         std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &shown))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     let mut children = Vec::new();
     for e in entries {
-        if let Some(n) = scan_local(&e, cancel, skipped)? {
+        if let Some(n) = scan_local(&e, cancel, skipped, depth + 1)? {
             children.push(n);
         }
     }
@@ -411,7 +414,7 @@ impl<'a> Run<'a> {
 
     // ----- download --------------------------------------------------------------------
 
-    fn scan_remote(&mut self, remote: String, e: Entry) -> BoxFut<'_, R<Option<Node<String>>>> {
+    fn scan_remote(&mut self, remote: String, e: Entry, depth: usize) -> BoxFut<'_, R<Option<Node<String>>>> {
         Box::pin(async move {
             self.check()?;
             let Some(name) = sanitize_local_name(&e.name) else {
@@ -425,6 +428,9 @@ impl<'a> Run<'a> {
                     Ok(Some(Node::File { src: remote, name, size: t.size, mtime: t.modified }))
                 }
                 EntryKind::Dir => {
+                    if depth >= MAX_DEPTH {
+                        return Err(io_stop("files.too_deep", &e.name));
+                    }
                     let list = self.fs.list(&remote).await.map_err(remote_err(&e.name))?;
                     let mut children = Vec::new();
                     for c in list {
@@ -434,7 +440,7 @@ impl<'a> Run<'a> {
                             continue;
                         }
                         let child = path::join(&remote, &c.name);
-                        if let Some(n) = self.scan_remote(child, c).await? {
+                        if let Some(n) = self.scan_remote(child, c, depth + 1).await? {
                             children.push(n);
                         }
                     }
@@ -453,7 +459,7 @@ impl<'a> Run<'a> {
         let mut nodes = Vec::new();
         for s in sources {
             let e = self.fs.lstat(&s).await.map_err(remote_err(path::file_name(&s)))?;
-            if let Some(n) = self.scan_remote(s, e).await? {
+            if let Some(n) = self.scan_remote(s, e, 0).await? {
                 nodes.push(n);
             }
         }
@@ -572,7 +578,7 @@ impl<'a> Run<'a> {
             let mut skipped = 0;
             let mut nodes = Vec::new();
             for s in &sources {
-                if let Some(n) = scan_local(s, &cancel, &mut skipped)? {
+                if let Some(n) = scan_local(s, &cancel, &mut skipped, 0)? {
                     nodes.push(n);
                 }
             }
@@ -1098,6 +1104,46 @@ mod tests {
         }
         assert_eq!(finished(ui.wait_end(good).await), (1, 0));
         assert_eq!(all_files(local.path()), ["ok.txt"], "no part file left");
+    }
+
+    fn nested(depth: usize) -> String {
+        let mut p = String::from("/d");
+        for _ in 0..depth {
+            p.push_str("/x");
+        }
+        p
+    }
+
+    #[tokio::test]
+    async fn download_refuses_endless_nesting() {
+        let fs = MemFs::new();
+        fs.v().mkdir_all(&nested(MAX_DEPTH + 20));
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.too_deep"));
+        assert!(all_files(local.path()).is_empty(), "fails during the scan, before writing");
+    }
+
+    #[tokio::test]
+    async fn moderate_nesting_is_fine() {
+        let fs = MemFs::new();
+        fs.v().put(&format!("{}/f.txt", nested(40)), b"f", 0o644);
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d/x".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn recursive_delete_refuses_endless_nesting() {
+        let fs = MemFs::new();
+        fs.v().mkdir_all(&nested(MAX_DEPTH + 20));
+        let r = crate::files::fs::remove_recursive(&fs, "/d").await;
+        assert_eq!(r.unwrap_err(), FsError::TooDeep);
+        assert_eq!(FsError::TooDeep.code(), "files.too_deep");
     }
 
     #[tokio::test]

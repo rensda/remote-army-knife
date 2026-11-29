@@ -56,7 +56,8 @@
       "remote_io": "The server reported an error.",
       "unsupported": "The server does not support this.",
       "not_connected": "Not connected.",
-      "drop_expired": "The dropped files are no longer available. Please drop them again."
+      "drop_expired": "The dropped files are no longer available. Please drop them again.",
+      "too_deep": "The folders are nested too deeply (more than 100 levels)."
     }
   },
   "welcome": {

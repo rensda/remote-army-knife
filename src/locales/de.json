@@ -56,7 +56,8 @@
       "remote_io": "Der Server hat einen Fehler gemeldet.",
       "unsupported": "Der Server unterstützt das nicht.",
       "not_connected": "Nicht verbunden.",
-      "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen."
+      "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
+      "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen)."
     }
   },
   "welcome": {

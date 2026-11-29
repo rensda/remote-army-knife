@@ -29,12 +29,16 @@ pub fn valid_remote_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
+/// Windows device names (any case, with or without extension): CON, PRN, AUX, NUL,
+/// CONIN$, CONOUT$, COM1–9, LPT1–9 and COM/LPT with superscript ¹ ² ³.
 fn is_reserved_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let Some(port) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else { return false };
+    let mut chars = port.chars();
+    matches!((chars.next(), chars.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
 }
 
 /// Split into stem and extension (`.ext`, without leading-dot names like `.bashrc`).
@@ -132,6 +136,12 @@ mod tests {
         assert_eq!(sanitize_local_name("aux.txt").as_deref(), Some("_aux.txt"));
         assert_eq!(sanitize_local_name("com7.log").as_deref(), Some("_com7.log"));
         assert_eq!(sanitize_local_name("Lpt1").as_deref(), Some("_Lpt1"));
+        // Windows also reserves the superscript-digit ports and the console buffers
+        assert_eq!(sanitize_local_name("COM¹").as_deref(), Some("_COM¹"));
+        assert_eq!(sanitize_local_name("lpt³.txt").as_deref(), Some("_lpt³.txt"));
+        assert_eq!(sanitize_local_name("CONIN$").as_deref(), Some("_CONIN$"));
+        assert_eq!(sanitize_local_name("conout$.log").as_deref(), Some("_conout$.log"));
+        assert_eq!(sanitize_local_name("COM⁴").as_deref(), Some("COM⁴"));
         assert_eq!(sanitize_local_name("console").as_deref(), Some("console"));
         assert_eq!(sanitize_local_name("com10").as_deref(), Some("com10"));
         assert_eq!(sanitize_local_name("name. . ").as_deref(), Some("name"));

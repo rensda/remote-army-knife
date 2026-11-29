@@ -56,7 +56,8 @@
       "remote_io": "Le serveur a signalé une erreur.",
       "unsupported": "Le serveur ne prend pas cela en charge.",
       "not_connected": "Non connecté.",
-      "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau."
+      "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
+      "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux)."
     }
   },
   "welcome": {

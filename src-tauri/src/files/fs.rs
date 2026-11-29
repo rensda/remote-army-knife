@@ -66,6 +66,8 @@ pub enum FsError {
     PermissionDenied,
     Exists,
     Unsupported,
+    /// Folders nested deeper than [`MAX_DEPTH`] (endless trees from a broken or hostile server).
+    TooDeep,
     /// Anything else; the text is for diagnostics only, never shown untranslated.
     Io(String),
 }
@@ -77,6 +79,7 @@ impl FsError {
             FsError::PermissionDenied => "files.permission_denied",
             FsError::Exists => "files.exists",
             FsError::Unsupported => "files.unsupported",
+            FsError::TooDeep => "files.too_deep",
             FsError::Io(_) => "files.remote_io",
         }
     }
@@ -89,6 +92,9 @@ impl fmt::Display for FsError {
 }
 
 impl std::error::Error for FsError {}
+
+/// Deepest folder nesting a recursive transfer or delete descends into.
+pub const MAX_DEPTH: usize = 100;
 
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
 pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;
@@ -120,9 +126,14 @@ pub trait RemoteFs: Send + Sync {
 
 /// Delete `path` and everything below it. Symlinks are removed, never followed.
 /// Returns the number of removed entries.
-pub fn remove_recursive<'a>(
+pub async fn remove_recursive(fs: &dyn RemoteFs, path: &str) -> Result<u64, FsError> {
+    remove_at(fs, path, 0).await
+}
+
+fn remove_at<'a>(
     fs: &'a dyn RemoteFs,
     path: &'a str,
+    depth: usize,
 ) -> Pin<Box<dyn Future<Output = Result<u64, FsError>> + Send + 'a>> {
     Box::pin(async move {
         let e = fs.lstat(path).await?;
@@ -130,9 +141,12 @@ pub fn remove_recursive<'a>(
             fs.remove_file(path).await?;
             return Ok(1);
         }
+        if depth >= MAX_DEPTH {
+            return Err(FsError::TooDeep);
+        }
         let mut n = 0;
         for child in fs.list(path).await? {
-            n += remove_recursive(fs, &path::join(path, &child.name)).await?;
+            n += remove_at(fs, &path::join(path, &child.name), depth + 1).await?;
         }
         fs.remove_dir(path).await?;
         Ok(n + 1)
