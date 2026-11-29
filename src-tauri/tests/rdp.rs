@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use remote_manager_lib::rdp::cert::fingerprint;
-use remote_manager_lib::rdp::connect::{connect, ChannelSetup, RdpError, RdpUi};
+use remote_manager_lib::rdp::connect::{connect, ChannelSetup, LoginAnswer, RdpError, RdpUi};
 use remote_manager_lib::rdp::RdpParams;
 use rm_vault::RdpResolution;
 use support::rdp_server::{self_signed, start, Select};
@@ -33,9 +33,13 @@ impl RdpUi for TestUi {
         self.log.lock().unwrap().push(format!("confirm {fingerprint} old={old:?}"));
         self.confirm
     }
-    async fn ask_password(&self, _username: &str, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+    async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
         self.log.lock().unwrap().push(format!("password failed={failed}"));
-        self.password.map(|p| (Zeroizing::new(p.to_string()), false))
+        self.password.map(|p| LoginAnswer {
+            username: username.to_string(),
+            password: Zeroizing::new(p.to_string()),
+            save: false,
+        })
     }
     fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));

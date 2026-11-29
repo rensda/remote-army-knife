@@ -33,11 +33,11 @@ use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
 use crate::ssh::manager::ConnManager;
 use crate::rdp::config as rdp_config;
-use crate::rdp::connect::{connect as rdp_connect_raw, RdpError};
+use crate::rdp::connect::connect as rdp_connect_raw;
 use crate::rdp::creds::TabCreds;
 use crate::rdp::input::RdpInput;
 use crate::rdp::session::{self as rdp_session, RdpEvent};
-use crate::rdp::tauri_ui::{forget_credentials, RdpTab, TauriRdpUi};
+use crate::rdp::tauri_ui::{forget_credentials, tab_after_failure, RdpTab, TauriRdpUi};
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
@@ -549,9 +549,12 @@ pub fn rdp_connect(
             (None, None) => return Err(CommandError::invalid()),
         }
     };
-    if let Some(Some(pw)) =
-        state.rdp.with(&tab_id, |t| t.creds.get(&params.host, params.port, &params.username))
-    {
+    // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
+    // goes with the attempt because starting it closes the tab's old entry.
+    let carried = state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();
+    let requested_user = params.username.clone();
+    if let Some((user, pw)) = carried.login(&params.host, params.port, &requested_user) {
+        params.username = user;
         params.password = Some(pw);
     }
     let size = rdp_config::desktop_size(params.resolution, width, height, dpr);
@@ -559,18 +562,24 @@ pub fn rdp_connect(
     let fit = params.resolution == rm_vault::RdpResolution::Fit;
     let ui = Arc::new(TauriRdpUi { app: app.clone(), tab: tab_id.clone(), prompts: state.rdp.prompts().clone(), events });
     ui.send(RdpEvent::Connecting);
-    let ui2 = ui.clone();
-    state.rdp.start(
+    let lock_app = app.clone();
+    state.rdp.start_with_hook(
         tab_id,
         async move {
             let clip = params.clipboard.then(crate::rdp::clipboard::ClipQueue::default);
             let channels = rdp_config::channel_setup(clip.clone());
-            let (c, login) = rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await?;
+            let (c, login) = match rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await {
+                Ok(v) => v,
+                Err(e) => {
+                    ui.send(RdpEvent::Error { code: e.code().to_string() });
+                    return Ok::<_, ()>(tab_after_failure(&e, carried, params.session_id.clone()));
+                }
+            };
             if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
                 let _ = app.state::<AppState>().svc().session_store_password(id, pw);
             }
             let creds = match login.password {
-                Some(pw) => TabCreds::new(&params.host, params.port, &params.username, pw),
+                Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),
                 None => TabCreds::default(),
             };
             let d = c.result.desktop_size;
@@ -580,9 +589,16 @@ pub fn rdp_connect(
             });
             let ev = ui.clone();
             let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), rdp_session::SessionOpts { fit, clip });
-            Ok(RdpTab { conn, session_id: params.session_id.clone(), creds })
+            Ok(RdpTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
         },
-        move |e: RdpError| ui2.send(RdpEvent::Error { code: e.code().to_string() }),
+        |_| {},
+        // Runs under the manager lock right after the entry is stored: a vault lock that
+        // happened while connecting cannot be missed by `forget_credentials`.
+        move |t: &RdpTab| {
+            if !lock_app.state::<AppState>().svc().vault_status().unlocked {
+                t.creds.clear();
+            }
+        },
     );
     Ok(())
 }
@@ -591,12 +607,12 @@ pub fn rdp_connect(
 /// (or releaseAll and the next key) cannot overtake each other.
 #[tauri::command]
 pub fn rdp_input(state: State<'_, AppState>, tab_id: String, event: RdpInput) {
-    state.rdp.with(&tab_id, |t| t.conn.input(event));
+    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.input(event)));
 }
 
 #[tauri::command(async)]
 pub fn rdp_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
-    state.rdp.with(&tab_id, |t| t.conn.ack(bytes));
+    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
 }
 
 /// The tab changed size (CSS pixels); only has an effect with resolution "fit" and a
@@ -605,12 +621,12 @@ pub fn rdp_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
 pub fn rdp_resize(state: State<'_, AppState>, tab_id: String, width: u32, height: u32, dpr: f64) {
     let (w, h) = rdp_config::desktop_size(rm_vault::RdpResolution::Fit, width, height, dpr);
     let scale = rdp_config::scale_factor(dpr);
-    state.rdp.with(&tab_id, |t| t.conn.resize(w, h, scale));
+    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.resize(w, h, scale)));
 }
 
 #[tauri::command(async)]
 pub fn rdp_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
-    state.rdp.with(&tab_id, |t| t.conn.clipboard_poll());
+    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
 }
 
 /// Tab closed: end the session, cancel its questions, drop its credentials.

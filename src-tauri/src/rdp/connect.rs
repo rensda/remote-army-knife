@@ -70,8 +70,9 @@ impl RdpError {
 pub trait RdpUi: Send + Sync {
     /// Unknown or changed certificate: may we trust exactly this fingerprint?
     async fn confirm_cert(&self, host: &str, port: u16, fingerprint: &str, old: Option<&str>) -> bool;
-    /// Password for `username`; `failed` = logins that failed so far. `None` = cancelled.
-    async fn ask_password(&self, username: &str, failed: u32) -> Option<(Zeroizing<String>, bool)>;
+    /// User name and password. `username` empty = ask for the user name too; `failed` =
+    /// logins that failed so far. `None` = cancelled.
+    async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer>;
     /// Remember a confirmed certificate (called only after a TLS session with it succeeded).
     fn trust_cert(&self, host: &str, port: u16, fingerprint: &str);
     /// The remembered certificate fingerprint for host:port, if any.
@@ -95,8 +96,18 @@ pub struct Connected {
     pub cert: CertState,
 }
 
+/// What the user typed at the login prompt. No `Debug`: holds the password.
+pub struct LoginAnswer {
+    /// The user name; the asked one unchanged unless the prompt asked for it.
+    pub username: String,
+    pub password: Zeroizing<String>,
+    pub save: bool,
+}
+
 /// The credentials that worked. `Debug` hides the password.
 pub struct Login {
+    /// The user name used (typed at the prompt if the session had none).
+    pub username: String,
     /// The password used for the successful login (for reconnecting).
     pub password: Option<Zeroizing<String>>,
     /// The user typed it and ticked "save".
@@ -105,13 +116,18 @@ pub struct Login {
 
 impl std::fmt::Debug for Login {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Login").field("password", &self.password.as_ref().map(|_| "***")).field("save", &self.save).finish()
+        f.debug_struct("Login")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .field("save", &self.save)
+            .finish()
     }
 }
 
 /// Run attempts until one is done, asking the user in between. `attempt` gets the
-/// fingerprint the user confirmed (if any) and the password to use (if any). Returns the
-/// result and the [`Login`] that worked.
+/// fingerprint the user confirmed (if any), the user name and the password to use (if any).
+/// Without a user name no password is used until the user typed both, after the
+/// certificate check. Returns the result and the [`Login`] that worked.
 pub async fn drive<T, F, Fut>(
     host: &str,
     port: u16,
@@ -121,17 +137,19 @@ pub async fn drive<T, F, Fut>(
     mut attempt: F,
 ) -> Result<(T, Login), RdpError>
 where
-    F: FnMut(Option<String>, Option<Zeroizing<String>>) -> Fut,
+    F: FnMut(Option<String>, String, Option<Zeroizing<String>>) -> Fut,
     Fut: Future<Output = Result<Step<T>, RdpError>>,
 {
-    let mut password = password;
+    let mut username = username.trim().to_string();
+    let ask_user = username.is_empty();
+    let mut password = if ask_user { None } else { password };
     let mut save = false;
     let mut confirmed: Option<String> = None;
     let mut failed = 0;
     loop {
-        let step = attempt(confirmed.clone(), password.clone()).await?;
+        let step = attempt(confirmed.clone(), username.clone(), password.clone()).await?;
         match step {
-            Step::Done(t) => return Ok((t, Login { password, save })),
+            Step::Done(t) => return Ok((t, Login { username, password, save })),
             Step::AskCert { fingerprint, old_fingerprint } => {
                 // A second question means the server showed a different certificate than
                 // the one the user just accepted.
@@ -139,28 +157,24 @@ where
                     return Err(RdpError::CertRejected);
                 }
                 confirmed = Some(fingerprint);
+                continue;
             }
-            Step::AskPassword => match ui.ask_password(username, failed).await {
-                Some((p, s)) => {
-                    password = Some(p);
-                    save = s;
-                }
-                None => return Err(RdpError::NoPassword),
-            },
+            Step::AskPassword => {}
             Step::AuthFailed => {
                 failed += 1;
                 if failed >= MAX_AUTH_FAILURES {
                     return Err(RdpError::AuthFailed);
                 }
-                match ui.ask_password(username, failed).await {
-                    Some((p, s)) => {
-                        password = Some(p);
-                        save = s;
-                    }
-                    None => return Err(RdpError::NoPassword),
-                }
             }
         }
+        let asked = if ask_user { "" } else { username.as_str() };
+        let Some(a) = ui.ask_login(asked, failed).await else { return Err(RdpError::NoPassword) };
+        if ask_user && !a.username.trim().is_empty() {
+            username = a.username.trim().to_string();
+        }
+        password = Some(a.password);
+        // A typed user name is not stored in the session, so neither is its password.
+        save = a.save && !ask_user;
     }
 }
 
@@ -233,9 +247,10 @@ pub async fn attempt(
     ui: &dyn RdpUi,
     channels: &ChannelSetup,
     confirmed: Option<String>,
+    username: String,
     password: Option<Zeroizing<String>>,
 ) -> Result<Step<Connected>, RdpError> {
-    match tokio::time::timeout(ATTEMPT_TIMEOUT, attempt_inner(p, size, scale, ui, channels, confirmed, password)).await {
+    match tokio::time::timeout(ATTEMPT_TIMEOUT, attempt_inner(p, size, scale, ui, channels, confirmed, username, password)).await {
         Ok(r) => r,
         Err(_) => Err(RdpError::Timeout),
     }
@@ -248,6 +263,7 @@ async fn attempt_inner(
     ui: &dyn RdpUi,
     channels: &ChannelSetup,
     confirmed: Option<String>,
+    username: String,
     password: Option<Zeroizing<String>>,
 ) -> Result<Step<Connected>, RdpError> {
     let tcp = match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((p.host.as_str(), p.port))).await {
@@ -257,7 +273,7 @@ async fn attempt_inner(
     };
     let _ = tcp.set_nodelay(true);
     let client_addr = tcp.local_addr().map_err(|e| RdpError::Protocol(e.to_string()))?;
-    let account = split_account(&p.username);
+    let account = split_account(&username);
     // The real password goes in only after TLS is verified.
     let mut connector = channels(ClientConnector::new(build_config(p, &account, "", size, scale), client_addr));
 
@@ -335,9 +351,9 @@ pub async fn connect(
     ui: &dyn RdpUi,
     channels: ChannelSetup,
 ) -> Result<(Connected, Login), RdpError> {
-    drive(&p.host, p.port, &p.username, p.password.clone(), ui, |confirmed, password| {
+    drive(&p.host, p.port, &p.username, p.password.clone(), ui, |confirmed, username, password| {
         let channels = channels.clone();
-        async move { attempt(p, size, scale, ui, &channels, confirmed, password).await }
+        async move { attempt(p, size, scale, ui, &channels, confirmed, username, password).await }
     })
     .await
 }
@@ -368,9 +384,14 @@ mod tests {
             self.log.lock().unwrap().push(format!("confirm {host}:{port} {fingerprint} old={old:?}"));
             self.confirm.lock().unwrap().remove(0)
         }
-        async fn ask_password(&self, username: &str, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+        async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
             self.log.lock().unwrap().push(format!("password {username} failed={failed}"));
-            self.passwords.lock().unwrap().remove(0).map(|(p, s)| (Zeroizing::new(p.to_string()), s))
+            let next = self.passwords.lock().unwrap().remove(0);
+            next.map(|(p, s)| LoginAnswer {
+                username: username.to_string(),
+                password: Zeroizing::new(p.to_string()),
+                save: s,
+            })
         }
         fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
             self.log.lock().unwrap().push(format!("trust {host}:{port} {fingerprint}"));
@@ -387,12 +408,13 @@ mod tests {
     #[allow(clippy::type_complexity)]
     fn script(
         steps: Vec<Result<Step<u32>, RdpError>>,
-    ) -> (impl FnMut(Option<String>, Option<Zeroizing<String>>) -> Scripted, Seen) {
+    ) -> (impl FnMut(Option<String>, String, Option<Zeroizing<String>>) -> Scripted, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen2 = seen.clone();
         let mut steps = steps.into_iter();
-        let f = move |confirmed: Option<String>, pw: Option<Zeroizing<String>>| {
-            seen2.lock().unwrap().push(format!("{confirmed:?} {:?}", pw.as_deref().map(|s| s.as_str())));
+        let f = move |confirmed: Option<String>, user: String, pw: Option<Zeroizing<String>>| {
+            let pw = pw.as_deref().map(|s| s.as_str().to_string());
+            seen2.lock().unwrap().push(if user == "alice" { format!("{confirmed:?} {pw:?}") } else { format!("{confirmed:?} {pw:?} {user}") });
             std::future::ready(steps.next().expect("no more scripted steps"))
         };
         (f, seen)
@@ -553,5 +575,47 @@ mod review_tests {
         let s = scrubbed_activation(&f, &p, &account, (1024, 768), 100);
         assert!(!format!("{s:?}").contains("Canary-pw-77"));
         assert_eq!((s.io_channel_id(), s.user_channel_id()), (1003, 1007));
+    }
+}
+
+#[cfg(test)]
+mod username_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Ui {
+        log: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl RdpUi for Ui {
+        async fn confirm_cert(&self, _: &str, _: u16, _: &str, _: Option<&str>) -> bool {
+            true
+        }
+        async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
+            self.log.lock().unwrap().push(format!("ask '{username}' failed={failed}"));
+            Some(LoginAnswer { username: "CORP\\bob".into(), password: Zeroizing::new("pw2".into()), save: true })
+        }
+        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn known_cert(&self, _: &str, _: u16) -> Option<String> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_username_asks_for_user_and_password_after_tls() {
+        let ui = Ui { log: Mutex::new(Vec::new()) };
+        let seen = Mutex::new(Vec::new());
+        let (_, login) = drive("dc", 3389, "  ", Some(Zeroizing::new("stored".into())), &ui, |_c, user, pw| {
+            seen.lock().unwrap().push(format!("{user}|{:?}", pw.as_deref().map(|s| s.as_str().to_string())));
+            let done = pw.is_some();
+            std::future::ready(Ok(if done { Step::Done(()) } else { Step::AskPassword }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec!["|None".to_string(), "CORP\\bob|Some(\"pw2\")".to_string()]);
+        assert_eq!(*ui.log.lock().unwrap(), vec!["ask '' failed=0".to_string()]);
+        assert_eq!(login.username, "CORP\\bob");
+        assert!(!login.save, "typed user name: password is not saved to the session");
     }
 }

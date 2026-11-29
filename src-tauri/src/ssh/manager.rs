@@ -80,6 +80,19 @@ impl<C: Closeable> ConnManager<C> {
         Er: Send + 'static,
         E: FnOnce(Er) + Send + 'static,
     {
+        self.start_with_hook(tab, connect, on_error, |_| {});
+    }
+
+    /// Like [`ConnManager::start`]; `on_connected` runs right after the connection was
+    /// stored, while the manager is still locked, so nothing (e.g. `each`) can slip in
+    /// between storing and the hook.
+    pub fn start_with_hook<F, Er, E, H>(&self, tab: String, connect: F, on_error: E, on_connected: H)
+    where
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
+        H: FnOnce(&C) + Send + 'static,
+    {
         self.close(&tab);
         let mut g = self.lock();
         g.next_generation += 1;
@@ -93,7 +106,10 @@ impl<C: Closeable> ConnManager<C> {
             let ours = g.tabs.get(&key).is_some_and(|e| e.generation() == generation);
             match result {
                 Ok(conn) if ours => {
-                    g.tabs.insert(key, Entry::Connected { generation, conn });
+                    g.tabs.insert(key.clone(), Entry::Connected { generation, conn });
+                    if let Some(Entry::Connected { conn, .. }) = g.tabs.get(&key) {
+                        on_connected(conn);
+                    }
                 }
                 Ok(conn) => conn.close(),
                 Err(e) => {
