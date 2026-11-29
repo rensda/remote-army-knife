@@ -6,6 +6,7 @@ pub mod files;
 pub mod hostkeys;
 pub mod platform;
 pub mod prompts;
+pub mod rdp;
 pub mod service;
 pub mod settings;
 pub mod ssh;

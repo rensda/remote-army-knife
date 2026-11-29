@@ -10,7 +10,8 @@ use rm_vault::{
 };
 
 use crate::dto::*;
-use crate::hostkeys::{self, HostKeyStatus};
+use crate::hostkeys::{self, CertStatus, HostKeyStatus};
+use crate::rdp::RdpParams;
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
 use crate::settings::Settings;
@@ -46,6 +47,17 @@ fn os_user() -> String {
 
 fn parse_id(s: &str) -> Res<Uuid> {
     Uuid::parse_str(s).map_err(|_| CommandError::invalid())
+}
+
+/// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
+fn valid_rdp_options(o: &SessionOptionsDto) -> bool {
+    let size_ok = match o.rdp_resolution {
+        rm_vault::RdpResolution::Fit => true,
+        rm_vault::RdpResolution::Fixed { width, height } => {
+            width % 2 == 0 && (200..=8192).contains(&width) && (200..=8192).contains(&height)
+        }
+    };
+    size_ok && matches!(o.rdp_color_depth, 16 | 24 | 32)
 }
 
 fn opt_id(s: &Option<String>) -> Res<Option<Uuid>> {
@@ -289,7 +301,8 @@ impl VaultService {
             && input.port != 0
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
-            && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent));
+            && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
+            && valid_rdp_options(&input.options);
         if !valid {
             return Err(CommandError::invalid());
         }
@@ -547,6 +560,70 @@ impl VaultService {
         }
     }
 
+    // ----- RDP ---------------------------------------------------------------------------
+
+    pub fn rdp_params(&self, session_id: &str) -> Res<RdpParams> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Rdp {
+            return Err(CommandError::invalid());
+        }
+        let password = match &s.auth {
+            Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
+            _ => None,
+        };
+        Ok(RdpParams {
+            host: s.host.clone(),
+            port: s.port,
+            username: s.username.clone().unwrap_or_default(),
+            password,
+            resolution: s.options.rdp_resolution,
+            color_depth: s.options.rdp_color_depth,
+            clipboard: s.options.rdp_clipboard,
+            session_id: Some(s.id.to_string()),
+        })
+    }
+
+    pub fn quick_rdp_params(&self, host: &str, port: u16, user: Option<String>) -> Res<RdpParams> {
+        self.vault()?;
+        let o = SessionOptions::default();
+        Ok(RdpParams {
+            host: host.to_string(),
+            port,
+            username: user.unwrap_or_default(),
+            password: None,
+            resolution: o.rdp_resolution,
+            color_depth: o.rdp_color_depth,
+            clipboard: o.rdp_clipboard,
+            session_id: None,
+        })
+    }
+
+    pub fn rdp_cert_check(&self, host: &str, port: u16, fingerprint: &str) -> Res<CertStatus> {
+        Ok(hostkeys::check_cert(&self.vault()?.data.known_hosts, host, port, fingerprint))
+    }
+
+    /// Remember a certificate the user confirmed. Replaces the previous one for host:port,
+    /// because Windows renews self-signed RDP certificates by itself (spec 7).
+    pub fn rdp_cert_trust(&mut self, host: &str, port: u16, fingerprint: &str) -> Res<()> {
+        if self.rdp_cert_check(host, port, fingerprint)? == CertStatus::Trusted {
+            return Ok(());
+        }
+        let host = hostkeys::normalize_host(host);
+        let before = self.snapshot()?;
+        let known = &mut self.vault_mut()?.data.known_hosts;
+        known.retain(|k| !(k.kind == TrustKind::RdpCert && k.port == port && k.host == host));
+        known.push(KnownHost {
+            id: Uuid::new_v4(),
+            host,
+            port,
+            kind: TrustKind::RdpCert,
+            algorithm: "x509".to_string(),
+            fingerprint_sha256: fingerprint.to_string(),
+            added_ms: now_ms(),
+        });
+        self.commit(before)
+    }
+
     /// Known hosts for the host-key check while connecting.
     pub fn known_hosts_raw(&self) -> Res<Vec<KnownHost>> {
         Ok(self.vault()?.data.known_hosts.clone())
@@ -692,6 +769,76 @@ mod tests {
 
     fn keep(kind: AuthKind) -> AuthInput {
         AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn rdp_cert_trust_replaces_old_entry() {
+        let mut f = unlocked();
+        f.svc.rdp_cert_trust("DC01", 3389, "SHA256:AA").unwrap();
+        assert_eq!(f.svc.rdp_cert_check("dc01", 3389, "SHA256:AA").unwrap(), CertStatus::Trusted);
+        f.svc.rdp_cert_trust("dc01", 3389, "SHA256:BB").unwrap();
+        let rdp: Vec<_> =
+            f.svc.known_hosts_raw().unwrap().into_iter().filter(|k| k.kind == TrustKind::RdpCert).collect();
+        assert_eq!(rdp.len(), 1);
+        assert_eq!(rdp[0].fingerprint_sha256, "SHA256:BB");
+        assert_eq!(rdp[0].algorithm, "x509");
+        // An SSH key on the same host:port is untouched.
+        f.svc.known_host_trust("dc01", 3389, "ssh-ed25519", "SHA256:SSH").unwrap();
+        f.svc.rdp_cert_trust("dc01", 3389, "SHA256:CC").unwrap();
+        assert_eq!(f.svc.known_hosts_raw().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rdp_params_reads_options_and_password() {
+        let mut f = unlocked();
+        let mut i = input("dc", Protocol::Rdp, pw("s3cret"));
+        i.username = Some("CORP\\alice".into());
+        i.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 1280, height: 720 };
+        i.options.rdp_color_depth = 16;
+        i.options.rdp_clipboard = false;
+        let id = f.svc.session_save(i).unwrap();
+        let p = f.svc.rdp_params(&id).unwrap();
+        assert_eq!(p.host, "host.example");
+        assert_eq!(p.port, 3389);
+        assert_eq!(p.username, "CORP\\alice");
+        assert_eq!(p.password.as_deref().map(|s| s.as_str()), Some("s3cret"));
+        assert_eq!(p.resolution, rm_vault::RdpResolution::Fixed { width: 1280, height: 720 });
+        assert_eq!(p.color_depth, 16);
+        assert!(!p.clipboard);
+        assert_eq!(p.session_id.as_deref(), Some(id.as_str()));
+
+        let none = f.svc.session_save(input("dc2", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        assert!(f.svc.rdp_params(&none).unwrap().password.is_none());
+
+        let q = f.svc.quick_rdp_params("srv", 3390, Some("bob".into())).unwrap();
+        assert_eq!((q.host.as_str(), q.port, q.username.as_str()), ("srv", 3390, "bob"));
+        assert!(q.password.is_none() && q.clipboard && q.session_id.is_none());
+        assert_eq!(q.resolution, rm_vault::RdpResolution::Fit);
+    }
+
+    #[test]
+    fn rdp_params_rejects_ssh_session() {
+        let mut f = unlocked();
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.rdp_params(&ssh).err().unwrap().code, "input.invalid");
+    }
+
+    #[test]
+    fn session_save_rejects_odd_width_and_depth_8() {
+        let mut f = unlocked();
+        let mut odd = input("dc", Protocol::Rdp, pw("x"));
+        odd.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 1281, height: 720 };
+        assert_eq!(f.svc.session_save(odd).unwrap_err().code, "input.invalid");
+        let mut small = input("dc", Protocol::Rdp, pw("x"));
+        small.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 100, height: 720 };
+        assert_eq!(f.svc.session_save(small).unwrap_err().code, "input.invalid");
+        let mut depth = input("dc", Protocol::Rdp, pw("x"));
+        depth.options.rdp_color_depth = 8;
+        assert_eq!(f.svc.session_save(depth).unwrap_err().code, "input.invalid");
+        let mut ok = input("dc", Protocol::Rdp, pw("x"));
+        ok.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 8192, height: 200 };
+        ok.options.rdp_color_depth = 24;
+        assert!(f.svc.session_save(ok).is_ok());
     }
 
     #[test]
@@ -889,6 +1036,7 @@ mod tests {
             theme: rm_vault::TerminalTheme::Solarized,
             charset: rm_vault::Charset::Latin1,
             insecure_ack: false,
+            ..Default::default()
         };
         let id = f.svc.session_save(i).unwrap();
         let d = f.svc.session_get(&id).unwrap();

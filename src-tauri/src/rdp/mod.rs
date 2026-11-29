@@ -1,0 +1,19 @@
+//! RDP client on top of IronRDP: TLS + NLA only, certificate policy of spec 7, image to a
+//! canvas, input, dynamic resolution and text clipboard.
+
+use rm_vault::RdpResolution;
+use zeroize::Zeroizing;
+
+/// What a connection needs, with its own copy of the password. No `Debug`: it holds secrets.
+pub struct RdpParams {
+    pub host: String,
+    pub port: u16,
+    /// As typed: `DOMAIN\user`, `user@domain` or `user`.
+    pub username: String,
+    pub password: Option<Zeroizing<String>>,
+    pub resolution: RdpResolution,
+    pub color_depth: u8,
+    pub clipboard: bool,
+    /// Stored session, for "save password"; `None` for quick connect.
+    pub session_id: Option<String>,
+}
