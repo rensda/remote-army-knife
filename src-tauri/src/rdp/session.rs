@@ -13,6 +13,8 @@ use ironrdp_tokio::FramedWrite as _;
 use serde::Serialize;
 use tokio::sync::{mpsc, Notify};
 
+use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
+
 use super::cert::CertState;
 use super::connect::{Connected, RdpError};
 use super::frames::{FrameSink, Rect};
@@ -67,6 +69,13 @@ impl RdpConn {
         let _ = self.cmd.send(Cmd::Ack(bytes));
     }
 
+    /// A handle without a session behind it (tests).
+    #[cfg(test)]
+    pub(crate) fn detached() -> RdpConn {
+        let (cmd, _) = mpsc::unbounded_channel();
+        RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default() }
+    }
+
     /// Ask the server for a new desktop size (only if it supports DisplayControl).
     pub fn resize(&self, width: u16, height: u16, scale: u32) {
         let _ = self.cmd.send(Cmd::Resize { width, height, scale });
@@ -93,13 +102,14 @@ pub fn terminate_event(reason: &GracefulDisconnectReason) -> RdpEvent {
 }
 
 /// Start the session task for an established connection.
-pub fn run(c: Connected, frames: FrameOut, events: EventOut) -> RdpConn {
+/// `fit`: the desktop follows the tab size (resolution option "fit").
+pub fn run(c: Connected, frames: FrameOut, events: EventOut, fit: bool) -> RdpConn {
     let (tx, rx) = mpsc::unbounded_channel();
     let mouse = Arc::new(Mutex::new(None));
     let mouse_moved = Arc::new(Notify::new());
     let conn = RdpConn { cmd: tx, mouse: mouse.clone(), mouse_moved: mouse_moved.clone() };
     tokio::spawn(async move {
-        let end = Session::new(c, frames, events.clone()).run(rx, mouse, mouse_moved).await;
+        let end = Session::new(c, frames, events.clone(), fit).run(rx, mouse, mouse_moved).await;
         events(end);
     });
     conn
@@ -115,6 +125,8 @@ struct Session {
     events: EventOut,
     pointer_visible: bool,
     resizable_sent: bool,
+    fit: bool,
+    activation: ConnectionActivationFactory,
 }
 
 enum Flow {
@@ -131,8 +143,9 @@ fn protocol_end(_: impl std::fmt::Display) -> RdpEvent {
 }
 
 impl Session {
-    fn new(c: Connected, frames: FrameOut, events: EventOut) -> Self {
+    fn new(c: Connected, frames: FrameOut, events: EventOut, fit: bool) -> Self {
         let r = c.result;
+        let activation = r.activation_factory;
         let image = DecodedImage::new(PixelFormat::RgbA32, r.desktop_size.width, r.desktop_size.height);
         let stage = ActiveStageBuilder {
             static_channels: r.static_channels,
@@ -155,6 +168,8 @@ impl Session {
             events,
             pointer_visible: true,
             resizable_sent: false,
+            fit,
+            activation,
         }
     }
 
@@ -204,7 +219,7 @@ impl Session {
             Err(e) => return Flow::End(protocol_end(e)),
         };
         let flow = self.outputs(outputs).await;
-        if !self.resizable_sent && self.stage.display_control_ready() == Some(true) {
+        if self.fit && !self.resizable_sent && self.stage.display_control_ready() == Some(true) {
             self.resizable_sent = true;
             (self.events)(RdpEvent::Resizable);
         }
@@ -219,17 +234,14 @@ impl Session {
                     let (w, h) = (self.image.width(), self.image.height());
                     if let Some(rect) = Rect::from_inclusive(r.left, r.top, r.right, r.bottom, w, h) {
                         let frames = &mut self.frames;
-                        self.sink.update(self.image.data(), w, rect, |p| frames(p));
+                        self.sink.update(self.image.data(), w, rect, frames);
                     }
                     Flow::Continue
                 }
                 ActiveStageOutput::PointerHidden => self.pointer(false),
                 ActiveStageOutput::PointerDefault | ActiveStageOutput::PointerBitmap(_) => self.pointer(true),
                 ActiveStageOutput::Terminate(reason) => Flow::End(terminate_event(&reason)),
-                ActiveStageOutput::DeactivateAll => {
-                    // Desktop size change; handled with DisplayControl (plan 6, task 5).
-                    Flow::End(protocol_end("deactivation is not handled yet"))
-                }
+                ActiveStageOutput::DeactivateAll => self.reactivate().await,
                 _ => Flow::Continue,
             };
             if let Flow::End(_) = flow {
@@ -237,6 +249,62 @@ impl Session {
             }
         }
         Flow::Continue
+    }
+
+    /// Ask for a new desktop size over DisplayControl. Without the channel, with a fixed
+    /// resolution, or when the size is unchanged, nothing happens (the UI only scales).
+    async fn resize(&mut self, width: u16, height: u16, scale: u32) -> Flow {
+        let (width, height) = super::config::clamp_size(u32::from(width), u32::from(height));
+        if !self.fit || (width, height) == (self.image.width(), self.image.height()) {
+            return Flow::Continue;
+        }
+        match self.stage.encode_resize(u32::from(width), u32::from(height), Some(scale), None) {
+            Some(Ok(frame)) => self.write(&frame).await,
+            Some(Err(e)) => Flow::End(protocol_end(e)),
+            None => Flow::Continue,
+        }
+    }
+
+    /// Deactivation-Reactivation Sequence (MS-RDPBCGR 1.3.1.3): the server changed the
+    /// desktop (usually after our resize request). Run the activation again, then start
+    /// over with an image of the new size.
+    async fn reactivate(&mut self) -> Flow {
+        let mut seq = self.activation.create();
+        let mut buf = ironrdp_core::WriteBuf::new();
+        loop {
+            if let Err(e) = ironrdp_tokio::single_sequence_step(&mut self.framed, &mut seq, &mut buf).await {
+                return Flow::End(io_end(e));
+            }
+            match seq.connection_activation_state() {
+                ConnectionActivationState::Finalized {
+                    desktop_size,
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                    ..
+                } => {
+                    if !self.stage.reactivate(
+                        seq.io_channel_id(),
+                        seq.user_channel_id(),
+                        share_id,
+                        enable_server_pointer,
+                        pointer_software_rendering,
+                        static_channel_chunk_size,
+                    ) {
+                        return Flow::End(protocol_end("invalid static channel chunk size"));
+                    }
+                    self.image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+                    self.sink.reset(desktop_size.width, desktop_size.height);
+                    (self.events)(RdpEvent::Resized { width: desktop_size.width, height: desktop_size.height });
+                    return Flow::Continue;
+                }
+                ConnectionActivationState::Redirected { .. } => {
+                    return Flow::End(protocol_end("server redirection is not supported"))
+                }
+                _ => {}
+            }
+        }
     }
 
     fn pointer(&mut self, visible: bool) -> Flow {
@@ -253,10 +321,11 @@ impl Session {
             Cmd::Ack(bytes) => {
                 let w = self.image.width();
                 let frames = &mut self.frames;
-                self.sink.ack(bytes, self.image.data(), w, |p| frames(p));
+                self.sink.ack(bytes, self.image.data(), w, frames);
                 Flow::Continue
             }
-            Cmd::Resize { .. } | Cmd::ClipboardPoll => Flow::Continue,
+            Cmd::Resize { width, height, scale } => self.resize(width, height, scale).await,
+            Cmd::ClipboardPoll => Flow::Continue,
             Cmd::Close => unreachable!("handled by the loop"),
         }
     }

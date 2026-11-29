@@ -31,6 +31,7 @@ fn lock_now(app: &AppHandle) {
     if svc.vault_status().unlocked {
         svc.vault_lock();
         drop(svc);
+        crate::rdp::tauri_ui::forget_credentials(&state.rdp);
         crate::clipboard::clear_pending();
         let _ = app.emit("vault-locked", ());
     }

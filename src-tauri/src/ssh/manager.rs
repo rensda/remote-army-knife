@@ -132,6 +132,15 @@ impl<C: Closeable> ConnManager<C> {
         }
     }
 
+    /// Run `f` on every connected tab's connection.
+    pub fn each(&self, mut f: impl FnMut(&C)) {
+        for e in self.lock().tabs.values() {
+            if let Entry::Connected { conn, .. } = e {
+                f(conn);
+            }
+        }
+    }
+
     pub fn active(&self) -> usize {
         self.lock().tabs.len()
     }
@@ -224,5 +233,26 @@ mod tests {
         m.close("t1");
         assert_eq!(m.with("t1", |_| 1), None);
         m.close_all();
+    }
+}
+
+#[cfg(test)]
+mod each_tests {
+    use super::*;
+
+    struct Dummy(u32);
+    impl Closeable for Dummy {
+        fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn each_visits_connected_entries_only() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        m.start("a".into(), async { Ok::<_, ()>(Dummy(1)) }, |_| {});
+        m.start("b".into(), std::future::pending::<Result<Dummy, ()>>(), |_| {});
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut seen = Vec::new();
+        m.each(|d| seen.push(d.0));
+        assert_eq!(seen, vec![1]);
     }
 }

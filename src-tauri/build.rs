@@ -48,6 +48,12 @@ const COMMANDS: &[&str] = &[
     "telnet_ack",
     "telnet_close",
     "telnet_send_password",
+    "rdp_connect",
+    "rdp_input",
+    "rdp_ack",
+    "rdp_resize",
+    "rdp_clipboard_poll",
+    "rdp_close",
     "session_ack_insecure",
 ];
 

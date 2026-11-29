@@ -1,0 +1,71 @@
+//! The copy of the credentials an open RDP tab keeps for "reconnect" without asking again
+//! (spec 6). It lives in the tab's connection entry, so closing the tab drops it; locking
+//! the vault clears it in every tab.
+
+use std::sync::{Mutex, MutexGuard};
+
+use zeroize::Zeroizing;
+
+struct Entry {
+    host: String,
+    port: u16,
+    username: String,
+    password: Zeroizing<String>,
+}
+
+/// No `Debug`: holds a password.
+#[derive(Default)]
+pub struct TabCreds {
+    inner: Mutex<Option<Entry>>,
+}
+
+impl TabCreds {
+    fn lock(&self) -> MutexGuard<'_, Option<Entry>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn new(host: &str, port: u16, username: &str, password: Zeroizing<String>) -> Self {
+        let c = TabCreds::default();
+        *c.lock() = Some(Entry { host: host.to_string(), port, username: username.to_string(), password });
+        c
+    }
+
+    /// The password, only for exactly the target it was used for.
+    pub fn get(&self, host: &str, port: u16, username: &str) -> Option<Zeroizing<String>> {
+        self.lock()
+            .as_ref()
+            .filter(|e| e.host == host && e.port == port && e.username == username)
+            .map(|e| e.password.clone())
+    }
+
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creds_are_used_only_for_the_same_target() {
+        let c = TabCreds::new("dc", 3389, "alice", Zeroizing::new("s3cret".into()));
+        assert_eq!(c.get("dc", 3389, "alice").as_deref().map(|s| s.as_str()), Some("s3cret"));
+        assert!(c.get("dc", 3390, "alice").is_none(), "other port");
+        assert!(c.get("other", 3389, "alice").is_none(), "other host");
+        assert!(c.get("dc", 3389, "bob").is_none(), "other user");
+    }
+
+    #[test]
+    fn clear_forgets() {
+        let c = TabCreds::new("dc", 3389, "alice", Zeroizing::new("1".into()));
+        c.clear();
+        assert!(c.is_empty());
+        assert!(c.get("dc", 3389, "alice").is_none());
+        assert!(TabCreds::default().is_empty());
+    }
+}

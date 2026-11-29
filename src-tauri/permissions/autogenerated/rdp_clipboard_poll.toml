@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rdp-clipboard-poll"
+description = "Enables the rdp_clipboard_poll command without any pre-configured scope."
+commands.allow = ["rdp_clipboard_poll"]
+
+[[permission]]
+identifier = "deny-rdp-clipboard-poll"
+description = "Denies the rdp_clipboard_poll command without any pre-configured scope."
+commands.deny = ["rdp_clipboard_poll"]

@@ -32,6 +32,12 @@ use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
 use crate::ssh::manager::ConnManager;
+use crate::rdp::config as rdp_config;
+use crate::rdp::connect::{connect as rdp_connect_raw, RdpError};
+use crate::rdp::creds::TabCreds;
+use crate::rdp::input::RdpInput;
+use crate::rdp::session::{self as rdp_session, RdpEvent};
+use crate::rdp::tauri_ui::{forget_credentials, RdpTab, TauriRdpUi};
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
@@ -39,6 +45,7 @@ pub struct AppState {
     pub ssh: SshManager,
     pub files: FileManager,
     pub telnet: ConnManager<TelnetTab>,
+    pub rdp: ConnManager<RdpTab>,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
 }
@@ -52,7 +59,8 @@ impl AppState {
             last_activity: Mutex::new(Instant::now()),
             ssh: SshManager::new(prompts.clone()),
             files: FileManager::new(prompts.clone()),
-            telnet: ConnManager::new(prompts),
+            telnet: ConnManager::new(prompts.clone()),
+            rdp: ConnManager::new(prompts),
             drops: DropStore::default(),
         }
     }
@@ -115,6 +123,7 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 #[tauri::command(async)]
 pub fn vault_lock(state: State<'_, AppState>) {
     state.svc().vault_lock();
+    forget_credentials(&state.rdp);
     clipboard::clear_pending();
 }
 
@@ -510,6 +519,101 @@ pub fn files_cancel(state: State<'_, AppState>, tab_id: String, transfer_id: u64
 #[tauri::command(async)]
 pub fn files_close(state: State<'_, AppState>, tab_id: String) {
     state.files.close(&tab_id);
+}
+
+// ----- RDP --------------------------------------------------------------------------------
+
+/// Open (or re-open) the RDP connection of a tab. `width`/`height` are the tab size in CSS
+/// pixels, `dpr` the `devicePixelRatio`. Frames arrive on `frames` (rectangle packets),
+/// everything else on `events`. A reconnect of the same tab to the same target reuses the
+/// password the tab already used (spec 6).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn rdp_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: Option<String>,
+    quick: Option<QuickTargetDto>,
+    width: u32,
+    height: u32,
+    dpr: f64,
+    frames: Channel<InvokeResponseBody>,
+    events: Channel<RdpEvent>,
+) -> Res<()> {
+    let mut params = {
+        let svc = state.svc();
+        match (&session_id, quick) {
+            (Some(id), _) => svc.rdp_params(id)?,
+            (None, Some(q)) => svc.quick_rdp_params(&q.host, q.port, q.user)?,
+            (None, None) => return Err(CommandError::invalid()),
+        }
+    };
+    if let Some(Some(pw)) =
+        state.rdp.with(&tab_id, |t| t.creds.get(&params.host, params.port, &params.username))
+    {
+        params.password = Some(pw);
+    }
+    let size = rdp_config::desktop_size(params.resolution, width, height, dpr);
+    let scale = rdp_config::scale_factor(dpr);
+    let fit = params.resolution == rm_vault::RdpResolution::Fit;
+    let ui = Arc::new(TauriRdpUi { app: app.clone(), tab: tab_id.clone(), prompts: state.rdp.prompts().clone(), events });
+    ui.send(RdpEvent::Connecting);
+    let ui2 = ui.clone();
+    state.rdp.start(
+        tab_id,
+        async move {
+            let channels = rdp_config::channel_setup(params.clipboard);
+            let (c, login) = rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await?;
+            if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
+                let _ = app.state::<AppState>().svc().session_store_password(id, pw);
+            }
+            let creds = match login.password {
+                Some(pw) => TabCreds::new(&params.host, params.port, &params.username, pw),
+                None => TabCreds::default(),
+            };
+            let d = c.result.desktop_size;
+            ui.send(RdpEvent::Connected { width: d.width, height: d.height, cert: c.cert });
+            let out: rdp_session::FrameOut = Box::new(move |p| {
+                let _ = frames.send(InvokeResponseBody::Raw(p));
+            });
+            let ev = ui.clone();
+            let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), fit);
+            Ok(RdpTab { conn, session_id: params.session_id.clone(), creds })
+        },
+        move |e: RdpError| ui2.send(RdpEvent::Error { code: e.code().to_string() }),
+    );
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn rdp_input(state: State<'_, AppState>, tab_id: String, event: RdpInput) {
+    state.rdp.with(&tab_id, |t| t.conn.input(event));
+}
+
+#[tauri::command(async)]
+pub fn rdp_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.rdp.with(&tab_id, |t| t.conn.ack(bytes));
+}
+
+/// The tab changed size (CSS pixels); only has an effect with resolution "fit" and a
+/// server that supports DisplayControl.
+#[tauri::command(async)]
+pub fn rdp_resize(state: State<'_, AppState>, tab_id: String, width: u32, height: u32, dpr: f64) {
+    let (w, h) = rdp_config::desktop_size(rm_vault::RdpResolution::Fit, width, height, dpr);
+    let scale = rdp_config::scale_factor(dpr);
+    state.rdp.with(&tab_id, |t| t.conn.resize(w, h, scale));
+}
+
+#[tauri::command(async)]
+pub fn rdp_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
+    state.rdp.with(&tab_id, |t| t.conn.clipboard_poll());
+}
+
+/// Tab closed: end the session, cancel its questions, drop its credentials.
+#[tauri::command(async)]
+pub fn rdp_close(state: State<'_, AppState>, tab_id: String) {
+    state.rdp.close(&tab_id);
 }
 
 // ----- Telnet -----------------------------------------------------------------------------

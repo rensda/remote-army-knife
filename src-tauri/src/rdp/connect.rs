@@ -92,9 +92,23 @@ pub struct Connected {
     pub cert: CertState,
 }
 
+/// The credentials that worked. `Debug` hides the password.
+pub struct Login {
+    /// The password used for the successful login (for reconnecting).
+    pub password: Option<Zeroizing<String>>,
+    /// The user typed it and ticked "save".
+    pub save: bool,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login").field("password", &self.password.as_ref().map(|_| "***")).field("save", &self.save).finish()
+    }
+}
+
 /// Run attempts until one is done, asking the user in between. `attempt` gets the
 /// fingerprint the user confirmed (if any) and the password to use (if any). Returns the
-/// result and, if the user typed a password and ticked "save", that password.
+/// result and the [`Login`] that worked.
 pub async fn drive<T, F, Fut>(
     host: &str,
     port: u16,
@@ -102,7 +116,7 @@ pub async fn drive<T, F, Fut>(
     password: Option<Zeroizing<String>>,
     ui: &dyn RdpUi,
     mut attempt: F,
-) -> Result<(T, Option<Zeroizing<String>>), RdpError>
+) -> Result<(T, Login), RdpError>
 where
     F: FnMut(Option<String>, Option<Zeroizing<String>>) -> Fut,
     Fut: Future<Output = Result<Step<T>, RdpError>>,
@@ -114,7 +128,7 @@ where
     loop {
         let step = attempt(confirmed.clone(), password.clone()).await?;
         match step {
-            Step::Done(t) => return Ok((t, if save { password } else { None })),
+            Step::Done(t) => return Ok((t, Login { password, save })),
             Step::AskCert { fingerprint, old_fingerprint } => {
                 // A second question means the server showed a different certificate than
                 // the one the user just accepted.
@@ -275,7 +289,7 @@ pub async fn connect(
     scale: u32,
     ui: &dyn RdpUi,
     channels: ChannelSetup,
-) -> Result<(Connected, Option<Zeroizing<String>>), RdpError> {
+) -> Result<(Connected, Login), RdpError> {
     drive(&p.host, p.port, &p.username, p.password.clone(), ui, |confirmed, password| {
         let channels = channels.clone();
         async move { attempt(p, size, scale, ui, &channels, confirmed, password).await }
@@ -349,7 +363,8 @@ mod tests {
         let (f, seen) = script(vec![ask("FP1"), Ok(Step::Done(7))]);
         let r = drive("dc", 3389, "alice", Some(Zeroizing::new("pw".into())), &ui, f).await.unwrap();
         assert_eq!(r.0, 7);
-        assert!(r.1.is_none(), "stored password is not saved again");
+        assert!(!r.1.save, "stored password is not saved again");
+        assert_eq!(r.1.password.as_deref().map(|s| s.as_str()), Some("pw"), "used password is returned");
         assert_eq!(ui.log(), vec!["confirm dc:3389 FP1 old=None"], "trusting is the attempt's job, after TLS");
         assert_eq!(*seen.lock().unwrap(), vec!["None Some(\"pw\")", "Some(\"FP1\") Some(\"pw\")"]);
     }
@@ -385,8 +400,9 @@ mod tests {
     async fn missing_password_is_asked_after_tls_and_returned_for_saving() {
         let ui = FakeUi { passwords: Mutex::new(vec![Some(("typed", true))]), ..Default::default() };
         let (f, seen) = script(vec![Ok(Step::AskPassword), Ok(Step::Done(1))]);
-        let (_, save) = drive("dc", 3389, "alice", None, &ui, f).await.unwrap();
-        assert_eq!(save.as_deref().map(|s| s.as_str()), Some("typed"));
+        let (_, login) = drive("dc", 3389, "alice", None, &ui, f).await.unwrap();
+        assert!(login.save);
+        assert_eq!(login.password.as_deref().map(|s| s.as_str()), Some("typed"));
         assert_eq!(ui.log(), vec!["password alice failed=0"]);
         assert_eq!(seen.lock().unwrap()[1], "None Some(\"typed\")");
     }
@@ -395,7 +411,7 @@ mod tests {
     async fn prompted_password_without_save_is_not_returned() {
         let ui = FakeUi { passwords: Mutex::new(vec![Some(("typed", false))]), ..Default::default() };
         let (f, _) = script(vec![Ok(Step::AskPassword), Ok(Step::Done(1))]);
-        assert!(drive("dc", 3389, "alice", None, &ui, f).await.unwrap().1.is_none());
+        assert!(!drive("dc", 3389, "alice", None, &ui, f).await.unwrap().1.save);
     }
 
     #[tokio::test]

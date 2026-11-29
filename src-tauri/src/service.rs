@@ -598,6 +598,18 @@ impl VaultService {
         })
     }
 
+    /// The remembered certificate fingerprint for host:port.
+    pub fn rdp_known_cert(&self, host: &str, port: u16) -> Res<Option<String>> {
+        let host = hostkeys::normalize_host(host);
+        Ok(self
+            .vault()?
+            .data
+            .known_hosts
+            .iter()
+            .find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host)
+            .map(|k| k.fingerprint_sha256.clone()))
+    }
+
     pub fn rdp_cert_check(&self, host: &str, port: u16, fingerprint: &str) -> Res<CertStatus> {
         Ok(hostkeys::check_cert(&self.vault()?.data.known_hosts, host, port, fingerprint))
     }
@@ -777,6 +789,8 @@ mod tests {
         f.svc.rdp_cert_trust("DC01", 3389, "SHA256:AA").unwrap();
         assert_eq!(f.svc.rdp_cert_check("dc01", 3389, "SHA256:AA").unwrap(), CertStatus::Trusted);
         f.svc.rdp_cert_trust("dc01", 3389, "SHA256:BB").unwrap();
+        assert_eq!(f.svc.rdp_known_cert("DC01", 3389).unwrap().as_deref(), Some("SHA256:BB"));
+        assert_eq!(f.svc.rdp_known_cert("dc02", 3389).unwrap(), None);
         let rdp: Vec<_> =
             f.svc.known_hosts_raw().unwrap().into_iter().filter(|k| k.kind == TrustKind::RdpCert).collect();
         assert_eq!(rdp.len(), 1);

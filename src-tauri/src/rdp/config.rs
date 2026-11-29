@@ -39,6 +39,19 @@ pub fn clamp_size(width: u32, height: u32) -> (u16, u16) {
     (w as u16, h as u16)
 }
 
+/// Desktop size for a connect or resize: "fit" = tab size (CSS pixels) × `devicePixelRatio`,
+/// "fixed" = the stored size; both within the DisplayControl limits.
+pub fn desktop_size(resolution: rm_vault::RdpResolution, css_w: u32, css_h: u32, dpr: f64) -> (u16, u16) {
+    match resolution {
+        rm_vault::RdpResolution::Fixed { width, height } => clamp_size(u32::from(width), u32::from(height)),
+        rm_vault::RdpResolution::Fit => {
+            let dpr = if dpr.is_finite() && dpr > 0.0 { dpr.min(8.0) } else { 1.0 };
+            let px = |v: u32| (f64::from(v) * dpr).round() as u32;
+            clamp_size(px(css_w), px(css_h))
+        }
+    }
+}
+
 /// The nearest Windows scale factor for a `devicePixelRatio`.
 pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
     if !device_pixel_ratio.is_finite() {
@@ -50,6 +63,15 @@ pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
         .copied()
         .min_by(|a, b| (f64::from(*a) - want).abs().total_cmp(&(f64::from(*b) - want).abs()))
         .unwrap_or(100)
+}
+
+/// Static channels for a new connector: DRDYNVC with DisplayControl (dynamic resolution);
+/// `clipboard` adds CLIPRDR (task 6).
+pub fn channel_setup(_clipboard: bool) -> crate::rdp::connect::ChannelSetup {
+    std::sync::Arc::new(|c: ironrdp_connector::ClientConnector| {
+        let display = ironrdp_displaycontrol::client::DisplayControlClient::new(|_caps| Ok(Vec::new()));
+        c.with_static_channel(ironrdp_dvc::DrdynvcClient::new().with_dynamic_channel(display))
+    })
 }
 
 /// Connector configuration: NLA (CredSSP) only, no plain TLS or standard RDP security.
@@ -196,5 +218,59 @@ mod tests {
             ironrdp_connector::Credentials::UsernamePassword { username, .. } => assert_eq!(username, "alice"),
             _ => panic!("expected username/password"),
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    fn connector(clipboard: bool) -> ironrdp_connector::ClientConnector {
+        let setup = channel_setup(clipboard);
+        setup(ironrdp_connector::ClientConnector::new(
+            build_config(
+                &crate::rdp::RdpParams {
+                    host: "h".into(),
+                    port: 3389,
+                    username: "u".into(),
+                    password: None,
+                    resolution: rm_vault::RdpResolution::Fit,
+                    color_depth: 32,
+                    clipboard,
+                    session_id: None,
+                },
+                &split_account("u"),
+                "",
+                (1024, 768),
+                100,
+            ),
+            "127.0.0.1:1".parse().unwrap(),
+        ))
+    }
+
+    #[test]
+    fn display_control_channel_is_registered() {
+        let c = connector(false);
+        assert!(c.static_channels.get_by_type::<ironrdp_dvc::DrdynvcClient>().is_some());
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use rm_vault::RdpResolution;
+
+    #[test]
+    fn desktop_size_fit_uses_device_pixels() {
+        assert_eq!(desktop_size(RdpResolution::Fit, 960, 540, 2.0), (1920, 1080));
+        assert_eq!(desktop_size(RdpResolution::Fit, 1001, 700, 1.25), (1250, 875));
+        assert_eq!(desktop_size(RdpResolution::Fit, 800, 600, f64::NAN), (800, 600));
+        assert_eq!(desktop_size(RdpResolution::Fit, 50, 50, 1.0), (200, 200));
+    }
+
+    #[test]
+    fn desktop_size_fixed_ignores_tab() {
+        let fixed = RdpResolution::Fixed { width: 1280, height: 720 };
+        assert_eq!(desktop_size(fixed, 300, 200, 2.0), (1280, 720));
     }
 }
