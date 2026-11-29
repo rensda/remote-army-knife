@@ -115,7 +115,7 @@ import type { PromptEvent } from "./stores/sshPrompts";
 export type SshEvent =
   | { type: "connecting" }
   | PromptEvent
-  | { type: "connected"; legacy: boolean }
+  | { type: "connected"; legacy: boolean; mode?: "sftp" | "scp" }
   | { type: "closed"; reason: "server" | "network" | "user"; exitStatus?: number | null; message?: string | null }
   | { type: "error"; code: string };
 

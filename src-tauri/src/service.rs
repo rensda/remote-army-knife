@@ -444,7 +444,7 @@ impl VaultService {
     /// the credentials (spec 6.4).
     pub fn connect_params(&self, session_id: &str, cols: u16, rows: u16) -> Res<ConnectParams> {
         let s = self.session(session_id)?;
-        if s.protocol != Protocol::Ssh {
+        if !matches!(s.protocol, Protocol::Ssh | Protocol::Sftp) {
             return Err(CommandError::invalid());
         }
         Ok(ConnectParams {
@@ -624,6 +624,17 @@ mod tests {
 
     fn keep(kind: AuthKind) -> AuthInput {
         AuthInput { kind, password: None, private_key: None, passphrase: None }
+    }
+
+    #[test]
+    fn connect_params_accepts_sftp_sessions() {
+        let mut f = unlocked();
+        let files = f.svc.session_save(input("files", Protocol::Sftp, pw("x"))).unwrap();
+        assert!(f.svc.connect_params(&files, 80, 24).is_ok());
+        for p in [Protocol::Rdp, Protocol::Telnet, Protocol::Vnc] {
+            let id = f.svc.session_save(input("other", p, pw("x"))).unwrap();
+            assert_eq!(f.svc.connect_params(&id, 80, 24).unwrap_err().code, "input.invalid");
+        }
     }
 
     #[test]

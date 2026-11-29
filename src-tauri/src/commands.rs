@@ -233,7 +233,7 @@ pub fn ssh_connect(
         session_id,
         prompts: state.ssh.prompts().clone(),
         events,
-        data,
+        data: Some(data),
     });
     ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
@@ -245,7 +245,7 @@ pub fn ssh_connect(
         async move {
             let r = connect(params, known, ui.clone()).await;
             if let Ok(c) = &r {
-                ui.send(SshEvent::Connected { legacy: c.info().legacy });
+                ui.send(SshEvent::Connected { legacy: c.info().legacy, mode: None });
             }
             r
         },

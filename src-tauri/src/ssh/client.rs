@@ -182,7 +182,7 @@ impl SshConnection {
     }
 }
 
-pub(crate) struct ClientHandler {
+pub struct ClientHandler {
     host: String,
     port: u16,
     known: Vec<KnownHost>,
@@ -283,8 +283,21 @@ async fn with_pausable_timeout<T>(
     }
 }
 
-/// Connect, verify the host key, authenticate and start a PTY shell.
-pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<SshConnection, SshError> {
+/// An authenticated SSH connection, ready for channels (shell, SFTP, exec).
+pub struct Established {
+    pub handle: Arc<Handle<ClientHandler>>,
+    /// Last transport error, for the disconnect reason.
+    pub net_error: Arc<Mutex<Option<String>>>,
+}
+
+impl fmt::Debug for Established {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Established").finish_non_exhaustive()
+    }
+}
+
+/// Connect, verify the host key and authenticate. Shared by terminal and file tabs.
+pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<Established, SshError> {
     let refusal = Arc::new(Mutex::new(None));
     let net_error = Arc::new(Mutex::new(None));
     let asking = Arc::new(AtomicBool::new(false));
@@ -313,7 +326,13 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
         Some(Ok(h)) => h,
     };
 
-    auth::authenticate(&mut handle, &p, ui.as_ref()).await?;
+    auth::authenticate(&mut handle, p, ui.as_ref()).await?;
+    Ok(Established { handle: Arc::new(handle), net_error })
+}
+
+/// Connect, verify the host key, authenticate and start a PTY shell.
+pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<SshConnection, SshError> {
+    let Established { handle, net_error } = establish(&p, known, ui.clone()).await?;
 
     let channel = handle.channel_open_session().await.map_err(proto)?;
     channel

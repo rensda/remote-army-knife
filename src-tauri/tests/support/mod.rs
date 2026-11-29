@@ -184,6 +184,26 @@ impl russh::server::Handler for Handler {
         Ok(())
     }
 
+    /// `exec`: `echo <text>` prints `<text>\n` and exits 0; anything else exits 127.
+    async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        let cmd = String::from_utf8_lossy(data).to_string();
+        session.channel_success(channel)?;
+        let handle = session.handle();
+        tokio::spawn(async move {
+            let status = match cmd.strip_prefix("echo ") {
+                Some(text) => {
+                    let _ = handle.data(channel, format!("{text}\n").into_bytes()).await;
+                    0
+                }
+                None => 127,
+            };
+            let _ = handle.exit_status_request(channel, status).await;
+            let _ = handle.eof(channel).await;
+            let _ = handle.close(channel).await;
+        });
+        Ok(())
+    }
+
     /// Echo, plus a few commands: `big` (10 MB), `utf8` (ü split in two packets),
     /// `size` (report PTY size), `bye` (exit status 3 and close).
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use remote_manager_lib::hostkeys;
 use remote_manager_lib::ssh::client::{
-    connect, ConnectParams, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason,
+    connect, establish, ConnectParams, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason,
     HostKeyQuestion, SshError, SshUi,
 };
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
@@ -464,4 +464,24 @@ async fn real_openssh_host_key_interop() {
     if let Ok(fp) = std::env::var("REAL_SSH_FP") {
         assert_eq!(q.fingerprint, fp);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn establish_then_exec_runs_command() {
+    let s = start(ServerOptions::default()).await;
+    let ui = TestUi::trusting();
+    let est = establish(&params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+    let mut ch = est.handle.channel_open_session().await.unwrap();
+    ch.exec(true, "echo hi").await.unwrap();
+    let mut out = Vec::new();
+    let mut status = None;
+    while let Some(msg) = tokio::time::timeout(Duration::from_secs(10), ch.wait()).await.unwrap() {
+        match msg {
+            russh::ChannelMsg::Data { data } => out.extend_from_slice(&data),
+            russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+            _ => {}
+        }
+    }
+    assert_eq!(out, b"hi\n");
+    assert_eq!(status, Some(0));
 }
