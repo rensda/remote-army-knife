@@ -127,6 +127,10 @@ pub struct SessionOptions {
     pub vnc_clipboard: bool,
     /// VNC: SSH session used as tunnel host (VNC host/port as seen from there).
     pub vnc_tunnel: Option<Uuid>,
+    /// SSH/Telnet: record every connection as readable text.
+    pub log_enabled: bool,
+    /// SSH/Telnet: folder for recordings; `None` = the default folder.
+    pub log_dir: Option<String>,
 }
 
 /// RDP desktop size: follow the tab, or a fixed size that is only scaled.
@@ -164,6 +168,8 @@ impl Default for SessionOptions {
             vnc_view_only: false,
             vnc_clipboard: true,
             vnc_tunnel: None,
+            log_enabled: false,
+            log_dir: None,
         }
     }
 }

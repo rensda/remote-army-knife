@@ -381,7 +381,9 @@ impl VaultService {
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
-            && valid_rdp_options(&input.options);
+            && valid_rdp_options(&input.options)
+            // a recording folder must be absolute: never relative to wherever RAK runs
+            && input.options.log_dir.as_deref().is_none_or(|d| d.trim().is_empty() || Path::new(d.trim()).is_absolute());
         if !valid {
             return Err(CommandError::invalid());
         }
@@ -823,6 +825,26 @@ impl VaultService {
         s.auth = Auth::Password { password: Secret::new(password.to_string()) };
         s.modified_ms = now_ms();
         self.commit(before)
+    }
+
+    // ----- session recording ---------------------------------------------------------------
+
+    /// The session's own recording folder, if it has one.
+    pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
+        let s = self.session(session_id)?;
+        Ok(s.options.log_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from))
+    }
+
+    /// Stored secrets of a session (its own or its central entry's): masked in recordings.
+    pub fn session_log_secrets(&self, session_id: &str) -> Res<Vec<Zeroizing<String>>> {
+        let s = self.session(session_id)?;
+        let mut out = Vec::new();
+        match self.resolve(s).1 {
+            Auth::Password { password } if !password.is_empty() => out.push(Zeroizing::new(password.expose().to_string())),
+            Auth::Key { passphrase: Some(p), .. } if !p.is_empty() => out.push(Zeroizing::new(p.expose().to_string())),
+            _ => {}
+        }
+        Ok(out)
     }
 
     // ----- central credentials -----------------------------------------------------------
@@ -1725,6 +1747,33 @@ mod tests {
         assert_eq!(s.language.as_deref(), Some("fr"));
         assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
+    }
+
+    #[test]
+    fn log_dir_option_must_be_absolute() {
+        let mut f = unlocked();
+        let mut i = input("tel", Protocol::Telnet, pw("x"));
+        i.options.log_enabled = true;
+        i.options.log_dir = Some("relative/logs".into());
+        assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid");
+        let mut ok = input("tel", Protocol::Telnet, pw("x"));
+        ok.options.log_enabled = true;
+        ok.options.log_dir = Some(f.vault_dir.to_string_lossy().into_owned());
+        let id = f.svc.session_save(ok).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert!(d.options.log_enabled);
+        assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(f.vault_dir.clone()));
+    }
+
+    #[test]
+    fn log_secrets_are_the_resolved_passwords() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("A", "u", Some("zentral"))).unwrap());
+        let via_entry = session_via(&mut f, "a", Protocol::Ssh, &c);
+        let own = f.svc.session_save(input("b", Protocol::Telnet, pw("eigen"))).unwrap();
+        let s = |id: &str| f.svc.session_log_secrets(id).unwrap().iter().map(|z| z.to_string()).collect::<Vec<_>>();
+        assert_eq!(s(&via_entry), ["zentral"]);
+        assert_eq!(s(&own), ["eigen"]);
     }
 
     fn conflicted() -> Fixture {

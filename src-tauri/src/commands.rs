@@ -51,6 +51,10 @@ pub struct AppState {
     pub vnc: ConnManager<VncTab>,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
+    /// Running SSH/Telnet recordings.
+    pub logs: crate::terminal_log::TerminalLogs,
+    /// Default folder for recordings (set from `AppPaths` at start).
+    pub log_dir: Mutex<PathBuf>,
 }
 
 impl AppState {
@@ -65,6 +69,8 @@ impl AppState {
     pub fn lock_vault(&self) {
         self.svc().vault_lock();
         self.forget_vault_secrets();
+        // Recordings belong to the connection, which keeps running: just mark the moment.
+        self.logs.note_all(&format!("[vault locked {}]", crate::platform::local_time().time()));
     }
 
     /// Opening or creating a vault locks the current one first: same clean-up as a lock.
@@ -90,6 +96,8 @@ impl AppState {
             rdp: ConnManager::new(prompts.clone()),
             vnc: ConnManager::new(prompts),
             drops: DropStore::default(),
+            logs: Default::default(),
+            log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
         }
     }
 
@@ -234,6 +242,45 @@ pub fn folder_delete(state: State<'_, AppState>, id: String) -> Res<()> {
 #[tauri::command(async)]
 pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<String> {
     Ok(state.svc().reveal_secret(&id, field)?.expose().to_string())
+}
+
+// ----- session recording ------------------------------------------------------------------
+
+/// Start recording a terminal tab. The folder comes from the session (or the default), never
+/// from the UI; the stored secrets of the session are masked in every line.
+#[tauri::command(async)]
+pub fn terminal_log_start(state: State<'_, AppState>, tab_id: String, target: crate::terminal_log::LogTarget) -> Res<String> {
+    let (dir, secrets, name) = match target.session_id.as_deref() {
+        Some(id) => {
+            let svc = state.svc();
+            let detail = svc.session_get(id)?;
+            (svc.session_log_dir(id)?, svc.session_log_secrets(id)?, Some(detail.summary.name))
+        }
+        None => (None, Vec::new(), None),
+    };
+    let dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target };
+    let path = state
+        .logs
+        .start(&tab_id, &target, &dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"))
+        .map_err(|_| CommandError::new("log.start_failed"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(async)]
+pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<String>) -> Res<()> {
+    state.logs.write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
+}
+
+/// `reason`: "disconnected", "closed" (tab closed) or "stopped" (by the user).
+#[tauri::command(async)]
+pub fn terminal_log_stop(state: State<'_, AppState>, tab_id: String, reason: String) {
+    let text = match reason.as_str() {
+        "disconnected" => "disconnected",
+        "closed" => "tab closed",
+        _ => "recording stopped",
+    };
+    state.logs.stop(&tab_id, text, crate::platform::local_time());
 }
 
 // ----- central credentials ----------------------------------------------------------------
@@ -965,6 +1012,26 @@ mod lock_tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn locking_notes_running_recordings_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let target = crate::terminal_log::LogTarget {
+            session_id: None,
+            session_name: None,
+            protocol: "telnet".into(),
+            host: "router".into(),
+            port: 23,
+            user: None,
+        };
+        let at = crate::platform::local_time();
+        let path = state.logs.start("t1", &target, dir.path(), Vec::new(), at, "1.1.0").unwrap();
+        state.lock_vault();
+        assert!(state.logs.is_recording("t1"));
+        state.logs.stop("t1", "disconnected", at);
+        assert!(std::fs::read_to_string(path).unwrap().contains("[vault locked "));
     }
 
     #[tokio::test]

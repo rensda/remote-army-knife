@@ -14,6 +14,22 @@ pub enum PlatformEvent {
 mod windows;
 pub mod webview2;
 
+/// The user's documents folder (Windows: Known Folder "Documents").
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return windows::documents_dir();
+    #[cfg(not(windows))]
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents"))
+}
+
+/// Local wall-clock time.
+pub fn local_time() -> crate::terminal_log::LocalTime {
+    #[cfg(windows)]
+    return windows::local_time();
+    #[cfg(not(windows))]
+    crate::terminal_log::LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
+}
+
 /// Show a clear message and quit when the WebView2 Runtime is missing (Windows only).
 pub fn require_webview2() {
     #[cfg(windows)]

@@ -14,6 +14,7 @@ pub mod service;
 pub mod settings;
 pub mod ssh;
 pub mod telnet;
+pub mod terminal_log;
 pub mod vnc;
 
 use commands::AppState;
@@ -92,6 +93,7 @@ pub fn run() {
     init_diagnostic_log();
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
+    *state.log_dir.lock().unwrap_or_else(|e| e.into_inner()) = paths.log_dir.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -118,6 +120,9 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::terminal_log_start,
+            commands::terminal_log_write,
+            commands::terminal_log_stop,
             commands::credentials_list,
             commands::credential_save,
             commands::credential_delete,
@@ -197,6 +202,7 @@ pub fn run() {
             handle.state::<AppState>().telnet.close_all();
             handle.state::<AppState>().rdp.close_all();
             handle.state::<AppState>().vnc.close_all();
+            handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }

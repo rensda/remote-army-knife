@@ -60,6 +60,11 @@ pub struct SessionOptionsDto {
     pub vnc_clipboard: bool,
     /// SSH session id used as tunnel host.
     pub vnc_tunnel: Option<String>,
+    #[serde(default)]
+    pub log_enabled: bool,
+    /// Absolute folder for recordings; empty or missing = default folder.
+    #[serde(default)]
+    pub log_dir: Option<String>,
 }
 
 impl Default for SessionOptionsDto {
@@ -83,6 +88,8 @@ impl From<SessionOptions> for SessionOptionsDto {
             vnc_view_only: o.vnc_view_only,
             vnc_clipboard: o.vnc_clipboard,
             vnc_tunnel: o.vnc_tunnel.map(|u| u.to_string()),
+            log_enabled: o.log_enabled,
+            log_dir: o.log_dir,
         }
     }
 }
@@ -102,6 +109,8 @@ impl From<SessionOptionsDto> for SessionOptions {
             vnc_view_only: o.vnc_view_only,
             vnc_clipboard: o.vnc_clipboard,
             vnc_tunnel: o.vnc_tunnel.as_deref().and_then(|s| rm_vault::Uuid::parse_str(s).ok()),
+            log_enabled: o.log_enabled,
+            log_dir: o.log_dir.filter(|d| !d.trim().is_empty()),
         }
     }
 }

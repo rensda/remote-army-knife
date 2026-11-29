@@ -57,6 +57,20 @@ export interface SessionOptions {
   vncClipboard?: boolean;
   /** SSH session id used as tunnel host. */
   vncTunnel?: string | null;
+  /** SSH/Telnet: record every connection as readable text. */
+  logEnabled?: boolean;
+  /** Absolute folder for recordings; null = default folder. */
+  logDir?: string | null;
+}
+
+/** Header data of a recording (the folder is decided by the core). */
+export interface LogTarget {
+  sessionId: string | null;
+  sessionName?: string | null;
+  protocol: string;
+  host: string;
+  port: number;
+  user: string | null;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {
