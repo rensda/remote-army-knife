@@ -1,6 +1,7 @@
 pub mod autolock;
 pub mod clipboard;
 pub mod commands;
+pub mod desktop;
 pub mod dto;
 pub mod files;
 pub mod hostkeys;
@@ -11,6 +12,7 @@ pub mod service;
 pub mod settings;
 pub mod ssh;
 pub mod telnet;
+pub mod vnc;
 
 use commands::AppState;
 use service::VaultService;

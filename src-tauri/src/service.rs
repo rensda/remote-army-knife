@@ -12,6 +12,7 @@ use rm_vault::{
 use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
+use crate::vnc::VncParams;
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
 use crate::settings::Settings;
@@ -305,6 +306,16 @@ impl VaultService {
             && valid_rdp_options(&input.options);
         if !valid {
             return Err(CommandError::invalid());
+        }
+        // A VNC tunnel must name an existing SSH session.
+        if let Some(t) = &input.options.vnc_tunnel {
+            let ok = Uuid::parse_str(t)
+                .ok()
+                .and_then(|u| self.vault().ok()?.data.sessions.iter().find(|s| s.id == u).map(|s| s.protocol))
+                .is_some_and(|p| p == Protocol::Ssh);
+            if !ok {
+                return Err(CommandError::invalid());
+            }
         }
         if let Some(f) = folder {
             if !self.folder_exists(f)? {
@@ -600,6 +611,59 @@ impl VaultService {
         })
     }
 
+    // ----- VNC ---------------------------------------------------------------------------
+
+    pub fn vnc_params(&self, session_id: &str) -> Res<VncParams> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Vnc {
+            return Err(CommandError::invalid());
+        }
+        let password = match &s.auth {
+            Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
+            _ => None,
+        };
+        let (tunnel, tunnel_name) = match s.options.vnc_tunnel {
+            None => (None, None),
+            Some(t) => {
+                let jump = self
+                    .vault()?
+                    .data
+                    .sessions
+                    .iter()
+                    .find(|j| j.id == t && j.protocol == Protocol::Ssh)
+                    .ok_or_else(|| CommandError::new("vnc.tunnel_session_missing"))?;
+                (Some(self.connect_params(&jump.id.to_string(), 80, 24)?), Some(jump.name.clone()))
+            }
+        };
+        Ok(VncParams {
+            host: s.host.clone(),
+            port: s.port,
+            password,
+            quality: s.options.vnc_quality,
+            view_only: s.options.vnc_view_only,
+            clipboard: s.options.vnc_clipboard,
+            tunnel,
+            tunnel_name,
+            session_id: Some(s.id.to_string()),
+        })
+    }
+
+    pub fn quick_vnc_params(&self, host: &str, port: u16) -> Res<VncParams> {
+        self.vault()?;
+        let o = SessionOptions::default();
+        Ok(VncParams {
+            host: host.to_string(),
+            port,
+            password: None,
+            quality: o.vnc_quality,
+            view_only: o.vnc_view_only,
+            clipboard: o.vnc_clipboard,
+            tunnel: None,
+            tunnel_name: None,
+            session_id: None,
+        })
+    }
+
     /// The remembered certificate fingerprint for host:port.
     pub fn rdp_known_cert(&self, host: &str, port: u16) -> Res<Option<String>> {
         let host = hostkeys::normalize_host(host);
@@ -837,6 +901,61 @@ mod tests {
         let mut f = unlocked();
         let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
         assert_eq!(f.svc.rdp_params(&ssh).err().unwrap().code, "input.invalid");
+    }
+
+    #[test]
+    fn vnc_params_reads_options_password_and_tunnel() {
+        let mut f = unlocked();
+        let jump = f.svc.session_save(input("jump", Protocol::Ssh, pw("sshpw"))).unwrap();
+        let mut i = input("console", Protocol::Vnc, pw("vncpw"));
+        i.host = "localhost".into();
+        i.options.vnc_quality = rm_vault::VncQuality::Low;
+        i.options.vnc_view_only = true;
+        i.options.vnc_clipboard = false;
+        i.options.vnc_tunnel = Some(jump.clone());
+        let id = f.svc.session_save(i).unwrap();
+        let p = f.svc.vnc_params(&id).unwrap();
+        assert_eq!((p.host.as_str(), p.port), ("localhost", 5900));
+        assert_eq!(p.password.as_deref().map(|s| s.as_str()), Some("vncpw"));
+        assert_eq!(p.quality, rm_vault::VncQuality::Low);
+        assert!(p.view_only && !p.clipboard);
+        let t = p.tunnel.expect("tunnel params");
+        assert_eq!((t.host.as_str(), t.port), ("host.example", 22));
+        assert_eq!(p.tunnel_name.as_deref(), Some("jump"));
+        assert_eq!(p.session_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn vnc_params_without_tunnel_session_reports_missing() {
+        let mut f = unlocked();
+        let jump = f.svc.session_save(input("jump", Protocol::Ssh, pw("x"))).unwrap();
+        let mut i = input("console", Protocol::Vnc, pw("x"));
+        i.options.vnc_tunnel = Some(jump.clone());
+        let id = f.svc.session_save(i).unwrap();
+        f.svc.session_delete(&jump).unwrap();
+        assert_eq!(f.svc.vnc_params(&id).err().unwrap().code, "vnc.tunnel_session_missing");
+        assert_eq!(f.svc.vnc_params(&jump).err().unwrap().code, "session.not_found");
+    }
+
+    #[test]
+    fn session_save_rejects_tunnel_to_non_ssh_session() {
+        let mut f = unlocked();
+        let rdp = f.svc.session_save(input("dc", Protocol::Rdp, pw("x"))).unwrap();
+        let mut i = input("console", Protocol::Vnc, pw("x"));
+        i.options.vnc_tunnel = Some(rdp);
+        assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid");
+        let mut j = input("console", Protocol::Vnc, pw("x"));
+        j.options.vnc_tunnel = Some(Uuid::new_v4().to_string());
+        assert_eq!(f.svc.session_save(j).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn quick_vnc_params_defaults() {
+        let f = unlocked();
+        let p = f.svc.quick_vnc_params("server", 5901).unwrap();
+        assert_eq!((p.host.as_str(), p.port), ("server", 5901));
+        assert!(p.password.is_none() && p.tunnel.is_none() && !p.view_only && p.clipboard);
+        assert_eq!(p.quality, rm_vault::VncQuality::High);
     }
 
     #[test]

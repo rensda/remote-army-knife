@@ -21,7 +21,7 @@ use ironrdp_cliprdr::CliprdrClient;
 use super::cert::CertState;
 use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
 use super::connect::{Connected, RdpError};
-use super::frames::{FrameSink, Rect};
+use crate::desktop::frames::{FrameSink, Rect};
 use super::input::{to_operations, RdpInput};
 use crate::ssh::manager::Closeable;
 

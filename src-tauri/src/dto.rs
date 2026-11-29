@@ -2,7 +2,7 @@
 //! except the explicit return value of `reveal_secret`. Input types that contain
 //! secrets typed by the user wipe them on drop and have no `Debug`.
 
-use rm_vault::{Charset, Protocol, RdpResolution, SessionOptions, TerminalTheme, VaultError};
+use rm_vault::{Charset, Protocol, RdpResolution, SessionOptions, TerminalTheme, VaultError, VncQuality};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -51,6 +51,11 @@ pub struct SessionOptionsDto {
     pub rdp_resolution: RdpResolution,
     pub rdp_color_depth: u8,
     pub rdp_clipboard: bool,
+    pub vnc_quality: VncQuality,
+    pub vnc_view_only: bool,
+    pub vnc_clipboard: bool,
+    /// SSH session id used as tunnel host.
+    pub vnc_tunnel: Option<String>,
 }
 
 impl Default for SessionOptionsDto {
@@ -70,6 +75,10 @@ impl From<SessionOptions> for SessionOptionsDto {
             rdp_resolution: o.rdp_resolution,
             rdp_color_depth: o.rdp_color_depth,
             rdp_clipboard: o.rdp_clipboard,
+            vnc_quality: o.vnc_quality,
+            vnc_view_only: o.vnc_view_only,
+            vnc_clipboard: o.vnc_clipboard,
+            vnc_tunnel: o.vnc_tunnel.map(|u| u.to_string()),
         }
     }
 }
@@ -85,6 +94,10 @@ impl From<SessionOptionsDto> for SessionOptions {
             rdp_resolution: o.rdp_resolution,
             rdp_color_depth: o.rdp_color_depth,
             rdp_clipboard: o.rdp_clipboard,
+            vnc_quality: o.vnc_quality,
+            vnc_view_only: o.vnc_view_only,
+            vnc_clipboard: o.vnc_clipboard,
+            vnc_tunnel: o.vnc_tunnel.as_deref().and_then(|s| rm_vault::Uuid::parse_str(s).ok()),
         }
     }
 }

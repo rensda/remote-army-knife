@@ -36,6 +36,17 @@ pub fn clear_pending() {
     }
 }
 
+/// Whether `text` is the vault secret we copied and have not cleared yet. Remote desktops
+/// must not receive it just because their tab got the focus.
+pub fn is_pending_secret(text: &str) -> bool {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_deref().is_some_and(|s| s.as_str() == text)
+}
+
+#[cfg(test)]
+pub(crate) fn set_pending_for_test(text: Option<&str>) {
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = text.map(|t| Zeroizing::new(t.to_string()));
+}
+
 #[cfg(windows)]
 fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
     use arboard::SetExtWindows;
@@ -46,4 +57,18 @@ fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::E
 #[cfg(not(windows))]
 fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
     cb.set_text(text)
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    #[test]
+    fn pending_secret_is_recognised_only_while_pending() {
+        set_pending_for_test(Some("Tresor-Geheimnis"));
+        assert!(is_pending_secret("Tresor-Geheimnis"));
+        assert!(!is_pending_secret("etwas anderes"));
+        set_pending_for_test(None);
+        assert!(!is_pending_secret("Tresor-Geheimnis"));
+    }
 }

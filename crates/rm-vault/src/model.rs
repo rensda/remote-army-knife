@@ -102,6 +102,14 @@ pub struct SessionOptions {
     pub rdp_color_depth: u8,
     /// RDP: share clipboard text in both directions.
     pub rdp_clipboard: bool,
+    /// VNC: picture quality.
+    pub vnc_quality: VncQuality,
+    /// VNC: show only, send no input.
+    pub vnc_view_only: bool,
+    /// VNC: share clipboard text in both directions.
+    pub vnc_clipboard: bool,
+    /// VNC: SSH session used as tunnel host (VNC host/port as seen from there).
+    pub vnc_tunnel: Option<Uuid>,
 }
 
 /// RDP desktop size: follow the tab, or a fixed size that is only scaled.
@@ -115,6 +123,15 @@ pub enum RdpResolution {
 
 pub const DEFAULT_RDP_COLOR_DEPTH: u8 = 32;
 
+/// VNC picture quality: 32 bpp, or 16 bpp for slow links.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VncQuality {
+    #[default]
+    High,
+    Low,
+}
+
 impl Default for SessionOptions {
     fn default() -> Self {
         SessionOptions {
@@ -126,6 +143,10 @@ impl Default for SessionOptions {
             rdp_resolution: RdpResolution::Fit,
             rdp_color_depth: DEFAULT_RDP_COLOR_DEPTH,
             rdp_clipboard: true,
+            vnc_quality: VncQuality::High,
+            vnc_view_only: false,
+            vnc_clipboard: true,
+            vnc_tunnel: None,
         }
     }
 }
@@ -211,6 +232,20 @@ mod tests {
             options: SessionOptions::default(),
             modified_ms: now_ms(),
         }
+    }
+
+    #[test]
+    fn old_vault_without_vnc_fields_loads_with_defaults() {
+        #[derive(serde::Serialize)]
+        struct OldOptions {
+            font_size: u16,
+        }
+        let bytes = rmp_serde::to_vec_named(&OldOptions { font_size: 12 }).unwrap();
+        let o: SessionOptions = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(o.vnc_quality, VncQuality::High);
+        assert!(!o.vnc_view_only);
+        assert!(o.vnc_clipboard);
+        assert_eq!(o.vnc_tunnel, None);
     }
 
     #[test]

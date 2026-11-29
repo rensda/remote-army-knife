@@ -49,6 +49,12 @@ export interface SessionOptions {
   rdpResolution?: RdpResolution;
   rdpColorDepth?: 16 | 24 | 32;
   rdpClipboard?: boolean;
+  /** VNC (missing in older data → core defaults: high, off, on, none). */
+  vncQuality?: "high" | "low";
+  vncViewOnly?: boolean;
+  vncClipboard?: boolean;
+  /** SSH session id used as tunnel host. */
+  vncTunnel?: string | null;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {
@@ -59,6 +65,10 @@ export const DEFAULT_OPTIONS: SessionOptions = {
   rdpResolution: { mode: "fit" },
   rdpColorDepth: 32,
   rdpClipboard: true,
+  vncQuality: "high",
+  vncViewOnly: false,
+  vncClipboard: true,
+  vncTunnel: null,
 };
 
 export interface SessionDetail extends SessionSummary {
