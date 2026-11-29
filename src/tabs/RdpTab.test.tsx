@@ -101,14 +101,54 @@ test("quick_connect_tab_passes_host_port_and_user", async () => {
   );
 });
 
-test("keys go out as scan codes, characters without one as unicode", async () => {
+test("printable characters go out as unicode, special keys as scan codes", async () => {
   await connected();
   fireEvent.keyDown(desktop(), { code: "KeyA", key: "a" });
   fireEvent.keyUp(desktop(), { code: "ArrowLeft", key: "ArrowLeft" });
   fireEvent.keyDown(desktop(), { code: "", key: "€" });
-  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0x1e, down: true });
+  fireEvent.keyDown(desktop(), { code: "Space", key: " " });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "a", down: true });
   expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0xe04b, down: false });
   expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "€", down: true });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0x39, down: true });
+});
+
+test("umlauts do not depend on the server keyboard layout", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "Semicolon", key: "ö" });
+  // Shift released before the key: keyup reports another character, the same one must go up.
+  fireEvent.keyUp(desktop(), { code: "Semicolon", key: "Ö" });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "ö", down: true });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "ö", down: false });
+  expect(api.rdpInput).not.toHaveBeenCalledWith("t1", expect.objectContaining({ scancode: 0x27 }));
+});
+
+test("AltGr characters go out as unicode and the fake Ctrl is released on the server", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "ControlLeft", key: "Control", ctrlKey: true });
+  fireEvent.keyDown(desktop(), { code: "AltRight", key: "AltGraph", ctrlKey: true, altKey: true, modifierAltGraph: true });
+  fireEvent.keyDown(desktop(), { code: "KeyQ", key: "@", ctrlKey: true, altKey: true, modifierAltGraph: true });
+  fireEvent.keyUp(desktop(), { code: "AltRight", key: "AltGraph" });
+  const calls = vi.mocked(api.rdpInput).mock.calls.map((c) => c[1]);
+  expect(calls).toEqual([
+    { type: "key", scancode: 0x1d, down: true },
+    { type: "key", scancode: 0x1d, down: false },
+    { type: "unicode", ch: "@", down: true },
+  ]);
+});
+
+test("ctrl shortcuts keep using scan codes", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "KeyC", key: "c", ctrlKey: true });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "key", scancode: 0x2e, down: true });
+});
+
+test("dead keys wait for the composed character", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "Equal", key: "Dead" });
+  expect(api.rdpInput).not.toHaveBeenCalled();
+  fireEvent.keyDown(desktop(), { code: "KeyE", key: "é" });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "é", down: true });
 });
 
 test("blur_releases_all_pressed_keys", async () => {

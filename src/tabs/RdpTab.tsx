@@ -39,6 +39,9 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   const update = useTabs((s) => s.update);
 
   const send = useCallback((e: RdpInput) => api.rdpInput(tab.id, e).catch(() => {}), [tab.id]);
+  /** Scan codes the server currently sees pressed; characters sent as unicode, by key. */
+  const pressed = useRef(new Set<number>());
+  const unicodeDown = useRef(new Map<string, string>());
 
   const setDesktop = useCallback((w: number, h: number) => {
     remote.current = { w, h };
@@ -224,6 +227,8 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   };
   const onBlur = () => {
     window.clearInterval(clipTimer.current);
+    unicodeDown.current.clear();
+    pressed.current.clear();
     releaseAll();
   };
   useEffect(() => () => window.clearInterval(clipTimer.current), []);
@@ -249,14 +254,51 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     }
     e.preventDefault();
     if (tab.state !== "connected") return;
+    const altGr = e.getModifierState("AltGraph");
     // Ctrl+Alt+Del always goes to the local Windows; like mstsc, Ctrl+Alt+End stands in.
-    if (e.code === "End" && e.ctrlKey && e.altKey) {
+    if (e.code === "End" && e.ctrlKey && e.altKey && !altGr) {
       if (down) send({ type: "ctrlAltDel" });
       return;
     }
+    // A character sent as unicode goes up as the same character, even if Shift or AltGr
+    // was released first and the key now reports another one.
+    const charKey = e.code || e.key;
+    if (!down) {
+      const ch = unicodeDown.current.get(charKey);
+      if (ch !== undefined) {
+        unicodeDown.current.delete(charKey);
+        send({ type: "unicode", ch, down: false });
+        return;
+      }
+    }
+    // AltGr arrives from Windows as Ctrl + AltRight. Its character goes out as unicode, so
+    // the server must not keep the fake Ctrl pressed nor see AltRight at all.
+    if (e.key === "AltGraph") {
+      if (down && pressed.current.has(0x1d)) {
+        pressed.current.delete(0x1d);
+        send({ type: "key", scancode: 0x1d, down: false });
+      }
+      return;
+    }
+    // Dead keys (^, ´, `) wait for the composed character; IME composition is not ours.
+    if (e.key === "Dead" || e.nativeEvent.isComposing) return;
+    // Printable characters as unicode: independent of the server's keyboard layout
+    // (umlauts, AltGr characters). Shortcuts with Ctrl/Alt/Win and special keys keep their
+    // scan codes, so Ctrl+C and friends work as on a local keyboard.
+    const printable = [...e.key].length === 1 && e.key !== " ";
+    if (down && printable && (altGr || (!e.ctrlKey && !e.altKey && !e.metaKey))) {
+      unicodeDown.current.set(charKey, e.key);
+      send({ type: "unicode", ch: e.key, down: true });
+      return;
+    }
     const scancode = scancodeFor(e.code);
-    if (scancode !== undefined) send({ type: "key", scancode, down });
-    else if ([...e.key].length === 1) send({ type: "unicode", ch: e.key, down });
+    if (scancode !== undefined) {
+      if (down) pressed.current.add(scancode);
+      else pressed.current.delete(scancode);
+      send({ type: "key", scancode, down });
+    } else if (printable) {
+      send({ type: "unicode", ch: e.key, down });
+    }
   };
 
   const position = (e: PointerEvent | WheelEvent) => {
