@@ -50,6 +50,8 @@ pub struct ClipBridge<L: LocalClipboard> {
     last: Option<[u8; 32]>,
     /// Hash of the text we announced: the only text the server may fetch.
     announced: Option<[u8; 32]>,
+    /// A vault secret copied with "copy password" never leaves the machine (spec 9).
+    is_secret: fn(&str) -> bool,
 }
 
 impl<L: LocalClipboard> std::fmt::Debug for ClipBridge<L> {
@@ -69,7 +71,17 @@ impl<L: LocalClipboard + 'static> ironrdp_core::AsAny for ClipBridge<L> {
 
 impl<L: LocalClipboard> ClipBridge<L> {
     pub fn new(local: L, queue: ClipQueue) -> Self {
-        ClipBridge { local, queue, last: None, announced: None }
+        Self::with_secret_check(local, queue, crate::clipboard::is_pending_secret)
+    }
+
+    pub fn with_secret_check(local: L, queue: ClipQueue, is_secret: fn(&str) -> bool) -> Self {
+        ClipBridge { local, queue, last: None, announced: None, is_secret }
+    }
+
+    /// The local text that may be offered: not empty and not a vault secret.
+    fn offerable_text(&mut self) -> Option<String> {
+        let secret = self.is_secret;
+        self.local.get_text().filter(|t| !t.is_empty() && !secret(t))
     }
 
     #[cfg(test)]
@@ -86,7 +98,7 @@ impl<L: LocalClipboard> ClipBridge<L> {
     /// text, an empty format list is sent: the channel only becomes ready after the first
     /// format list, so it must go out even when there is nothing to offer.
     fn announce(&mut self, force: bool) {
-        let Some(text) = self.local.get_text().filter(|t| !t.is_empty()) else {
+        let Some(text) = self.offerable_text() else {
             if force {
                 tracing::debug!("clipboard: sending empty format list (no local text)");
                 self.announced = None;
@@ -146,7 +158,7 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
         // Only the text we announced (while the tab had focus) may leave the machine; the
         // server must not read whatever was copied since, e.g. a password in another tab.
         let text = (request.format == ClipboardFormatId::CF_UNICODETEXT)
-            .then(|| self.local.get_text())
+            .then(|| self.offerable_text())
             .flatten()
             .filter(|t| self.announced.is_some() && self.announced == Some(digest(t)))
             .filter(|t| t.encode_utf16().count() * 2 <= MAX_CLIP_BYTES);
@@ -241,6 +253,39 @@ mod tests {
         assert!(b.local().sets.is_empty());
         b.on_format_data_response(FormatDataResponse::new_error());
         assert!(b.local().sets.is_empty());
+    }
+
+    #[test]
+    fn rdp_clipboard_never_offers_pending_secret() {
+        let q = ClipQueue::default();
+        let clip = FakeClip { text: Some("Tresor-Geheimnis".into()), sets: Vec::new() };
+        let mut b = ClipBridge::with_secret_check(clip, q.clone(), |t| t == "Tresor-Geheimnis");
+        b.on_request_format_list();
+        assert!(
+            matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f.is_empty()),
+            "forced announce offers nothing"
+        );
+        b.poll();
+        assert!(q.take().is_empty(), "the secret is never announced");
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+        // once the clipboard holds normal text again, it is offered as before
+        b.local_mut().text = Some("normal".into());
+        b.poll();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()));
+    }
+
+    #[test]
+    fn a_secret_copied_after_the_announce_is_not_sent() {
+        let q = ClipQueue::default();
+        let clip = FakeClip { text: Some("Geheim".into()), sets: Vec::new() };
+        let mut b = ClipBridge::with_secret_check(clip, q.clone(), |t| t == "Geheim-markiert");
+        b.poll();
+        q.take();
+        // the announced text later becomes the pending secret (same text copied via "copy password")
+        b.is_secret = |t| t == "Geheim";
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 
     #[test]
