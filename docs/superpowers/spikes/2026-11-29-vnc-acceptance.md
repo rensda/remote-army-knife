@@ -38,7 +38,7 @@ Ergebnis gegen die Unraid-Konsole der VM `RDP-Test-WS2022` (QEMU, Sicherheit Non
 | 5 | SSH-Tunnel über den Unraid-Server (`localhost:5900`): keine Warnung, Statusleiste „über SSH-Tunnel“ | **ok** (QEMU lauscht auf `0.0.0.0:5900`, daher `localhost` über den Tunnel) |
 | 6 | Zwischenablage Text in beide Richtungen (QEMU unterstützt sie meist nicht; dann vermerken) | offen |
 | 7 | Tab schließen während der Passwortfrage; VM neu starten → „Erneut verbinden“ | offen |
-| 8 | fps mit Strg+Umschalt+F9 beim Scrollen | offen |
+| 8 | fps mit Strg+Umschalt+F9 beim Scrollen | **ok: 132 fps** (Unraid-Konsole, Release-Build) |
 
 ## Bekannte Einschränkungen (bewusst)
 
