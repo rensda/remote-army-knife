@@ -110,6 +110,7 @@ fn canary_session(port: u16) -> SessionInput {
             password: Some(SESSION_PW.into()),
             private_key: None,
             passphrase: None,
+            credential_id: None,
         },
         options: SessionOptionsDto::default(),
     }

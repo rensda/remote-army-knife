@@ -1,7 +1,7 @@
 // Mirrors src-tauri/src/dto.rs and settings.rs (serde camelCase).
 
 export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc";
-export type AuthKind = "none" | "password" | "key" | "agent";
+export type AuthKind = "none" | "password" | "key" | "agent" | "credential";
 export type SecretField = "password" | "privateKey" | "passphrase";
 
 export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc"];
@@ -33,6 +33,8 @@ export interface SessionSummary {
   username: string | null;
   favorite: boolean;
   authKind: AuthKind;
+  /** Set when authKind is "credential". */
+  credentialId?: string | null;
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized";
@@ -96,6 +98,34 @@ export interface AuthInput {
   password: string | null;
   privateKey: string | null;
   passphrase: string | null;
+  credentialId?: string | null;
+}
+
+/** A central credential (never contains the password). */
+export interface CredentialDto {
+  id: string;
+  name: string;
+  username: string;
+  notes: string;
+  hasPassword: boolean;
+  usedBy: string[];
+}
+
+export interface CredentialInput {
+  id: string | null;
+  name: string;
+  username: string;
+  /** null keeps the stored password. */
+  password: string | null;
+  notes: string;
+  allowDuplicate: boolean;
+}
+
+export type CredentialSaveResult = { kind: "saved"; id: string } | { kind: "duplicate"; id: string; name: string };
+
+export interface MergeGroup {
+  username: string;
+  sessions: { id: string; name: string }[];
 }
 
 export interface SessionInput {

@@ -236,6 +236,46 @@ pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField)
     Ok(state.svc().reveal_secret(&id, field)?.expose().to_string())
 }
 
+// ----- central credentials ----------------------------------------------------------------
+
+#[tauri::command(async)]
+pub fn credentials_list(state: State<'_, AppState>) -> Res<Vec<CredentialDto>> {
+    state.svc().credentials_list()
+}
+
+#[tauri::command(async)]
+pub fn credential_save(state: State<'_, AppState>, input: CredentialInput) -> Res<CredentialSaveResult> {
+    state.svc().credential_save(input)
+}
+
+#[tauri::command(async)]
+pub fn credential_delete(state: State<'_, AppState>, id: String) -> Res<()> {
+    state.svc().credential_delete(&id)
+}
+
+/// Explicit "show password" in the credentials dialog (spec 6.4).
+#[tauri::command(async)]
+pub fn credential_reveal(state: State<'_, AppState>, id: String) -> Res<String> {
+    Ok(state.svc().credential_reveal(&id)?.expose().to_string())
+}
+
+#[tauri::command(async)]
+pub fn credential_copy(state: State<'_, AppState>, id: String) -> Res<()> {
+    let secret = state.svc().credential_reveal(&id)?;
+    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
+        .map_err(|_| CommandError::new("clipboard.unavailable"))
+}
+
+#[tauri::command(async)]
+pub fn credential_merge_candidates(state: State<'_, AppState>) -> Res<Vec<MergeGroupDto>> {
+    state.svc().credential_merge_candidates()
+}
+
+#[tauri::command(async)]
+pub fn credential_merge(state: State<'_, AppState>, session_ids: Vec<String>, name: String) -> Res<String> {
+    state.svc().credential_merge(session_ids, name)
+}
+
 #[tauri::command(async)]
 pub fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<()> {
     let secret = state.svc().reveal_secret(&id, field)?;

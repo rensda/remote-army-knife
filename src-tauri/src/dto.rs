@@ -13,6 +13,8 @@ pub enum AuthKind {
     Password,
     Key,
     Agent,
+    /// Username and password from a central entry (`credential_id`).
+    Credential,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,8 @@ pub struct SessionSummary {
     pub username: Option<String>,
     pub favorite: bool,
     pub auth_kind: AuthKind,
+    /// Set when `auth_kind` is `Credential`.
+    pub credential_id: Option<String>,
 }
 
 /// Per-session options as the UI sees them (camelCase); stored as
@@ -139,6 +143,9 @@ pub struct AuthInput {
     pub password: Option<String>,
     pub private_key: Option<String>,
     pub passphrase: Option<String>,
+    /// For `AuthKind::Credential`.
+    #[serde(default)]
+    pub credential_id: Option<String>,
 }
 
 impl Drop for AuthInput {
@@ -147,6 +154,64 @@ impl Drop for AuthInput {
         self.private_key.zeroize();
         self.passphrase.zeroize();
     }
+}
+
+/// A central credential as the UI sees it: never the password itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialDto {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    pub notes: String,
+    pub has_password: bool,
+    /// Names of the sessions that use it, sorted.
+    pub used_by: Vec<String>,
+}
+
+/// Create (`id` = None) or change a central credential. `password`: None keeps the stored
+/// one. No `Debug`; the password is wiped on drop.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub username: String,
+    pub password: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    /// Save even if another entry has the same username and password.
+    #[serde(default)]
+    pub allow_duplicate: bool,
+}
+
+impl Drop for CredentialInput {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CredentialSaveResult {
+    Saved { id: String },
+    /// Not saved: entry `name` already has this username and password.
+    Duplicate { id: String, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRefDto {
+    pub id: String,
+    pub name: String,
+}
+
+/// Sessions that store the same username and password (shown without the password).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeGroupDto {
+    pub username: String,
+    pub sessions: Vec<SessionRefDto>,
 }
 
 #[derive(Deserialize)]
