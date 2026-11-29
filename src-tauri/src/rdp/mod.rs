@@ -17,3 +17,6 @@ pub struct RdpParams {
     /// Stored session, for "save password"; `None` for quick connect.
     pub session_id: Option<String>,
 }
+
+pub mod cert;
+pub mod config;
