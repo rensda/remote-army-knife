@@ -20,6 +20,7 @@ import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
+import { useTabCommand } from "../stores/tabCommands";
 
 const RESIZE_DELAY_MS = 100;
 
@@ -59,9 +60,13 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       .catch(() => setOptions(DEFAULT_OPTIONS));
   }, [tab.sessionId]);
 
+  /** The user ended the session from the tab menu: the "closed" event says so. */
+  const endedByUser = useRef(false);
+
   const connect = useCallback(() => {
     const tm = term.current;
     if (!tm) return;
+    endedByUser.current = false;
     setFailure(null);
     const data = new Channel<ArrayBuffer>();
     // Flow control: acknowledge output once xterm has processed it; the core pauses
@@ -94,8 +99,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           break;
         case "closed": {
           useSshPrompts.getState().clearTab(tab.id);
-          const message =
-            e.reason === "network"
+          const message = endedByUser.current
+            ? t("tabmenu.ended")
+            : e.reason === "network"
               ? t("terminal.network_lost", { message: e.message ?? "" })
               : e.exitStatus != null
                 ? t("terminal.closed_exit", { code: e.exitStatus })
@@ -256,6 +262,18 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   }, [copyOnSelect, options]);
 
   const preview = pasteText ? pastePreview(pasteText) : null;
+
+  useTabCommand(tab.id, (cmd) => {
+    if (cmd === "disconnect") {
+      endedByUser.current = true;
+      backend.close(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      setFailure(null);
+      update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
+    } else if (cmd === "reconnect" && tab.state === "disconnected" && unlocked) {
+      start();
+    }
+  });
 
   return (
     <div className="terminal-tab">

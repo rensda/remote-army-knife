@@ -11,6 +11,7 @@ import type { RdpEvent, RdpInput } from "../types";
 import { FramePainter } from "./desktop/canvas";
 import { scancodeFor } from "./desktop/scancodes";
 import { useDesktopInput, type DesktopInput } from "./desktop/useDesktopInput";
+import { useTabCommand } from "../stores/tabCommands";
 
 /** At most one resize request per this many ms (the server re-activates the session each time). */
 const RESIZE_DELAY_MS = 300;
@@ -67,7 +68,10 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     }
   }, [painter, tab.id]);
 
+  const endedByUser = useRef(false);
+
   const connect = useCallback(() => {
+    endedByUser.current = false;
     setFailure(null);
     const frames = new Channel<ArrayBuffer>();
     frames.onmessage = (buf) => {
@@ -157,7 +161,10 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           break;
         case "closed":
           useSshPrompts.getState().clearTab(tab.id);
-          update(tab.id, { state: "disconnected", info: { message: t("rdp.closed") } });
+          update(tab.id, {
+            state: "disconnected",
+            info: { message: endedByUser.current ? t("tabmenu.ended") : t("rdp.closed") },
+          });
           break;
       }
     };
@@ -268,6 +275,19 @@ export default function RdpTab({ tab }: { tab: Tab }) {
       clipTimer.current = window.setInterval(() => api.rdpClipboardPoll(tab.id).catch(() => {}), CLIPBOARD_POLL_MS);
     },
     onBlur: () => window.clearInterval(clipTimer.current),
+  });
+
+  useTabCommand(tab.id, (cmd) => {
+    if (cmd === "disconnect") {
+      endedByUser.current = true;
+      api.rdpClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
+    } else if (cmd === "reconnect" && tab.state === "disconnected") {
+      connect();
+    } else if (cmd === "ctrlAltDel" && tab.state === "connected") {
+      send({ type: "ctrlAltDel" });
+    }
   });
 
   return (

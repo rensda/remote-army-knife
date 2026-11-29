@@ -454,5 +454,19 @@
     "merge_name": "Nome della nuova credenziale",
     "merge_default_name": "Accesso condiviso",
     "merge": "Unisci"
+  },
+  "tabmenu": {
+    "end_session": "Termina sessione",
+    "reconnect": "Riconnetti",
+    "ctrl_alt_del": "Invia Ctrl+Alt+Canc",
+    "record_start": "Avvia registrazione",
+    "record_stop": "Interrompi registrazione",
+    "save_font_size": "Salva dimensione carattere per questa sessione",
+    "duplicate": "Duplica",
+    "edit": "Modifica sessione…",
+    "close": "Chiudi",
+    "close_others": "Chiudi le altre schede",
+    "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
+    "ended": "Sessione terminata."
   }
 }

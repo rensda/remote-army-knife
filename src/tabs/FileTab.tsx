@@ -16,6 +16,7 @@ import FileList from "./files/FileList";
 import { joinPath, parentPath } from "./files/path";
 import { isDirLike, sortEntries, type SortDir, type SortKey } from "./files/sort";
 import TransferList from "./files/TransferList";
+import { useTabCommand } from "../stores/tabCommands";
 
 type Dialog = { kind: "mkdir" } | { kind: "rename"; name: string } | { kind: "delete"; names: string[] } | null;
 
@@ -78,7 +79,10 @@ export default function FileTab({ tab }: { tab: Tab }) {
     [tab.id],
   );
 
+  const endedByUser = useRef(false);
+
   const connect = useCallback(() => {
+    endedByUser.current = false;
     setFailure(null);
     const events = new Channel<SshEvent>();
     const transfers = new Channel<TransferEvent>();
@@ -116,8 +120,11 @@ export default function FileTab({ tab }: { tab: Tab }) {
           break;
         case "closed": {
           useSshPrompts.getState().clearTab(tab.id);
-          const message =
-            e.reason === "network" ? t("terminal.network_lost", { message: e.message ?? "" }) : t("terminal.closed_by_server");
+          const message = endedByUser.current
+            ? t("tabmenu.ended")
+            : e.reason === "network"
+              ? t("terminal.network_lost", { message: e.message ?? "" })
+              : t("terminal.closed_by_server");
           update(tab.id, { state: "disconnected", info: { message } });
           break;
         }
@@ -277,6 +284,17 @@ export default function FileTab({ tab }: { tab: Tab }) {
 
   const onSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+
+  useTabCommand(tab.id, (cmd) => {
+    if (cmd === "disconnect") {
+      endedByUser.current = true;
+      api.filesClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+      update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
+    } else if (cmd === "reconnect" && tab.state === "disconnected") {
+      connect();
+    }
+  });
 
   return (
     <div

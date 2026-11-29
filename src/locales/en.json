@@ -454,5 +454,19 @@
     "merge_name": "Name for the new entry",
     "merge_default_name": "Shared login",
     "merge": "Merge"
+  },
+  "tabmenu": {
+    "end_session": "End session",
+    "reconnect": "Reconnect",
+    "ctrl_alt_del": "Send Ctrl+Alt+Del",
+    "record_start": "Start recording",
+    "record_stop": "Stop recording",
+    "save_font_size": "Save font size for this session",
+    "duplicate": "Duplicate",
+    "edit": "Edit session…",
+    "close": "Close",
+    "close_others": "Close other tabs",
+    "confirm_close_others": "Close the other tabs? {{count}} connections will be ended.",
+    "ended": "Session ended."
   }
 }

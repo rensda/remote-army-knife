@@ -1,3 +1,4 @@
+import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RdpTab from "./RdpTab";
@@ -317,4 +318,26 @@ test("Ctrl+Alt+End sends Ctrl+Alt+Del to the server, End itself is not sent", as
   expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
   expect(api.rdpInput).not.toHaveBeenCalledWith("t1", expect.objectContaining({ scancode: 0xe04f }));
   expect(screen.getByRole("button", { name: "Send Ctrl+Alt+Del" })).toHaveAttribute("title", "Or press Ctrl+Alt+End");
+});
+
+test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  expect(api.rdpClose).toHaveBeenCalledWith("t1");
+  const t = useTabs.getState().tabs[0];
+  expect(t.state).toBe("disconnected");
+  expect(t.info?.message).toBe("Session ended.");
+});
+
+test("reconnect_command_reconnects", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
+});
+
+test("ctrl_alt_del_command_sends_cad", async () => {
+  await connected();
+  act(() => tabCommands.send("t1", "ctrlAltDel"));
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
 });

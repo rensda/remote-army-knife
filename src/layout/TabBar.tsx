@@ -1,10 +1,16 @@
 import { useTranslation } from "react-i18next";
 import { usePointerDrag } from "../lib/pointerDrag";
 import { useSshPrompts } from "../stores/sshPrompts";
-import { useTabs } from "../stores/tabs";
+import { useTabs, type Tab } from "../stores/tabs";
 import { PROTOCOL_BADGE } from "../types";
 
-export default function TabBar({ onNewTab }: { onNewTab: () => void }) {
+interface Props {
+  onNewTab: () => void;
+  /** Right click on a tab (screen coordinates). */
+  onTabContextMenu?: (tab: Tab, x: number, y: number) => void;
+}
+
+export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
   const { t } = useTranslation();
   const { tabs, activeId, activate, close, move } = useTabs();
   const dragTab = usePointerDrag<number>({
@@ -37,6 +43,10 @@ export default function TabBar({ onNewTab }: { onNewTab: () => void }) {
             }
           }}
           onClick={() => activate(tab.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onTabContextMenu?.(tab, e.clientX, e.clientY);
+          }}
         >
           {waiting[tab.id] ? (
             <span className="tab-question" title="?">❓</span>

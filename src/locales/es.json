@@ -454,5 +454,19 @@
     "merge_name": "Nombre de la nueva credencial",
     "merge_default_name": "Inicio de sesión compartido",
     "merge": "Unificar"
+  },
+  "tabmenu": {
+    "end_session": "Terminar sesión",
+    "reconnect": "Volver a conectar",
+    "ctrl_alt_del": "Enviar Ctrl+Alt+Supr",
+    "record_start": "Iniciar grabación",
+    "record_stop": "Detener grabación",
+    "save_font_size": "Guardar tamaño de letra para esta sesión",
+    "duplicate": "Duplicar",
+    "edit": "Editar sesión…",
+    "close": "Cerrar",
+    "close_others": "Cerrar las demás pestañas",
+    "confirm_close_others": "¿Cerrar las demás pestañas? Se terminarán {{count}} conexiones.",
+    "ended": "Sesión terminada."
   }
 }

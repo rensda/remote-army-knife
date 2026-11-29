@@ -454,5 +454,19 @@
     "merge_name": "Nom du nouvel identifiant",
     "merge_default_name": "Connexion partagée",
     "merge": "Regrouper"
+  },
+  "tabmenu": {
+    "end_session": "Terminer la session",
+    "reconnect": "Se reconnecter",
+    "ctrl_alt_del": "Envoyer Ctrl+Alt+Suppr",
+    "record_start": "Démarrer l'enregistrement",
+    "record_stop": "Arrêter l'enregistrement",
+    "save_font_size": "Enregistrer la taille de police pour cette session",
+    "duplicate": "Dupliquer",
+    "edit": "Modifier la session…",
+    "close": "Fermer",
+    "close_others": "Fermer les autres onglets",
+    "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
+    "ended": "Session terminée."
   }
 }

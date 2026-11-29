@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { tabCommands } from "../stores/tabCommands";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
 import { api } from "../api";
@@ -171,4 +172,25 @@ test("ssh tab still uses ssh commands and shows no banner", async () => {
   expect(api.telnetConnect).not.toHaveBeenCalled();
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "disconnect"));
+  expect(api.sshClose).toHaveBeenCalledWith("t1");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(await screen.findByText("Session ended.")).toBeInTheDocument();
+});
+
+test("reconnect_command_reconnects", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
 });

@@ -1,10 +1,19 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import MainWindow from "./MainWindow";
 import { useVault } from "../stores/vault";
+import { useTabs } from "../stores/tabs";
 
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: vi.fn() }) }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ close: vi.fn(), setFullscreen: vi.fn(), isFullscreen: async () => false }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => null),
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
@@ -42,4 +51,60 @@ test("tools_menu_opens_the_credentials_dialog", async () => {
   await userEvent.click(screen.getByRole("menuitem", { name: "Tools" }));
   await userEvent.click(screen.getByRole("menuitem", { name: "Credentials…" }));
   expect(await screen.findByRole("dialog", { name: "Credentials" })).toBeInTheDocument();
+});
+
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+function withTabs(n: number, state: "connected" | "disconnected" = "connected") {
+  useVault.setState({
+    status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
+    tree: { folders: [], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  useTabs.setState({
+    tabs: Array.from({ length: n }, (_, i) => ({
+      id: `t${i}`,
+      sessionId: null,
+      protocol: "rdp" as const,
+      title: `dc0${i}`,
+      state,
+      target: { host: `dc0${i}`, port: 3389 },
+    })),
+    activeId: "t0",
+  });
+}
+
+test("close_others_asks_when_more_than_one_connected_tab_is_affected", async () => {
+  withTabs(3);
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc00/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+  expect(useTabs.getState().tabs).toHaveLength(3);
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Yes" }));
+  expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
+});
+
+test("close_others_without_question_for_one_connected_tab", async () => {
+  withTabs(2);
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc00/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+  expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
+});
+
+test("duplicate_opens_a_second_tab_of_the_same_session", async () => {
+  withTabs(1, "disconnected");
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc00/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+  const tabs = useTabs.getState().tabs;
+  expect(tabs).toHaveLength(2);
+  expect(tabs[1]).toMatchObject({ protocol: "rdp", title: "dc00", target: { host: "dc00", port: 3389 } });
+  expect(tabs[1].id).not.toBe("t0");
 });

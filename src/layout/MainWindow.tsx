@@ -24,6 +24,9 @@ import { useTabs } from "../stores/tabs";
 import { saveProblemOf, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
+import { tabMenuItems } from "./tabMenu";
+import { tabCommands } from "../stores/tabCommands";
+import type { Tab } from "../stores/tabs";
 import MenuBar, { type MenuDef } from "./MenuBar";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
@@ -105,6 +108,51 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     const protocol = asFiles ? "sftp" : s.protocol;
     tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
   };
+
+  /** A second tab for the same session or quick-connect target. */
+  const duplicateTab = (tab: Tab) =>
+    tabs.open({
+      id: newTabId(),
+      sessionId: tab.sessionId,
+      protocol: tab.protocol,
+      title: tab.title,
+      state: "placeholder",
+      target: tab.target,
+      info: { target: tab.info?.target },
+    });
+
+  /** Close all other tabs; ask first when more than one live connection would end. */
+  const closeOthers = (keep: Tab) => {
+    const others = tabs.tabs.filter((x) => x.id !== keep.id);
+    const closeAll = () => {
+      others.forEach((x) => tabs.close(x.id));
+      tabs.activate(keep.id);
+    };
+    const live = others.filter((x) => x.state === "connected" || x.state === "connecting").length;
+    if (live > 1) {
+      setDialog({ kind: "confirm", text: t("tabmenu.confirm_close_others", { count: live }), onConfirm: closeAll });
+    } else {
+      closeAll();
+    }
+  };
+
+  const openTabMenu = (tab: Tab, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: tabMenuItems(
+        tab,
+        { otherTabs: tabs.tabs.length - 1, recording: !!tab.info?.recording },
+        {
+          send: (cmd) => tabCommands.send(tab.id, cmd),
+          duplicate: () => duplicateTab(tab),
+          edit: () => tab.sessionId && setEditing({ sessionId: tab.sessionId, folderId: null }),
+          close: () => tabs.close(tab.id),
+          closeOthers: () => closeOthers(tab),
+        },
+        t,
+      ),
+    });
 
   const quickConnect = (q: QuickTarget) => {
     const title = `${q.user ? q.user + "@" : ""}${q.host}`;
@@ -372,6 +420,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         )}
         <main className="tab-area">
           <TabBar
+            onTabContextMenu={openTabMenu}
             onNewTab={() => {
               setSidebar(true);
               setTimeout(() => searchRef.current?.focus());

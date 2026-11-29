@@ -25,6 +25,8 @@ export interface Tab {
     /** VNC: name of the SSH tunnel session, view-only mode. */
     tunnel?: string;
     viewOnly?: boolean;
+    /** SSH/Telnet: file name of a running recording. */
+    recording?: string | null;
   };
 }
 
