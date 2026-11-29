@@ -114,6 +114,8 @@ fn canary_session(port: u16) -> SessionInput {
             credential_id: None,
         },
         options: SessionOptionsDto::default(),
+        base_modified_ms: None,
+        overwrite: false,
     }
 }
 
@@ -130,6 +132,8 @@ async fn no_secret_reaches_the_disk() {
 
     let mut svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
     svc.vault_create(&vault_dir.join("main.rmvault"), MASTER).unwrap();
+    // Saved like 1.1 (team upgrade declined), so a change elsewhere is a conflict below.
+    svc.vault_team_upgrade(false).unwrap();
     // The password lives in a central entry; the session refers to it (plan 8).
     let cred = match svc
         .credential_save(CredentialInput {
@@ -139,6 +143,8 @@ async fn no_secret_reaches_the_disk() {
             password: Some(SESSION_PW.into()),
             notes: String::new(),
             allow_duplicate: false,
+            base_modified_ms: None,
+            overwrite: false,
         })
         .unwrap()
     {

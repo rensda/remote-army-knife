@@ -2,7 +2,10 @@
 //! except the explicit return value of `reveal_secret`. Input types that contain
 //! secrets typed by the user wipe them on drop and have no `Debug`.
 
-use rm_vault::{Charset, Protocol, RdpResolution, SessionOptions, TerminalTheme, VaultError, VncQuality};
+use rm_vault::{
+    ChangeKind, Charset, MergeConflict, Protocol, RdpResolution, RecordKind, SessionOptions, Side, TerminalTheme,
+    VaultError, VncQuality,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -134,6 +137,22 @@ pub struct SessionDetail {
     pub has_password: bool,
     pub has_private_key: bool,
     pub has_passphrase: bool,
+    /// The state the editor shows; sent back as `SessionInput::base_modified_ms`.
+    pub modified_ms: i64,
+    /// `Benutzer@Rechner` of the last change (team vaults).
+    pub modified_by: Option<String>,
+    pub personal: PersonalSessionDto,
+}
+
+/// The values of a session that belong to this user. In a team vault they come from the
+/// local settings, falling back to the vault's values; otherwise they are the vault's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalSessionDto {
+    pub favorite: bool,
+    /// Zoom saved from the tab menu; `None` = `options.font_size`.
+    pub font_size: Option<u16>,
+    pub insecure_ack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -203,6 +222,44 @@ pub struct CredentialDto {
     pub has_password: bool,
     /// Names of the sessions that use it, sorted.
     pub used_by: Vec<String>,
+    /// The state the dialog shows; sent back as `CredentialInput::base_modified_ms`.
+    pub modified_ms: i64,
+    pub modified_by: Option<String>,
+}
+
+/// A record two people changed differently while sharing the vault (`vault_conflicts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeConflictDto {
+    pub kind: RecordKind,
+    pub key: String,
+    pub name: String,
+    pub mine: ChangeKind,
+    pub theirs: ChangeKind,
+    /// Who wrote the other version (`Benutzer@Rechner`), if known.
+    pub theirs_by: Option<String>,
+}
+
+impl From<&MergeConflict> for MergeConflictDto {
+    fn from(c: &MergeConflict) -> Self {
+        MergeConflictDto {
+            kind: c.kind,
+            key: c.key.clone(),
+            name: c.name.clone(),
+            mine: c.mine,
+            theirs: c.theirs,
+            theirs_by: c.theirs_by.clone(),
+        }
+    }
+}
+
+/// The user's choice for one conflicting record (`vault_resolve`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickDto {
+    pub kind: RecordKind,
+    pub key: String,
+    pub side: Side,
 }
 
 /// Create (`id` = None) or change a central credential. `password`: None keeps the stored
@@ -219,6 +276,11 @@ pub struct CredentialInput {
     /// Save even if another entry has the same username and password.
     #[serde(default)]
     pub allow_duplicate: bool,
+    /// `modified_ms` of the entry when the dialog showed it (see `SessionInput`).
+    #[serde(default)]
+    pub base_modified_ms: Option<i64>,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 impl Drop for CredentialInput {
@@ -268,6 +330,12 @@ pub struct SessionInput {
     pub auth: AuthInput,
     #[serde(default)]
     pub options: SessionOptionsDto,
+    /// `modified_ms` of the session when the editor opened it. Changed since (by a
+    /// colleague, taken over meanwhile) → `session.changed_elsewhere`, unless `overwrite`.
+    #[serde(default)]
+    pub base_modified_ms: Option<i64>,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -306,15 +374,22 @@ pub struct KnownHostDto {
     pub added_ms: i64,
 }
 
-/// Error returned to the UI: only a stable code that the UI translates.
+/// Error returned to the UI: a stable code that the UI translates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandError {
     pub code: String,
+    /// `Benutzer@Rechner` the message names: who holds the write lock (`vault.busy`) or
+    /// changed the record (`*.changed_elsewhere`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
 }
 
 impl CommandError {
     pub fn new(code: &str) -> Self {
-        CommandError { code: code.to_string() }
+        CommandError { code: code.to_string(), who: None }
+    }
+    pub fn with_who(code: &str, who: Option<String>) -> Self {
+        CommandError { code: code.to_string(), who }
     }
     pub fn locked() -> Self {
         Self::new("vault.locked")
@@ -330,8 +405,17 @@ impl CommandError {
     }
 }
 
+impl From<&VaultError> for CommandError {
+    fn from(e: &VaultError) -> Self {
+        match e {
+            VaultError::Busy { holder } => CommandError::with_who(e.code(), Some(holder.clone())),
+            _ => CommandError::new(e.code()),
+        }
+    }
+}
+
 impl From<VaultError> for CommandError {
     fn from(e: VaultError) -> Self {
-        CommandError::new(e.code())
+        CommandError::from(&e)
     }
 }

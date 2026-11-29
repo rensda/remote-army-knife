@@ -154,6 +154,20 @@ impl AppState {
 
 type Res<T> = Result<T, CommandError>;
 
+/// Run a call that may save the vault. Saving can wait up to 5 s for the write lock, so
+/// every such command is `async` (off the main thread). When a merge brought back deleted
+/// records because something still uses them, every window hears `vault-restored`.
+fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultService) -> Res<T>) -> Res<T> {
+    let mut svc = state.svc();
+    let result = call(&mut svc);
+    let names = if result.is_ok() { svc.take_restored() } else { Vec::new() };
+    drop(svc);
+    if !names.is_empty() {
+        let _ = app.emit("vault-restored", serde_json::json!({ "names": names }));
+    }
+    result
+}
+
 #[tauri::command(async)]
 pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
     state.svc().vault_status()
@@ -212,8 +226,32 @@ pub fn vault_recovery_dismiss(state: State<'_, AppState>) {
 }
 
 #[tauri::command(async)]
-pub fn vault_save(state: State<'_, AppState>) -> Res<()> {
-    state.svc().vault_save()
+pub fn vault_save(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_save())
+}
+
+/// Records both sides changed differently (after `vault.merge_conflict`).
+#[tauri::command(async)]
+pub fn vault_conflicts(state: State<'_, AppState>) -> Vec<MergeConflictDto> {
+    state.svc().vault_conflicts()
+}
+
+#[tauri::command(async)]
+pub fn vault_resolve(app: AppHandle, state: State<'_, AppState>, picks: Vec<PickDto>) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_resolve(picks))
+}
+
+/// The answer to `vault.upgrade_question`.
+#[tauri::command(async)]
+pub fn vault_team_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bool) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_team_upgrade(accept))
+}
+
+/// Continue with the master password a colleague set (after `vault.password_changed`).
+#[tauri::command(async)]
+pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
+    let password = Zeroizing::new(password);
+    saving(&app, &state, |svc| svc.vault_reopen(&password))
 }
 
 #[tauri::command(async)]
@@ -249,38 +287,45 @@ pub fn session_get(state: State<'_, AppState>, id: String) -> Res<SessionDetail>
 }
 
 #[tauri::command(async)]
-pub fn session_save(state: State<'_, AppState>, input: SessionInput) -> Res<String> {
-    state.svc().session_save(input)
+pub fn session_save(app: AppHandle, state: State<'_, AppState>, input: SessionInput) -> Res<String> {
+    saving(&app, &state, |svc| svc.session_save(input))
 }
 
 #[tauri::command(async)]
-pub fn session_delete(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.svc().session_delete(&id)
+pub fn session_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_delete(&id))
 }
 
 #[tauri::command(async)]
-pub fn session_duplicate(state: State<'_, AppState>, id: String) -> Res<String> {
-    state.svc().session_duplicate(&id)
+pub fn session_duplicate(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<String> {
+    saving(&app, &state, |svc| svc.session_duplicate(&id))
 }
 
 #[tauri::command(async)]
-pub fn session_move(state: State<'_, AppState>, id: String, folder_id: Option<String>) -> Res<()> {
-    state.svc().session_move(&id, folder_id)
+pub fn session_move(app: AppHandle, state: State<'_, AppState>, id: String, folder_id: Option<String>) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_move(&id, folder_id))
+}
+
+/// The star in the tree (personal in a team vault).
+#[tauri::command(async)]
+pub fn session_set_favorite(app: AppHandle, state: State<'_, AppState>, session_id: String, favorite: bool) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_set_favorite(&session_id, favorite))
 }
 
 #[tauri::command(async)]
 pub fn folder_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: Option<String>,
     parent_id: Option<String>,
     name: String,
 ) -> Res<String> {
-    state.svc().folder_save(id, parent_id, name)
+    saving(&app, &state, |svc| svc.folder_save(id, parent_id, name))
 }
 
 #[tauri::command(async)]
-pub fn folder_delete(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.svc().folder_delete(&id)
+pub fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    saving(&app, &state, |svc| svc.folder_delete(&id))
 }
 
 #[tauri::command(async)]
@@ -289,8 +334,8 @@ pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField)
 }
 
 #[tauri::command(async)]
-pub fn session_set_font_size(state: State<'_, AppState>, id: String, size: u16) -> Res<()> {
-    state.svc().session_set_font_size(&id, size)
+pub fn session_set_font_size(app: AppHandle, state: State<'_, AppState>, id: String, size: u16) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_set_font_size(&id, size))
 }
 
 // ----- tab windows -------------------------------------------------------------------------
@@ -395,13 +440,13 @@ pub fn credentials_list(state: State<'_, AppState>) -> Res<Vec<CredentialDto>> {
 }
 
 #[tauri::command(async)]
-pub fn credential_save(state: State<'_, AppState>, input: CredentialInput) -> Res<CredentialSaveResult> {
-    state.svc().credential_save(input)
+pub fn credential_save(app: AppHandle, state: State<'_, AppState>, input: CredentialInput) -> Res<CredentialSaveResult> {
+    saving(&app, &state, |svc| svc.credential_save(input))
 }
 
 #[tauri::command(async)]
-pub fn credential_delete(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.svc().credential_delete(&id)
+pub fn credential_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    saving(&app, &state, |svc| svc.credential_delete(&id))
 }
 
 /// Explicit "show password" in the credentials dialog (spec 6.4).
@@ -423,8 +468,8 @@ pub fn credential_merge_candidates(state: State<'_, AppState>) -> Res<Vec<MergeG
 }
 
 #[tauri::command(async)]
-pub fn credential_merge(state: State<'_, AppState>, session_ids: Vec<String>, name: String) -> Res<String> {
-    state.svc().credential_merge(session_ids, name)
+pub fn credential_merge(app: AppHandle, state: State<'_, AppState>, session_ids: Vec<String>, name: String) -> Res<String> {
+    saving(&app, &state, |svc| svc.credential_merge(session_ids, name))
 }
 
 #[tauri::command(async)]
@@ -538,8 +583,8 @@ pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
 }
 
 #[tauri::command(async)]
-pub fn known_host_delete(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.svc().known_host_delete(&id)
+pub fn known_host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    saving(&app, &state, |svc| svc.known_host_delete(&id))
 }
 
 #[tauri::command(async)]
@@ -1104,8 +1149,8 @@ pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<(
 }
 
 #[tauri::command(async)]
-pub fn session_ack_insecure(state: State<'_, AppState>, id: String) -> Res<()> {
-    state.svc().session_ack_insecure(&id)
+pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_ack_insecure(&id))
 }
 
 #[cfg(test)]
@@ -1124,6 +1169,7 @@ mod lock_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
         state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
+        state.svc().vault_team_upgrade(false).unwrap();
         let cred_input = |id: Option<String>, pw: &str| CredentialInput {
             id,
             name: "A".into(),
@@ -1131,6 +1177,8 @@ mod lock_tests {
             password: Some(pw.into()),
             notes: String::new(),
             allow_duplicate: false,
+            base_modified_ms: None,
+            overwrite: false,
         };
         let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap() else {
             panic!()
@@ -1155,6 +1203,8 @@ mod lock_tests {
                     credential_id: Some(cred.clone()),
                 },
                 options: SessionOptionsDto::default(),
+                base_modified_ms: None,
+                overwrite: false,
             })
             .unwrap();
         let target = crate::terminal_log::LogTarget {
