@@ -29,11 +29,26 @@ pub struct SystemClipboard;
 
 impl LocalClipboard for SystemClipboard {
     fn get_text(&mut self) -> Option<String> {
-        arboard::Clipboard::new().ok()?.get_text().ok()
+        let mut c = match arboard::Clipboard::new() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::debug!(error = %e, "clipboard: cannot open the local clipboard");
+                return None;
+            }
+        };
+        match c.get_text() {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::debug!(error = %e, "clipboard: no local text");
+                None
+            }
+        }
     }
     fn set_text(&mut self, t: &str) {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            let _ = c.set_text(t.to_string());
+        let result = arboard::Clipboard::new().and_then(|mut c| c.set_text(t.to_string()));
+        match result {
+            Ok(()) => tracing::debug!(chars = t.chars().count(), "clipboard: local clipboard set"),
+            Err(e) => tracing::warn!(error = %e, "clipboard: cannot write the local clipboard"),
         }
     }
 }
@@ -106,6 +121,7 @@ impl<L: LocalClipboard> ClipBridge<L> {
     fn announce(&mut self, force: bool) {
         let Some(text) = self.local.get_text().filter(|t| !t.is_empty()) else {
             if force {
+                tracing::debug!("clipboard: sending empty format list (no local text)");
                 self.announced = None;
                 self.queue.push(ClipboardMessage::SendInitiateCopy(Vec::new()));
             }
@@ -113,6 +129,7 @@ impl<L: LocalClipboard> ClipBridge<L> {
         };
         let d = digest(&text);
         if force || self.last != Some(d) {
+            tracing::debug!(chars = text.chars().count(), force, "clipboard: announcing local text in a format list");
             self.last = Some(d);
             self.announced = Some(d);
             self.queue.push(ClipboardMessage::SendInitiateCopy(unicode_text()));
@@ -139,13 +156,21 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
     fn on_ready(&mut self) {}
 
     fn on_request_format_list(&mut self) {
+        tracing::debug!("clipboard: server is ready (monitor ready), sending our format list");
         self.announce(true);
+    }
+
+    fn on_format_list_response(&mut self, ok: bool) {
+        tracing::debug!(ok, "clipboard: server answered our format list");
     }
 
     fn on_process_negotiated_capabilities(&mut self, _capabilities: ClipboardGeneralCapabilityFlags) {}
 
     fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
-        if available_formats.iter().any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT) {
+        let ids: Vec<u32> = available_formats.iter().map(|f| f.id.value()).collect();
+        let text = available_formats.iter().any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT);
+        tracing::debug!(formats = ?ids, text, "clipboard: server format list (remote copy)");
+        if text {
             self.queue.push(ClipboardMessage::SendInitiatePaste(ClipboardFormatId::CF_UNICODETEXT));
         }
     }
@@ -158,6 +183,12 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
             .flatten()
             .filter(|t| self.announced.is_some() && self.announced == Some(digest(t)))
             .filter(|t| t.encode_utf16().count() * 2 <= MAX_CLIP_BYTES);
+        tracing::debug!(
+            format = request.format.value(),
+            answered = text.is_some(),
+            announced = self.announced.is_some(),
+            "clipboard: server data request"
+        );
         let response = match text {
             Some(t) => FormatDataResponse::new_unicode_string(&t),
             None => FormatDataResponse::new_error(),
@@ -166,13 +197,17 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        tracing::debug!(error = response.is_error(), bytes = response.data().len(), "clipboard: server data response");
         // + 2 for the terminating NUL
         if response.is_error() || response.data().len() > MAX_CLIP_BYTES + 2 {
             return;
         }
-        if let Ok(text) = response.to_unicode_string() {
-            self.last = Some(digest(&text));
-            self.local.set_text(&text);
+        match response.to_unicode_string() {
+            Ok(text) => {
+                self.last = Some(digest(&text));
+                self.local.set_text(&text);
+            }
+            Err(e) => tracing::debug!(error = %e, "clipboard: server text is not valid UTF-16"),
         }
     }
 
@@ -344,3 +379,4 @@ mod review_tests {
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 }
+

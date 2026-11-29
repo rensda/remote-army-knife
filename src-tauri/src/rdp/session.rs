@@ -351,7 +351,13 @@ impl Session {
                 ClipboardMessage::SendInitiatePaste(format) => c.initiate_paste(format),
                 _ => continue,
             };
-            let Ok(msgs) = msgs else { continue };
+            let msgs = match msgs {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!(error = %e, "clipboard: message refused by the CLIPRDR channel");
+                    continue;
+                }
+            };
             let frame = match self.stage.process_svc_processor_messages(msgs) {
                 Ok(f) => f,
                 Err(e) => return Flow::End(protocol_end(e)),
