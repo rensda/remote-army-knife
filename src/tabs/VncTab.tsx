@@ -285,6 +285,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
       update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
     } else if (cmd === "reconnect" && tab.state === "disconnected") {
       void start();
+    } else if (cmd === "fullscreen") {
+      void toggleFullscreen();
     } else if (cmd === "ctrlAltDel" && tab.state === "connected") {
       send({ type: "ctrlAltDel" });
     }
@@ -292,15 +294,6 @@ export default function VncTab({ tab }: { tab: Tab }) {
 
   return (
     <div className="rdp-tab">
-      <div className="rdp-toolbar">
-        {!viewOnly && (
-          <button onClick={() => send({ type: "ctrlAltDel" })} disabled={tab.state !== "connected"} title={t("rdp.cad_hint")}>
-            {t("rdp.send_cad")}
-          </button>
-        )}
-        <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>
-        {viewOnly && <span className="muted">{t("status.view_only")}</span>}
-      </div>
       <div ref={box} className="rdp-desktop" tabIndex={0} role="application" aria-label={t("rdp.desktop_label")} {...input}>
         <canvas ref={canvas} className="rdp-canvas" />
         {showStats && (

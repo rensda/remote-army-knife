@@ -476,7 +476,8 @@
     "close": "Schließen",
     "close_others": "Andere Tabs schließen",
     "confirm_close_others": "Die anderen Tabs schließen? {{count}} Verbindungen werden beendet.",
-    "ended": "Sitzung beendet."
+    "ended": "Sitzung beendet.",
+    "fullscreen": "Vollbild (F11)"
   },
   "recording": {
     "active": "Aufzeichnung läuft",

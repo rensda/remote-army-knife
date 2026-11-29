@@ -42,6 +42,16 @@ test("rdp_and_vnc_menus_have_ctrl_alt_del", () => {
   expect(labels(tabMenuItems(tab({}), ctx, actions(), t))).not.toContain("tabmenu.ctrl_alt_del");
 });
 
+test("rdp_and_vnc_menus_offer_fullscreen", () => {
+  for (const protocol of ["rdp", "vnc"] as const) {
+    const a = actions();
+    const items = tabMenuItems(tab({ protocol }), ctx, a, t);
+    item(items, "tabmenu.fullscreen")!.onSelect();
+    expect(a.send).toHaveBeenCalledWith("fullscreen");
+  }
+  expect(labels(tabMenuItems(tab({}), ctx, actions(), t))).not.toContain("tabmenu.fullscreen");
+});
+
 test("vnc_view_only_greys_out_ctrl_alt_del", () => {
   const items = tabMenuItems(tab({ protocol: "vnc", info: { viewOnly: true } }), ctx, actions(), t);
   expect(item(items, "tabmenu.ctrl_alt_del")!.disabled).toBe(true);

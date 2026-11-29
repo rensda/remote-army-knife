@@ -476,7 +476,8 @@
     "close": "Chiudi",
     "close_others": "Chiudi le altre schede",
     "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
-    "ended": "Sessione terminata."
+    "ended": "Sessione terminata.",
+    "fullscreen": "Schermo intero (F11)"
   },
   "recording": {
     "active": "Registrazione in corso",

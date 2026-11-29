@@ -285,6 +285,8 @@ export default function RdpTab({ tab }: { tab: Tab }) {
       update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
     } else if (cmd === "reconnect" && tab.state === "disconnected") {
       connect();
+    } else if (cmd === "fullscreen") {
+      void toggleFullscreen();
     } else if (cmd === "ctrlAltDel" && tab.state === "connected") {
       send({ type: "ctrlAltDel" });
     }
@@ -292,16 +294,6 @@ export default function RdpTab({ tab }: { tab: Tab }) {
 
   return (
     <div className="rdp-tab">
-      <div className="rdp-toolbar">
-        <button
-          onClick={() => send({ type: "ctrlAltDel" })}
-          disabled={tab.state !== "connected"}
-          title={t("rdp.cad_hint")}
-        >
-          {t("rdp.send_cad")}
-        </button>
-        <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>
-      </div>
       <div
         ref={box}
         className="rdp-desktop"

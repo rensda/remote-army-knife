@@ -476,7 +476,8 @@
     "close": "Fermer",
     "close_others": "Fermer les autres onglets",
     "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
-    "ended": "Session terminée."
+    "ended": "Session terminée.",
+    "fullscreen": "Plein écran (F11)"
   },
   "recording": {
     "active": "Enregistrement en cours",

@@ -476,7 +476,8 @@
     "close": "Close",
     "close_others": "Close other tabs",
     "confirm_close_others": "Close the other tabs? {{count}} connections will be ended.",
-    "ended": "Session ended."
+    "ended": "Session ended.",
+    "fullscreen": "Full screen (F11)"
   },
   "recording": {
     "active": "Recording",

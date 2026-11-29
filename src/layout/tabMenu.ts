@@ -34,6 +34,7 @@ export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t
       onSelect: () => a.send("ctrlAltDel"),
       disabled: !connected || tab.info?.viewOnly === true,
     });
+    items.push({ label: t("tabmenu.fullscreen"), onSelect: () => a.send("fullscreen") });
   }
   if (TERMINAL.includes(tab.protocol)) {
     items.push(
