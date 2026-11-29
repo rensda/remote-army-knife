@@ -28,6 +28,10 @@ encrypted vault file** protected by a master password, so you can carry it anywh
   - Writes are atomic and keep a `.bak` copy.
   - Locks automatically when idle, on Win+L and on sleep.
   - "Copy password" clears the clipboard after 30 s and stays out of clipboard history.
+- **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
+- **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
+- **Session recording (SSH, Telnet):** readable text files named after host and time, stored passwords masked.
+- **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs.
 
 ## Install
 
