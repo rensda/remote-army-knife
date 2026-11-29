@@ -90,8 +90,18 @@ export function useDesktopInput(o: Options) {
       else pressed.current.delete(keyId);
       send({ kind: "key", code: e.code, key: e.key, down: d });
     };
+    // AltGr arrives from Windows as Ctrl + AltRight: the fake Ctrl must not stay pressed
+    // on the server, or it sees Ctrl+AltGr.
+    const releaseFakeCtrl = () => {
+      if (pressed.current.has("ControlLeft")) {
+        pressed.current.delete("ControlLeft");
+        send({ kind: "key", code: "ControlLeft", key: "Control", down: false });
+      }
+    };
     if (mode === "physical") {
-      if (!e.nativeEvent.isComposing) physical(down);
+      if (e.nativeEvent.isComposing) return;
+      if (e.key === "AltGraph" && down) releaseFakeCtrl();
+      physical(down);
       return;
     }
     // A character goes up as the same character, even if Shift/AltGr was released first.
@@ -103,13 +113,9 @@ export function useDesktopInput(o: Options) {
         return;
       }
     }
-    // AltGr arrives from Windows as Ctrl + AltRight: the server must not keep the fake
-    // Ctrl pressed nor see AltRight at all; the character itself follows.
+    // Characters mode: the server does not see AltRight at all; the character follows.
     if (e.key === "AltGraph") {
-      if (down && pressed.current.has("ControlLeft")) {
-        pressed.current.delete("ControlLeft");
-        send({ kind: "key", code: "ControlLeft", key: "Control", down: false });
-      }
+      if (down) releaseFakeCtrl();
       return;
     }
     if (e.key === "Dead" || e.nativeEvent.isComposing) return;

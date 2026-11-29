@@ -65,6 +65,19 @@ test("physical_mode_sends_dead_keys_and_altgr_as_keys", () => {
   ]);
 });
 
+test("physical_mode_altgr_releases_the_fake_ctrl", () => {
+  const { sent, desk } = setup("physical");
+  fireEvent.keyDown(desk, { code: "ControlLeft", key: "Control", ctrlKey: true });
+  fireEvent.keyDown(desk, { code: "AltRight", key: "AltGraph", ctrlKey: true, altKey: true, modifierAltGraph: true });
+  fireEvent.keyDown(desk, { code: "KeyQ", key: "@", ctrlKey: true, altKey: true, modifierAltGraph: true });
+  expect(sent).toEqual([
+    { kind: "key", code: "ControlLeft", key: "Control", down: true },
+    { kind: "key", code: "ControlLeft", key: "Control", down: false },
+    { kind: "key", code: "AltRight", key: "AltGraph", down: true },
+    { kind: "key", code: "KeyQ", key: "@", down: true },
+  ]);
+});
+
 test("Ctrl+Alt+End is Ctrl+Alt+Del, F11 and Ctrl+Shift+F9 stay local", () => {
   const { sent, desk } = setup();
   fireEvent.keyDown(desk, { code: "End", key: "End", ctrlKey: true, altKey: true });

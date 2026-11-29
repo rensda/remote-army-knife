@@ -428,6 +428,40 @@ pub fn outgoing_clipboard(text: Option<String>, last: &mut Option<[u8; 32]>, is_
     Some(t.replace("\r\n", "\n").chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
 }
 
+/// The message for one key: QEMU Extended Key Event in physical mode (the guest's layout
+/// decides), else a plain key event. A key without a scan code (0) has no QEMU keycode
+/// and goes out as a plain key event even in physical mode.
+pub fn key_message(physical: bool, keysym: u32, scancode: u16, down: bool) -> Option<Vec<u8>> {
+    if physical && scancode != 0 {
+        Some(qemu_key_event(down, keysym, qemu_keycode(scancode)))
+    } else if keysym != 0 {
+        Some(key_event(down, keysym))
+    } else {
+        None
+    }
+}
+
+/// Remember pressed keys; returns the keysym to send. A release uses the keysym the key
+/// was pressed with (same scan code), even if Shift/AltGr changed in between, so the
+/// server never keeps a key down.
+pub fn track_key(pressed: &mut BTreeSet<(u32, u16)>, keysym: u32, scancode: u16, down: bool) -> u32 {
+    if down {
+        pressed.insert((keysym, scancode));
+        return keysym;
+    }
+    let held = if scancode != 0 { pressed.iter().find(|(_, s)| *s == scancode).copied() } else { None };
+    match held {
+        Some(entry) => {
+            pressed.remove(&entry);
+            entry.0
+        }
+        None => {
+            pressed.remove(&(keysym, scancode));
+            keysym
+        }
+    }
+}
+
 /// Server cut text (Latin-1, LF line ends) → local text with Windows line ends.
 pub fn incoming_clipboard(latin1: &[u8]) -> String {
     let mut text = String::with_capacity(latin1.len() + latin1.len() / 16);
@@ -754,13 +788,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     }
 
     async fn key(&mut self, keysym: u32, scancode: u16, down: bool) -> std::io::Result<()> {
-        let physical = self.physical.load(Ordering::SeqCst);
-        if physical {
-            self.w.write_all(&qemu_key_event(down, keysym, qemu_keycode(scancode))).await
-        } else if keysym != 0 {
-            self.w.write_all(&key_event(down, keysym)).await
-        } else {
-            Ok(())
+        match key_message(self.physical.load(Ordering::SeqCst), keysym, scancode, down) {
+            Some(m) => self.w.write_all(&m).await,
+            None => Ok(()),
         }
     }
 
@@ -801,11 +831,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 Ok(())
             }
             VncInput::Key { keysym, scancode, down } => {
-                if down {
-                    self.pressed.insert((keysym, scancode));
-                } else {
-                    self.pressed.remove(&(keysym, scancode));
-                }
+                let keysym = track_key(&mut self.pressed, keysym, scancode, down);
                 self.key(keysym, scancode, down).await
             }
             VncInput::ReleaseAll => {
@@ -844,6 +870,27 @@ mod tests {
         crate::clipboard::set_pending_for_test(None);
         assert_eq!(out, None);
         assert_eq!(last, None, "not remembered either");
+    }
+
+    #[test]
+    fn physical_mode_without_scancode_sends_a_normal_key_event() {
+        assert_eq!(key_message(true, 0x61, 0x1e, true), Some(qemu_key_event(true, 0x61, 0x1e)));
+        assert_eq!(key_message(true, 0x20ac, 0, true), Some(key_event(true, 0x20ac)));
+        assert_eq!(key_message(false, 0x61, 0x1e, false), Some(key_event(false, 0x61)));
+        assert_eq!(key_message(false, 0, 0x1e, true), None);
+        assert_eq!(key_message(true, 0, 0, true), None);
+    }
+
+    #[test]
+    fn release_uses_the_keysym_of_the_press() {
+        let mut pressed = BTreeSet::new();
+        assert_eq!(track_key(&mut pressed, 0x41, 0x1e, true), 0x41); // "A" with Shift
+        assert_eq!(track_key(&mut pressed, 0x61, 0x1e, false), 0x41, "Shift was released first");
+        assert!(pressed.is_empty());
+        // keys without a scan code are matched by keysym
+        assert_eq!(track_key(&mut pressed, 0x20ac, 0, true), 0x20ac);
+        assert_eq!(track_key(&mut pressed, 0x20ac, 0, false), 0x20ac);
+        assert!(pressed.is_empty());
     }
 
     #[test]
