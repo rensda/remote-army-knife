@@ -28,6 +28,8 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   const [revealed, setRevealed] = useState(false);
   const [duplicate, setDuplicate] = useState<{ name: string } | null>(null);
   const [confirm, setConfirm] = useState<CredentialDto | null>(null);
+  /** Sessions that would get the new password: asked before saving. */
+  const [confirmPassword, setConfirmPassword] = useState<string[] | null>(null);
   const [groups, setGroups] = useState<MergeGroup[] | null>(null);
   const [groupNames, setGroupNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +57,19 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
     );
   };
 
+  /** A changed password of a used entry applies to every session using it: ask first. */
+  const requestSave = () => {
+    if (!draft) return;
+    const usedBy = draft.id ? (list?.find((c) => c.id === draft.id)?.usedBy ?? []) : [];
+    if (draft.id && draft.password !== null && usedBy.length > 0) {
+      setConfirmPassword(usedBy);
+      return;
+    }
+    void save(false);
+  };
+
   const save = async (allowDuplicate: boolean) => {
+    setConfirmPassword(null);
     if (!draft) return;
     const input: CredentialInput = {
       id: draft.id,
@@ -252,6 +266,22 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
               {t("credmgr.applies_to", { count: list?.find((c) => c.id === draft.id)?.usedBy.length ?? 0 })}
             </p>
           )}
+          {confirmPassword && (
+            <div className="notice warn confirm-list" role="alertdialog">
+              <div>
+                <p>{t("credmgr.confirm_password", { count: confirmPassword.length })}</p>
+                <ul>
+                  {confirmPassword.map((name) => (
+                    <li key={name}>{name}</li>
+                  ))}
+                </ul>
+              </div>
+              <button onClick={() => setConfirmPassword(null)}>{t("common.no")}</button>
+              <button className="primary" onClick={() => save(false)}>
+                {t("common.yes")}
+              </button>
+            </div>
+          )}
           {duplicate && (
             <div className="notice warn" role="alert">
               <span>{t("credmgr.duplicate", { name: duplicate.name })}</span>
@@ -268,7 +298,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
           )}
           <div className="actions">
             <button onClick={() => setDraft(null)}>{t("common.cancel")}</button>
-            <button className="primary" disabled={!valid} onClick={() => save(false)}>
+            <button className="primary" disabled={!valid} onClick={requestSave}>
               {t("common.save")}
             </button>
           </div>

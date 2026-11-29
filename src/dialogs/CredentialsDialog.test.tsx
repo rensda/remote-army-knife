@@ -149,3 +149,44 @@ test("merge_links_to_an_existing_entry_without_asking_for_a_name", async () => {
   await user.click(within(group).getByRole("button", { name: "Link to “Domain-Admin”" }));
   expect(api.credentialMerge).toHaveBeenCalledWith(["s1"], "");
 });
+
+test("changing_the_password_lists_every_affected_session_and_asks", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialSave).mockResolvedValue({ kind: "saved", id: "c1" });
+  render(<CredentialsDialog onClose={() => {}} />);
+  const row = (await screen.findByText("Domain-Admin")).closest("tr")!;
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Password"), "neu");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const ask = screen.getByRole("alertdialog");
+  expect(ask).toHaveTextContent("2 sessions");
+  expect(within(ask).getByText("dc01")).toBeInTheDocument();
+  expect(within(ask).getByText("web01")).toBeInTheDocument();
+  expect(api.credentialSave).not.toHaveBeenCalled();
+  await user.click(within(ask).getByRole("button", { name: "Yes" }));
+  expect(api.credentialSave).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", password: "neu" }));
+});
+
+test("password_change_can_be_cancelled", async () => {
+  const user = userEvent.setup();
+  render(<CredentialsDialog onClose={() => {}} />);
+  const row = (await screen.findByText("Domain-Admin")).closest("tr")!;
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Password"), "neu");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "No" }));
+  expect(api.credentialSave).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Password")).toHaveValue("neu");
+});
+
+test("renaming_without_password_change_needs_no_question", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialSave).mockResolvedValue({ kind: "saved", id: "c1" });
+  render(<CredentialsDialog onClose={() => {}} />);
+  const row = (await screen.findByText("Domain-Admin")).closest("tr")!;
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Name"), "-neu");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(api.credentialSave).toHaveBeenCalledWith(expect.objectContaining({ name: "Domain-Admin-neu", password: null }));
+});

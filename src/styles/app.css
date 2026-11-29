@@ -588,6 +588,26 @@ button.danger.primary {
   pointer-events: none;
 }
 
+/* Question with a list of affected items (e.g. sessions getting a new password). */
+.notice.confirm-list {
+  align-items: flex-start;
+}
+
+.notice.confirm-list > div {
+  flex: 1;
+}
+
+.notice.confirm-list p {
+  margin: 0 0 4px;
+}
+
+.notice.confirm-list ul {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+
 /* A recording is running for this tab. */
 .rec-dot {
   color: var(--danger);

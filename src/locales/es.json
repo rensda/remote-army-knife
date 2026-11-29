@@ -462,7 +462,8 @@
     "merge_name": "Nombre de la nueva credencial",
     "merge_default_name": "Inicio de sesión compartido",
     "merge": "Unificar",
-    "merge_link": "Vincular a «{{name}}»"
+    "merge_link": "Vincular a «{{name}}»",
+    "confirm_password": "La nueva contraseña sustituye a la anterior en las {{count}} sesiones que usan esta credencial:"
   },
   "tabmenu": {
     "end_session": "Terminar sesión",
