@@ -503,7 +503,8 @@ fn password_changed_elsewhere_is_reported() {
     find_mut(&mut b, s2).host = "from-b.example".into();
 
     assert!(matches!(b.save(), Err(VaultError::PasswordChanged)));
-    assert!(matches!(b.refresh_from(&fs::read(&p).unwrap()), Err(VaultError::PasswordChanged)));
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(b.refresh_from(&bytes, stamp), Err(VaultError::PasswordChanged)), "even with a pending change");
     assert!(matches!(b.reopen("pw"), Err(VaultError::WrongPasswordOrCorrupt)));
     assert!(matches!(b.save(), Err(VaultError::PasswordChanged)), "a wrong password changes nothing");
 
@@ -537,6 +538,16 @@ fn reopen_with_a_conflicting_change_is_resolved_by_save_with() {
     assert_eq!(find(&on_disk(&p, "neu"), s1).name, "from-b", "written with the new key");
 }
 
+/// What the background poll does: stamp, then read.
+fn probe(p: &Path) -> (Vec<u8>, FileStamp) {
+    let stamp = file_stamp(p).unwrap();
+    (fs::read(p).unwrap(), stamp)
+}
+
+fn revision_of(p: &Path) -> u64 {
+    u64::from_le_bytes(fs::read(p).unwrap()[127..135].try_into().unwrap())
+}
+
 #[test]
 fn refresh_from_takes_the_other_writers_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -545,18 +556,112 @@ fn refresh_from_takes_the_other_writers_state() {
     let mut b = opened_by(&p, "b@pc2");
     find_mut(&mut a, s1).name = "renamed".into();
     a.save().unwrap();
-    let bytes = fs::read(&p).unwrap();
+    let (bytes, stamp) = probe(&p);
 
-    let w = b.refresh_from(&bytes).unwrap().expect("a writer");
-    assert_eq!(w.who, "a@pc1");
+    match b.refresh_from(&bytes, stamp).unwrap() {
+        Refreshed::Updated { by: Some(w) } => assert_eq!(w.who, "a@pc1"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(find(&b.data, s1).name, "renamed");
-    assert_eq!(b.refresh_from(&bytes).unwrap(), None, "same file again: nothing new");
+    assert_eq!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Unchanged, "same file again: nothing new");
 
     // The refreshed state is B's new base: the next save needs no merge.
     find_mut(&mut b, s2).name = "also".into();
     assert_eq!(b.save().unwrap().merged_from, None);
     let d = on_disk(&p, "pw");
     assert_eq!((find(&d, s1).name.as_str(), find(&d, s2).name.as_str()), ("renamed", "also"));
+}
+
+#[test]
+fn refresh_from_ignores_bytes_older_than_own_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    a.save().unwrap();
+    // B's poll reads A's file, but B's own save finishes before the refresh is applied.
+    let (old, old_stamp) = probe(&p);
+    find_mut(&mut b, s2).name = "from-b".into();
+    b.save().unwrap();
+    let saved_rev = revision_of(&p);
+
+    assert_eq!(b.refresh_from(&old, old_stamp).unwrap(), Refreshed::Unchanged);
+    assert_eq!(find(&b.data, s2).name, "from-b", "own change stays");
+    assert_eq!(find(&b.data, s1).name, "from-a");
+    assert_eq!(b.stamp(), Some(file_stamp(&p).unwrap()), "the older stamp is not taken");
+    b.save().unwrap();
+    assert_eq!(revision_of(&p), saved_rev + 1, "revision did not go back");
+
+    // Same after an own password change: old-key bytes are no `PasswordChanged`.
+    let (old, old_stamp) = probe(&p);
+    b.change_password("neu", kdf()).unwrap();
+    assert_eq!(b.refresh_from(&old, old_stamp).unwrap(), Refreshed::Unchanged);
+    find_mut(&mut b, s2).name = "after".into();
+    b.save().unwrap();
+    assert_eq!(find(&on_disk(&p, "neu"), s2).name, "after");
+}
+
+#[test]
+fn refresh_from_keeps_a_pending_own_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    a.save().unwrap();
+    find_mut(&mut b, s2).name = "pending".into();
+    let before = b.stamp();
+    let (bytes, stamp) = probe(&p);
+
+    assert_eq!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Unchanged);
+    assert_eq!(find(&b.data, s2).name, "pending");
+    assert_eq!(find(&b.data, s1).name, "s1", "nothing taken over");
+    assert_eq!(b.stamp(), before);
+    b.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert_eq!((find(&d, s1).name.as_str(), find(&d, s2).name.as_str()), ("from-a", "pending"));
+}
+
+#[test]
+fn refresh_from_reports_update_without_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut b = opened_by(&p, "b@pc2");
+    // A file as RAK 1.1 writes it: same key, next revision, no `last_writer`.
+    let mut a = opened_by(&p, "a@pc1");
+    a.save().unwrap();
+    a.data.sessions.push(session("from-1.1"));
+    a.data.last_writer = None;
+    let copy = dir.path().join("as-1.1.rmvault");
+    a.save_as_copy(&copy).unwrap();
+    let (bytes, stamp) = probe(&copy);
+
+    assert_eq!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Updated { by: None });
+    assert_eq!(b.data.sessions[0].name, "from-1.1");
+}
+
+#[test]
+fn refresh_from_stores_the_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "x".into();
+    a.save().unwrap();
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Updated { .. }));
+    assert_eq!(b.stamp(), Some(stamp));
+
+    // Touched but the same content: the new stamp is the current one.
+    let f = fs::File::options().write(true).open(&p).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+    drop(f);
+    let (same, touched) = probe(&p);
+    assert_ne!(touched, stamp);
+    assert_eq!(b.refresh_from(&same, touched).unwrap(), Refreshed::Unchanged);
+    assert_eq!(b.stamp(), Some(touched));
 }
 
 #[test]

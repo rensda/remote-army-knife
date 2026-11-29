@@ -47,6 +47,16 @@ pub struct SaveOutcome {
     pub restored: Vec<(RecordKind, String)>,
 }
 
+/// Result of [`UnlockedVault::refresh_from`].
+#[derive(Debug, PartialEq)]
+pub enum Refreshed {
+    /// Nothing taken over.
+    Unchanged,
+    /// `data` is the file's state now; `by` is its last writer (`None` if it has none,
+    /// e.g. written by RAK 1.0/1.1).
+    Updated { by: Option<Writer> },
+}
+
 /// Size and modification time of a file: a cheap way to notice that it changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
@@ -289,25 +299,40 @@ impl UnlockedVault {
         Ok(outcome)
     }
 
-    /// Take over the file's current state, read by the caller without any lock: `data`
-    /// and the merge base become its content, replacing unsaved changes. No key
-    /// derivation, so this is quick. Same file as last read or written: `Ok(None)`. A
-    /// file with another data key (a colleague changed the master password):
-    /// [`VaultError::PasswordChanged`]. Otherwise the file's last writer.
-    pub fn refresh_from(&mut self, bytes: &[u8]) -> Result<Option<Writer>, VaultError> {
+    /// Take over the file's state, read by the caller without any lock (`bytes`, at
+    /// `stamp`): `data` and the merge base become its content. No key derivation, so
+    /// this is quick.
+    ///
+    /// [`Refreshed::Unchanged`] and nothing taken over: the same content as last read or
+    /// written (only the stamp is kept), bytes older than our own last save or password
+    /// change (read before it finished), or an own change not saved yet. A file with
+    /// another data key (a colleague changed the master password):
+    /// [`VaultError::PasswordChanged`].
+    pub fn refresh_from(&mut self, bytes: &[u8], stamp: FileStamp) -> Result<Refreshed, VaultError> {
         let hash = sha256(bytes);
         if hash == self.loaded_hash {
-            return Ok(None);
+            self.stamp = Some(stamp);
+            return Ok(Refreshed::Unchanged);
         }
-        if !self.same_key(&Header::parse(bytes)?) {
+        // Every writer takes the larger revision plus one under the write lock, so a
+        // lower one was read before our own write.
+        let their_header = Header::parse(bytes)?;
+        if their_header.revision < self.header.revision {
+            return Ok(Refreshed::Unchanged);
+        }
+        if !self.same_key(&their_header) {
             return Err(VaultError::PasswordChanged);
         }
-        let (header, data) = decode_with_dek(bytes, &self.dek)?;
-        self.header.revision = header.revision;
+        if self.data != self.base {
+            return Ok(Refreshed::Unchanged);
+        }
+        let (their_header, data) = decode_with_dek(bytes, &self.dek)?;
+        self.header.revision = their_header.revision;
         self.loaded_hash = hash;
+        self.stamp = Some(stamp);
         self.base = data.clone();
         self.data = data;
-        Ok(self.data.last_writer.clone())
+        Ok(Refreshed::Updated { by: self.data.last_writer.clone() })
     }
 
     /// Open the file again with its new master password (a colleague changed it) and keep
