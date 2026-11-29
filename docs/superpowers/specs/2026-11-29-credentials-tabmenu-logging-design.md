@@ -196,7 +196,6 @@ Alle neuen Texte gibt es in den 5 Sprachen über das Merge-Skript. Die Übersetz
 
 - Aufbau und Layout des Verwaltungsdialogs; Reihenfolge der Menüeinträge.
 - Wie die Zoom-Anzeige im Tab aussieht und wie lange sie bleibt.
-- Genaue Wartezeiten beim RDP-Abmelden und wie der Abmelde-Grund aus IronRDP gelesen wird.
 - Wie die Oberfläche fertige Zeilen erkennt (xterm-Puffer, Umbruch-Kennzeichen).
 - Ob Zeilen gesammelt oder einzeln an den Kern gehen.
 - Name und Form der neuen Befehle; jeder neue Befehl kommt in die Allow-Liste (Haupt-Spec 8).
