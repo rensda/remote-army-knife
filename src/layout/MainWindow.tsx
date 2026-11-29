@@ -11,6 +11,7 @@ import {
 } from "../dialogs/SimpleDialogs";
 import CredentialDialog from "../dialogs/CredentialDialog";
 import HostKeyDialog from "../dialogs/HostKeyDialog";
+import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -398,7 +399,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       {!locked && prompt && active && prompt.type === "credentials" && (
         <CredentialDialog key={prompt.promptId} event={prompt} title={active.title} onDone={() => {}} />
       )}
-      {!locked && prompt && active && prompt.type !== "credentials" && (
+      {!locked && prompt && active && prompt.type === "transferConflict" && (
+        <TransferConflictDialog key={prompt.promptId} event={prompt} />
+      )}
+      {!locked && prompt && active && (prompt.type === "hostKeyQuestion" || prompt.type === "hostKeyChanged") && (
         <HostKeyDialog
           key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
           event={prompt}

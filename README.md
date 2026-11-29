@@ -10,8 +10,10 @@ can carry it anywhere.
 - No telemetry, no account, no cloud
 
 > **Status:** early development. Working: encrypted vault, session tree, tabs, **SSH terminal**
-> (host-key checking, password / keyboard-interactive / OpenSSH + PuTTY keys / agent).
-> Not yet: SFTP/SCP, Telnet, RDP, VNC, installer.
+> (host-key checking, password / keyboard-interactive / OpenSSH + PuTTY keys / agent) and
+> **SFTP file transfer** with SCP fallback (browse, upload by drag & drop from Explorer or by
+> dialog, download, rename, delete, progress list, conflict handling).
+> Not yet: Telnet, RDP, VNC, installer.
 
 ## Design
 

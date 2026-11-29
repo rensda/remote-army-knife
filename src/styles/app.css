@@ -798,3 +798,82 @@ body.dragging * {
   text-align: center;
   pointer-events: none;
 }
+
+.file-tab.drop-hover .file-list {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.file-drop-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-fg);
+  pointer-events: none;
+}
+
+.transfers {
+  flex: none;
+  max-height: 35%;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.transfers header {
+  display: flex;
+  align-items: center;
+  padding: 2px 8px;
+}
+
+.transfers header .spacer {
+  flex: 1;
+}
+
+.transfers ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 4px;
+  overflow: auto;
+}
+
+.transfer {
+  display: grid;
+  grid-template-columns: 16px minmax(120px, 1fr) 140px minmax(90px, auto) auto 24px;
+  gap: 8px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.transfer-label,
+.transfer-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.transfer-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.transfer.done .transfer-bar > span {
+  background: var(--ok);
+}
+
+.transfer.failed .transfer-status {
+  color: var(--danger);
+}

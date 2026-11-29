@@ -29,7 +29,17 @@ export interface CredentialsEvent {
   canSave: boolean;
 }
 
-export type PromptEvent = HostKeyQuestionEvent | HostKeyChangedEvent | CredentialsEvent;
+/** A transfer target exists (from a file tab's transfer channel). */
+export interface TransferConflictEvent {
+  type: "transferConflict";
+  promptId: number;
+  /** Transfer id. */
+  id: number;
+  name: string;
+  isDir: boolean;
+}
+
+export type PromptEvent = HostKeyQuestionEvent | HostKeyChangedEvent | CredentialsEvent | TransferConflictEvent;
 
 interface SshPromptsStore {
   byTab: Record<string, PromptEvent[]>;

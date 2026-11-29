@@ -1,22 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api, ApiError } from "../api";
 import { ConfirmDialog, FolderDialog } from "../dialogs/SimpleDialogs";
 import { errorKey } from "../i18n";
 import ContextMenu, { type MenuItem } from "../layout/ContextMenu";
+import { fileDropTarget } from "../lib/fileDrop";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
+import { useTransfers } from "../stores/transfers";
 import { useVault } from "../stores/vault";
 import type { Entry, SshEvent, TransferEvent } from "../types";
 import FileList from "./files/FileList";
 import { joinPath, parentPath } from "./files/path";
 import { isDirLike, sortEntries, type SortDir, type SortKey } from "./files/sort";
+import TransferList from "./files/TransferList";
 
 type Dialog = { kind: "mkdir" } | { kind: "rename"; name: string } | { kind: "delete"; names: string[] } | null;
 
+interface DropPayload {
+  dropId: number;
+  x: number;
+  y: number;
+}
+
 /** SFTP/SCP file browser of one tab. Stays mounted while the tab exists. */
-export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e: TransferEvent) => void }) {
+export default function FileTab({ tab }: { tab: Tab }) {
   const { t, i18n } = useTranslation();
   const update = useTabs((s) => s.update);
   const unlocked = useVault((s) => s.status.unlocked);
@@ -32,8 +42,9 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "name", dir: "asc" });
   const [dialog, setDialog] = useState<Dialog>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const transferSink = useRef(onTransfer);
-  transferSink.current = onTransfer;
+  const [dropHover, setDropHover] = useState(false);
+  /** Upload transfer id → remote folder, to refresh the listing when it is done. */
+  const uploads = useRef(new Map<number, string>());
 
   const sorted = useMemo(() => sortEntries(entries, sort.key, sort.dir, i18n.language), [entries, sort, i18n.language]);
   const connected = tab.state === "connected";
@@ -66,7 +77,19 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
     setFailure(null);
     const events = new Channel<SshEvent>();
     const transfers = new Channel<TransferEvent>();
-    transfers.onmessage = (e) => transferSink.current?.(e);
+    transfers.onmessage = (e) => {
+      if (e.type === "conflict") {
+        const { promptId, id, name, isDir } = e;
+        useSshPrompts.getState().push(tab.id, { type: "transferConflict", promptId, id, name, isDir });
+        return;
+      }
+      useTransfers.getState().apply(tab.id, e);
+      if (e.type === "finished" || e.type === "failed" || e.type === "cancelled") {
+        const dir = uploads.current.get(e.id);
+        uploads.current.delete(e.id);
+        if (dir !== undefined && dir === pathRef.current) void list(dir);
+      }
+    };
     const prompts = useSshPrompts.getState();
     events.onmessage = (e) => {
       switch (e.type) {
@@ -119,9 +142,34 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
     return () => {
       api.filesClose(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
+      useTransfers.getState().clearTab(tab.id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Files dropped from Explorer: the core holds the paths, we only pick the folder.
+  useEffect(() => {
+    const mine = (p: { x: number; y: number }) => {
+      const target = fileDropTarget(p.x, p.y);
+      return target?.tabId === tab.id ? target : null;
+    };
+    const subs = [
+      listen<DropPayload>("files-dropped", (ev) => {
+        setDropHover(false);
+        const target = mine(ev.payload);
+        if (!target) return;
+        api
+          .filesUploadDrop(tab.id, ev.payload.dropId, target.dir)
+          .then((id) => uploads.current.set(id, target.dir))
+          .catch(report);
+      }),
+      listen<{ x: number; y: number }>("files-drag-over", (ev) => setDropHover(mine(ev.payload) !== null)),
+      listen("files-drag-leave", () => setDropHover(false)),
+    ];
+    return () => {
+      subs.forEach((s) => s.then((unlisten) => unlisten()).catch(() => {}));
+    };
+  }, [tab.id]);
 
   const pathOf = (name: string) => joinPath(path ?? "/", name);
   const refresh = () => path !== null && void list(path);
@@ -134,7 +182,14 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
     if (names.length) api.filesDownload(tab.id, names.map(pathOf)).catch(report);
   };
   const upload = (folders: boolean) => {
-    if (path !== null) api.filesUploadPick(tab.id, path, folders).catch(report);
+    if (path === null) return;
+    const dir = path;
+    api
+      .filesUploadPick(tab.id, dir, folders)
+      .then((id) => {
+        if (id !== null) uploads.current.set(id, dir);
+      })
+      .catch(report);
   };
   const selectedNames = () => sorted.filter((e) => selected.has(e.name)).map((e) => e.name);
 
@@ -219,7 +274,11 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
 
   return (
-    <div className="file-tab">
+    <div
+      className={`file-tab${dropHover ? " drop-hover" : ""}`}
+      data-file-drop-tab={tab.id}
+      data-file-drop-dir={connected && path !== null ? path : undefined}
+    >
       <div className="file-toolbar">
         <button aria-label={t("files.up")} title={t("files.up")} disabled={!connected || !path || path === "/"} onClick={() => path && void list(parentPath(path))}>
           ↑
@@ -272,6 +331,8 @@ export default function FileTab({ tab, onTransfer }: { tab: Tab; onTransfer?: (e
         onKeyDown={onKeyDown}
       />
       {connected && !loading && path !== null && entries.length === 0 && <p className="muted file-empty">{t("files.empty")}</p>}
+      {dropHover && path !== null && <div className="file-drop-hint">{t("files.drop_here", { dir: path })}</div>}
+      <TransferList tabId={tab.id} />
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">
           <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>

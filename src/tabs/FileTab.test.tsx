@@ -4,13 +4,24 @@ import FileTab from "./FileTab";
 import { api, ApiError } from "../api";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
-import type { Entry, Listing, SshEvent } from "../types";
+import type { Entry, Listing, SshEvent, TransferEvent } from "../types";
+
+const listeners = vi.hoisted(() => ({}) as Record<string, (e: { payload: unknown }) => void>);
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   Channel: class {
     onmessage: (m: unknown) => void = () => {};
   },
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+    listeners[name] = cb;
+    return () => {
+      delete listeners[name];
+    };
+  }),
 }));
 
 vi.mock("../api", async (orig) => {
@@ -25,7 +36,9 @@ vi.mock("../api", async (orig) => {
       filesRename: vi.fn(async () => {}),
       filesDelete: vi.fn(async () => 1),
       filesDownload: vi.fn(async () => 1),
-      filesUploadPick: vi.fn(async () => 1),
+      filesUploadPick: vi.fn(async () => 5),
+      filesUploadDrop: vi.fn(async () => 6),
+      filesCancel: vi.fn(async () => {}),
       filesClose: vi.fn(async () => {}),
     },
   };
@@ -169,4 +182,57 @@ test("disconnect shows reconnect overlay", async () => {
   expect(useTabs.getState().tabs[0].info?.mode).toBe("scp");
   act(() => events!.onmessage({ type: "closed", reason: "network", message: "reset" }));
   expect(await screen.findByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});
+
+// ----- transfers, drop ---------------------------------------------------------------------
+
+function captureTransfers(): () => (e: TransferEvent) => void {
+  let sink: { onmessage: (e: TransferEvent) => void } | null = null;
+  vi.mocked(api.filesConnect).mockImplementation(async (args) => {
+    sink = args.transfers as unknown as typeof sink;
+    (args.events as unknown as { onmessage: (e: SshEvent) => void }).onmessage({ type: "connected", legacy: false, mode: "sftp" });
+  });
+  return () => (e) => act(() => sink!.onmessage(e));
+}
+
+test("finished upload into current dir refreshes the list", async () => {
+  const send = captureTransfers();
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "Upload files…" }));
+  const calls = vi.mocked(api.filesList).mock.calls.length;
+  send()({ type: "queued", id: 5, direction: "up", label: "x.bin" });
+  send()({ type: "finished", id: 5, files: 1, skipped: 0 });
+  await waitFor(() => expect(vi.mocked(api.filesList).mock.calls.length).toBe(calls + 1));
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
+});
+
+test("transfer rows show progress and can be cancelled", async () => {
+  const send = captureTransfers();
+  await connected();
+  send()({ type: "queued", id: 9, direction: "down", label: "big.iso" });
+  send()({ type: "progress", id: 9, doneBytes: 25, totalBytes: 100, file: "big.iso" });
+  const row = screen.getByText("big.iso").closest("li") as HTMLElement;
+  expect(within(row).getByText("25%")).toBeInTheDocument();
+  await userEvent.click(within(row).getByRole("button", { name: "Cancel transfer" }));
+  expect(api.filesCancel).toHaveBeenCalledWith("t1", 9);
+  send()({ type: "failed", id: 9, code: "files.remote_io", file: "big.iso" });
+  expect(within(row).getByText(/The server reported an error/)).toBeInTheDocument();
+});
+
+test("conflict questions go to the prompt store", async () => {
+  const send = captureTransfers();
+  await connected();
+  const { useSshPrompts } = await import("../stores/sshPrompts");
+  send()({ type: "conflict", promptId: 3, id: 1, name: "a.txt", isDir: false });
+  expect(useSshPrompts.getState().byTab.t1).toEqual([{ type: "transferConflict", promptId: 3, id: 1, name: "a.txt", isDir: false }]);
+});
+
+test("explorer drop on the tab uploads into the current dir", async () => {
+  await connected();
+  const root = document.querySelector("[data-file-drop-tab]") as HTMLElement;
+  expect(root.dataset.fileDropDir).toBe("/home/u");
+  Object.defineProperty(document, "elementFromPoint", { value: vi.fn(() => root), configurable: true, writable: true });
+  await waitFor(() => expect(listeners["files-dropped"]).toBeDefined());
+  act(() => listeners["files-dropped"]({ payload: { dropId: 3, x: 5, y: 5, count: 1 } }));
+  await waitFor(() => expect(api.filesUploadDrop).toHaveBeenCalledWith("t1", 3, "/home/u"));
 });
