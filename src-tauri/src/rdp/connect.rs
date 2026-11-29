@@ -325,6 +325,7 @@ mod tests {
     type Seen = Arc<Mutex<Vec<String>>>;
 
     /// Scripted attempts: each call pops the next step and records its inputs.
+    #[allow(clippy::type_complexity)]
     fn script(
         steps: Vec<Result<Step<u32>, RdpError>>,
     ) -> (impl FnMut(Option<String>, Option<Zeroizing<String>>) -> Scripted, Seen) {
