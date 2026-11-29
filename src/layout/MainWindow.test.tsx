@@ -150,7 +150,7 @@ function ownWindowSession() {
     tree: {
       folders: [],
       sessions: [
-        { id: "s2", folderId: null, name: "Jumphost", protocol: "ssh", host: "jh", port: 22, username: "root", favorite: false, authKind: "password", openInWindow: true },
+        { id: "s2", folderId: null, name: "Jumphost", protocol: "rdp", host: "jh", port: 3389, username: "root", favorite: false, authKind: "password", openInWindow: true },
       ],
     },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
@@ -163,7 +163,7 @@ test("session_set_to_its_own_window_opens_there_on_double_click", async () => {
   ownWindowSession();
   fireEvent.doubleClick(screen.getByText("Jumphost"));
   await waitFor(() =>
-    expect(api.openTabWindow).toHaveBeenCalledWith({ protocol: "ssh", title: "Jumphost", sessionId: "s2", target: null }),
+    expect(api.openTabWindow).toHaveBeenCalledWith({ protocol: "rdp", title: "Jumphost", sessionId: "s2", target: null }),
   );
   expect(useTabs.getState().tabs).toHaveLength(0);
 });
