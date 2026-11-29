@@ -236,3 +236,39 @@ test("explorer drop on the tab uploads into the current dir", async () => {
   act(() => listeners["files-dropped"]({ payload: { dropId: 3, x: 5, y: 5, count: 1 } }));
   await waitFor(() => expect(api.filesUploadDrop).toHaveBeenCalledWith("t1", 3, "/home/u"));
 });
+
+// ----- review fixes -------------------------------------------------------------------------
+
+test("rows fill the list after the window grows", async () => {
+  let notify: (() => void) | null = null;
+  const RO = class {
+    constructor(cb: () => void) {
+      notify = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  vi.stubGlobal("ResizeObserver", RO);
+  const many = Array.from({ length: 500 }, (_, i) => entry(`f${i}.txt`));
+  vi.mocked(api.filesList).mockResolvedValue({ path: "/big", entries: many });
+  render(<Harness />);
+  await screen.findByText("f0.txt");
+  const before = screen.getAllByRole("row").length;
+  const body = document.querySelector(".file-body") as HTMLElement;
+  Object.defineProperty(body, "clientHeight", { value: 2400, configurable: true });
+  act(() => notify!());
+  expect(screen.getAllByRole("row").length).toBeGreaterThan(before + 50);
+  vi.unstubAllGlobals();
+});
+
+test("a slow listing never replaces a newer one", async () => {
+  await connected();
+  let release: (l: Listing) => void = () => {};
+  vi.mocked(api.filesList).mockImplementationOnce(() => new Promise<Listing>((r) => (release = r)));
+  fireEvent.doubleClick(screen.getByText("docs")); // slow
+  await userEvent.click(screen.getByRole("button", { name: "Home folder" })); // fast
+  await screen.findByText("a.txt");
+  await act(async () => release(listings["/home/u/docs"]));
+  expect(screen.queryByText("inner.pdf")).not.toBeInTheDocument();
+  expect(screen.getByDisplayValue("/home/u")).toBeInTheDocument();
+});

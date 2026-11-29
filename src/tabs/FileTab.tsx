@@ -32,6 +32,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
   const unlocked = useVault((s) => s.status.unlocked);
   const [path, setPath] = useState<string | null>(null);
   const pathRef = useRef<string | null>(null);
+  const listSeq = useRef(0);
   const [pathInput, setPathInput] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -53,9 +54,12 @@ export default function FileTab({ tab }: { tab: Tab }) {
 
   const list = useCallback(
     async (p: string) => {
+      // Only the newest request may update the view (fast double-clicks, Home while loading).
+      const mine = ++listSeq.current;
       setLoading(true);
       try {
         const l = await api.filesList(tab.id, p);
+        if (mine !== listSeq.current) return;
         pathRef.current = l.path;
         setPath(l.path);
         setPathInput(l.path);
@@ -64,10 +68,11 @@ export default function FileTab({ tab }: { tab: Tab }) {
         anchor.current = null;
         setError(null);
       } catch (e) {
+        if (mine !== listSeq.current) return;
         report(e);
         setPathInput(pathRef.current ?? "");
       } finally {
-        setLoading(false);
+        if (mine === listSeq.current) setLoading(false);
       }
     },
     [tab.id],

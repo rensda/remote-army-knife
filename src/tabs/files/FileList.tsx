@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Entry } from "../../types";
 import { formatDate, formatMode, formatSize } from "./format";
@@ -32,6 +32,17 @@ export default function FileList(props: Props) {
   const lang = i18n.language;
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // Re-measure when the tab is resized (window enlarged, sidebar moved, tab shown).
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    setHeight(el.clientHeight);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setHeight(el.clientHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const n = props.entries.length;
   const viewport = height > 0 ? height : FALLBACK_HEIGHT;
   const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - BUFFER);
@@ -61,9 +72,7 @@ export default function FileList(props: Props) {
       </div>
       <div
         className="file-body"
-        ref={(el) => {
-          if (el && el.clientHeight !== height) setHeight(el.clientHeight);
-        }}
+        ref={bodyRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         onContextMenu={(e) => {
           if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("file-spacer")) {
