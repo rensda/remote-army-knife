@@ -19,6 +19,9 @@ const screenState = vi.hoisted(() => ({
   rows: [] as string[],
   cursorY: 0,
   feeds: [] as (() => void)[],
+  wheel: null as ((e: WheelEvent) => boolean) | null,
+  key: null as ((e: KeyboardEvent) => boolean) | null,
+  term: null as { options: Record<string, unknown> } | null,
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -30,6 +33,10 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     options: Record<string, unknown> = {};
+    constructor(o: Record<string, unknown> = {}) {
+      this.options = { ...o };
+      screenState.term = this;
+    }
     buffer = {
       get active() {
         return { type: "normal" };
@@ -55,7 +62,12 @@ vi.mock("@xterm/xterm", () => ({
     onSelectionChange() {
       return { dispose() {} };
     }
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(h: (e: KeyboardEvent) => boolean) {
+      screenState.key = h;
+    }
+    attachCustomWheelEventHandler(h: (e: WheelEvent) => boolean) {
+      screenState.wheel = h;
+    }
     hasSelection() {
       return false;
     }
@@ -84,6 +96,7 @@ vi.mock("../api", async (orig) => {
       terminalLogStart: vi.fn(async () => "C:\\Logs\\web01.example_2026-11-29_16-40-12.txt"),
       terminalLogWrite: fn(),
       terminalLogStop: fn(),
+      sessionSetFontSize: fn(),
       telnetInput: fn(),
       telnetSendPassword: fn(),
       sessionAckInsecure: fn(),
@@ -274,4 +287,66 @@ test("write_failed_stops_recording_with_a_notice", async () => {
   act(() => tabCommands.send("t1", "recordStop"));
   expect(await screen.findByText(/could not be written/)).toBeInTheDocument();
   await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull());
+});
+
+const wheel = (ctrlKey: boolean, deltaY: number) => {
+  const e = { ctrlKey, deltaY, preventDefault: vi.fn() } as unknown as WheelEvent;
+  const result = screenState.wheel!(e);
+  return { result, e };
+};
+
+async function zoomTab() {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, fontSize: 14 } }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.wheel).not.toBeNull());
+}
+
+test("ctrl_wheel_changes_the_font_size_and_refits", async () => {
+  await zoomTab();
+  let r!: ReturnType<typeof wheel>;
+  act(() => {
+    r = wheel(true, -100);
+  });
+  expect(r.result).toBe(false);
+  expect(r.e.preventDefault).toHaveBeenCalled();
+  expect(screenState.term!.options.fontSize).toBe(15);
+  act(() => {
+    wheel(true, 100);
+    wheel(true, 100);
+  });
+  expect(screenState.term!.options.fontSize).toBe(13);
+  expect(await screen.findByText("13 pt")).toBeInTheDocument();
+});
+
+test("ctrl_0_resets_to_the_session_size", async () => {
+  await zoomTab();
+  act(() => {
+    wheel(true, -100);
+    wheel(true, -100);
+  });
+  expect(screenState.term!.options.fontSize).toBe(16);
+  let handled!: boolean;
+  act(() => {
+    handled = screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+  });
+  expect(handled).toBe(false);
+  expect(screenState.term!.options.fontSize).toBe(14);
+});
+
+test("plain_wheel_still_scrolls", async () => {
+  await zoomTab();
+  const r = wheel(false, -100);
+  expect(r.result).toBe(true);
+  expect(r.e.preventDefault).not.toHaveBeenCalled();
+  expect(screenState.term!.options.fontSize).toBe(14);
+});
+
+test("save_font_size_command_stores_it_in_the_session", async () => {
+  await zoomTab();
+  act(() => {
+    wheel(true, -100);
+  });
+  act(() => tabCommands.send("t1", "saveFontSize"));
+  await waitFor(() => expect(api.sessionSetFontSize).toHaveBeenCalledWith("s1", 15));
 });

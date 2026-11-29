@@ -18,6 +18,7 @@ import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
 import { xtermSource } from "./terminal/xtermSource";
+import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
@@ -135,6 +136,37 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   stopRecordingRef.current = stopRecording;
   const startRecordingRef = useRef(startRecording);
   startRecordingRef.current = startRecording;
+
+  // ----- zoom (design 5.4): Ctrl+wheel / Ctrl +/-/0, for this tab only -----
+  const fontSize = useRef<number | null>(null);
+  const [zoomHint, setZoomHint] = useState<string | null>(null);
+  const zoomTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(zoomTimer.current), []);
+  const applyFont = useCallback(
+    (size: number) => {
+      const tm = term.current;
+      if (!tm || size === fontSize.current) return;
+      fontSize.current = size;
+      tm.options.fontSize = size;
+      // New cell size: refit; the resize goes to the server like a window resize.
+      fit.current?.fit();
+      update(tab.id, { info: { fontSize: size } });
+      setZoomHint(`${size} pt`);
+      window.clearTimeout(zoomTimer.current);
+      zoomTimer.current = window.setTimeout(() => setZoomHint(null), 1200);
+    },
+    [tab.id, update],
+  );
+  /** delta 0: back to the session's font size. */
+  const zoom = useCallback(
+    (delta: -1 | 0 | 1) => {
+      const base = optionsRef.current?.fontSize ?? DEFAULT_OPTIONS.fontSize;
+      applyFont(delta === 0 ? base : zoomStep(fontSize.current ?? base, delta));
+    },
+    [applyFont],
+  );
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   const connect = useCallback(() => {
     const tm = term.current;
@@ -286,8 +318,21 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.onResize(({ cols, rows }) => {
       backend.resize(tab.id, cols, rows).catch(() => {});
     });
+    fontSize.current = options.fontSize;
+    // Ctrl+wheel zooms the terminal, not the whole window (WebView default).
+    tm.attachCustomWheelEventHandler((e) => {
+      if (!e.ctrlKey) return true;
+      e.preventDefault();
+      if (e.deltaY !== 0) zoomRef.current(e.deltaY < 0 ? 1 : -1);
+      return false;
+    });
     tm.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      const z = zoomKey(e);
+      if (z !== null) {
+        zoomRef.current(z);
+        return false;
+      }
       const s = terminalShortcut(e);
       if (s === "copy") {
         if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
@@ -341,7 +386,13 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const preview = pasteText ? pastePreview(pasteText) : null;
 
   useTabCommand(tab.id, (cmd) => {
-    if (cmd === "recordStart" && tab.state === "connected") {
+    if (cmd === "saveFontSize" && tab.sessionId && fontSize.current) {
+      const size = fontSize.current;
+      api
+        .sessionSetFontSize(tab.sessionId, size)
+        .then(() => setOptions((o) => (o ? { ...o, fontSize: size } : o)))
+        .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+    } else if (cmd === "recordStart" && tab.state === "connected") {
       void startRecording();
     } else if (cmd === "recordStop") {
       stopRecording("stopped");
@@ -406,6 +457,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           doPaste();
         }}
       />
+      {zoomHint && <div className="terminal-zoom">{zoomHint}</div>}
       {notice && (
         <div className="terminal-notice" role="status">
           <span>{notice}</span>

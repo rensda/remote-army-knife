@@ -575,6 +575,19 @@ button.danger.primary {
   flex: 1;
 }
 
+/* Font size after Ctrl+wheel / Ctrl +/-/0, shown briefly. */
+.terminal-zoom {
+  position: absolute;
+  bottom: 12px;
+  right: 16px;
+  z-index: 2;
+  padding: 2px 10px;
+  border-radius: var(--radius);
+  background: rgb(15 17 21 / 0.75);
+  color: #fff;
+  pointer-events: none;
+}
+
 /* A recording is running for this tab. */
 .rec-dot {
   color: var(--danger);

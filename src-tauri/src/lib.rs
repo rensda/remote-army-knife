@@ -120,6 +120,7 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::session_set_font_size,
             commands::terminal_log_start,
             commands::terminal_log_write,
             commands::terminal_log_stop,

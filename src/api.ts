@@ -70,6 +70,7 @@ export const api = {
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
+  sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
   terminalLogStart: (tabId: string, target: LogTarget) => call<string>("terminal_log_start", { tabId, target }),
   terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
   terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") =>

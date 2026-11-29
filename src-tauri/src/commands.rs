@@ -244,6 +244,11 @@ pub fn reveal_secret(state: State<'_, AppState>, id: String, field: SecretField)
     Ok(state.svc().reveal_secret(&id, field)?.expose().to_string())
 }
 
+#[tauri::command(async)]
+pub fn session_set_font_size(state: State<'_, AppState>, id: String, size: u16) -> Res<()> {
+    state.svc().session_set_font_size(&id, size)
+}
+
 // ----- session recording ------------------------------------------------------------------
 
 /// Start recording a terminal tab. The folder comes from the session (or the default), never

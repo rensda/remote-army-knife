@@ -27,6 +27,8 @@ export interface Tab {
     viewOnly?: boolean;
     /** SSH/Telnet: file name of a running recording. */
     recording?: string | null;
+    /** SSH/Telnet: current (zoomed) font size. */
+    fontSize?: number;
   };
 }
 

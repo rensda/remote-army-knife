@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "folder_delete",
     "reveal_secret",
     "copy_secret",
+    "session_set_font_size",
     "terminal_log_start",
     "terminal_log_write",
     "terminal_log_stop",

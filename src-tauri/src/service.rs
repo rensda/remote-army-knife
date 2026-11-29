@@ -637,6 +637,19 @@ impl VaultService {
         })
     }
 
+    /// "Save font size for this session" from the tab menu (zoom made permanent).
+    pub fn session_set_font_size(&mut self, session_id: &str, size: u16) -> Res<()> {
+        if !FONT_SIZE_RANGE.contains(&size) {
+            return Err(CommandError::invalid());
+        }
+        let id = self.session(session_id)?.id;
+        let before = self.snapshot()?;
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.options.font_size = size;
+        s.modified_ms = now_ms();
+        self.commit(before)
+    }
+
     /// The user confirmed the "unencrypted" warning for this session (spec 7).
     pub fn session_ack_insecure(&mut self, session_id: &str) -> Res<()> {
         let id = self.session(session_id)?.id;
@@ -1774,6 +1787,17 @@ mod tests {
         let s = |id: &str| f.svc.session_log_secrets(id).unwrap().iter().map(|z| z.to_string()).collect::<Vec<_>>();
         assert_eq!(s(&via_entry), ["zentral"]);
         assert_eq!(s(&own), ["eigen"]);
+    }
+
+    #[test]
+    fn set_font_size_rejects_out_of_range() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("web", Protocol::Ssh, pw("x"))).unwrap();
+        f.svc.session_set_font_size(&id, 18).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().options.font_size, 18);
+        assert_eq!(f.svc.session_set_font_size(&id, 7).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.session_set_font_size(&id, 33).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.session_get(&id).unwrap().options.font_size, 18);
     }
 
     fn conflicted() -> Fixture {
