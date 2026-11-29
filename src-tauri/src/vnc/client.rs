@@ -424,7 +424,22 @@ pub fn outgoing_clipboard(text: Option<String>, last: &mut Option<[u8; 32]>, is_
         return None;
     }
     *last = Some(d);
-    Some(t.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
+    // RFB cut text ends lines with LF only.
+    Some(t.replace("\r\n", "\n").chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect())
+}
+
+/// Server cut text (Latin-1, LF line ends) → local text with Windows line ends.
+pub fn incoming_clipboard(latin1: &[u8]) -> String {
+    let mut text = String::with_capacity(latin1.len() + latin1.len() / 16);
+    let mut prev = 0u8;
+    for &b in latin1 {
+        if b == b'\n' && prev != b'\r' {
+            text.push('\r');
+        }
+        text.push(char::from(b));
+        prev = b;
+    }
+    text
 }
 
 /// Start the session tasks.
@@ -522,7 +537,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
             ServerMsg::ColourMap => {}
             ServerMsg::Bell => (self.events)(VncEvent::Bell),
             ServerMsg::CutText(latin1) => {
-                let text: String = latin1.iter().map(|&b| char::from(b)).collect();
+                let text = incoming_clipboard(&latin1);
                 let mut c = lock(&self.clip);
                 if c.local.is_some() {
                     c.last = Some(digest(&text));
@@ -829,6 +844,14 @@ mod tests {
         crate::clipboard::set_pending_for_test(None);
         assert_eq!(out, None);
         assert_eq!(last, None, "not remembered either");
+    }
+
+    #[test]
+    fn line_ends_are_lf_on_the_wire_and_crlf_locally() {
+        let mut last = None;
+        assert_eq!(outgoing_clipboard(Some("a\r\nb\r\n".into()), &mut last, |_| false), Some(b"a\nb\n".to_vec()));
+        assert_eq!(incoming_clipboard(b"a\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(incoming_clipboard(b"\xfc\n"), "\u{fc}\r\n");
     }
 
     #[test]
