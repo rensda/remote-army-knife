@@ -9,6 +9,7 @@ pub mod prompts;
 pub mod service;
 pub mod settings;
 pub mod ssh;
+pub mod telnet;
 
 use commands::AppState;
 use service::VaultService;
