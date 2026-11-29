@@ -644,6 +644,7 @@ impl VaultService {
             clipboard: s.options.vnc_clipboard,
             tunnel,
             tunnel_name,
+            tunnel_session_id: s.options.vnc_tunnel.map(|t| t.to_string()),
             session_id: Some(s.id.to_string()),
         })
     }
@@ -660,6 +661,7 @@ impl VaultService {
             clipboard: o.vnc_clipboard,
             tunnel: None,
             tunnel_name: None,
+            tunnel_session_id: None,
             session_id: None,
         })
     }

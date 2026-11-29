@@ -38,6 +38,8 @@ use crate::rdp::creds::TabCreds;
 use crate::rdp::input::RdpInput;
 use crate::rdp::session::{self as rdp_session, RdpEvent};
 use crate::rdp::tauri_ui::{forget_credentials, tab_after_failure, RdpTab, TauriRdpUi};
+use crate::vnc::client::VncEvent;
+use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriVncUi, VncTab};
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
@@ -46,6 +48,7 @@ pub struct AppState {
     pub files: FileManager,
     pub telnet: ConnManager<TelnetTab>,
     pub rdp: ConnManager<RdpTab>,
+    pub vnc: ConnManager<VncTab>,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
 }
@@ -60,7 +63,8 @@ impl AppState {
             ssh: SshManager::new(prompts.clone()),
             files: FileManager::new(prompts.clone()),
             telnet: ConnManager::new(prompts.clone()),
-            rdp: ConnManager::new(prompts),
+            rdp: ConnManager::new(prompts.clone()),
+            vnc: ConnManager::new(prompts),
             drops: DropStore::default(),
         }
     }
@@ -124,6 +128,7 @@ pub fn autolock_remaining(state: State<'_, AppState>) -> Option<u32> {
 pub fn vault_lock(state: State<'_, AppState>) {
     state.svc().vault_lock();
     forget_credentials(&state.rdp);
+    forget_vnc_credentials(&state.vnc);
     clipboard::clear_pending();
 }
 
@@ -634,6 +639,149 @@ pub fn rdp_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
 #[tauri::command(async)]
 pub fn rdp_close(state: State<'_, AppState>, tab_id: String) {
     state.rdp.close(&tab_id);
+}
+
+// ----- VNC --------------------------------------------------------------------------------
+
+/// Connect over any stream (TCP or SSH tunnel) and start the session.
+async fn vnc_open<S, F>(
+    factory: F,
+    params: &crate::vnc::VncParams,
+    ui: Arc<TauriVncUi>,
+    frames: Channel<InvokeResponseBody>,
+) -> Result<(crate::vnc::client::VncConn, crate::vnc::client::Login, crate::vnc::proto::ServerInit), crate::vnc::client::VncError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+    F: FnMut() -> crate::vnc::client::BoxFut<Result<(S, crate::vnc::client::KeepAlive), crate::vnc::client::VncError>>,
+{
+    let (h, login) = crate::vnc::client::connect(factory, params, ui.as_ref()).await?;
+    let init = h.init.clone();
+    let clipboard = params
+        .clipboard
+        .then(|| Box::new(crate::desktop::clipboard::SystemClipboard) as Box<dyn crate::desktop::clipboard::LocalClipboard>);
+    let ev = ui.clone();
+    let conn = crate::vnc::client::run(
+        h,
+        Box::new(move |p| {
+            let _ = frames.send(InvokeResponseBody::Raw(p));
+        }),
+        Arc::new(move |e| ev.send(e)),
+        crate::vnc::client::VncOpts {
+            view_only: params.view_only,
+            clipboard,
+            frame_high_water: crate::desktop::frames::FRAME_HIGH_WATER,
+        },
+    );
+    Ok((conn, login, init))
+}
+
+/// Open (or re-open) the VNC connection of a tab, directly or through the session's SSH
+/// tunnel. Questions of the tunnel's SSH login arrive on `tunnel_events` as `SshEvent`s.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn vnc_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: Option<String>,
+    quick: Option<QuickTargetDto>,
+    frames: Channel<InvokeResponseBody>,
+    events: Channel<VncEvent>,
+    tunnel_events: Channel<SshEvent>,
+) -> Res<()> {
+    let mut params = {
+        let svc = state.svc();
+        match (&session_id, quick) {
+            (Some(id), _) => svc.vnc_params(id)?,
+            (None, Some(q)) => svc.quick_vnc_params(&q.host, q.port)?,
+            (None, None) => return Err(CommandError::invalid()),
+        }
+    };
+    // Reconnect: reuse the password this tab used, if the target is unchanged. The copy goes
+    // with the attempt because starting it closes the tab's old entry.
+    let carried = state.vnc.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();
+    if let Some((_, pw)) = carried.login(&params.host, params.port, "") {
+        params.password = Some(pw);
+    }
+    let prompts = state.vnc.prompts().clone();
+    let ui = Arc::new(TauriVncUi { tab: tab_id.clone(), prompts: prompts.clone(), events });
+    ui.send(VncEvent::Connecting);
+    let lock_app = app.clone();
+    state.vnc.start_with_hook(
+        tab_id.clone(),
+        async move {
+            let opened = match params.tunnel.clone() {
+                None => vnc_open(crate::vnc::client::tcp_factory(params.host.clone(), params.port), &params, ui.clone(), frames).await,
+                Some(ssh) => {
+                    let ssh_ui = Arc::new(TauriSshUi {
+                        app: app.clone(),
+                        tab: tab_id.clone(),
+                        session_id: params.tunnel_session_id.clone(),
+                        prompts,
+                        events: tunnel_events,
+                        data: None,
+                    });
+                    let known_app = app.clone();
+                    let known: crate::vnc::tunnel::KnownHosts =
+                        Arc::new(move || known_app.state::<AppState>().svc().known_hosts_raw().unwrap_or_default());
+                    let factory =
+                        crate::vnc::tunnel::tunnel_factory(ssh, known, ssh_ui, params.host.clone(), params.port);
+                    vnc_open(factory, &params, ui.clone(), frames).await
+                }
+            };
+            let (conn, login, init) = match opened {
+                Ok(v) => v,
+                Err(e) => {
+                    ui.send(VncEvent::Error { code: e.code().to_string() });
+                    return Ok::<_, ()>(vnc_tab_after_failure(&e, carried, params.session_id.clone()));
+                }
+            };
+            if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
+                let _ = app.state::<AppState>().svc().session_store_password(id, pw);
+            }
+            let creds = match login.password {
+                Some(pw) => TabCreds::new(&params.host, params.port, "", pw),
+                None => TabCreds::default(),
+            };
+            ui.send(VncEvent::Connected {
+                width: init.width,
+                height: init.height,
+                name: init.name,
+                encrypted: params.tunnel.is_some(),
+            });
+            Ok(VncTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
+        },
+        |_| {},
+        // Under the manager lock, right after storing: a vault lock during connect is caught.
+        move |t: &VncTab| {
+            if !lock_app.state::<AppState>().svc().vault_status().unlocked {
+                t.creds.clear();
+            }
+        },
+    );
+    Ok(())
+}
+
+/// Synchronous on purpose: inputs keep their order.
+#[tauri::command]
+pub fn vnc_input(state: State<'_, AppState>, tab_id: String, event: crate::vnc::client::VncInput) {
+    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.input(event)));
+}
+
+#[tauri::command(async)]
+pub fn vnc_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
+}
+
+#[tauri::command(async)]
+pub fn vnc_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
+    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
+}
+
+/// Tab closed: end the session (and its tunnel), cancel questions, drop the password.
+#[tauri::command(async)]
+pub fn vnc_close(state: State<'_, AppState>, tab_id: String) {
+    state.vnc.close(&tab_id);
 }
 
 // ----- Telnet -----------------------------------------------------------------------------

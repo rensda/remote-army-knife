@@ -19,6 +19,8 @@ pub struct VncParams {
     pub tunnel: Option<ConnectParams>,
     /// Name of the tunnel session, for the status bar.
     pub tunnel_name: Option<String>,
+    /// The tunnel session, for "save password" of the SSH login.
+    pub tunnel_session_id: Option<String>,
     /// Stored session, for "save password"; `None` for quick connect.
     pub session_id: Option<String>,
 }
@@ -28,3 +30,4 @@ pub mod proto;
 pub mod client;
 pub mod decode;
 pub mod tunnel;
+pub mod tauri_ui;

@@ -363,7 +363,6 @@ impl VncConn {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)] // used by the tab tests (plan 5, task 6)
     pub(crate) fn detached() -> VncConn {
         let (cmd, _) = mpsc::unbounded_channel();
         VncConn { cmd, mouse: Arc::default(), moved: Arc::default() }

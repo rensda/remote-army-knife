@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vnc-ack"
+description = "Enables the vnc_ack command without any pre-configured scope."
+commands.allow = ["vnc_ack"]
+
+[[permission]]
+identifier = "deny-vnc-ack"
+description = "Denies the vnc_ack command without any pre-configured scope."
+commands.deny = ["vnc_ack"]

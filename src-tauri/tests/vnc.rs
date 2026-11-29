@@ -55,6 +55,7 @@ fn params(port: u16, password: Option<&str>) -> VncParams {
         clipboard: true,
         tunnel: None,
         tunnel_name: None,
+        tunnel_session_id: None,
         session_id: None,
     }
 }

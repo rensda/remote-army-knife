@@ -139,6 +139,11 @@ pub fn run() {
             commands::rdp_resize,
             commands::rdp_clipboard_poll,
             commands::rdp_close,
+            commands::vnc_connect,
+            commands::vnc_input,
+            commands::vnc_ack,
+            commands::vnc_clipboard_poll,
+            commands::vnc_close,
             commands::session_ack_insecure,
         ])
         .setup(move |app| {
@@ -171,6 +176,7 @@ pub fn run() {
             handle.state::<AppState>().files.close_all();
             handle.state::<AppState>().telnet.close_all();
             handle.state::<AppState>().rdp.close_all();
+            handle.state::<AppState>().vnc.close_all();
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }
