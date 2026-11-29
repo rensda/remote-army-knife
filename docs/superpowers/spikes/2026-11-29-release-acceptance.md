@@ -6,9 +6,9 @@
 
 | Prüfung | Ergebnis |
 |---------|----------|
-| `npm run check` (Clippy, alle Tests, Smoke-Fuzzing, `cargo deny`, `cargo audit`, `npm audit`, Vitest, `tsc`, Skript-Tests) | _ausstehend_ |
-| `npm run release` | _ausstehend_ |
-| `scripts/verify-release.ps1` | _ausstehend_ |
+| `npm run check` (Clippy, alle Tests, Smoke-Fuzzing, `cargo deny`, `cargo audit`, `npm audit`, Vitest, `tsc`, Skript-Tests) | ✔ grün (Vitest 246, Rust alle Testbinaries) |
+| `npm run release` | ✔ 5 MSI (je ~11,2 MB), ZIP 10,6 MB, 2 SBOMs, `SHA256SUMS.txt` |
+| `scripts/verify-release.ps1` | ✔ Prüfsummen, Sprachen, ZIP-Inhalt, SBOM-Lizenzen |
 
 ## Rauchtest durch den Auftraggeber
 
