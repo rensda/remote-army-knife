@@ -283,8 +283,8 @@
     "credential_user": "User name: {{user}}",
     "credential_manage": "Manage credentials…",
     "credential_vnc_hint": "VNC uses only the password of the entry.",
-    "log_enabled": "Record session",
-    "log_dir": "Recording folder",
+    "log_enabled": "Session Log on every connection",
+    "log_dir": "Session Log folder",
     "log_dir_default": "Default: Documents\\RAK\\Logs",
     "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked."
   },
@@ -469,8 +469,8 @@
     "end_session": "End session",
     "reconnect": "Reconnect",
     "ctrl_alt_del": "Send Ctrl+Alt+Del",
-    "record_start": "Start recording",
-    "record_stop": "Stop recording",
+    "record_start": "Start Session Log",
+    "record_stop": "Stop Session Log",
     "save_font_size": "Save font size for this session",
     "duplicate": "Duplicate",
     "edit": "Edit session…",
@@ -481,7 +481,7 @@
     "fullscreen": "Full screen (F11)"
   },
   "recording": {
-    "active": "Recording",
-    "status": "● Recording: {{file}}"
+    "active": "Session Log running",
+    "status": "● Session Log: {{file}}"
   }
 }

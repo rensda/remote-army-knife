@@ -73,5 +73,5 @@ test("recording_dot_on_the_tab", () => {
     activeId: "a",
   });
   render(<TabBar onNewTab={() => {}} />);
-  expect(screen.getByTitle("Recording")).toHaveTextContent("●");
+  expect(screen.getByTitle("Session Log running")).toHaveTextContent("●");
 });

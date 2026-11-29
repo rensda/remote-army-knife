@@ -289,9 +289,9 @@ test("log_options_only_for_ssh_and_telnet", async () => {
   await user.type(screen.getByLabelText("Name"), "web01");
   await user.type(screen.getByLabelText("Host"), "web01.example");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
-  await user.click(screen.getByLabelText("Record session"));
+  await user.click(screen.getByLabelText("Session Log on every connection"));
   expect(screen.getByText(/not encrypted/)).toBeInTheDocument();
-  await user.type(screen.getByLabelText("Recording folder"), "D:/Support");
+  await user.type(screen.getByLabelText("Session Log folder"), "D:/Support");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(api.sessionSave).toHaveBeenCalledWith(
     expect.objectContaining({ options: expect.objectContaining({ logEnabled: true, logDir: "D:/Support" }) }),
@@ -299,7 +299,7 @@ test("log_options_only_for_ssh_and_telnet", async () => {
   await user.click(screen.getByRole("tab", { name: "General" }));
   await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
-  expect(screen.queryByLabelText("Record session")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Session Log on every connection")).not.toBeInTheDocument();
 });
 
 test("switching_back_to_own_credentials_keeps_the_key_setup", async () => {

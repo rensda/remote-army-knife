@@ -46,5 +46,5 @@ test("vnc_status_tunnel", () => {
 
 test("recording_shows_in_the_status_line", () => {
   show({ protocol: "ssh", info: { target: "admin@web01:22", recording: "web01_2026-11-29_16-40-12.txt" } });
-  expect(screen.getByText(/· ● Recording: web01_2026-11-29_16-40-12.txt$/)).toBeInTheDocument();
+  expect(screen.getByText(/· ● Session Log: web01_2026-11-29_16-40-12.txt$/)).toBeInTheDocument();
 });

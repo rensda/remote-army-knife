@@ -71,7 +71,9 @@ export const api = {
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
   sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
-  terminalLogStart: (tabId: string, target: LogTarget) => call<string>("terminal_log_start", { tabId, target }),
+  /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
+  terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
+    call<string>("terminal_log_start", { tabId, target, chooseFolder }),
   terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
   terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") =>
     call<void>("terminal_log_stop", { tabId, reason }),

@@ -94,7 +94,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     api.terminalLogStop(tab.id, "stopped").catch(() => {});
   }, [tab.id, t, update]);
 
-  const startRecording = useCallback(async () => {
+  const startRecording = useCallback(async (chooseFolder: boolean) => {
     const tm = term.current;
     if (!tm || recorder.current) return;
     recordFailed.current = false;
@@ -107,7 +107,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         host: d?.host ?? tab.target?.host ?? "",
         port: d?.port ?? tab.target?.port ?? 0,
         user: d?.username ?? tab.target?.user ?? null,
-      });
+      }, chooseFolder);
       if (recorder.current) return;
       recorder.current = new LineRecorder(tm, (lines) => {
         if (recordFailed.current) return;
@@ -116,7 +116,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       setNotice(null);
       update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
     } catch (e) {
-      setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown")));
+      const code = e instanceof ApiError ? e.code : "unknown";
+      // the user closed the folder dialog: nothing to report
+      if (code !== "log.cancelled") setNotice(t(errorKey(code)));
     }
   }, [tab.id, tab.sessionId, tab.target, isTelnet, queueLog, writeFailed, update, t]);
 
@@ -200,7 +202,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connected":
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           tm.focus();
-          if (optionsRef.current?.logEnabled) void startRecordingRef.current();
+          if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
           break;
         case "closed": {
           stopRecordingRef.current("disconnected");
@@ -392,7 +394,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         .then(() => setOptions((o) => (o ? { ...o, fontSize: size } : o)))
         .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
     } else if (cmd === "recordStart" && tab.state === "connected") {
-      void startRecording();
+      void startRecording(true);
     } else if (cmd === "recordStop") {
       stopRecording("stopped");
     } else if (cmd === "disconnect") {

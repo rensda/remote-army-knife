@@ -283,8 +283,8 @@
     "credential_user": "Benutzername: {{user}}",
     "credential_manage": "Anmeldedaten verwalten…",
     "credential_vnc_hint": "VNC verwendet nur das Passwort des Eintrags.",
-    "log_enabled": "Sitzung aufzeichnen",
-    "log_dir": "Ordner für Aufzeichnungen",
+    "log_enabled": "Session Log bei jeder Verbindung",
+    "log_dir": "Ordner für Session Logs",
     "log_dir_default": "Standard: Dokumente\\RAK\\Logs",
     "log_hint": "Jede Verbindung wird in eine Textdatei geschrieben, benannt nach Host, Datum und Uhrzeit. Die Datei ist nicht verschlüsselt: Sie enthält, was der Server anzeigt, auch Befehle, die der Server zurückgibt. Gespeicherte Passwörter werden maskiert."
   },
@@ -469,8 +469,8 @@
     "end_session": "Sitzung beenden",
     "reconnect": "Erneut verbinden",
     "ctrl_alt_del": "Strg+Alt+Entf senden",
-    "record_start": "Aufzeichnung starten",
-    "record_stop": "Aufzeichnung beenden",
+    "record_start": "Start Session Log",
+    "record_stop": "Stop Session Log",
     "save_font_size": "Schriftgröße für diese Session speichern",
     "duplicate": "Duplizieren",
     "edit": "Session bearbeiten…",
@@ -481,7 +481,7 @@
     "fullscreen": "Vollbild (F11)"
   },
   "recording": {
-    "active": "Aufzeichnung läuft",
-    "status": "● Aufzeichnung: {{file}}"
+    "active": "Session Log läuft",
+    "status": "● Session Log: {{file}}"
   }
 }

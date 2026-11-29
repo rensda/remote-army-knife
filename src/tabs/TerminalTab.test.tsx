@@ -257,7 +257,8 @@ function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
 test("session_with_log_enabled_starts_recording_on_connect", async () => {
   recordingTab({ logEnabled: true });
   await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
-  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.objectContaining({ sessionId: "s1", protocol: "ssh" }));
+  // started by the session option: no folder question
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.objectContaining({ sessionId: "s1", protocol: "ssh" }), false);
   await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBe("web01.example_2026-11-29_16-40-12.txt"));
 });
 
@@ -267,6 +268,8 @@ test("record_commands_start_and_stop", async () => {
   expect(api.terminalLogStart).not.toHaveBeenCalled();
   act(() => tabCommands.send("t1", "recordStart"));
   await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  // started from the tab menu: the core lets the user choose the folder
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.anything(), true);
   screenState.rows[0] = "$ uptime";
   act(() => screenState.lineFeed());
   act(() => tabCommands.send("t1", "recordStop"));
@@ -357,4 +360,14 @@ test("save_font_size_command_stores_it_in_the_session", async () => {
   });
   act(() => tabCommands.send("t1", "saveFontSize"));
   await waitFor(() => expect(api.sessionSetFontSize).toHaveBeenCalledWith("s1", 15));
+});
+
+test("cancelling_the_folder_choice_starts_nothing", async () => {
+  vi.mocked(api.terminalLogStart).mockRejectedValueOnce(new ApiError("log.cancelled"));
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
+  expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

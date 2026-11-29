@@ -55,6 +55,8 @@ pub struct AppState {
     pub logs: crate::terminal_log::TerminalLogs,
     /// Default folder for recordings (set from `AppPaths` at start).
     pub log_dir: Mutex<PathBuf>,
+    /// Folder last chosen in the "Start Session Log" dialog (this run only).
+    pub last_log_pick: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -109,6 +111,7 @@ impl AppState {
             drops: DropStore::default(),
             logs: Default::default(),
             log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
+            last_log_pick: Mutex::new(None),
         }
     }
 
@@ -262,10 +265,18 @@ pub fn session_set_font_size(state: State<'_, AppState>, id: String, size: u16) 
 
 // ----- session recording ------------------------------------------------------------------
 
-/// Start recording a terminal tab. The folder comes from the session (or the default), never
-/// from the UI; the stored secrets of the session are masked in every line.
-#[tauri::command(async)]
-pub fn terminal_log_start(state: State<'_, AppState>, tab_id: String, target: crate::terminal_log::LogTarget) -> Res<String> {
+/// Start recording a terminal tab. The folder is the session's (or the default) folder, or —
+/// with `choose_folder` ("Start Session Log" from the tab menu) — the one the user picks in a
+/// native dialog opened here: a path never comes from the UI. The stored secrets of the
+/// session are masked in every line.
+#[tauri::command]
+pub async fn terminal_log_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    target: crate::terminal_log::LogTarget,
+    choose_folder: bool,
+) -> Res<String> {
     let (dir, secrets, name) = match target.session_id.as_deref() {
         Some(id) => {
             let svc = state.svc();
@@ -274,7 +285,26 @@ pub fn terminal_log_start(state: State<'_, AppState>, tab_id: String, target: cr
         }
         None => (None, Vec::new(), None),
     };
-    let dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let default_dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let dir = if choose_folder {
+        let start = state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(default_dir);
+        let _ = std::fs::create_dir_all(&start);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut dialog = app.dialog().file().set_directory(&start);
+        if let Some(w) = main_window(&app) {
+            dialog = dialog.set_parent(&w);
+        }
+        dialog.pick_folder(move |r| {
+            let _ = tx.send(r);
+        });
+        let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+            return Err(CommandError::new("log.cancelled"));
+        };
+        *state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(picked.clone());
+        picked
+    } else {
+        default_dir
+    };
     let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target };
     let path = state
         .logs
