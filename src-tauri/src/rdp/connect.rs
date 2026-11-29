@@ -321,11 +321,13 @@ mod tests {
         }
     }
 
+    type Scripted = std::future::Ready<Result<Step<u32>, RdpError>>;
+    type Seen = Arc<Mutex<Vec<String>>>;
+
     /// Scripted attempts: each call pops the next step and records its inputs.
     fn script(
         steps: Vec<Result<Step<u32>, RdpError>>,
-    ) -> (impl FnMut(Option<String>, Option<Zeroizing<String>>) -> std::future::Ready<Result<Step<u32>, RdpError>>, Arc<Mutex<Vec<String>>>)
-    {
+    ) -> (impl FnMut(Option<String>, Option<Zeroizing<String>>) -> Scripted, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen2 = seen.clone();
         let mut steps = steps.into_iter();
