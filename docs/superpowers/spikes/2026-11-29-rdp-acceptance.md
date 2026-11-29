@@ -41,14 +41,14 @@ Ergebnis gegen die VM `192.168.1.90` (Windows Server 2022, Desktop Experience, e
 
 | # | Prüfpunkt | Ergebnis |
 |---|---|---|
-| 1 | Erstverbindung zeigt die Zertifikatsfrage; danach keine Frage mehr | offen |
-| 2 | Eintrag in „Bekannte Hosts“ löschen → wieder Frage | offen |
-| 3 | Falsches Passwort → erneute Abfrage, nach 3 Versuchen Fehler | offen |
+| 1 | Erstverbindung zeigt die Zertifikatsfrage; danach keine Frage mehr | **ok** |
+| 2 | Eintrag in „Bekannte Hosts“ löschen → wieder Frage | **ok** |
+| 3 | Falsches Passwort → erneute Abfrage, nach 3 Versuchen Fehler | **ok** |
 | 4 | Tastatur inkl. Umlaute, `<>`, AltGr (`@`, `€`, `\`), Strg+C/V | **ok** nach Korrektur (s. u.) |
 | 5 | Strg+Alt+Entf an den Server | **ok** über Knopf und Strg+Alt+Ende (s. u.) |
-| 6 | Tab-Größe ändern → Auflösung folgt; F11 Vollbild | F11 **ok**; Auflösung folgt: offen |
+| 6 | Tab-Größe ändern → Auflösung folgt; F11 Vollbild | F11 **ok**; Auflösung folgt **ok** |
 | 7 | Text kopieren in beide Richtungen; abgeschaltet nicht | Text **ok** in beide Richtungen (Diagnose-Log bestätigt) |
-| 8 | Tab schließen während der Zertifikatsfrage | offen |
+| 8 | Tab schließen während der Zertifikatsfrage | **ok** |
 | 9 | VM neu starten → „Erneut verbinden“ ohne erneute Passwortabfrage | **ok** |
 
 ### Befunde aus dem manuellen Test und Korrekturen
