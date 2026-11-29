@@ -35,6 +35,8 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 
 ## Install
 
+**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11, x64).
+
 Every release provides:
 
 | File | What it is |
@@ -48,7 +50,7 @@ Every release provides:
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.0.0_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.1.0_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.

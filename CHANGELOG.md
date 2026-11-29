@@ -1,44 +1,50 @@
 # Changelog
 
-## 1.1.0 – unreleased
+## 1.1.0 – 2026-11-29
 
 ### Credentials
 
 - **Tools → Credentials…**: enter a user name and password once and choose the entry in any number of sessions.
-  - Changing the entry changes it for all of them.
+  - Changing the entry changes it for all of them; before a password change RAK lists exactly which sessions are affected.
   - The password exists once in the vault; sessions only refer to it.
 - **Identical credentials:** "Find identical credentials" merges sessions that store the same user name and password into one entry. Saving an entry that equals an existing one points to it.
 - **Login prompt:** a password saved after a failed login updates the entry, and the prompt says how many sessions use it.
 - **Format version:** vaults that use entries are written as format version 2, so RAK 1.0 refuses them with a clear message instead of dropping the entries. Vaults without entries stay readable by 1.0.
 
-### Tabs
+### Tabs and windows
 
 - **Right-click menu on tabs:**
   - End session
   - Reconnect
-  - Send Ctrl+Alt+Del (RDP, VNC)
-  - Start/stop recording
+  - Send Ctrl+Alt+Del and Full screen (F11) for RDP and VNC (the toolbar above RDP/VNC is gone)
+  - Start/Stop Session Log
   - Save font size
   - Duplicate
   - Edit session
+  - Open in new window
   - Close
   - Close other tabs
+- **Windows of their own:** "Connect in new window" in the session list, and the session option "Always open in its own window", e.g. to spread sessions over several monitors.
 - **Zoom in SSH/Telnet tabs:** Ctrl+mouse wheel or Ctrl +/−, Ctrl+0 to reset.
 
-### Session recording (SSH, Telnet)
+### Session Log (SSH, Telnet)
 
-- **Turning it on:** per session ("Record session" in the editor) or from the tab menu.
+- **Turning it on:** per session ("Session Log on every connection" in the editor) or with "Start Session Log" in the tab menu, which asks for the folder.
 - **File:**
   - readable text as shown on screen, one file per connection named `<host>_<date>_<time>.txt`;
   - default folder `Documents\RAK\Logs` (portable: `.\logs`).
 - **Passwords:** stored passwords are masked in the file.
-- **While recording:** a red dot on the tab and a status-bar line.
+- **While logging:** a red dot on the tab and a status-bar line.
 
 ### About
 
 - **Help → About** has "Support RAK" (PayPal link and a QR code, drawn by RAK itself, nothing is loaded from the internet) and "Send a feature request" (opens a new mail with the RAK version).
 
-## 1.0.0 – unreleased (release candidate)
+### Security
+
+- curve25519-dalek 5.1.0 (RUSTSEC-2026-0620; the affected AVX-512 backend was not used by RAK).
+
+## 1.0.0 – not published (release candidate)
 
 First release, under the new name **RAK – Remote Army Knife** (formerly "RemoteManager").
 
