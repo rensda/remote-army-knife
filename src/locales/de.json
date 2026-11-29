@@ -45,7 +45,8 @@
       "cancelled": "Anmeldung abgebrochen.",
       "unreachable": "Der Server ist nicht erreichbar.",
       "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
-      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust."
+      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust.",
+      "prompt_timeout": "Die Rückfrage wurde nicht rechtzeitig beantwortet. Verbinden Sie erneut, um es nochmals zu versuchen."
     },
     "files": {
       "not_found": "Die Datei oder der Ordner existiert nicht.",

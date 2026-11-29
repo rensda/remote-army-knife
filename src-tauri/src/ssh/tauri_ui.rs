@@ -72,6 +72,17 @@ pub struct TauriSshUi {
     pub events: Channel<SshEvent>,
     /// Terminal output; `None` for file tabs.
     pub data: Option<Channel<InvokeResponseBody>>,
+    /// A question went unanswered for [`PROMPT_TIMEOUT`]: the resulting "cancelled" is
+    /// reported as `ssh.prompt_timeout`.
+    pub timed_out: std::sync::atomic::AtomicBool,
+}
+
+/// The error code for the UI; a cancel caused by an unanswered question says so.
+pub fn error_code(e: &SshError, timed_out: bool) -> &'static str {
+    match e {
+        SshError::Cancelled if timed_out => "ssh.prompt_timeout",
+        other => other.code(),
+    }
 }
 
 impl TauriSshUi {
@@ -85,8 +96,13 @@ impl TauriSshUi {
         self.send(make(id));
         match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
             Ok(Ok(a)) => Some(a),
-            _ => {
+            Ok(Err(_)) => {
                 self.prompts.forget(id);
+                None
+            }
+            Err(_) => {
+                self.prompts.forget(id);
+                self.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
                 None
             }
         }
@@ -101,7 +117,10 @@ impl TauriSshUi {
                 old_fingerprint: old.clone(),
                 new_fingerprint: new.clone(),
             }),
-            other => self.send(SshEvent::Error { code: other.code().to_string() }),
+            other => {
+                let timed_out = self.timed_out.load(std::sync::atomic::Ordering::SeqCst);
+                self.send(SshEvent::Error { code: error_code(other, timed_out).to_string() })
+            }
         }
     }
 }
@@ -174,5 +193,17 @@ impl SshUi for TauriSshUi {
         if let Some(id) = &self.session_id {
             let _ = self.app.state::<AppState>().svc().session_store_password(id, &password);
         }
+    }
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::*;
+
+    #[test]
+    fn a_prompt_that_timed_out_has_its_own_code() {
+        assert_eq!(error_code(&SshError::Cancelled, true), "ssh.prompt_timeout");
+        assert_eq!(error_code(&SshError::Cancelled, false), "ssh.cancelled");
+        assert_eq!(error_code(&SshError::AuthFailed, true), "ssh.auth_failed");
     }
 }

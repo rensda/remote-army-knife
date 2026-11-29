@@ -45,7 +45,8 @@
       "cancelled": "Inicio de sesión cancelado.",
       "unreachable": "No se puede contactar con el servidor.",
       "protocol": "La conexión falló por un error de protocolo.",
-      "no_common_algorithm": "El servidor solo admite algoritmos obsoletos. Active «Permitir algoritmos obsoletos» en esta sesión si confía en la red."
+      "no_common_algorithm": "El servidor solo admite algoritmos obsoletos. Active «Permitir algoritmos obsoletos» en esta sesión si confía en la red.",
+      "prompt_timeout": "La pregunta no se respondió a tiempo. Vuelva a conectar para intentarlo de nuevo."
     },
     "files": {
       "not_found": "El archivo o la carpeta no existe.",

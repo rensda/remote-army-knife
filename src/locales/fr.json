@@ -45,7 +45,8 @@
       "cancelled": "Connexion annulée.",
       "unreachable": "Le serveur est injoignable.",
       "protocol": "La connexion a échoué à cause d’une erreur de protocole.",
-      "no_common_algorithm": "Le serveur ne prend en charge que des algorithmes obsolètes. Activez « Autoriser les algorithmes obsolètes » pour cette session si vous faites confiance au réseau."
+      "no_common_algorithm": "Le serveur ne prend en charge que des algorithmes obsolètes. Activez « Autoriser les algorithmes obsolètes » pour cette session si vous faites confiance au réseau.",
+      "prompt_timeout": "La question n'a pas reçu de réponse à temps. Reconnectez-vous pour réessayer."
     },
     "files": {
       "not_found": "Le fichier ou le dossier n’existe pas.",

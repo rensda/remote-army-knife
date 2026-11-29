@@ -288,6 +288,7 @@ pub fn ssh_connect(
         prompts: state.ssh.prompts().clone(),
         events,
         data: Some(data),
+        timed_out: Default::default(),
     });
     ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
@@ -412,7 +413,15 @@ pub fn files_connect(
         (params, svc.known_hosts_raw()?)
     };
     let prompts = state.files.prompts().clone();
-    let ui = Arc::new(TauriSshUi { app, tab: tab_id.clone(), session_id, prompts: prompts.clone(), events, data: None });
+    let ui = Arc::new(TauriSshUi {
+        app,
+        tab: tab_id.clone(),
+        session_id,
+        prompts: prompts.clone(),
+        events,
+        data: None,
+        timed_out: Default::default(),
+    });
     ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
     let ui2 = ui.clone();
@@ -741,6 +750,7 @@ pub fn vnc_connect(
                         prompts,
                         events: tunnel_events,
                         data: None,
+                        timed_out: Default::default(),
                     });
                     let known_app = app.clone();
                     let known: crate::vnc::tunnel::KnownHosts =

@@ -45,7 +45,8 @@
       "cancelled": "Accesso annullato.",
       "unreachable": "Il server non è raggiungibile.",
       "protocol": "La connessione non è riuscita per un errore di protocollo.",
-      "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete."
+      "no_common_algorithm": "Il server supporta solo algoritmi obsoleti. Attiva «Consenti algoritmi obsoleti» per questa sessione se ti fidi della rete.",
+      "prompt_timeout": "Alla domanda non è stata data risposta in tempo. Riconnettersi per riprovare."
     },
     "files": {
       "not_found": "Il file o la cartella non esiste.",

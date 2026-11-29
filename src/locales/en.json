@@ -45,7 +45,8 @@
       "cancelled": "Login cancelled.",
       "unreachable": "The server could not be reached.",
       "protocol": "The connection failed because of a protocol error.",
-      "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network."
+      "no_common_algorithm": "The server only supports outdated algorithms. Enable \"Allow outdated algorithms\" for this session if you trust the network.",
+      "prompt_timeout": "The question was not answered in time. Connect again to retry."
     },
     "files": {
       "not_found": "The file or folder does not exist.",
