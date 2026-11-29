@@ -27,3 +27,4 @@ pub mod auth;
 pub mod proto;
 pub mod client;
 pub mod decode;
+pub mod tunnel;

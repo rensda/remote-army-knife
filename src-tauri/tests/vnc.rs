@@ -365,3 +365,110 @@ async fn server_close_reports_disconnected() {
 fn pointers(m: &[Msg]) -> Vec<Msg> {
     m.iter().filter(|x| matches!(x, Msg::Pointer { .. })).cloned().collect()
 }
+
+// ----- SSH tunnel -------------------------------------------------------------------------
+
+mod tunnel {
+    use super::*;
+    use remote_manager_lib::ssh::client::{
+        ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi,
+    };
+    use remote_manager_lib::vnc::tunnel::tunnel_factory;
+    use rm_vault::{Auth, Charset, Secret};
+
+    struct TrustingUi;
+
+    #[async_trait]
+    impl SshUi for TrustingUi {
+        async fn host_key(&self, _q: HostKeyQuestion) -> bool {
+            true
+        }
+        async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
+            None
+        }
+        fn output(&self, _utf8: Vec<u8>) {}
+        fn closed(&self, _reason: DisconnectReason) {}
+        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+        fn password_to_save(&self, _p: Zeroizing<String>) {}
+    }
+
+    fn ssh(port: u16, pw: &str) -> ConnectParams {
+        ConnectParams {
+            host: "127.0.0.1".into(),
+            port,
+            username: support::USER.into(),
+            auth: Auth::Password { password: Secret::new(pw.into()) },
+            legacy: false,
+            charset: Charset::Utf8,
+            cols: 80,
+            rows: 24,
+            can_save: false,
+            connect_timeout: Duration::from_secs(15),
+        }
+    }
+
+    fn factory(ssh_port: u16, pw: &str, vnc_port: u16) -> impl FnMut() -> remote_manager_lib::vnc::client::BoxFut<
+        Result<(russh::ChannelStream<russh::client::Msg>, remote_manager_lib::vnc::client::KeepAlive), VncError>,
+    > {
+        tunnel_factory(ssh(ssh_port, pw), Arc::new(Vec::new), Arc::new(TrustingUi), "127.0.0.1".into(), vnc_port)
+    }
+
+    #[tokio::test]
+    async fn vnc_over_ssh_tunnel_connects_and_gets_frame() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let vnc = start(Opts::default()).await;
+        let (h, _) = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, None), &Ui::default())
+            .await
+            .expect("connect over tunnel");
+        assert_eq!((h.init.width, h.init.height), (64, 48));
+    }
+
+    #[tokio::test]
+    async fn tunnel_to_closed_port_reports_tunnel_failed() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let closed = support::closed_port().await;
+        let r = connect(factory(sshd.port, support::PASSWORD, closed), &params(closed, None), &Ui::default()).await;
+        assert_eq!(r.err().map(|e| e.code()), Some("vnc.tunnel_failed"));
+    }
+
+    #[tokio::test]
+    async fn tunnel_ssh_auth_failure_reports_ssh_code() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let vnc = start(Opts::default()).await;
+        let r = connect(factory(sshd.port, "falsch", vnc.port), &params(vnc.port, None), &Ui::default()).await;
+        assert!(r.err().map(|e| e.code()).is_some_and(|c| c.starts_with("ssh.")));
+    }
+
+    #[tokio::test]
+    async fn closing_vnc_closes_tunnel() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let vnc = start(Opts::default()).await;
+        let (h, _) = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, None), &Ui::default())
+            .await
+            .unwrap();
+        let (etx, mut events) = unbounded_channel();
+        let conn = run(h, Box::new(|_| {}), Arc::new(move |e| {
+            let _ = etx.send(e);
+        }), VncOpts { view_only: false, clipboard: None, frame_high_water: 32 << 20 });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        remote_manager_lib::ssh::manager::Closeable::close(&conn);
+        let e = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let e = events.recv().await.unwrap();
+                if matches!(e, VncEvent::Closed | VncEvent::Error { .. }) {
+                    return e;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(e, VncEvent::Closed);
+        for _ in 0..200 {
+            if sshd.shared.tunnels_closed.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("tunnel channel still open");
+    }
+}
