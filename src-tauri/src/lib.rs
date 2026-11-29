@@ -106,6 +106,13 @@ pub fn run() {
             commands::files_download,
             commands::files_cancel,
             commands::files_close,
+            commands::telnet_connect,
+            commands::telnet_input,
+            commands::telnet_resize,
+            commands::telnet_ack,
+            commands::telnet_close,
+            commands::telnet_send_password,
+            commands::session_ack_insecure,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -135,6 +142,7 @@ pub fn run() {
             // Close sessions, wipe keys, remove our lock file and any copied secret.
             handle.state::<AppState>().ssh.close_all();
             handle.state::<AppState>().files.close_all();
+            handle.state::<AppState>().telnet.close_all();
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();
         }

@@ -29,12 +29,16 @@ use crate::settings::Settings;
 use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
 use crate::ssh::manager::SshManager;
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
+use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
+use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
+use crate::ssh::manager::ConnManager;
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
     pub last_activity: Mutex<Instant>,
     pub ssh: SshManager,
     pub files: FileManager,
+    pub telnet: ConnManager<TelnetTab>,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
 }
@@ -47,7 +51,8 @@ impl AppState {
             svc: Mutex::new(svc),
             last_activity: Mutex::new(Instant::now()),
             ssh: SshManager::new(prompts.clone()),
-            files: FileManager::new(prompts),
+            files: FileManager::new(prompts.clone()),
+            telnet: ConnManager::new(prompts),
             drops: DropStore::default(),
         }
     }
@@ -505,4 +510,87 @@ pub fn files_cancel(state: State<'_, AppState>, tab_id: String, transfer_id: u64
 #[tauri::command(async)]
 pub fn files_close(state: State<'_, AppState>, tab_id: String) {
     state.files.close(&tab_id);
+}
+
+// ----- Telnet -----------------------------------------------------------------------------
+
+fn telnet_not_connected() -> CommandError {
+    CommandError::new("telnet.not_connected")
+}
+
+/// Open (or re-open) the Telnet connection of a tab. Same channels as `ssh_connect`.
+/// No credentials are sent automatically (spec 7).
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn telnet_connect(
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: Option<String>,
+    quick: Option<QuickTargetDto>,
+    cols: u16,
+    rows: u16,
+    data: Channel<InvokeResponseBody>,
+    events: Channel<SshEvent>,
+) -> Res<()> {
+    let params = {
+        let svc = state.svc();
+        match (&session_id, quick) {
+            (Some(id), _) => svc.telnet_params(id, cols, rows)?,
+            (None, Some(q)) => svc.quick_telnet_params(&q.host, q.port, cols, rows)?,
+            (None, None) => return Err(CommandError::invalid()),
+        }
+    };
+    let ui = Arc::new(TauriTermUi { events, data });
+    ui.send(SshEvent::Connecting);
+    let ui2 = ui.clone();
+    state.telnet.start(
+        tab_id,
+        async move {
+            let conn = telnet_connect_raw(params, ui.clone()).await?;
+            ui.send(SshEvent::Connected { legacy: false, mode: None });
+            Ok(TelnetTab { conn, session_id })
+        },
+        move |e: TelnetError| ui2.send(SshEvent::Error { code: e.code().to_string() }),
+    );
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn telnet_input(state: State<'_, AppState>, tab_id: String, data: String) {
+    state.telnet.with(&tab_id, |t| t.conn.input(data.into_bytes()));
+}
+
+#[tauri::command(async)]
+pub fn telnet_resize(state: State<'_, AppState>, tab_id: String, cols: u16, rows: u16) {
+    state.telnet.with(&tab_id, |t| t.conn.resize(cols, rows));
+}
+
+#[tauri::command(async)]
+pub fn telnet_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.telnet.with(&tab_id, |t| t.conn.ack(bytes));
+}
+
+#[tauri::command(async)]
+pub fn telnet_close(state: State<'_, AppState>, tab_id: String) {
+    state.telnet.close(&tab_id);
+}
+
+/// Type the session's stored password (and Enter) — only on the user's explicit request.
+/// The password goes from the vault straight to the connection, never through the UI.
+#[tauri::command(async)]
+pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<()> {
+    let session_id = state.telnet.with(&tab_id, |t| t.session_id.clone()).ok_or_else(telnet_not_connected)?;
+    let session_id = session_id.ok_or_else(|| CommandError::new("telnet.no_password"))?;
+    let password = state.svc().telnet_password(&session_id)?;
+    let mut bytes = Zeroizing::new(password.as_bytes().to_vec());
+    bytes.push(b'\r');
+    state
+        .telnet
+        .with(&tab_id, |t| t.conn.input(bytes.to_vec()))
+        .ok_or_else(telnet_not_connected)
+}
+
+#[tauri::command(async)]
+pub fn session_ack_insecure(state: State<'_, AppState>, id: String) -> Res<()> {
+    state.svc().session_ack_insecure(&id)
 }

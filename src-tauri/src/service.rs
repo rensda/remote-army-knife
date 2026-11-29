@@ -12,7 +12,10 @@ use rm_vault::{
 use crate::dto::*;
 use crate::hostkeys::{self, HostKeyStatus};
 use crate::ssh::client::ConnectParams;
+use crate::telnet::client::TelnetParams;
 use crate::settings::Settings;
+use rm_vault::SessionOptions;
+use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
 
 type Res<T> = Result<T, CommandError>;
@@ -309,7 +312,11 @@ impl VaultService {
             auth: build_auth(&input.auth, prev.as_ref().map(|p| &p.auth)),
             favorite: input.favorite,
             notes: input.notes.clone(),
-            options: input.options.clone().into(),
+            options: SessionOptions {
+                // Only `session_ack_insecure` sets this; the editor cannot change it.
+                insecure_ack: prev.as_ref().is_some_and(|p| p.options.insecure_ack),
+                ..input.options.clone().into()
+            },
             modified_ms: now_ms(),
         };
         let new_id = session.id.to_string();
@@ -479,6 +486,56 @@ impl VaultService {
         })
     }
 
+    // ----- Telnet ------------------------------------------------------------------------
+
+    pub fn telnet_params(&self, session_id: &str, cols: u16, rows: u16) -> Res<TelnetParams> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Telnet {
+            return Err(CommandError::invalid());
+        }
+        Ok(TelnetParams {
+            host: s.host.clone(),
+            port: s.port,
+            charset: s.options.charset,
+            cols,
+            rows,
+            connect_timeout: crate::telnet::client::CONNECT_TIMEOUT,
+        })
+    }
+
+    pub fn quick_telnet_params(&self, host: &str, port: u16, cols: u16, rows: u16) -> Res<TelnetParams> {
+        self.vault()?;
+        Ok(TelnetParams {
+            host: host.to_string(),
+            port,
+            charset: rm_vault::Charset::Utf8,
+            cols,
+            rows,
+            connect_timeout: crate::telnet::client::CONNECT_TIMEOUT,
+        })
+    }
+
+    /// The user confirmed the "unencrypted" warning for this session (spec 7).
+    pub fn session_ack_insecure(&mut self, session_id: &str) -> Res<()> {
+        let id = self.session(session_id)?.id;
+        let before = self.snapshot()?;
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.options.insecure_ack = true;
+        self.commit(before)
+    }
+
+    /// The stored password of a Telnet session, for an explicit "send password".
+    pub fn telnet_password(&self, session_id: &str) -> Res<Zeroizing<String>> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Telnet {
+            return Err(CommandError::invalid());
+        }
+        match &s.auth {
+            Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
+            _ => Err(CommandError::new("telnet.no_password")),
+        }
+    }
+
     /// Known hosts for the host-key check while connecting.
     pub fn known_hosts_raw(&self) -> Res<Vec<KnownHost>> {
         Ok(self.vault()?.data.known_hosts.clone())
@@ -627,6 +684,52 @@ mod tests {
     }
 
     #[test]
+    fn telnet_params_only_for_telnet() {
+        let mut f = unlocked();
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.telnet_params(&ssh, 80, 24).unwrap_err().code, "input.invalid");
+        let mut i = input("t", Protocol::Telnet, pw("x"));
+        i.port = 2323;
+        i.options.charset = rm_vault::Charset::Latin1;
+        let tel = f.svc.session_save(i).unwrap();
+        let p = f.svc.telnet_params(&tel, 100, 30).unwrap();
+        assert_eq!((p.host.as_str(), p.port, p.cols, p.rows), ("host.example", 2323, 100, 30));
+        assert_eq!(p.charset, rm_vault::Charset::Latin1);
+        let q = f.svc.quick_telnet_params("router", 23, 80, 24).unwrap();
+        assert_eq!((q.host.as_str(), q.port, q.charset), ("router", 23, rm_vault::Charset::Utf8));
+        f.svc.vault_lock();
+        assert_eq!(f.svc.telnet_params(&tel, 80, 24).unwrap_err().code, "vault.locked");
+        assert_eq!(f.svc.quick_telnet_params("h", 23, 80, 24).unwrap_err().code, "vault.locked");
+    }
+
+    #[test]
+    fn ack_insecure_is_persisted_and_not_overwritten_by_save() {
+        let mut f = unlocked();
+        let tel = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
+        assert!(!f.svc.session_get(&tel).unwrap().options.insecure_ack);
+        f.svc.session_ack_insecure(&tel).unwrap();
+        assert!(f.svc.session_get(&tel).unwrap().options.insecure_ack);
+        let mut again = input("t2", Protocol::Telnet, keep(AuthKind::Password));
+        again.id = Some(tel.clone());
+        again.options.insecure_ack = false;
+        f.svc.session_save(again).unwrap();
+        assert!(f.svc.session_get(&tel).unwrap().options.insecure_ack, "the editor cannot reset it");
+        let p = f.vault_dir.join("main.rmvault");
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.sessions[0].options.insecure_ack);
+    }
+
+    #[test]
+    fn telnet_password_only_when_stored() {
+        let mut f = unlocked();
+        let with = f.svc.session_save(input("a", Protocol::Telnet, pw("secret"))).unwrap();
+        assert_eq!(f.svc.telnet_password(&with).unwrap().as_str(), "secret");
+        let without = f.svc.session_save(input("b", Protocol::Telnet, keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.telnet_password(&without).unwrap_err().code, "telnet.no_password");
+        let ssh = f.svc.session_save(input("c", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.telnet_password(&ssh).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
     fn connect_params_accepts_sftp_sessions() {
         let mut f = unlocked();
         let files = f.svc.session_save(input("files", Protocol::Sftp, pw("x"))).unwrap();
@@ -738,6 +841,7 @@ mod tests {
             font_size: 18,
             theme: rm_vault::TerminalTheme::Solarized,
             charset: rm_vault::Charset::Latin1,
+            insecure_ack: false,
         };
         let id = f.svc.session_save(i).unwrap();
         let d = f.svc.session_get(&id).unwrap();
