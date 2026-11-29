@@ -372,6 +372,268 @@ fn tampered_version_byte_is_rejected() {
     assert!(UnlockedVault::open(&p, "pw").is_err(), "downgraded header must not open");
 }
 
+// ----- shared team vault: write lock, merging save, refresh ----------------------------
+
+/// A team vault (`vault_id` set, format version 3) with the sessions S1 and S2, written
+/// by `setup@pc0`.
+fn team_vault(dir: &Path) -> (PathBuf, Uuid, Uuid) {
+    let p = vault_path(dir);
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    v.set_writer("setup@pc0".into());
+    v.data.vault_id = Some(Uuid::new_v4());
+    let (s1, s2) = (session("s1"), session("s2"));
+    let ids = (s1.id, s2.id);
+    v.data.sessions.extend([s1, s2]);
+    v.save().unwrap();
+    assert_eq!(version_byte(&p), 3);
+    (p, ids.0, ids.1)
+}
+
+fn opened_by(p: &Path, who: &str) -> UnlockedVault {
+    let mut v = UnlockedVault::open(p, "pw").unwrap();
+    v.set_writer(who.into());
+    v
+}
+
+fn find(data: &VaultData, id: Uuid) -> &Session {
+    data.sessions.iter().find(|s| s.id == id).unwrap()
+}
+
+fn find_mut(v: &mut UnlockedVault, id: Uuid) -> &mut Session {
+    v.data.sessions.iter_mut().find(|s| s.id == id).unwrap()
+}
+
+fn on_disk(p: &Path, password: &str) -> VaultData {
+    UnlockedVault::open(p, password).unwrap().data
+}
+
+#[test]
+fn two_writers_on_different_sessions_both_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).host = "from-a.example".into();
+    find_mut(&mut b, s2).host = "from-b.example".into();
+
+    assert_eq!(a.save().unwrap(), SaveOutcome::default(), "nothing to merge for the first writer");
+    let out = b.save().unwrap();
+
+    assert_eq!(out.merged_from.as_deref(), Some("a@pc1"));
+    assert!(out.restored.is_empty());
+    let d = on_disk(&p, "pw");
+    assert_eq!(find(&d, s1).host, "from-a.example");
+    assert_eq!(find(&d, s2).host, "from-b.example");
+    assert_eq!(find(&b.data, s1).host, "from-a.example", "B's memory holds the merged state");
+    assert!(!writelock::writing_path(&p).exists(), "the write lock is released");
+}
+
+#[test]
+fn same_session_changed_twice_is_a_merge_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    find_mut(&mut b, s1).name = "from-b".into();
+    a.save().unwrap();
+
+    let conflicts = match b.save() {
+        Err(VaultError::MergeConflict(c)) => c,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!((conflicts[0].kind, conflicts[0].key.as_str()), (RecordKind::Session, s1.to_string().as_str()));
+    assert_eq!(conflicts[0].theirs_by.as_deref(), Some("a@pc1"));
+    assert_eq!(find(&b.data, s1).name, "from-b", "B's own change stays in memory");
+    assert_eq!(find(&on_disk(&p, "pw"), s1).name, "from-a", "nothing written");
+
+    let picks = Picks::from([((RecordKind::Session, s1.to_string()), Side::Theirs)]);
+    b.save_with(&picks).unwrap();
+    assert_eq!(find(&on_disk(&p, "pw"), s1).name, "from-a");
+    assert_eq!(find(&b.data, s1).name, "from-a");
+}
+
+#[test]
+fn conflict_with_a_deletion_names_the_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    a.data.sessions.retain(|s| s.id != s1);
+    a.save().unwrap();
+    find_mut(&mut b, s1).name = "kept".into();
+
+    match b.save() {
+        Err(VaultError::MergeConflict(c)) => {
+            assert_eq!((c[0].mine, c[0].theirs), (ChangeKind::Modified, ChangeKind::Deleted));
+            assert_eq!(c[0].theirs_by.as_deref(), Some("a@pc1"), "taken from the file's last writer");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn legacy_vault_without_id_still_reports_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    a.data.sessions.push(session("from-a"));
+    a.save().unwrap();
+    b.data.sessions.push(session("from-b"));
+
+    assert!(matches!(b.save(), Err(VaultError::Conflict)));
+    let d = on_disk(&p, "pw");
+    assert_eq!(d.sessions.len(), 1);
+    assert_eq!(d.sessions[0].name, "from-a");
+    assert_eq!(version_byte(&p), 1, "written as in 1.1");
+}
+
+#[test]
+fn password_changed_elsewhere_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).host = "from-a.example".into();
+    a.save().unwrap();
+    a.change_password("neu", kdf()).unwrap();
+    find_mut(&mut b, s2).host = "from-b.example".into();
+
+    assert!(matches!(b.save(), Err(VaultError::PasswordChanged)));
+    assert!(matches!(b.refresh_from(&fs::read(&p).unwrap()), Err(VaultError::PasswordChanged)));
+    assert!(matches!(b.reopen("pw"), Err(VaultError::WrongPasswordOrCorrupt)));
+    assert!(matches!(b.save(), Err(VaultError::PasswordChanged)), "a wrong password changes nothing");
+
+    b.reopen("neu").unwrap();
+    assert_eq!(find(&b.data, s1).host, "from-a.example", "the colleague's state is visible");
+    b.save().unwrap();
+    let d = on_disk(&p, "neu");
+    assert_eq!(find(&d, s1).host, "from-a.example");
+    assert_eq!(find(&d, s2).host, "from-b.example", "B's change is in");
+    assert!(UnlockedVault::open(&p, "pw").is_err());
+}
+
+#[test]
+fn reopen_with_a_conflicting_change_is_resolved_by_save_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    a.save().unwrap();
+    a.change_password("neu", kdf()).unwrap();
+    find_mut(&mut b, s1).name = "from-b".into();
+
+    match b.reopen("neu") {
+        Err(VaultError::MergeConflict(c)) => assert_eq!(c[0].theirs_by.as_deref(), Some("a@pc1")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(find(&b.data, s1).name, "from-b");
+    let picks = Picks::from([((RecordKind::Session, s1.to_string()), Side::Mine)]);
+    b.save_with(&picks).unwrap();
+    assert_eq!(find(&on_disk(&p, "neu"), s1).name, "from-b", "written with the new key");
+}
+
+#[test]
+fn refresh_from_takes_the_other_writers_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "renamed".into();
+    a.save().unwrap();
+    let bytes = fs::read(&p).unwrap();
+
+    let w = b.refresh_from(&bytes).unwrap().expect("a writer");
+    assert_eq!(w.who, "a@pc1");
+    assert_eq!(find(&b.data, s1).name, "renamed");
+    assert_eq!(b.refresh_from(&bytes).unwrap(), None, "same file again: nothing new");
+
+    // The refreshed state is B's new base: the next save needs no merge.
+    find_mut(&mut b, s2).name = "also".into();
+    assert_eq!(b.save().unwrap().merged_from, None);
+    let d = on_disk(&p, "pw");
+    assert_eq!((find(&d, s1).name.as_str(), find(&d, s2).name.as_str()), ("renamed", "also"));
+}
+
+#[test]
+fn modified_by_is_stamped_only_on_changed_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).name = "changed".into();
+    let s3 = session("s3");
+    a.data.sessions.push(s3.clone());
+    a.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    assert_eq!(find(&d, s1).modified_by.as_deref(), Some("a@pc1"));
+    assert_eq!(find(&d, s3.id).modified_by.as_deref(), Some("a@pc1"), "new records count as changed");
+    assert_eq!(find(&d, s2).modified_by.as_deref(), Some("setup@pc0"), "untouched: still its author");
+    let w = d.last_writer.unwrap();
+    assert_eq!(w.who, "a@pc1");
+    assert!(w.at_ms > 0);
+
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut b, s2).name = "by-b".into();
+    b.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert_eq!(find(&d, s1).modified_by.as_deref(), Some("a@pc1"), "untouched records keep their author");
+    assert_eq!(find(&d, s2).modified_by.as_deref(), Some("b@pc2"));
+    assert_eq!(d.last_writer.unwrap().who, "b@pc2");
+}
+
+#[test]
+fn writer_defaults_to_question_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut v = UnlockedVault::open(&p, "pw").unwrap();
+    find_mut(&mut v, s1).name = "x".into();
+    v.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert_eq!(find(&d, s1).modified_by.as_deref(), Some("?"));
+    assert_eq!(d.last_writer.unwrap().who, "?");
+}
+
+#[test]
+fn save_and_change_password_wait_for_the_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, _, _) = team_vault(dir.path());
+    let mut v = opened_by(&p, "a@pc1");
+    for change_password in [false, true] {
+        let held = writelock::acquire(&p, "b@pc2", Duration::ZERO).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let t = std::time::Instant::now();
+        if change_password {
+            v.change_password("neu", kdf()).unwrap();
+        } else {
+            v.save().unwrap();
+        }
+        assert!(t.elapsed() >= Duration::from_millis(250), "waited for the lock ({:?})", t.elapsed());
+        release.join().unwrap();
+    }
+    assert!(UnlockedVault::open(&p, "neu").is_ok());
+}
+
+#[test]
+fn stamp_follows_own_reads_and_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let b = opened_by(&p, "b@pc2");
+    assert_eq!(a.stamp(), Some(file_stamp(&p).unwrap()));
+    find_mut(&mut a, s1).name = "x".into();
+    a.save().unwrap();
+    assert_eq!(a.stamp(), Some(file_stamp(&p).unwrap()));
+    assert_ne!(b.stamp(), Some(file_stamp(&p).unwrap()), "B sees that the file changed");
+}
+
 #[test]
 fn recovery_copy_shares_key_across_version_switches() {
     let dir = tempfile::tempdir().unwrap();

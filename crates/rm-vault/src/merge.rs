@@ -59,6 +59,7 @@ trait Record: Clone + PartialEq {
     fn key(&self) -> String;
     fn name(&self) -> String;
     fn modified_by(&self) -> Option<String>;
+    fn set_modified_by(&mut self, who: &str);
     /// A copy without the fields that do not count as a change.
     fn normalized(&self) -> Self;
 }
@@ -73,6 +74,9 @@ impl Record for Folder {
     }
     fn modified_by(&self) -> Option<String> {
         self.modified_by.clone()
+    }
+    fn set_modified_by(&mut self, who: &str) {
+        self.modified_by = Some(who.to_string());
     }
     fn normalized(&self) -> Self {
         Folder { modified_ms: 0, modified_by: None, ..self.clone() }
@@ -90,6 +94,9 @@ impl Record for Session {
     fn modified_by(&self) -> Option<String> {
         self.modified_by.clone()
     }
+    fn set_modified_by(&mut self, who: &str) {
+        self.modified_by = Some(who.to_string());
+    }
     fn normalized(&self) -> Self {
         Session { modified_ms: 0, modified_by: None, ..self.clone() }
     }
@@ -105,6 +112,9 @@ impl Record for Credential {
     }
     fn modified_by(&self) -> Option<String> {
         self.modified_by.clone()
+    }
+    fn set_modified_by(&mut self, who: &str) {
+        self.modified_by = Some(who.to_string());
     }
     fn normalized(&self) -> Self {
         Credential { modified_ms: 0, modified_by: None, ..self.clone() }
@@ -125,6 +135,9 @@ impl Record for KnownHost {
     }
     fn modified_by(&self) -> Option<String> {
         self.modified_by.clone()
+    }
+    fn set_modified_by(&mut self, who: &str) {
+        self.modified_by = Some(who.to_string());
     }
     fn normalized(&self) -> Self {
         KnownHost { id: Uuid::nil(), host: self.host.to_lowercase(), added_ms: 0, modified_by: None, ..self.clone() }
@@ -257,6 +270,24 @@ fn restore_references(
             return;
         }
     }
+}
+
+fn stamp_kind<T: Record>(base: &[T], mine: &mut [T], who: &str) {
+    let base = index(base);
+    for r in mine {
+        if !same(base.get(&r.key()).copied(), Some(&*r)) {
+            r.set_modified_by(who);
+        }
+    }
+}
+
+/// Set `modified_by = who` on every record of `mine` that is new or changed compared to
+/// `base`, in the sense of [`merge`] (`modified_*` fields do not count).
+pub(crate) fn stamp_changes(base: &VaultData, mine: &mut VaultData, who: &str) {
+    stamp_kind(&base.folders, &mut mine.folders, who);
+    stamp_kind(&base.sessions, &mut mine.sessions, who);
+    stamp_kind(&base.credentials, &mut mine.credentials, who);
+    stamp_kind(&base.known_hosts, &mut mine.known_hosts, who);
 }
 
 /// Merge `mine` and `theirs` against their common `base`, record by record.

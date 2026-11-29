@@ -164,7 +164,7 @@ impl VaultService {
     fn commit(&mut self, before: VaultData) -> Res<()> {
         let v = self.vault_mut()?;
         match v.save() {
-            Ok(()) => {
+            Ok(_) => {
                 self.unsaved = false;
                 Ok(())
             }
