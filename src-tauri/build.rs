@@ -54,6 +54,11 @@ const COMMANDS: &[&str] = &[
     "rdp_resize",
     "rdp_clipboard_poll",
     "rdp_close",
+    "vnc_connect",
+    "vnc_input",
+    "vnc_ack",
+    "vnc_clipboard_poll",
+    "vnc_close",
     "session_ack_insecure",
 ];
 

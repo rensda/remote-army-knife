@@ -75,6 +75,21 @@ export default function StatusBar() {
     left = parts.join(" · ");
   }
 
+  if (activeTab?.protocol === "vnc") {
+    const parts = [t("status.vnc", { target: activeTab.info?.target ?? activeTab.title })];
+    if (activeTab.info?.tunnel) parts.push(t("status.vnc_tunnel", { name: activeTab.info.tunnel }));
+    else warn = t("status.unencrypted"); // spec 7: VNC without tunnel is unencrypted
+    if (activeTab.state === "connected") {
+      if (activeTab.info?.size) parts.push(activeTab.info.size);
+      if (activeTab.info?.viewOnly) parts.push(t("status.view_only"));
+    } else if (activeTab.state === "connecting") {
+      parts.push(t("status.connecting"));
+    } else if (activeTab.state === "disconnected") {
+      parts.push(t("status.disconnected"));
+    }
+    left = parts.join(" · ");
+  }
+
   return (
     <footer className="statusbar">
       <span>{left}</span>

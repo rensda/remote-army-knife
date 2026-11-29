@@ -49,6 +49,12 @@ export interface SessionOptions {
   rdpResolution?: RdpResolution;
   rdpColorDepth?: 16 | 24 | 32;
   rdpClipboard?: boolean;
+  /** VNC (missing in older data → core defaults: high, off, on, none). */
+  vncQuality?: "high" | "low";
+  vncViewOnly?: boolean;
+  vncClipboard?: boolean;
+  /** SSH session id used as tunnel host. */
+  vncTunnel?: string | null;
 }
 
 export const DEFAULT_OPTIONS: SessionOptions = {
@@ -59,6 +65,10 @@ export const DEFAULT_OPTIONS: SessionOptions = {
   rdpResolution: { mode: "fit" },
   rdpColorDepth: 32,
   rdpClipboard: true,
+  vncQuality: "high",
+  vncViewOnly: false,
+  vncClipboard: true,
+  vncTunnel: null,
 };
 
 export interface SessionDetail extends SessionSummary {
@@ -212,5 +222,25 @@ export type RdpInput =
   | { type: "wheel"; delta: number; horizontal: boolean }
   | { type: "key"; scancode: number; down: boolean }
   | { type: "unicode"; ch: string; down: boolean }
+  | { type: "releaseAll" }
+  | { type: "ctrlAltDel" };
+
+/** Events of a VNC tab (core → UI). */
+export type VncEvent =
+  | { type: "connecting" }
+  | { type: "credentials"; promptId: number; failed: number }
+  | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }
+  | { type: "keyboard"; physical: boolean }
+  | { type: "resized"; width: number; height: number }
+  | { type: "bell" }
+  | { type: "error"; code: string }
+  | { type: "closed" };
+
+/** Input of a VNC tab (UI → core). */
+export type VncInput =
+  | { type: "move"; x: number; y: number }
+  | { type: "button"; button: number; down: boolean }
+  | { type: "wheel"; delta: number; horizontal: boolean }
+  | { type: "key"; keysym: number; scancode: number; down: boolean }
   | { type: "releaseAll" }
   | { type: "ctrlAltDel" };

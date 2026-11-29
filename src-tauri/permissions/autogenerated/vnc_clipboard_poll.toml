@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vnc-clipboard-poll"
+description = "Enables the vnc_clipboard_poll command without any pre-configured scope."
+commands.allow = ["vnc_clipboard_poll"]
+
+[[permission]]
+identifier = "deny-vnc-clipboard-poll"
+description = "Denies the vnc_clipboard_poll command without any pre-configured scope."
+commands.deny = ["vnc_clipboard_poll"]

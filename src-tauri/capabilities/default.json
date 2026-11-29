@@ -65,6 +65,11 @@
     "allow-rdp-resize",
     "allow-rdp-clipboard-poll",
     "allow-rdp-close",
+    "allow-vnc-connect",
+    "allow-vnc-input",
+    "allow-vnc-ack",
+    "allow-vnc-clipboard-poll",
+    "allow-vnc-close",
     "allow-session-ack-insecure",
     {
       "identifier": "opener:allow-open-url",

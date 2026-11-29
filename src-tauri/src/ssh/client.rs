@@ -26,7 +26,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15); // default for Co
 /// Everything needed to connect. Holds the connection's own copy of the credentials
 /// (wiped on drop), so it can keep running while the vault is locked. `Debug` is safe:
 /// secrets inside `Auth` print as `Secret(***)`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ConnectParams {
     pub host: String,
     pub port: u16,

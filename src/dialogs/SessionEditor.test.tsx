@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import SessionEditor from "./SessionEditor";
 import { api } from "../api";
+import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
 
 vi.mock("../api", async (orig) => {
@@ -147,4 +148,61 @@ test("rdp login tab explains domain accounts", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
   await user.click(screen.getByRole("tab", { name: "Login" }));
   expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
+});
+
+const sessions = [
+  { id: "ssh-1", folderId: null, name: "unraid-ssh", protocol: "ssh", host: "192.168.1.17", port: 22, username: "root", favorite: false, authKind: "password" },
+  { id: "rdp-1", folderId: null, name: "dc01", protocol: "rdp", host: "dc01", port: 3389, username: null, favorite: false, authKind: "password" },
+];
+
+async function vncAdvanced() {
+  const user = userEvent.setup();
+  useVault.setState({ tree: { folders: [], sessions } as never });
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
+  await user.type(screen.getByLabelText("Host"), "localhost");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  return user;
+}
+
+test("vnc_options_in_advanced_tab", async () => {
+  await vncAdvanced();
+  expect(screen.getByLabelText("Quality")).toHaveValue("high");
+  expect(screen.getByLabelText("View only")).not.toBeChecked();
+  expect(screen.getByLabelText("Share clipboard")).toBeChecked();
+  expect(screen.getByLabelText("SSH tunnel")).toHaveValue("");
+});
+
+test("tunnel_picker_lists_only_ssh_sessions", async () => {
+  await vncAdvanced();
+  const picker = screen.getByLabelText("SSH tunnel");
+  expect(picker).toHaveTextContent("unraid-ssh");
+  expect(picker).not.toHaveTextContent("dc01");
+  expect(screen.queryByText(/as seen from the SSH server/)).not.toBeInTheDocument();
+  await userEvent.selectOptions(picker, "ssh-1");
+  expect(screen.getByText(/as seen from the SSH server/)).toBeInTheDocument();
+});
+
+test("vnc_options_are_saved", async () => {
+  const user = await vncAdvanced();
+  await user.selectOptions(screen.getByLabelText("Quality"), "low");
+  await user.click(screen.getByLabelText("View only"));
+  await user.click(screen.getByLabelText("Share clipboard"));
+  await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      protocol: "vnc",
+      options: expect.objectContaining({ vncQuality: "low", vncViewOnly: true, vncClipboard: false, vncTunnel: "ssh-1" }),
+    }),
+  );
+});
+
+test("vnc password hint about 8 characters", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByText(/first 8 characters/)).toBeInTheDocument();
 });

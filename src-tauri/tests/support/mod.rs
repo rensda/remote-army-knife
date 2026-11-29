@@ -5,6 +5,7 @@ pub mod scp_shell;
 pub mod sftp_server;
 pub mod rdp_server;
 pub mod telnet_server;
+pub mod vnc_server;
 pub mod vfs;
 
 use std::borrow::Cow;
@@ -68,6 +69,10 @@ pub struct Shared {
     pub received: std::sync::atomic::AtomicUsize,
     /// Every client session, for `disconnect_all`.
     pub sessions: Mutex<Vec<russh::server::Handle>>,
+    /// direct-tcpip channels that have ended (tunnel tests).
+    pub tunnels_closed: std::sync::atomic::AtomicUsize,
+    /// SSH client connections accepted (tunnel tests).
+    pub clients: std::sync::atomic::AtomicUsize,
 }
 
 pub struct TestServer {
@@ -102,6 +107,7 @@ struct Handler {
 impl russh::server::Server for Handler {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+        self.shared.clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Handler {
             opts: self.opts.clone(),
             allowed_keys: self.allowed_keys.clone(),
@@ -192,6 +198,42 @@ impl russh::server::Handler for Handler {
         self.shared.sessions.lock().unwrap().push(session.handle());
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// `direct-tcpip` (SSH tunnel): connect to the target and pipe both ways.
+    #[allow(clippy::too_many_arguments)]
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if host_to_connect == "blackhole" {
+            // Never answer the channel open (unroutable target on the SSH side).
+            tokio::spawn(async move {
+                let _reply = reply;
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            });
+            return Ok(());
+        }
+        let target = format!("{host_to_connect}:{port_to_connect}");
+        match tokio::net::TcpStream::connect(target).await {
+            Ok(mut tcp) => {
+                reply.accept().await;
+                let shared = self.shared.clone();
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                    shared.tunnels_closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
         Ok(())
     }
 

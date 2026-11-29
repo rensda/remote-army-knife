@@ -78,6 +78,19 @@
       "not_connected": "La pestaña no está conectada.",
       "disconnected": "La sesión remota se ha desconectado.",
       "account_restricted": "La cuenta está bloqueada, deshabilitada o su contraseña ha caducado."
+    },
+    "vnc": {
+      "unreachable": "No se puede acceder al servidor VNC.",
+      "timeout": "El servidor VNC no respondió a tiempo.",
+      "unsupported_security": "El servidor VNC exige un método de inicio de sesión no compatible (solo sin contraseña y contraseña VNC).",
+      "auth_failed": "Contraseña VNC incorrecta.",
+      "no_password": "No se introdujo ninguna contraseña.",
+      "refused": "El servidor VNC rechazó la conexión.",
+      "protocol": "La conexión VNC falló por un error de protocolo.",
+      "disconnected": "La conexión VNC se cerró.",
+      "tunnel_session_missing": "La sesión SSH elegida como túnel ya no existe. Elija otra en la configuración de la sesión.",
+      "tunnel_failed": "El túnel SSH no pudo llegar al servidor VNC. Compruebe el host y el puerto vistos desde el servidor SSH.",
+      "not_connected": "La pestaña no está conectada."
     }
   },
   "welcome": {
@@ -171,7 +184,10 @@
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificado ✔ (CA)",
     "cert_pinned": "Certificado ⚠ (recordado)",
-    "scaled": "escalado"
+    "scaled": "escalado",
+    "vnc": "VNC · {{target}}",
+    "vnc_tunnel": "a través del túnel SSH {{name}}",
+    "view_only": "Solo ver"
   },
   "settings": {
     "title": "Configuración",
@@ -238,7 +254,15 @@
     "rdp_depth_24": "24 bits",
     "rdp_depth_16": "16 bits (menos ancho de banda)",
     "rdp_clipboard": "Compartir portapapeles",
-    "rdp_user_hint": "Cuenta de dominio como DOMINIO\\usuario o usuario@dominio"
+    "rdp_user_hint": "Cuenta de dominio como DOMINIO\\usuario o usuario@dominio",
+    "vnc_tunnel": "Túnel SSH",
+    "vnc_no_tunnel": "Sin túnel (sin cifrar)",
+    "vnc_tunnel_hint": "El host y el puerto se ven desde el servidor SSH (normalmente localhost y 5900).",
+    "vnc_quality": "Calidad",
+    "vnc_quality_high": "Alta (32 bits)",
+    "vnc_quality_low": "Baja (16 bits, menos ancho de banda)",
+    "vnc_view_only": "Solo ver",
+    "vnc_password_hint": "VNC solo usa los primeros 8 caracteres de la contraseña."
   },
   "folder": {
     "new_title": "Nueva carpeta",
@@ -381,5 +405,10 @@
     "login_user": "Nombre de usuario",
     "login_password": "Contraseña",
     "cad_hint": "O pulse Ctrl+Alt+Fin"
+  },
+  "vnc": {
+    "warning_title": "Conexión VNC sin cifrar",
+    "warning_text": "VNC a {{target}} normalmente no está cifrado y la contraseña VNC es débil (solo 8 caracteres, cifrado obsoleto). Todo lo que hay en la pantalla y todo lo que escribe puede leerse en la red.",
+    "warning_hint": "Para una conexión segura, elija «A través de túnel SSH» en la configuración de la sesión."
   }
 }

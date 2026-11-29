@@ -8,6 +8,8 @@ import type {
   PromptAnswer,
   RdpEvent,
   RdpInput,
+  VncEvent,
+  VncInput,
   SshEvent,
   SecretField,
   SessionDetail,
@@ -111,6 +113,20 @@ export const api = {
     call<void>("rdp_resize", { tabId, width, height, dpr }),
   rdpClipboardPoll: (tabId: string) => call<void>("rdp_clipboard_poll", { tabId }),
   rdpClose: (tabId: string) => call<void>("rdp_close", { tabId }),
+
+  // VNC: questions of the tunnel's SSH login arrive on tunnelEvents.
+  vncConnect: (args: {
+    tabId: string;
+    sessionId: string | null;
+    quick: { host: string; port: number; user: string | null } | null;
+    frames: Channel<ArrayBuffer>;
+    events: Channel<VncEvent>;
+    tunnelEvents: Channel<SshEvent>;
+  }) => call<void>("vnc_connect", { ...args }),
+  vncInput: (tabId: string, event: VncInput) => call<void>("vnc_input", { tabId, event }),
+  vncAck: (tabId: string, bytes: number) => call<void>("vnc_ack", { tabId, bytes }),
+  vncClipboardPoll: (tabId: string) => call<void>("vnc_clipboard_poll", { tabId }),
+  vncClose: (tabId: string) => call<void>("vnc_close", { tabId }),
   sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
