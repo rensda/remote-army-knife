@@ -70,7 +70,13 @@ pub fn sanitize_local_name(name: &str) -> Option<String> {
     }
     let replaced: String = name
         .chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() || is_invisible_format(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     // Windows silently drops trailing dots and spaces.
     let trimmed = replaced.trim_end_matches(['.', ' ']);
@@ -84,6 +90,12 @@ pub fn sanitize_local_name(name: &str) -> Option<String> {
         out = format!("{}{ext}", truncate_bytes(stem, MAX_NAME_BYTES - ext.len()));
     }
     Some(out)
+}
+
+/// Direction overrides, zero-width and other invisible format characters: a server could
+/// use them to make "x.exe" look like "x.pdf" in Explorer.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Name for "keep both": `a.txt` → `a (n).txt`.
@@ -118,6 +130,16 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "a\0"] {
             assert!(!valid_remote_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn invisible_direction_and_format_characters_are_replaced() {
+        // "a<RLO>fdp.exe" would show in Explorer as "aexe.pdf"
+        assert_eq!(sanitize_local_name("a\u{202E}fdp.exe").as_deref(), Some("a_fdp.exe"));
+        for c in ['\u{200B}', '\u{200E}', '\u{200F}', '\u{2066}', '\u{2069}', '\u{FEFF}', '\u{061C}'] {
+            assert_eq!(sanitize_local_name(&format!("x{c}y")).as_deref(), Some("x_y"), "{:04X}", u32::from(c));
+        }
+        assert_eq!(sanitize_local_name("Grüße – naïve.txt").as_deref(), Some("Grüße – naïve.txt"));
     }
 
     #[test]
