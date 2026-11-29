@@ -687,7 +687,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             return;
         }
         loop {
+            // biased: commands (close, keys) before mouse moves, in the order they came
             let ok = tokio::select! {
+                biased;
                 cmd = rx.recv() => match cmd {
                     None | Some(Cmd::Close) => {
                         // Stop reading right away: a closed session must not touch the

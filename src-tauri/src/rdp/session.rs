@@ -208,11 +208,10 @@ impl Session {
         let frames = &mut self.frames;
         self.sink.resize_marker(w, h, frames);
         loop {
+            // biased: user commands (close, keys, clicks) and mouse moves first, so a busy
+            // screen cannot delay input or closing; server data when nothing else is waiting.
             let flow = tokio::select! {
-                pdu = self.framed.read_pdu() => match pdu {
-                    Ok((action, payload)) => self.server_frame(action, &payload).await,
-                    Err(e) => Flow::End(io_end(e)),
-                },
+                biased;
                 cmd = rx.recv() => match cmd {
                     None | Some(Cmd::Close) => {
                         self.shutdown().await;
@@ -227,6 +226,10 @@ impl Session {
                         None => Flow::Continue,
                     }
                 }
+                pdu = self.framed.read_pdu() => match pdu {
+                    Ok((action, payload)) => self.server_frame(action, &payload).await,
+                    Err(e) => Flow::End(io_end(e)),
+                },
             };
             if let Flow::End(e) = flow {
                 return e;
