@@ -1,0 +1,199 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import VncTab from "./VncTab";
+import { api } from "../api";
+import { useSshPrompts } from "../stores/sshPrompts";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent, type VncEvent } from "../types";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ setFullscreen: vi.fn(async () => {}), isFullscreen: async () => false }),
+}));
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  const fn = () => vi.fn(async () => {});
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      sessionGet: vi.fn(),
+      sessionAckInsecure: fn(),
+      vncConnect: fn(),
+      vncInput: fn(),
+      vncAck: fn(),
+      vncClipboardPoll: fn(),
+      vncClose: fn(),
+    },
+  };
+});
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+const detail = (options: Partial<SessionDetail["options"]> = {}): SessionDetail => ({
+  id: "s1",
+  folderId: null,
+  name: "unraid-vm",
+  protocol: "vnc",
+  host: "192.168.1.17",
+  port: 5900,
+  username: null,
+  favorite: false,
+  authKind: "none",
+  notes: "",
+  options: { ...DEFAULT_OPTIONS, ...options },
+  hasPassword: false,
+  hasPrivateKey: false,
+  hasPassphrase: false,
+});
+
+function Harness() {
+  const current = useTabs((s) => s.tabs[0]);
+  return current ? <VncTab tab={current} /> : null;
+}
+
+let emit: (e: VncEvent) => void = () => {};
+let emitTunnel: (e: SshEvent) => void = () => {};
+
+function open(tab: Partial<Tab> = {}) {
+  vi.mocked(api.vncConnect).mockImplementation(async (args) => {
+    emit = (e) => act(() => (args.events as unknown as { onmessage: (e: VncEvent) => void }).onmessage(e));
+    emitTunnel = (e) => act(() => (args.tunnelEvents as unknown as { onmessage: (e: SshEvent) => void }).onmessage(e));
+  });
+  useTabs.setState({
+    tabs: [{ id: "t1", sessionId: "s1", protocol: "vnc", title: "unraid-vm", state: "placeholder", ...tab }],
+    activeId: "t1",
+  });
+  render(<Harness />);
+}
+
+async function connected(options: Partial<SessionDetail["options"]> = { insecureAck: true }) {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail(options));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  emit({ type: "connected", width: 800, height: 600, name: "QEMU", encrypted: !!options.vncTunnel });
+}
+
+const desktop = () => screen.getByLabelText("Remote desktop");
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useSshPrompts.setState({ byTab: {} });
+  useVault.setState({ status: { unlocked: true, path: "v", name: "v" } });
+});
+
+test("connects_after_warning_without_tunnel", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail());
+  open();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("192.168.1.17:5900");
+  expect(api.vncConnect).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
+  expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1");
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+});
+
+test("no_warning_with_tunnel", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("quick_connect_passes_host_and_port_after_warning", async () => {
+  open({ sessionId: null, target: { host: "server", port: 5901 } });
+  await userEvent.click(await screen.findByRole("button", { name: "Connect anyway" }));
+  await waitFor(() =>
+    expect(api.vncConnect).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: null, quick: { host: "server", port: 5901, user: null } }),
+    ),
+  );
+  expect(api.sessionAckInsecure).not.toHaveBeenCalled();
+});
+
+test("keys_become_keysyms_in_character_mode", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "Semicolon", key: "ö" });
+  fireEvent.keyDown(desktop(), { code: "Enter", key: "Enter" });
+  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "key", keysym: 0xf6, scancode: 0x27, down: true });
+  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "key", keysym: 0xff0d, scancode: 0x1c, down: true });
+});
+
+test("keys_carry_scancodes_in_physical_mode", async () => {
+  await connected();
+  emit({ type: "keyboard", physical: true });
+  fireEvent.keyDown(desktop(), { code: "Equal", key: "Dead" });
+  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "key", keysym: 0, scancode: 0x0d, down: true });
+});
+
+test("view_only_sends_no_input_and_hides_cad", async () => {
+  await connected({ insecureAck: true, vncViewOnly: true });
+  expect(screen.queryByRole("button", { name: "Send Ctrl+Alt+Del" })).not.toBeInTheDocument();
+  fireEvent.keyDown(desktop(), { code: "KeyA", key: "a" });
+  fireEvent.wheel(desktop(), { deltaY: 300 });
+  expect(api.vncInput).not.toHaveBeenCalled();
+  expect(useTabs.getState().tabs[0].info?.viewOnly).toBe(true);
+});
+
+test("ctrl_alt_del_button", async () => {
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "Send Ctrl+Alt+Del" }));
+  expect(api.vncInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
+});
+
+test("tunnel_host_key_question_is_queued", async () => {
+  await connected({ vncTunnel: "ssh-1" });
+  emitTunnel({
+    type: "hostKeyQuestion",
+    promptId: 3,
+    host: "unraid",
+    port: 22,
+    algorithm: "ssh-ed25519",
+    fingerprint: "SHA256:x",
+    otherAlgorithmsKnown: false,
+  });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({ type: "hostKeyQuestion", promptId: 3 });
+});
+
+test("password_prompt_is_queued", async () => {
+  await connected();
+  emit({ type: "credentials", promptId: 8, failed: 1 });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
+    type: "credentials",
+    promptId: 8,
+    kind: "password",
+    attempt: 2,
+    canSave: true,
+  });
+});
+
+test("disconnected_shows_reconnect", async () => {
+  await connected();
+  emit({ type: "error", code: "vnc.disconnected" });
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(2));
+});
+
+test("status_info_reports_tunnel_and_size", async () => {
+  useVault.setState({ tree: { folders: [], sessions: [{ id: "ssh-1", name: "unraid-ssh" }] } as never });
+  await connected({ insecureAck: true, vncTunnel: "ssh-1" });
+  expect(useTabs.getState().tabs[0].info).toMatchObject({ size: "800×600", tunnel: "unraid-ssh" });
+});
+
+test("closing the tab closes the session", async () => {
+  await connected();
+  act(() => useTabs.setState({ tabs: [], activeId: null }));
+  expect(api.vncClose).toHaveBeenCalledWith("t1");
+});

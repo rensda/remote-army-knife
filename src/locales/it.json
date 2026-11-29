@@ -171,7 +171,10 @@
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificato ✔ (CA)",
     "cert_pinned": "Certificato ⚠ (memorizzato)",
-    "scaled": "ridimensionato"
+    "scaled": "ridimensionato",
+    "vnc": "VNC · {{target}}",
+    "vnc_tunnel": "tramite tunnel SSH {{name}}",
+    "view_only": "Solo visualizzazione"
   },
   "settings": {
     "title": "Impostazioni",
@@ -381,5 +384,10 @@
     "login_user": "Nome utente",
     "login_password": "Password",
     "cad_hint": "Oppure premi Ctrl+Alt+Fine"
+  },
+  "vnc": {
+    "warning_title": "Connessione VNC non cifrata",
+    "warning_text": "VNC verso {{target}} di solito non è cifrato e la password VNC è debole (solo 8 caratteri, cifratura obsoleta). Tutto ciò che è sullo schermo e tutto ciò che digiti può essere letto in rete.",
+    "warning_hint": "Per una connessione sicura, scegli «Tramite tunnel SSH» nelle impostazioni della sessione."
   }
 }

@@ -171,7 +171,10 @@
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificate ✔ (CA)",
     "cert_pinned": "Certificate ⚠ (remembered)",
-    "scaled": "scaled"
+    "scaled": "scaled",
+    "vnc": "VNC · {{target}}",
+    "vnc_tunnel": "via SSH tunnel {{name}}",
+    "view_only": "View only"
   },
   "settings": {
     "title": "Settings",
@@ -381,5 +384,10 @@
     "login_user": "User name",
     "login_password": "Password",
     "cad_hint": "Or press Ctrl+Alt+End"
+  },
+  "vnc": {
+    "warning_title": "Unencrypted VNC connection",
+    "warning_text": "VNC to {{target}} is usually not encrypted, and the VNC password is weak (only 8 characters, outdated encryption). Everything on the screen and everything you type can be read on the network path.",
+    "warning_hint": "For a secure connection, choose “Over SSH tunnel” in the session settings."
   }
 }

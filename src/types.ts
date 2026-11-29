@@ -224,3 +224,23 @@ export type RdpInput =
   | { type: "unicode"; ch: string; down: boolean }
   | { type: "releaseAll" }
   | { type: "ctrlAltDel" };
+
+/** Events of a VNC tab (core → UI). */
+export type VncEvent =
+  | { type: "connecting" }
+  | { type: "credentials"; promptId: number; failed: number }
+  | { type: "connected"; width: number; height: number; name: string; encrypted: boolean }
+  | { type: "keyboard"; physical: boolean }
+  | { type: "resized"; width: number; height: number }
+  | { type: "bell" }
+  | { type: "error"; code: string }
+  | { type: "closed" };
+
+/** Input of a VNC tab (UI → core). */
+export type VncInput =
+  | { type: "move"; x: number; y: number }
+  | { type: "button"; button: number; down: boolean }
+  | { type: "wheel"; delta: number; horizontal: boolean }
+  | { type: "key"; keysym: number; scancode: number; down: boolean }
+  | { type: "releaseAll" }
+  | { type: "ctrlAltDel" };

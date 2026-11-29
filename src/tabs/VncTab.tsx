@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, ApiError } from "../api";
+import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
+import { errorKey } from "../i18n";
+import { useSshPrompts } from "../stores/sshPrompts";
+import { useTabs, type Tab } from "../stores/tabs";
+import { useVault } from "../stores/vault";
+import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent, type VncEvent, type VncInput } from "../types";
+import { FramePainter } from "./desktop/canvas";
+import { keysymFor, keysymForChar } from "./desktop/keysyms";
+import { scancodeFor } from "./desktop/scancodes";
+import { useDesktopInput, type DesktopInput, type InputMode } from "./desktop/useDesktopInput";
+
+/** Local clipboard check while the tab has focus. */
+const CLIPBOARD_POLL_MS = 1000;
+
+const nextFrame = (cb: () => void) =>
+  typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(cb) : window.setTimeout(cb, 16);
+
+/** Remote screen of one VNC tab: warning (no tunnel), canvas, input, toolbar. */
+export default function VncTab({ tab }: { tab: Tab }) {
+  const { t } = useTranslation();
+  const box = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const remote = useRef({ w: 0, h: 0 });
+  const painter = useMemo(() => new FramePainter(), []);
+  const drawScheduled = useRef(false);
+  const [options, setOptions] = useState<SessionOptions | null>(tab.sessionId ? null : DEFAULT_OPTIONS);
+  const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const acknowledged = useRef(false);
+  const started = useRef(false);
+  const [warning, setWarning] = useState(false);
+  const [mode, setMode] = useState<InputMode>("characters");
+  const [failure, setFailure] = useState<string | null>(null);
+  const [showStats, setShowStats] = useState(false);
+  const [stats, setStats] = useState({ fps: 0, mbps: 0 });
+  const counter = useRef({ since: performance.now(), frames: 0, bytes: 0 });
+  const unlocked = useVault((s) => s.status.unlocked);
+  const update = useTabs((s) => s.update);
+  const viewOnly = options?.vncViewOnly ?? false;
+  const tunnel = options?.vncTunnel ?? null;
+
+  useEffect(() => {
+    if (!tab.sessionId) return;
+    api
+      .sessionGet(tab.sessionId)
+      .then((d) => {
+        setDetail(d);
+        acknowledged.current = d.options.insecureAck === true;
+        setOptions(d.options);
+      })
+      .catch(() => setOptions(DEFAULT_OPTIONS));
+  }, [tab.sessionId]);
+
+  const send = useCallback((e: VncInput) => api.vncInput(tab.id, e).catch(() => {}), [tab.id]);
+
+  const setDesktop = useCallback((w: number, h: number) => {
+    remote.current = { w, h };
+    if (canvas.current) {
+      canvas.current.width = w;
+      canvas.current.height = h;
+    }
+  }, []);
+
+  const draw = useCallback(() => {
+    drawScheduled.current = false;
+    const ctx = canvas.current?.getContext("2d");
+    if (!ctx) return;
+    const bytes = painter.flush(ctx, setDesktop);
+    if (bytes > 0) api.vncAck(tab.id, bytes).catch(() => {});
+    const c = counter.current;
+    c.frames += 1;
+    c.bytes += bytes;
+    const elapsed = performance.now() - c.since;
+    if (elapsed >= 1000) {
+      setStats({ fps: Math.round((c.frames * 1000) / elapsed), mbps: c.bytes / elapsed / 1000 });
+      counter.current = { since: performance.now(), frames: 0, bytes: 0 };
+    }
+  }, [painter, tab.id, setDesktop]);
+
+  const connect = useCallback(() => {
+    setFailure(null);
+    const frames = new Channel<ArrayBuffer>();
+    frames.onmessage = (buf) => {
+      painter.push(buf);
+      if (!drawScheduled.current) {
+        drawScheduled.current = true;
+        nextFrame(draw);
+      }
+    };
+    const prompts = useSshPrompts.getState();
+    const events = new Channel<VncEvent>();
+    events.onmessage = (e) => {
+      switch (e.type) {
+        case "connecting":
+          setMode("characters");
+          update(tab.id, { state: "connecting", info: { message: undefined } });
+          break;
+        case "credentials":
+          prompts.push(tab.id, {
+            type: "credentials",
+            promptId: e.promptId,
+            kind: "password",
+            prompts: [{ text: "", echo: false }],
+            attempt: e.failed + 1,
+            canSave: tab.sessionId != null,
+          });
+          break;
+        case "connected": {
+          const name = tunnel ? (useVault.getState().tree.sessions.find((s) => s.id === tunnel)?.name ?? "SSH") : undefined;
+          update(tab.id, {
+            state: "connected",
+            info: { size: `${e.width}×${e.height}`, tunnel: name, viewOnly, message: undefined },
+          });
+          box.current?.focus();
+          break;
+        }
+        case "keyboard":
+          setMode(e.physical ? "physical" : "characters");
+          break;
+        case "resized":
+          update(tab.id, { info: { size: `${e.width}×${e.height}` } });
+          break;
+        case "bell":
+          break;
+        case "error":
+          useSshPrompts.getState().clearTab(tab.id);
+          update(tab.id, { state: "disconnected" });
+          setFailure(e.code);
+          break;
+        case "closed":
+          useSshPrompts.getState().clearTab(tab.id);
+          update(tab.id, { state: "disconnected", info: { message: t("rdp.closed") } });
+          break;
+      }
+    };
+    // The SSH login of the tunnel asks through the usual host-key and password dialogs.
+    const tunnelEvents = new Channel<SshEvent>();
+    tunnelEvents.onmessage = (e) => {
+      if (e.type === "hostKeyQuestion" || e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
+    };
+    api
+      .vncConnect({
+        tabId: tab.id,
+        sessionId: tab.sessionId,
+        quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: null } : null,
+        frames,
+        events,
+        tunnelEvents,
+      })
+      .catch((err) => {
+        update(tab.id, { state: "disconnected" });
+        setFailure(err instanceof ApiError ? err.code : "unknown");
+      });
+  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, tunnel, viewOnly]);
+
+  /** Spec 7: without a tunnel, warn before the first connection (per stored session). */
+  const start = useCallback(() => {
+    if (!tunnel && !(tab.sessionId && acknowledged.current)) {
+      setWarning(true);
+      return;
+    }
+    connect();
+  }, [tunnel, tab.sessionId, connect]);
+
+  useEffect(() => {
+    if (!options || started.current) return;
+    started.current = true;
+    start();
+  }, [options, start]);
+
+  useEffect(
+    () => () => {
+      api.vncClose(tab.id).catch(() => {});
+      useSshPrompts.getState().clearTab(tab.id);
+    },
+    [tab.id],
+  );
+
+  const confirmInsecure = () => {
+    setWarning(false);
+    if (tab.sessionId) {
+      acknowledged.current = true;
+      api.sessionAckInsecure(tab.sessionId).catch(() => {});
+    }
+    connect();
+  };
+
+  const cancelInsecure = () => {
+    setWarning(false);
+    update(tab.id, { state: "disconnected", info: { message: t("telnet.not_connected") } });
+  };
+
+  const clipTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearInterval(clipTimer.current), []);
+
+  const toggleFullscreen = async () => {
+    const w = getCurrentWindow();
+    await w.setFullscreen(!(await w.isFullscreen().catch(() => false))).catch(() => {});
+  };
+
+  // Keyboard/mouse rules shared with RDP; VNC sends keysyms plus the physical scan code
+  // (the core uses the scan code on QEMU servers).
+  const sendDesktop = useCallback(
+    (e: DesktopInput) => {
+      switch (e.kind) {
+        case "char":
+          send({ type: "key", keysym: keysymForChar(e.ch), scancode: scancodeFor(e.code) ?? 0, down: e.down });
+          break;
+        case "key": {
+          const keysym = keysymFor(e.key, e.code) ?? 0;
+          const scancode = scancodeFor(e.code) ?? 0;
+          if (keysym || scancode) send({ type: "key", keysym, scancode, down: e.down });
+          break;
+        }
+        case "move":
+          send({ type: "move", x: e.x, y: e.y });
+          break;
+        case "button":
+          send({ type: "button", button: e.button, down: e.down });
+          break;
+        case "wheel":
+          send({ type: "wheel", delta: e.delta, horizontal: e.horizontal });
+          break;
+        case "ctrlAltDel":
+          send({ type: "ctrlAltDel" });
+          break;
+        case "releaseAll":
+          send({ type: "releaseAll" });
+          break;
+      }
+    },
+    [send],
+  );
+
+  const input = useDesktopInput({
+    send: sendDesktop,
+    active: tab.state === "connected" && !viewOnly,
+    mode,
+    box,
+    canvas,
+    remote,
+    onToggleStats: () => setShowStats((s) => !s),
+    onToggleFullscreen: () => void toggleFullscreen(),
+    onFocus: () => {
+      if (viewOnly) return;
+      api.vncClipboardPoll(tab.id).catch(() => {});
+      window.clearInterval(clipTimer.current);
+      clipTimer.current = window.setInterval(() => api.vncClipboardPoll(tab.id).catch(() => {}), CLIPBOARD_POLL_MS);
+    },
+    onBlur: () => window.clearInterval(clipTimer.current),
+  });
+
+  const target = detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 5900}`;
+
+  return (
+    <div className="rdp-tab">
+      <div className="rdp-toolbar">
+        {!viewOnly && (
+          <button onClick={() => send({ type: "ctrlAltDel" })} disabled={tab.state !== "connected"} title={t("rdp.cad_hint")}>
+            {t("rdp.send_cad")}
+          </button>
+        )}
+        <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>
+        {viewOnly && <span className="muted">{t("status.view_only")}</span>}
+      </div>
+      <div ref={box} className="rdp-desktop" tabIndex={0} role="application" aria-label={t("rdp.desktop_label")} {...input}>
+        <canvas ref={canvas} className="rdp-canvas" />
+        {showStats && (
+          <div className="rdp-stats" data-testid="rdp-stats">
+            {stats.fps} fps · {stats.mbps.toFixed(1)} MB/s
+          </div>
+        )}
+      </div>
+      {tab.state === "disconnected" && !warning && (
+        <div className="terminal-overlay">
+          <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>
+          {unlocked ? (
+            <button className="primary" onClick={start}>
+              {t("terminal.reconnect")}
+            </button>
+          ) : (
+            <p className="muted">{t("terminal.unlock_to_reconnect")}</p>
+          )}
+        </div>
+      )}
+      {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {warning && <InsecureWarningDialog protocol="vnc" target={target} onConnect={confirmInsecure} onCancel={cancelInsecure} />}
+    </div>
+  );
+}

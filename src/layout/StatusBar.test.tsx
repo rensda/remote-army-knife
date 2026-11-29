@@ -31,3 +31,15 @@ test("rdp status while connecting", () => {
   show({ state: "connecting" });
   expect(screen.getByText("RDP · dc01 · TLS + NLA · Connecting…")).toBeInTheDocument();
 });
+
+test("vnc_status_unencrypted", () => {
+  show({ protocol: "vnc", title: "unraid-vm", info: { size: "800×600" } });
+  expect(screen.getByText("VNC · unraid-vm · 800×600")).toBeInTheDocument();
+  expect(screen.getByText("⚠ Unencrypted")).toBeInTheDocument();
+});
+
+test("vnc_status_tunnel", () => {
+  show({ protocol: "vnc", title: "unraid-vm", info: { size: "800×600", tunnel: "unraid-ssh", viewOnly: true } });
+  expect(screen.getByText("VNC · unraid-vm · via SSH tunnel unraid-ssh · 800×600 · View only")).toBeInTheDocument();
+  expect(screen.queryByText("⚠ Unencrypted")).not.toBeInTheDocument();
+});

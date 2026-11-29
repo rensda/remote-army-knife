@@ -171,7 +171,10 @@
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Zertifikat ✔ (CA)",
     "cert_pinned": "Zertifikat ⚠ (gemerkt)",
-    "scaled": "skaliert"
+    "scaled": "skaliert",
+    "vnc": "VNC · {{target}}",
+    "vnc_tunnel": "über SSH-Tunnel {{name}}",
+    "view_only": "Nur ansehen"
   },
   "settings": {
     "title": "Einstellungen",
@@ -381,5 +384,10 @@
     "login_user": "Benutzername",
     "login_password": "Passwort",
     "cad_hint": "Oder Strg+Alt+Ende drücken"
+  },
+  "vnc": {
+    "warning_title": "Unverschlüsselte VNC-Verbindung",
+    "warning_text": "VNC zu {{target}} ist meist unverschlüsselt, und das VNC-Passwort ist schwach (nur 8 Zeichen, veraltete Verschlüsselung). Alles auf dem Bildschirm und alles, was Sie tippen, kann auf dem Netzweg mitgelesen werden.",
+    "warning_hint": "Für eine sichere Verbindung wählen Sie in den Sitzungseinstellungen „Über SSH-Tunnel“."
   }
 }

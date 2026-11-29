@@ -22,6 +22,9 @@ export interface Tab {
     cert?: "ca" | "pinned";
     size?: string;
     scaled?: boolean;
+    /** VNC: name of the SSH tunnel session, view-only mode. */
+    tunnel?: string;
+    viewOnly?: boolean;
   };
 }
 

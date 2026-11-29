@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -8,18 +8,14 @@ import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import type { RdpEvent, RdpInput } from "../types";
-import { FramePainter, toRemote } from "./rdp/canvas";
-import { scancodeFor } from "./rdp/scancodes";
+import { FramePainter } from "./desktop/canvas";
+import { scancodeFor } from "./desktop/scancodes";
+import { useDesktopInput, type DesktopInput } from "./desktop/useDesktopInput";
 
 /** At most one resize request per this many ms (the server re-activates the session each time). */
 const RESIZE_DELAY_MS = 300;
 /** Local clipboard check while the tab has focus. */
 const CLIPBOARD_POLL_MS = 1000;
-const WHEEL_STEP = 120;
-/** Scroll distance per wheel notch (a mouse wheel notch is about 100 px). */
-const WHEEL_NOTCH_PX = 100;
-const WHEEL_LINE_PX = 40;
-const WHEEL_PAGE_PX = 800;
 
 const nextFrame = (cb: () => void) =>
   typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(cb) : window.setTimeout(cb, 16);
@@ -39,9 +35,6 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   const update = useTabs((s) => s.update);
 
   const send = useCallback((e: RdpInput) => api.rdpInput(tab.id, e).catch(() => {}), [tab.id]);
-  /** Scan codes the server currently sees pressed; characters sent as unicode, by key. */
-  const pressed = useRef(new Set<number>());
-  const unicodeDown = useRef(new Map<string, string>());
 
   const setDesktop = useCallback((w: number, h: number) => {
     remote.current = { w, h };
@@ -208,29 +201,8 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     };
   }, [tab.id]);
 
-  // Nothing may stay pressed on the server when we lose the keyboard.
-  const releaseAll = useCallback(() => send({ type: "releaseAll" }), [send]);
-  useEffect(() => {
-    const onHidden = () => {
-      if (document.visibilityState === "hidden") releaseAll();
-    };
-    document.addEventListener("visibilitychange", onHidden);
-    return () => document.removeEventListener("visibilitychange", onHidden);
-  }, [releaseAll]);
-
   // Offer new local clipboard text to the server while the tab has focus.
   const clipTimer = useRef<number | undefined>(undefined);
-  const onFocus = () => {
-    api.rdpClipboardPoll(tab.id).catch(() => {});
-    window.clearInterval(clipTimer.current);
-    clipTimer.current = window.setInterval(() => api.rdpClipboardPoll(tab.id).catch(() => {}), CLIPBOARD_POLL_MS);
-  };
-  const onBlur = () => {
-    window.clearInterval(clipTimer.current);
-    unicodeDown.current.clear();
-    pressed.current.clear();
-    releaseAll();
-  };
   useEffect(() => () => window.clearInterval(clipTimer.current), []);
 
   const toggleFullscreen = async () => {
@@ -238,115 +210,56 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     await w.setFullscreen(!(await w.isFullscreen().catch(() => false))).catch(() => {});
   };
 
-  const key = (e: KeyboardEvent, down: boolean) => {
-    // The remote desktop owns the keyboard: app shortcuts (Ctrl+W, Ctrl+L, Ctrl+Tab …)
-    // must not fire while it has focus.
-    e.stopPropagation();
-    if (e.ctrlKey && e.shiftKey && e.code === "F9") {
-      e.preventDefault();
-      if (down) setShowStats((s) => !s);
-      return;
-    }
-    if (e.code === "F11" || e.key === "F11") {
-      e.preventDefault();
-      if (down) void toggleFullscreen();
-      return;
-    }
-    e.preventDefault();
-    if (tab.state !== "connected") return;
-    const altGr = e.getModifierState("AltGraph");
-    // Ctrl+Alt+Del always goes to the local Windows; like mstsc, Ctrl+Alt+End stands in.
-    if (e.code === "End" && e.ctrlKey && e.altKey && !altGr) {
-      if (down) send({ type: "ctrlAltDel" });
-      return;
-    }
-    // A character sent as unicode goes up as the same character, even if Shift or AltGr
-    // was released first and the key now reports another one.
-    const charKey = e.code || e.key;
-    if (!down) {
-      const ch = unicodeDown.current.get(charKey);
-      if (ch !== undefined) {
-        unicodeDown.current.delete(charKey);
-        send({ type: "unicode", ch, down: false });
-        return;
+  // Keyboard/mouse rules shared with VNC; RDP sends characters as unicode and physical keys
+  // as scan codes.
+  const sendDesktop = useCallback(
+    (e: DesktopInput) => {
+      switch (e.kind) {
+        case "char":
+          send({ type: "unicode", ch: e.ch, down: e.down });
+          break;
+        case "key": {
+          const scancode = scancodeFor(e.code);
+          if (scancode !== undefined) send({ type: "key", scancode, down: e.down });
+          else if ([...e.key].length === 1) send({ type: "unicode", ch: e.key, down: e.down });
+          break;
+        }
+        case "move":
+          send({ type: "move", x: e.x, y: e.y });
+          break;
+        case "button":
+          send({ type: "button", button: e.button, down: e.down });
+          break;
+        case "wheel":
+          send({ type: "wheel", delta: e.delta, horizontal: e.horizontal });
+          break;
+        case "ctrlAltDel":
+          send({ type: "ctrlAltDel" });
+          break;
+        case "releaseAll":
+          send({ type: "releaseAll" });
+          break;
       }
-    }
-    // AltGr arrives from Windows as Ctrl + AltRight. Its character goes out as unicode, so
-    // the server must not keep the fake Ctrl pressed nor see AltRight at all.
-    if (e.key === "AltGraph") {
-      if (down && pressed.current.has(0x1d)) {
-        pressed.current.delete(0x1d);
-        send({ type: "key", scancode: 0x1d, down: false });
-      }
-      return;
-    }
-    // Dead keys (^, ´, `) wait for the composed character; IME composition is not ours.
-    if (e.key === "Dead" || e.nativeEvent.isComposing) return;
-    // Printable characters as unicode: independent of the server's keyboard layout
-    // (umlauts, AltGr characters). Shortcuts with Ctrl/Alt/Win and special keys keep their
-    // scan codes, so Ctrl+C and friends work as on a local keyboard.
-    const printable = [...e.key].length === 1 && e.key !== " ";
-    if (down && printable && (altGr || (!e.ctrlKey && !e.altKey && !e.metaKey))) {
-      unicodeDown.current.set(charKey, e.key);
-      send({ type: "unicode", ch: e.key, down: true });
-      return;
-    }
-    const scancode = scancodeFor(e.code);
-    if (scancode !== undefined) {
-      if (down) pressed.current.add(scancode);
-      else pressed.current.delete(scancode);
-      send({ type: "key", scancode, down });
-    } else if (printable) {
-      send({ type: "unicode", ch: e.key, down });
-    }
-  };
+    },
+    [send],
+  );
 
-  const position = (e: PointerEvent | WheelEvent) => {
-    const r = canvas.current?.getBoundingClientRect();
-    if (!r || remote.current.w === 0) return null;
-    return toRemote(e.clientX, e.clientY, r, remote.current.w, remote.current.h);
-  };
-
-  const onPointerMove = (e: PointerEvent) => {
-    const p = position(e);
-    if (p && tab.state === "connected") send({ type: "move", ...p });
-  };
-
-  const onPointerButton = (e: PointerEvent, down: boolean) => {
-    if (tab.state !== "connected") return;
-    if (down) {
-      box.current?.focus();
-      try {
-        (e.target as Element).setPointerCapture?.(e.pointerId);
-      } catch {
-        // not capturable (synthetic event)
-      }
-    }
-    const p = position(e);
-    if (p) send({ type: "move", ...p });
-    send({ type: "button", button: e.button, down });
-  };
-
-  // Wheel: one notch (120 units) per WHEEL_NOTCH_PX of scroll distance, so touchpads with
-  // many small deltas scroll as far as a mouse wheel does.
-  const wheelAcc = useRef({ x: 0, y: 0 });
-  const onWheel = (e: WheelEvent) => {
-    if (tab.state !== "connected") return;
-    const unit = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
-    const acc = wheelAcc.current;
-    acc.y += e.deltaY * unit;
-    acc.x += e.deltaX * unit;
-    while (Math.abs(acc.y) >= WHEEL_NOTCH_PX) {
-      const dir = Math.sign(acc.y);
-      send({ type: "wheel", delta: -dir * WHEEL_STEP, horizontal: false });
-      acc.y -= dir * WHEEL_NOTCH_PX;
-    }
-    while (Math.abs(acc.x) >= WHEEL_NOTCH_PX) {
-      const dir = Math.sign(acc.x);
-      send({ type: "wheel", delta: dir * WHEEL_STEP, horizontal: true });
-      acc.x -= dir * WHEEL_NOTCH_PX;
-    }
-  };
+  const input = useDesktopInput({
+    send: sendDesktop,
+    active: tab.state === "connected",
+    mode: "characters",
+    box,
+    canvas,
+    remote,
+    onToggleStats: () => setShowStats((s) => !s),
+    onToggleFullscreen: () => void toggleFullscreen(),
+    onFocus: () => {
+      api.rdpClipboardPoll(tab.id).catch(() => {});
+      window.clearInterval(clipTimer.current);
+      clipTimer.current = window.setInterval(() => api.rdpClipboardPoll(tab.id).catch(() => {}), CLIPBOARD_POLL_MS);
+    },
+    onBlur: () => window.clearInterval(clipTimer.current),
+  });
 
   return (
     <div className="rdp-tab">
@@ -367,15 +280,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         role="application"
         aria-label={t("rdp.desktop_label")}
         style={{ cursor: pointerVisible ? "default" : "none" }}
-        onKeyDown={(e) => key(e, true)}
-        onKeyUp={(e) => key(e, false)}
-        onFocus={onFocus}
-        onBlur={onBlur}
-        onPointerMove={onPointerMove}
-        onPointerDown={(e) => onPointerButton(e, true)}
-        onPointerUp={(e) => onPointerButton(e, false)}
-        onWheel={onWheel}
-        onContextMenu={(e) => e.preventDefault()}
+        {...input}
       >
         <canvas ref={canvas} className="rdp-canvas" />
         {showStats && (
