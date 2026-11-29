@@ -205,3 +205,19 @@ async fn real_host_first_frame_and_close() {
         }
     }
 }
+
+/// Needs only `REAL_RDP_HOST`: negotiation (NLA offered), TLS and the certificate question
+/// against a real server, then stop before any credentials are sent.
+#[tokio::test]
+#[ignore]
+async fn real_host_tls_without_credentials() {
+    let host = std::env::var("REAL_RDP_HOST").expect("REAL_RDP_HOST");
+    let p = RdpParams { host, username: "nobody".into(), ..params(3389, None) };
+    let ui = TestUi { confirm: true, password: None, ..Default::default() };
+    let r = connect(&p, (1280, 720), 100, &ui, no_channels()).await;
+    let log = ui.log();
+    println!("result: {:?}", r.as_ref().err());
+    println!("log: {log:?}");
+    assert_eq!(r.err(), Some(RdpError::NoPassword), "got to the password prompt");
+    assert!(log.iter().any(|l| l.starts_with("password failed=0")));
+}
