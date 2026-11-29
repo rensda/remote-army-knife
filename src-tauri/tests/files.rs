@@ -369,3 +369,19 @@ mod queue {
         q.shutdown();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_overwrites_files_on_both_backends() {
+    for sftp_on in [true, false] {
+        let vfs = fixture();
+        vfs.lock().unwrap().put("/home/u/b.txt", b"old", 0o644);
+        let (_s, est) = server(&vfs, sftp_on).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        fs.replace("/home/u/a.txt", "/home/u/b.txt").await.unwrap();
+        let v = vfs.lock().unwrap();
+        assert_eq!(v.read("/home/u/b.txt").unwrap(), b"abc", "sftp={sftp_on}");
+        assert!(!v.exists("/home/u/a.txt"));
+        drop(v);
+        assert_eq!(fs.replace("/home/u/b.txt", "/home/u/sub").await.is_err(), true, "never onto a folder, sftp={sftp_on}");
+    }
+}

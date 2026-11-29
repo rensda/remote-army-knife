@@ -105,6 +105,13 @@ impl RemoteFs for MemFs {
     async fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
         self.v().rename(from, to).map_err(err)
     }
+    async fn replace(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let mut v = self.v();
+        if v.exists(to) {
+            v.remove(to).map_err(err)?;
+        }
+        v.rename(from, to).map_err(err)
+    }
     async fn remove_file(&self, p: &str) -> Result<(), FsError> {
         self.v().remove(p).map_err(err)
     }

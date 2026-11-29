@@ -239,6 +239,14 @@ impl RemoteFs for ScpFs {
         self.run(&format!("mv -- {} {}", quote(from)?, quote(to)?)).await.map(|_| ())
     }
 
+    async fn replace(&self, from: &str, to: &str) -> Result<(), FsError> {
+        // Never onto a directory: `mv` would move the file into it.
+        if matches!(self.ls_one(to, false).await, Ok(e) if e.kind == EntryKind::Dir) {
+            return Err(FsError::Exists);
+        }
+        self.run(&format!("mv -f -- {} {}", quote(from)?, quote(to)?)).await.map(|_| ())
+    }
+
     async fn remove_file(&self, p: &str) -> Result<(), FsError> {
         self.run(&format!("rm -f -- {}", quote(p)?)).await.map(|_| ())
     }

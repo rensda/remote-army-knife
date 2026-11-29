@@ -631,35 +631,50 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// A free hidden temp name next to `target`: `.name.rmpart`, `.name.1.rmpart`, …
+    async fn free_remote_part(&self, target: &str) -> R<String> {
+        let (dir, name) = (path::parent(target), path::file_name(target).to_string());
+        for i in 0..MAX_KEEP_BOTH {
+            let cand = if i == 0 { format!(".{name}{PART_SUFFIX}") } else { format!(".{name}.{i}{PART_SUFFIX}") };
+            let p = path::join(&dir, &cand);
+            match self.fs.lstat(&p).await {
+                Err(FsError::NotFound) => return Ok(p),
+                Err(e) => return Err(remote_err(&name)(e)),
+                Ok(_) => {}
+            }
+        }
+        Err(io_stop("files.exists", &name))
+    }
+
+    /// Upload to a hidden temp file and rename it onto `target` only when complete, so
+    /// an interrupted upload (cancel, closed tab, lost connection, quit) never leaves a
+    /// truncated file under the real name, and an overwritten original survives.
     async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>) -> R<()> {
+        let part = self.free_remote_part(target).await?;
         let mut opened = false;
         let r: R<()> = async {
             let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
-            let mut w = self.fs.open_write(target, size).await.map_err(remote_err(&self.file.clone()))?;
+            let mut w = self.fs.open_write(&part, size).await.map_err(remote_err(&self.file.clone()))?;
             opened = true;
             self.copy(&mut f, &mut w, LOCAL, REMOTE).await?;
             let cancel = self.cancel.clone();
             tokio::select! {
                 biased;
-                _ = cancel.wait() => Err(Stop::Cancelled),
-                res = w.shutdown() => res.map_err(|_| io_stop(REMOTE, &self.file)),
+                _ = cancel.wait() => return Err(Stop::Cancelled),
+                res = w.shutdown() => res.map_err(|_| io_stop(REMOTE, &self.file))?,
             }
+            drop(w);
+            if let Some(t) = mtime {
+                let _ = self.fs.set_modified(&part, t).await;
+            }
+            self.check()?;
+            self.fs.replace(&part, target).await.map_err(remote_err(&self.file.clone()))
         }
         .await;
-        match r {
-            Err(e) => {
-                if opened {
-                    let _ = self.fs.remove_file(target).await;
-                }
-                Err(e)
-            }
-            Ok(()) => {
-                if let Some(t) = mtime {
-                    let _ = self.fs.set_modified(target, t).await;
-                }
-                Ok(())
-            }
+        if r.is_err() && opened {
+            let _ = self.fs.remove_file(&part).await;
         }
+        r
     }
 }
 
@@ -851,6 +866,57 @@ mod tests {
         assert_eq!(finished(ui.wait_end(id).await), (0, 5));
         assert_eq!(ui.asked.lock().unwrap().len(), 1);
         assert_eq!(fs.v().read("/home/u/f3.txt").unwrap(), b"old");
+    }
+
+    fn remote_names(fs: &MemFs, dir: &str) -> Vec<String> {
+        fs.v().list(dir).unwrap().into_iter().map(|(n, _)| n).collect()
+    }
+
+    #[tokio::test]
+    async fn upload_writes_to_hidden_temp_name_until_complete() {
+        let fs = MemFs::new();
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(1));
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("new.bin"), vec![3u8; 8 * 1024 * 1024]).unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("new.bin")], remote_dir: "/home/u".into() });
+        ui.wait_progress(id).await;
+        assert_eq!(remote_names(&fs, "/home/u"), [".new.bin.rmpart"], "real name appears only when complete");
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(remote_names(&fs, "/home/u"), ["new.bin"]);
+        assert_eq!(fs.v().read("/home/u/new.bin").unwrap().len(), 8 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn overwrite_then_cancel_keeps_original() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/big.bin", b"original", 0o644);
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(2));
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("big.bin"), vec![1u8; 50 * 1024 * 1024]).unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: "/home/u".into() });
+        ui.wait_progress(id).await;
+        q.cancel(id);
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert_eq!(fs.v().read("/home/u/big.bin").unwrap(), b"original");
+        assert_eq!(remote_names(&fs, "/home/u"), ["big.bin"], "temp file removed");
+    }
+
+    #[tokio::test]
+    async fn existing_remote_temp_name_is_not_clobbered() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/.a.txt.rmpart", b"someone else's", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"new").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(fs.v().read("/home/u/.a.txt.rmpart").unwrap(), b"someone else's");
+        assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"new");
     }
 
     #[tokio::test]

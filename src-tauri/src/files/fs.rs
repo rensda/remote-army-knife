@@ -107,6 +107,8 @@ pub trait RemoteFs: Send + Sync {
     async fn mkdir(&self, path: &str) -> Result<(), FsError>;
     /// Fails with `Exists` if `to` exists.
     async fn rename(&self, from: &str, to: &str) -> Result<(), FsError>;
+    /// Rename a finished temp file onto `to`, replacing a file there (upload commit).
+    async fn replace(&self, from: &str, to: &str) -> Result<(), FsError>;
     async fn remove_file(&self, path: &str) -> Result<(), FsError>;
     /// Only empty directories.
     async fn remove_dir(&self, path: &str) -> Result<(), FsError>;

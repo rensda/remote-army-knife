@@ -210,6 +210,13 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
             let r = if r == Err(VErr::NotFound) { Ok(()) } else { r };
             simple(&out, "rm", p, r).await
         }
+        ["mv", "-f", "--", a, b] => {
+            let r = {
+                let mut v = vfs.lock().unwrap();
+                if v.lstat(b).is_ok() { v.remove(b).and_then(|_| v.rename(a, b)) } else { v.rename(a, b) }
+            };
+            simple(&out, "mv", a, r).await
+        }
         ["mv", "--", a, b] => {
             let r = vfs.lock().unwrap().rename(a, b);
             simple(&out, "mv", a, r).await

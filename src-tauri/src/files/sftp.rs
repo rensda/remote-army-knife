@@ -124,6 +124,18 @@ impl RemoteFs for SftpFs {
         }
     }
 
+    async fn replace(&self, from: &str, to: &str) -> Result<(), FsError> {
+        if self.session.symlink_metadata(to).await.is_ok() {
+            // Atomic where the server has the OpenSSH extension; otherwise remove first
+            // (the old file stays until the new one is completely uploaded).
+            if self.session.posix_rename(from, to).await.map_err(map_err)? {
+                return Ok(());
+            }
+            self.session.remove_file(to).await.map_err(map_err)?;
+        }
+        self.session.rename(from, to).await.map_err(map_err)
+    }
+
     async fn remove_file(&self, p: &str) -> Result<(), FsError> {
         self.session.remove_file(p).await.map_err(map_err)
     }
