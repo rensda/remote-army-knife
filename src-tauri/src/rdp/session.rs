@@ -65,6 +65,12 @@ impl RdpConn {
             *self.mouse.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
             self.mouse_moved.notify_one();
         } else {
+            // A click or key applies at the latest pointer position: send a pending move first,
+            // on the same channel, so the session cannot reorder the two.
+            let pending = self.mouse.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((x, y)) = pending {
+                let _ = self.cmd.send(Cmd::Input(RdpInput::Move { x, y }));
+            }
             let _ = self.cmd.send(Cmd::Input(ev));
         }
     }
@@ -74,6 +80,12 @@ impl RdpConn {
     }
 
     /// A handle without a session behind it (tests).
+    #[cfg(test)]
+    pub(crate) fn with_receiver() -> (RdpConn, mpsc::UnboundedReceiver<Cmd>) {
+        let (cmd, rx) = mpsc::unbounded_channel();
+        (RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default() }, rx)
+    }
+
     #[cfg(test)]
     pub(crate) fn detached() -> RdpConn {
         let (cmd, _) = mpsc::unbounded_channel();
@@ -192,6 +204,9 @@ impl Session {
         mouse: Arc<Mutex<Option<(u16, u16)>>>,
         mouse_moved: Arc<Notify>,
     ) -> RdpEvent {
+        let (w, h) = (self.image.width(), self.image.height());
+        let frames = &mut self.frames;
+        self.sink.resize_marker(w, h, frames);
         loop {
             let flow = tokio::select! {
                 pdu = self.framed.read_pdu() => match pdu {
@@ -311,6 +326,8 @@ impl Session {
                         return Flow::End(protocol_end("invalid static channel chunk size"));
                     }
                     self.image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+                    let frames = &mut self.frames;
+                    self.sink.resize_marker(desktop_size.width, desktop_size.height, frames);
                     self.sink.reset(desktop_size.width, desktop_size.height);
                     (self.events)(RdpEvent::Resized { width: desktop_size.width, height: desktop_size.height });
                     return Flow::Continue;
@@ -438,5 +455,22 @@ mod tests {
         assert_eq!(j["oldFingerprint"], serde_json::Value::Null);
         let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned }).unwrap();
         assert_eq!(j["cert"], "pinned");
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn pending_move_goes_out_before_a_button() {
+        let (conn, mut rx) = RdpConn::with_receiver();
+        conn.input(RdpInput::Move { x: 5, y: 6 });
+        conn.input(RdpInput::Button { button: 0, down: true });
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Input(RdpInput::Move { x: 5, y: 6 }))));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Input(RdpInput::Button { button: 0, down: true }))));
+        assert!(conn.mouse.lock().unwrap().is_none(), "move consumed");
+        conn.input(RdpInput::Key { scancode: 0x1e, down: true });
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Input(RdpInput::Key { .. }))), "no stale move repeated");
     }
 }

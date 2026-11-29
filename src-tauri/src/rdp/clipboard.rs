@@ -64,8 +64,10 @@ fn unicode_text() -> Vec<ClipboardFormat> {
 pub struct ClipBridge<L: LocalClipboard> {
     local: L,
     queue: ClipQueue,
-    /// Hash of the text last announced to or received from the server.
+    /// Hash of the text last announced to or received from the server (no echo).
     last: Option<[u8; 32]>,
+    /// Hash of the text we announced: the only text the server may fetch.
+    announced: Option<[u8; 32]>,
 }
 
 impl<L: LocalClipboard> std::fmt::Debug for ClipBridge<L> {
@@ -85,7 +87,7 @@ impl<L: LocalClipboard + 'static> ironrdp_core::AsAny for ClipBridge<L> {
 
 impl<L: LocalClipboard> ClipBridge<L> {
     pub fn new(local: L, queue: ClipQueue) -> Self {
-        ClipBridge { local, queue, last: None }
+        ClipBridge { local, queue, last: None, announced: None }
     }
 
     #[cfg(test)]
@@ -98,11 +100,21 @@ impl<L: LocalClipboard> ClipBridge<L> {
         &mut self.local
     }
 
+    /// Announce the local text if it changed (or always with `force`). With `force` and no
+    /// text, an empty format list is sent: the channel only becomes ready after the first
+    /// format list, so it must go out even when there is nothing to offer.
     fn announce(&mut self, force: bool) {
-        let Some(text) = self.local.get_text().filter(|t| !t.is_empty()) else { return };
+        let Some(text) = self.local.get_text().filter(|t| !t.is_empty()) else {
+            if force {
+                self.announced = None;
+                self.queue.push(ClipboardMessage::SendInitiateCopy(Vec::new()));
+            }
+            return;
+        };
         let d = digest(&text);
         if force || self.last != Some(d) {
             self.last = Some(d);
+            self.announced = Some(d);
             self.queue.push(ClipboardMessage::SendInitiateCopy(unicode_text()));
         }
     }
@@ -123,9 +135,8 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
         ClipboardGeneralCapabilityFlags::empty()
     }
 
-    fn on_ready(&mut self) {
-        self.announce(true);
-    }
+    /// The format list already went out with `on_request_format_list`.
+    fn on_ready(&mut self) {}
 
     fn on_request_format_list(&mut self) {
         self.announce(true);
@@ -140,9 +151,12 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        // Only the text we announced (while the tab had focus) may leave the machine; the
+        // server must not read whatever was copied since, e.g. a password in another tab.
         let text = (request.format == ClipboardFormatId::CF_UNICODETEXT)
             .then(|| self.local.get_text())
             .flatten()
+            .filter(|t| self.announced.is_some() && self.announced == Some(digest(t)))
             .filter(|t| t.encode_utf16().count() * 2 <= MAX_CLIP_BYTES);
         let response = match text {
             Some(t) => FormatDataResponse::new_unicode_string(&t),
@@ -253,6 +267,8 @@ mod tests {
     #[test]
     fn data_request_sends_current_text_or_error() {
         let (mut b, q) = bridge(Some("Grüße 👋"));
+        b.poll();
+        let _ = q.take();
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
         match q.take().as_slice() {
             [ClipboardMessage::SendFormatData(r)] => {
@@ -264,6 +280,8 @@ mod tests {
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_DIB });
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
         b.local_mut().text = Some("y".repeat(MAX_CLIP_BYTES / 2 + 1));
+        b.poll();
+        let _ = q.take();
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
@@ -282,5 +300,47 @@ mod tests {
         let _ = q.take();
         b.on_request_format_list();
         assert_eq!(q.take().len(), 1, "announced again even though unchanged");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    struct Clip(Option<String>);
+    impl LocalClipboard for Clip {
+        fn get_text(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+        fn set_text(&mut self, t: &str) {
+            self.0 = Some(t.to_string());
+        }
+    }
+
+    #[test]
+    fn format_list_is_sent_even_without_local_text() {
+        let q = ClipQueue::default();
+        let mut b = ClipBridge::new(Clip(None), q.clone());
+        b.on_request_format_list();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f.is_empty()));
+    }
+
+    #[test]
+    fn data_request_only_answers_the_announced_text() {
+        let q = ClipQueue::default();
+        let mut b = ClipBridge::new(Clip(Some("eins".into())), q.clone());
+        b.poll();
+        let _ = q.take();
+        b.local_mut().0 = Some("secret copied in another tab".into());
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+    }
+
+    #[test]
+    fn data_request_without_any_announcement_is_refused() {
+        let q = ClipQueue::default();
+        let mut b = ClipBridge::new(Clip(Some("x".into())), q.clone());
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 }

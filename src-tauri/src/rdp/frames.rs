@@ -97,6 +97,18 @@ impl FrameSink {
         }
     }
 
+    /// Tell the UI, in order with the pixels, that the desktop now has this size: a packet
+    /// with `w = h = 0` carrying the size in the `x`/`y` fields. Frames and events travel on
+    /// different channels, so the size must not come only as an event.
+    pub fn resize_marker(&mut self, width: u16, height: u16, mut send: impl FnMut(Vec<u8>)) {
+        let mut p = Vec::with_capacity(8);
+        for v in [width, height, 0, 0] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        self.unacked += p.len();
+        send(p);
+    }
+
     /// New desktop size: everything has to be drawn again.
     pub fn reset(&mut self, width: u16, height: u16) {
         self.dirty = (width > 0 && height > 0).then_some(Rect { x: 0, y: 0, w: width, h: height });
@@ -183,5 +195,19 @@ mod tests {
         sink.reset(4, 2);
         sink.ack(usize::MAX, &fb, 4, |p| sent.push(p));
         assert_eq!(header(sent.last().unwrap()), (0, 0, 4, 2));
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    #[test]
+    fn resize_marker_is_counted_and_shaped() {
+        let mut sent = Vec::new();
+        let mut sink = FrameSink::with_high_water(1 << 20);
+        sink.resize_marker(1920, 1080, |p| sent.push(p));
+        assert_eq!(sent, vec![vec![0x80, 0x07, 0x38, 0x04, 0, 0, 0, 0]]);
+        assert_eq!(sink.unacked(), 8);
     }
 }

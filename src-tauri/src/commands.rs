@@ -587,7 +587,9 @@ pub fn rdp_connect(
     Ok(())
 }
 
-#[tauri::command(async)]
+/// Synchronous on purpose: Tauri runs these in order, so a move and the click after it
+/// (or releaseAll and the next key) cannot overtake each other.
+#[tauri::command]
 pub fn rdp_input(state: State<'_, AppState>, tab_id: String, event: RdpInput) {
     state.rdp.with(&tab_id, |t| t.conn.input(event));
 }

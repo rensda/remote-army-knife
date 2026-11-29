@@ -41,6 +41,8 @@ pub enum RdpError {
     NlaRequired,
     AuthFailed,
     NoPassword,
+    /// Locked, disabled or expired account.
+    AccountRestricted,
     /// Internal detail for logs; only [`RdpError::code`] reaches the UI.
     Protocol(String),
     Disconnected,
@@ -56,6 +58,7 @@ impl RdpError {
             RdpError::NlaRequired => "rdp.nla_required",
             RdpError::AuthFailed => "rdp.auth_failed",
             RdpError::NoPassword => "rdp.no_password",
+            RdpError::AccountRestricted => "rdp.account_restricted",
             RdpError::Protocol(_) => "rdp.protocol",
             RdpError::Disconnected => "rdp.disconnected",
         }
@@ -173,18 +176,52 @@ impl ironrdp_tokio::NetworkClient for NoNetwork {
     }
 }
 
-fn is_auth_failure(e: &ConnectorError) -> bool {
+/// How a failed CredSSP exchange should be handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginError {
+    /// Wrong user name or password: ask again.
+    Retry,
+    /// Locked, disabled or expired account: asking again does not help.
+    Account,
+}
+
+/// Windows reports a rejected NTLM login as a TSRequest error code (NTSTATUS), which sspi
+/// turns into `InvalidToken` with `nstatus` set; older paths use the SSPI error kinds.
+pub fn login_error(e: &ConnectorError) -> Option<LoginError> {
+    use sspi::credssp::NStatusCode as S;
     match e.kind() {
-        ConnectorErrorKind::AccessDenied => true,
-        ConnectorErrorKind::Credssp(s) => matches!(
-            s.error_type,
-            sspi::ErrorKind::LogonDenied
-                | sspi::ErrorKind::UnknownCredentials
-                | sspi::ErrorKind::NoCredentials
-                | sspi::ErrorKind::IncompleteCredentials
-        ),
-        _ => false,
+        ConnectorErrorKind::AccessDenied => Some(LoginError::Retry),
+        ConnectorErrorKind::Credssp(s) => match s.nstatus {
+            Some(S::LOGON_FAILURE | S::WRONG_PASSWORD | S::NO_SUCH_USER) => Some(LoginError::Retry),
+            Some(S::ACCOUNT_LOCKED_OUT | S::ACCOUNT_DISABLED | S::PASSWORD_EXPIRED | S::PASSWORD_MUST_CHANGE) => {
+                Some(LoginError::Account)
+            }
+            _ => matches!(
+                s.error_type,
+                sspi::ErrorKind::LogonDenied
+                    | sspi::ErrorKind::UnknownCredentials
+                    | sspi::ErrorKind::NoCredentials
+                    | sspi::ErrorKind::IncompleteCredentials
+            )
+            .then_some(LoginError::Retry),
+        },
+        _ => None,
     }
+}
+
+/// The activation factory with a config that carries no password.
+pub fn scrubbed_activation(
+    f: &ironrdp_connector::connection_activation::ConnectionActivationFactory,
+    p: &RdpParams,
+    account: &super::config::Account,
+    size: (u16, u16),
+    scale: u32,
+) -> ironrdp_connector::connection_activation::ConnectionActivationFactory {
+    ironrdp_connector::connection_activation::ConnectionActivationFactory::new(
+        build_config(p, account, "", size, scale),
+        f.io_channel_id(),
+        f.user_channel_id(),
+    )
 }
 
 /// One network attempt: TCP, negotiation, TLS (policy via [`CertGate`]), then CredSSP and
@@ -275,10 +312,18 @@ async fn attempt_inner(
     )
     .await;
     match outcome {
-        Ok(ConnectionOutcome::Connected(result)) => Ok(Step::Done(Connected { framed, result, cert: cert_state })),
+        Ok(ConnectionOutcome::Connected(mut result)) => {
+            // The activation factory keeps a copy of the config for later reactivations;
+            // it must not keep the password for the whole session.
+            result.activation_factory = scrubbed_activation(&result.activation_factory, p, &account, size, scale);
+            Ok(Step::Done(Connected { framed, result, cert: cert_state }))
+        }
         Ok(_) => Err(RdpError::Protocol("server redirection is not supported".into())),
-        Err(e) if is_auth_failure(&e) => Ok(Step::AuthFailed),
-        Err(e) => Err(RdpError::Protocol(e.to_string())),
+        Err(e) => match login_error(&e) {
+            Some(LoginError::Retry) => Ok(Step::AuthFailed),
+            Some(LoginError::Account) => Err(RdpError::AccountRestricted),
+            None => Err(RdpError::Protocol(e.to_string())),
+        },
     }
 }
 
@@ -452,5 +497,61 @@ mod tests {
         assert_eq!(RdpError::NoPassword.code(), "rdp.no_password");
         assert_eq!(RdpError::Protocol("x".into()).code(), "rdp.protocol");
         assert_eq!(RdpError::Disconnected.code(), "rdp.disconnected");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use sspi::credssp::NStatusCode;
+
+    fn credssp(kind: sspi::ErrorKind, status: Option<NStatusCode>) -> ConnectorError {
+        let mut e = sspi::Error::new(kind, "x");
+        e.nstatus = status;
+        ConnectorError::new("CredSSP", ConnectorErrorKind::Credssp(e))
+    }
+
+    #[test]
+    fn logon_failure_status_is_auth_failed() {
+        for s in [NStatusCode::LOGON_FAILURE, NStatusCode::WRONG_PASSWORD] {
+            assert_eq!(login_error(&credssp(sspi::ErrorKind::InvalidToken, Some(s))), Some(LoginError::Retry));
+        }
+        assert_eq!(login_error(&credssp(sspi::ErrorKind::LogonDenied, None)), Some(LoginError::Retry));
+        assert_eq!(login_error(&ConnectorError::new("CredSSP", ConnectorErrorKind::AccessDenied)), Some(LoginError::Retry));
+    }
+
+    #[test]
+    fn account_problems_are_not_retried() {
+        for s in [NStatusCode::ACCOUNT_LOCKED_OUT, NStatusCode::ACCOUNT_DISABLED, NStatusCode::PASSWORD_EXPIRED] {
+            assert_eq!(login_error(&credssp(sspi::ErrorKind::InvalidToken, Some(s))), Some(LoginError::Account));
+        }
+        assert_eq!(RdpError::AccountRestricted.code(), "rdp.account_restricted");
+    }
+
+    #[test]
+    fn other_errors_are_not_login_errors() {
+        assert_eq!(login_error(&credssp(sspi::ErrorKind::InvalidToken, None)), None);
+        assert_eq!(login_error(&ConnectorError::new("x", ConnectorErrorKind::General)), None);
+    }
+
+    #[test]
+    fn activation_factory_is_scrubbed_of_the_password() {
+        let p = super::super::RdpParams {
+            host: "h".into(),
+            port: 3389,
+            username: "alice".into(),
+            password: None,
+            resolution: rm_vault::RdpResolution::Fit,
+            color_depth: 32,
+            clipboard: false,
+            session_id: None,
+        };
+        let account = split_account(&p.username);
+        let with_pw = build_config(&p, &account, "Canary-pw-77", (1024, 768), 100);
+        let f = ironrdp_connector::connection_activation::ConnectionActivationFactory::new(with_pw, 1003, 1007);
+        assert!(format!("{f:?}").contains("Canary-pw-77"), "precondition: Debug shows the config");
+        let s = scrubbed_activation(&f, &p, &account, (1024, 768), 100);
+        assert!(!format!("{s:?}").contains("Canary-pw-77"));
+        assert_eq!((s.io_channel_id(), s.user_channel_id()), (1003, 1007));
     }
 }
