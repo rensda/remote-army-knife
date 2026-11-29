@@ -296,6 +296,10 @@ const wheel = (ctrlKey: boolean, deltaY: number) => {
 };
 
 async function zoomTab() {
+  // each test gets a fresh terminal: forget the one of the previous test
+  screenState.wheel = null;
+  screenState.key = null;
+  screenState.term = null;
   vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, fontSize: 14 } }));
   connectsAndReportsConnected(api.sshConnect);
   open({ protocol: "ssh" });
