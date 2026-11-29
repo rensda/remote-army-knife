@@ -105,3 +105,74 @@ pub fn keyboard_layout_name() -> Option<String> {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Some(String::from_utf16_lossy(&buf[..len]))
 }
+
+/// The string value `pv` under `key` in `hive`, as WebView2's installer writes it.
+pub fn read_registry_string(hive: super::webview2::Hive, key: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+    let root = match hive {
+        super::webview2::Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+        super::webview2::Hive::CurrentUser => HKEY_CURRENT_USER,
+    };
+    let key = wide(key);
+    let value = wide("pv");
+    let mut buf = [0u16; 64];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: key and value are NUL-terminated UTF-16; `bytes` is the buffer size in bytes
+    // and RegGetValueW never writes past it (RRF_RT_REG_SZ also NUL-terminates).
+    let rc = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Missing WebView2 Runtime: explain it in the user's language, offer the download page,
+/// and quit with exit code 1 instead of crashing or showing an empty window.
+pub fn require_webview2() {
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONERROR, MB_YESNO, SW_SHOWNORMAL,
+    };
+    // Debug builds only: pretend the runtime is missing, to see this message.
+    let simulated = cfg!(debug_assertions) && std::env::var_os("RAK_SIMULATE_NO_WEBVIEW2").is_some();
+    if !simulated && super::webview2::webview2_version(read_registry_string).is_some() {
+        return;
+    }
+    // SAFETY: no arguments, returns a LANGID.
+    let lang = unsafe { GetUserDefaultUILanguage() };
+    let (title, text) = super::webview2::missing_message(lang);
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: NUL-terminated UTF-16 strings; no owner window.
+    let answer = unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONERROR)
+    };
+    if answer == IDYES {
+        let (open, url) = (wide("open"), wide(super::webview2::DOWNLOAD_URL));
+        // SAFETY: NUL-terminated UTF-16 strings; null parameters and directory are allowed.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                open.as_ptr(),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+    std::process::exit(1);
+}

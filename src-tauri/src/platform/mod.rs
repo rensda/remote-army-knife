@@ -12,6 +12,13 @@ pub enum PlatformEvent {
 
 #[cfg(windows)]
 mod windows;
+pub mod webview2;
+
+/// Show a clear message and quit when the WebView2 Runtime is missing (Windows only).
+pub fn require_webview2() {
+    #[cfg(windows)]
+    windows::require_webview2();
+}
 
 /// Report OS session lock and suspend events on `tx`. No-op where unsupported.
 pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {

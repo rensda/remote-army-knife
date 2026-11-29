@@ -77,6 +77,7 @@ fn init_diagnostic_log() {
 }
 
 pub fn run() {
+    platform::require_webview2();
     init_diagnostic_log();
     let paths = AppPaths::from_environment();
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
