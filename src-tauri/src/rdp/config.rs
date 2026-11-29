@@ -105,7 +105,7 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
         keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
-        keyboard_layout: 0,
+        keyboard_layout: p.keyboard_layout,
         connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
         bitmap: Some(BitmapConfig {
@@ -205,6 +205,7 @@ mod tests {
             color_depth: 24,
             clipboard: true,
             session_id: None,
+            keyboard_layout: 0x0407,
         }
     }
 
@@ -221,6 +222,7 @@ mod tests {
         assert_eq!(c.desktop_scale_factor, 125);
         assert_eq!(c.bitmap.as_ref().map(|b| b.color_depth), Some(24));
         assert_eq!(c.client_name, "RemoteManager");
+        assert_eq!(c.keyboard_layout, 0x0407, "client layout goes to the server");
         match &c.credentials {
             ironrdp_connector::Credentials::UsernamePassword { username, .. } => assert_eq!(username, "alice"),
             _ => panic!("expected username/password"),
@@ -250,6 +252,7 @@ mod channel_tests {
                     color_depth: 32,
                     clipboard,
                     session_id: None,
+                    keyboard_layout: 0,
                 },
                 &split_account("u"),
                 "",

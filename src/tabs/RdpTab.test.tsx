@@ -252,3 +252,12 @@ test("credentials prompt asks for the user name when the session has none", asyn
     ],
   });
 });
+
+test("Ctrl+Alt+End sends Ctrl+Alt+Del to the server, End itself is not sent", async () => {
+  await connected();
+  fireEvent.keyDown(desktop(), { code: "End", key: "End", ctrlKey: true, altKey: true });
+  fireEvent.keyUp(desktop(), { code: "End", key: "End", ctrlKey: true, altKey: true });
+  expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
+  expect(api.rdpInput).not.toHaveBeenCalledWith("t1", expect.objectContaining({ scancode: 0xe04f }));
+  expect(screen.getByRole("button", { name: "Send Ctrl+Alt+Del" })).toHaveAttribute("title", "Or press Ctrl+Alt+End");
+});

@@ -249,6 +249,11 @@ export default function RdpTab({ tab }: { tab: Tab }) {
     }
     e.preventDefault();
     if (tab.state !== "connected") return;
+    // Ctrl+Alt+Del always goes to the local Windows; like mstsc, Ctrl+Alt+End stands in.
+    if (e.code === "End" && e.ctrlKey && e.altKey) {
+      if (down) send({ type: "ctrlAltDel" });
+      return;
+    }
     const scancode = scancodeFor(e.code);
     if (scancode !== undefined) send({ type: "key", scancode, down });
     else if ([...e.key].length === 1) send({ type: "unicode", ch: e.key, down });
@@ -304,7 +309,11 @@ export default function RdpTab({ tab }: { tab: Tab }) {
   return (
     <div className="rdp-tab">
       <div className="rdp-toolbar">
-        <button onClick={() => send({ type: "ctrlAltDel" })} disabled={tab.state !== "connected"}>
+        <button
+          onClick={() => send({ type: "ctrlAltDel" })}
+          disabled={tab.state !== "connected"}
+          title={t("rdp.cad_hint")}
+        >
           {t("rdp.send_cad")}
         </button>
         <button onClick={() => void toggleFullscreen()}>{t("rdp.fullscreen")}</button>

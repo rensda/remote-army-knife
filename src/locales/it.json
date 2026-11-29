@@ -379,6 +379,7 @@
     },
     "login_title": "Accedi",
     "login_user": "Nome utente",
-    "login_password": "Password"
+    "login_password": "Password",
+    "cad_hint": "Oppure premi Ctrl+Alt+Fine"
   }
 }

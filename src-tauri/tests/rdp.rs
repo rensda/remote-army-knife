@@ -59,6 +59,7 @@ fn params(port: u16, password: Option<&str>) -> RdpParams {
         color_depth: 32,
         clipboard: false,
         session_id: None,
+        keyboard_layout: 0,
     }
 }
 

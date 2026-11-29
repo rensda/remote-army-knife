@@ -580,6 +580,7 @@ impl VaultService {
             color_depth: s.options.rdp_color_depth,
             clipboard: s.options.rdp_clipboard,
             session_id: Some(s.id.to_string()),
+            keyboard_layout: 0,
         })
     }
 
@@ -595,6 +596,7 @@ impl VaultService {
             color_depth: o.rdp_color_depth,
             clipboard: o.rdp_clipboard,
             session_id: None,
+            keyboard_layout: 0,
         })
     }
 

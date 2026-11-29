@@ -549,6 +549,7 @@ pub fn rdp_connect(
             (None, None) => return Err(CommandError::invalid()),
         }
     };
+    params.keyboard_layout = crate::platform::keyboard_layout();
     // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
     // goes with the attempt because starting it closes the tab's old entry.
     let carried = state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();

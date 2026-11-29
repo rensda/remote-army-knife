@@ -569,6 +569,7 @@ mod review_tests {
             color_depth: 32,
             clipboard: false,
             session_id: None,
+            keyboard_layout: 0,
         };
         let account = split_account(&p.username);
         let with_pw = build_config(&p, &account, "Canary-pw-77", (1024, 768), 100);

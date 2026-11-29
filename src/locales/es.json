@@ -379,6 +379,7 @@
     },
     "login_title": "Iniciar sesión",
     "login_user": "Nombre de usuario",
-    "login_password": "Contraseña"
+    "login_password": "Contraseña",
+    "cad_hint": "O pulse Ctrl+Alt+Fin"
   }
 }

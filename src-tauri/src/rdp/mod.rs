@@ -16,6 +16,8 @@ pub struct RdpParams {
     pub clipboard: bool,
     /// Stored session, for "save password"; `None` for quick connect.
     pub session_id: Option<String>,
+    /// Keyboard layout (KLID, e.g. 0x0407 German) sent to the server; 0 = server default.
+    pub keyboard_layout: u32,
 }
 
 pub mod cert;
