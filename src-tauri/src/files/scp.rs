@@ -34,9 +34,11 @@ fn io_err(e: FsError) -> io::Error {
     io::Error::other(e.code())
 }
 
-/// POSIX shell quoting: `'…'`, with `'` written as `'\''`.
+/// POSIX shell quoting: `'…'`, with `'` written as `'\''`. Backslashes are refused:
+/// some login shells (fish) treat `\'` inside single quotes as an escape, which would
+/// let a crafted file name end the quote and run commands.
 pub fn quote(arg: &str) -> Result<String, FsError> {
-    if arg.contains(['\n', '\0']) {
+    if arg.contains(['\n', '\r', '\0', '\\']) {
         return Err(FsError::Unsupported);
     }
     Ok(format!("'{}'", arg.replace('\'', "'\\''")))
@@ -405,6 +407,10 @@ mod tests {
         assert_eq!(quote("$(rm -rf ~)").unwrap(), "'$(rm -rf ~)'");
         assert_eq!(quote("a\nb").unwrap_err(), FsError::Unsupported);
         assert_eq!(quote("a\0b").unwrap_err(), FsError::Unsupported);
+        // fish treats \' and \\ as escapes inside single quotes: a name like this would
+        // end the quote early there and run `touch` as the user.
+        assert_eq!(quote("x\\'; touch /tmp/pwned; echo \\'").unwrap_err(), FsError::Unsupported);
+        assert_eq!(quote("a\\b").unwrap_err(), FsError::Unsupported);
     }
 
     #[test]
