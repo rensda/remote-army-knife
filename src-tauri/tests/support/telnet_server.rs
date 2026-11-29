@@ -18,11 +18,19 @@ const ECHO: u8 = 1;
 const SGA: u8 = 3;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
+/// The flood server stops after this many bytes.
+pub const FLOOD_LIMIT: usize = 60 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]
 pub struct TelnetOpts {
     /// No negotiation at all (a "raw" server).
     pub quiet: bool,
+    /// Never echo (a line-mode server that expects local echo).
+    pub no_echo: bool,
+    /// Flood `SB TTYPE SEND` and never read.
+    pub flood_ttype: bool,
+    /// Write one line and close at once (vty limit reached).
+    pub banner_close: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +41,8 @@ pub struct TelnetShared {
     pub data: Mutex<Vec<u8>>,
     /// Raw bytes as they arrived on the wire.
     pub wire: Mutex<Vec<u8>>,
+    /// Bytes the flood server managed to write.
+    pub written: std::sync::atomic::AtomicUsize,
 }
 
 pub async fn start(opts: TelnetOpts) -> (u16, Arc<TelnetShared>) {
@@ -65,6 +75,30 @@ fn escape(data: &[u8]) -> Vec<u8> {
 }
 
 async fn serve(mut sock: TcpStream, opts: TelnetOpts, shared: Arc<TelnetShared>) {
+    if opts.flood_ttype {
+        // Ask for TTYPE, then demand it over and over without ever reading the answers.
+        let _ = sock.write_all(&[IAC, DO, TTYPE]).await;
+        let chunk: Vec<u8> = [IAC, SB, TTYPE, 1, IAC, SE].repeat(10_000);
+        while shared.written.load(std::sync::atomic::Ordering::SeqCst) < FLOOD_LIMIT {
+            if sock.write_all(&chunk).await.is_err() {
+                return;
+            }
+            shared.written.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
+        }
+        return;
+    }
+    if opts.banner_close {
+        let _ = sock.write_all(b"no free lines\r\n").await;
+        let _ = sock.shutdown().await;
+        // Graceful close: drain what the client sent (its option offers) until it hangs
+        // up, so the OS does not reset the connection and drop the banner.
+        let mut sink = [0u8; 1024];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while matches!(sock.read(&mut sink).await, Ok(n) if n > 0) {}
+        })
+        .await;
+        return;
+    }
     if !opts.quiet {
         let _ = sock.write_all(&[IAC, DO, TTYPE, IAC, DO, NAWS, IAC, WILL, ECHO, IAC, WILL, SGA]).await;
     }
@@ -86,7 +120,9 @@ async fn serve(mut sock: TcpStream, opts: TelnetOpts, shared: Arc<TelnetShared>)
                 0 if b == IAC => state = 1,
                 0 => {
                     shared.data.lock().unwrap().push(b);
-                    out.extend(escape(&[b]));
+                    if !opts.no_echo {
+                        out.extend(escape(&[b]));
+                    }
                     if b == b'\r' || b == b'\n' {
                         if !line.is_empty() {
                             command = Some(std::mem::take(&mut line));
@@ -98,7 +134,9 @@ async fn serve(mut sock: TcpStream, opts: TelnetOpts, shared: Arc<TelnetShared>)
                 1 => match b {
                     IAC => {
                         shared.data.lock().unwrap().push(IAC);
-                        out.extend([IAC, IAC]);
+                        if !opts.no_echo {
+                            out.extend([IAC, IAC]);
+                        }
                         line.push(IAC);
                         state = 0;
                     }

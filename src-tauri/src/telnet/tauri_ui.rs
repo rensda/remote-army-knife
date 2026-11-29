@@ -20,6 +20,10 @@ impl TauriTermUi {
 }
 
 impl TermUi for TauriTermUi {
+    fn connected(&self) {
+        self.send(SshEvent::Connected { legacy: false, mode: None });
+    }
+
     fn output(&self, utf8: Vec<u8>) {
         let _ = self.data.send(InvokeResponseBody::Raw(utf8));
     }
@@ -38,6 +42,9 @@ impl TermUi for TauriTermUi {
 pub struct TelnetTab {
     pub conn: TelnetConnection,
     pub session_id: Option<String>,
+    /// Where this tab is connected; "send password" refuses if the session now points elsewhere.
+    pub host: String,
+    pub port: u16,
 }
 
 impl Closeable for TelnetTab {

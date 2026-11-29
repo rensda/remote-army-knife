@@ -9,11 +9,14 @@ use remote_manager_lib::ssh::client::DisconnectReason;
 use remote_manager_lib::telnet::client::{connect, TelnetConnection, TelnetError, TelnetParams, TermUi};
 use rm_vault::Charset;
 use support::telnet_server::{start, telnet_big_payload, TelnetOpts};
+use zeroize::Zeroizing;
 
 #[derive(Default)]
 struct TestUi {
     output: Mutex<Vec<u8>>,
     closed: Mutex<Option<DisconnectReason>>,
+    /// "connected" / "closed" in the order they were reported.
+    events: Mutex<Vec<&'static str>>,
 }
 
 impl TestUi {
@@ -26,7 +29,11 @@ impl TermUi for TestUi {
     fn output(&self, utf8: Vec<u8>) {
         self.output.lock().unwrap().extend_from_slice(&utf8);
     }
+    fn connected(&self) {
+        self.events.lock().unwrap().push("connected");
+    }
     fn closed(&self, reason: DisconnectReason) {
+        self.events.lock().unwrap().push("closed");
         *self.closed.lock().unwrap() = Some(reason);
     }
 }
@@ -105,9 +112,11 @@ async fn latin1_y_umlaut_survives_as_0xff() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_output_arrives_complete_and_in_order() {
-    let (port, _srv) = start(TelnetOpts::default()).await;
+    let (port, srv) = start(TelnetOpts::default()).await;
     let ui = Arc::new(TestUi::default());
     let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    // negotiation done, so the server (not the client) echoes
+    until("negotiated", || srv.ttype.lock().unwrap().is_some()).await;
     conn.input(b"big\r".to_vec());
     let expected = telnet_big_payload();
     wait_acking(&conn, &ui, |o| o.len() >= expected.len() + 5).await;
@@ -161,10 +170,70 @@ async fn connect_times_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn quiet_server_still_works() {
-    let (port, srv) = start(TelnetOpts { quiet: true }).await;
+    let (port, srv) = start(TelnetOpts { quiet: true, ..Default::default() }).await;
     let ui = Arc::new(TestUi::default());
     let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
     conn.input(b"hi\r".to_vec());
     until("echo", || contains(&ui.out(), b"hi\r\n")).await;
     assert_eq!(srv.data.lock().unwrap().as_slice(), b"hi\r\n", "Enter arrives as CR LF");
+}
+
+// ----- review fixes -------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_flood_cannot_grow_memory() {
+    // The server demands the terminal type endlessly and never reads our answers. Without
+    // back-pressure on replies we would keep reading and queue answers without limit.
+    let (port, srv) = start(TelnetOpts { flood_ttype: true, ..Default::default() }).await;
+    let ui = Arc::new(TestUi::default());
+    let _conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let written = srv.written.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(written < 20 * 1024 * 1024, "client kept reading {written} bytes of requests it could not answer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_echoing_server_gets_local_echo() {
+    let (port, srv) = start(TelnetOpts { quiet: true, no_echo: true, ..Default::default() }).await;
+    let ui = Arc::new(TestUi::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    conn.input("EHLO ü\r".as_bytes().to_vec());
+    until("local echo", || contains(&ui.out(), "EHLO ü\r\n".as_bytes())).await;
+    until("sent", || srv.data.lock().unwrap().as_slice() == "EHLO ü\r\n".as_bytes()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn negotiated_echo_is_not_doubled() {
+    let (port, _srv) = start(TelnetOpts::default()).await;
+    let ui = Arc::new(TestUi::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await; // negotiation done
+    conn.input(b"abc".to_vec());
+    until("echo", || contains(&ui.out(), b"abc")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let out = ui.out();
+    assert_eq!(out.windows(3).filter(|w| *w == b"abc").count(), 1, "{:?}", String::from_utf8_lossy(&out));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_input_is_never_echoed_locally() {
+    let (port, srv) = start(TelnetOpts { quiet: true, no_echo: true, ..Default::default() }).await;
+    let ui = Arc::new(TestUi::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    conn.input_secret(Zeroizing::new(b"s3cret\r".to_vec()));
+    until("sent", || srv.data.lock().unwrap().as_slice() == b"s3cret\r\n").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!contains(&ui.out(), b"s3cret"), "password shown on screen");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connected_comes_before_closed() {
+    for _ in 0..20 {
+        let (port, _srv) = start(TelnetOpts { banner_close: true, ..Default::default() }).await;
+        let ui = Arc::new(TestUi::default());
+        let _conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+        until("closed", || ui.closed.lock().unwrap().is_some()).await;
+        assert_eq!(ui.events.lock().unwrap().as_slice(), ["connected", "closed"]);
+        assert!(contains(&ui.out(), b"no free lines"));
+    }
 }

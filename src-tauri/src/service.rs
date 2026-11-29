@@ -313,8 +313,14 @@ impl VaultService {
             favorite: input.favorite,
             notes: input.notes.clone(),
             options: SessionOptions {
-                // Only `session_ack_insecure` sets this; the editor cannot change it.
-                insecure_ack: prev.as_ref().is_some_and(|p| p.options.insecure_ack),
+                // Only `session_ack_insecure` sets this; the editor cannot change it. A new
+                // target (host, port, protocol) means the user is warned again.
+                insecure_ack: prev.as_ref().is_some_and(|p| {
+                    p.options.insecure_ack
+                        && p.host == input.host.trim()
+                        && p.port == input.port
+                        && p.protocol == input.protocol
+                }),
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
@@ -524,11 +530,16 @@ impl VaultService {
         self.commit(before)
     }
 
-    /// The stored password of a Telnet session, for an explicit "send password".
-    pub fn telnet_password(&self, session_id: &str) -> Res<Zeroizing<String>> {
+    /// The stored password of a Telnet session, for an explicit "send password". `host` and
+    /// `port` are those the tab is connected to: if the session was edited meanwhile, the
+    /// (possibly new) password is refused instead of being typed to the old server.
+    pub fn telnet_password(&self, session_id: &str, host: &str, port: u16) -> Res<Zeroizing<String>> {
         let s = self.session(session_id)?;
         if s.protocol != Protocol::Telnet {
             return Err(CommandError::invalid());
+        }
+        if s.host != host || s.port != port {
+            return Err(CommandError::new("telnet.session_changed"));
         }
         match &s.auth {
             Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
@@ -722,11 +733,47 @@ mod tests {
     fn telnet_password_only_when_stored() {
         let mut f = unlocked();
         let with = f.svc.session_save(input("a", Protocol::Telnet, pw("secret"))).unwrap();
-        assert_eq!(f.svc.telnet_password(&with).unwrap().as_str(), "secret");
+        assert_eq!(f.svc.telnet_password(&with, "host.example", 23).unwrap().as_str(), "secret");
         let without = f.svc.session_save(input("b", Protocol::Telnet, keep(AuthKind::None))).unwrap();
-        assert_eq!(f.svc.telnet_password(&without).unwrap_err().code, "telnet.no_password");
+        assert_eq!(f.svc.telnet_password(&without, "host.example", 23).unwrap_err().code, "telnet.no_password");
         let ssh = f.svc.session_save(input("c", Protocol::Ssh, pw("x"))).unwrap();
-        assert_eq!(f.svc.telnet_password(&ssh).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.telnet_password(&ssh, "host.example", 22).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn telnet_password_refuses_when_target_changed() {
+        // A tab still connected to the old host must never get the password meant for the new one.
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("a", Protocol::Telnet, pw("old"))).unwrap();
+        assert!(f.svc.telnet_password(&id, "host.example", 23).is_ok());
+        let mut edited = input("a", Protocol::Telnet, pw("new"));
+        edited.id = Some(id.clone());
+        edited.host = "other.example".into();
+        f.svc.session_save(edited).unwrap();
+        assert_eq!(f.svc.telnet_password(&id, "host.example", 23).unwrap_err().code, "telnet.session_changed");
+        assert_eq!(f.svc.telnet_password(&id, "other.example", 23).unwrap().as_str(), "new");
+        assert_eq!(f.svc.telnet_password(&id, "other.example", 2323).unwrap_err().code, "telnet.session_changed");
+    }
+
+    #[test]
+    fn ack_is_reset_when_target_changes() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
+        f.svc.session_ack_insecure(&id).unwrap();
+        let resave = |host: &str, port: u16| {
+            let mut i = input("t", Protocol::Telnet, keep(AuthKind::Password));
+            i.id = Some(id.clone());
+            i.host = host.into();
+            i.port = port;
+            i
+        };
+        f.svc.session_save(resave("host.example", 23)).unwrap();
+        assert!(f.svc.session_get(&id).unwrap().options.insecure_ack, "same target: kept");
+        f.svc.session_save(resave("other.example", 23)).unwrap();
+        assert!(!f.svc.session_get(&id).unwrap().options.insecure_ack, "new host: warn again");
+        f.svc.session_ack_insecure(&id).unwrap();
+        f.svc.session_save(resave("other.example", 2323)).unwrap();
+        assert!(!f.svc.session_get(&id).unwrap().options.insecure_ack, "new port: warn again");
     }
 
     #[test]
