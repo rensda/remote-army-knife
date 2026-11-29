@@ -31,13 +31,13 @@ Ergebnis gegen die Unraid-Konsole der VM `RDP-Test-WS2022` (QEMU, Sicherheit Non
 
 | # | Prüfpunkt | Ergebnis |
 |---|---|---|
-| 1 | Unraid-Konsole direkt: Warnung beim ersten Mal, Bild, Maus, Tastatur, Strg+Alt+Entf/Strg+Alt+Ende, F11 | offen |
-| 2 | Nur-Ansehen: keine Eingabe kommt an | offen |
-| 3 | Qualität Niedrig: Bild korrekt, Farben stimmen | offen |
-| 4 | VNC-Passwort in Unraid setzen: Abfrage, 3 Fehlversuche → Fehler, richtig mit „Speichern“ → nächstes Mal ohne Frage | offen |
+| 1 | Unraid-Konsole direkt: Warnung beim ersten Mal, Bild, Maus, Tastatur, Strg+Alt+Entf/Strg+Alt+Ende, F11 | **ok** |
+| 2 | Nur-Ansehen: keine Eingabe kommt an | **ok** |
+| 3 | Qualität Niedrig: Bild korrekt, Farben stimmen | **ok** |
+| 4 | VNC-Passwort in Unraid setzen: Abfrage, 3 Fehlversuche → Fehler, richtig mit „Speichern“ → nächstes Mal ohne Frage | **ok** |
 | 5 | SSH-Tunnel über den Unraid-Server (`localhost:5900`): keine Warnung, Statusleiste „über SSH-Tunnel“ | **ok** (QEMU lauscht auf `0.0.0.0:5900`, daher `localhost` über den Tunnel) |
-| 6 | Zwischenablage Text in beide Richtungen (QEMU unterstützt sie meist nicht; dann vermerken) | offen |
-| 7 | Tab schließen während der Passwortfrage; VM neu starten → „Erneut verbinden“ | offen |
+| 6 | Zwischenablage Text in beide Richtungen (QEMU unterstützt sie meist nicht; dann vermerken) | nicht geprüft: die Unraid-Konsole (QEMU) bietet keine RFB-Zwischenablage; automatisch gegen den Test-Server geprüft |
+| 7 | Tab schließen während der Passwortfrage; VM neu starten → „Erneut verbinden“ | **ok** |
 | 8 | fps mit Strg+Umschalt+F9 beim Scrollen | **ok: 132 fps** (Unraid-Konsole, Release-Build) |
 
 ## Bekannte Einschränkungen (bewusst)
