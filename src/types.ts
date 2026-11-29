@@ -159,6 +159,8 @@ export interface KnownHost {
 export interface Settings {
   language: string | null;
   recentVaults: string[];
+  /** Owned by the core: recovery copy not yet opened or dismissed. */
+  pendingRecovery?: string | null;
   autolockMinutes: number | null;
   copyOnSelect: boolean;
 }

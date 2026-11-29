@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "vault_create",
     "vault_open",
     "vault_lock",
+    "vault_recovery_dismiss",
     "vault_change_password",
     "vault_export",
     "vault_save_as_copy",

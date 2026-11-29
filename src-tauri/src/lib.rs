@@ -102,6 +102,7 @@ pub fn run() {
             commands::vault_create,
             commands::vault_open,
             commands::vault_lock,
+            commands::vault_recovery_dismiss,
             commands::vault_change_password,
             commands::vault_export,
             commands::vault_save_as_copy,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-recovery-dismiss"
+description = "Enables the vault_recovery_dismiss command without any pre-configured scope."
+commands.allow = ["vault_recovery_dismiss"]
+
+[[permission]]
+identifier = "deny-vault-recovery-dismiss"
+description = "Denies the vault_recovery_dismiss command without any pre-configured scope."
+commands.deny = ["vault_recovery_dismiss"]

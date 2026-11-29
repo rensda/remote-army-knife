@@ -153,6 +153,12 @@ pub fn vault_lock(state: State<'_, AppState>) {
     state.lock_vault();
 }
 
+/// The user saw where unsaved changes were kept and wants the notice gone.
+#[tauri::command(async)]
+pub fn vault_recovery_dismiss(state: State<'_, AppState>) {
+    state.svc().recovery_dismiss();
+}
+
 #[tauri::command(async)]
 pub fn vault_save(state: State<'_, AppState>) -> Res<()> {
     state.svc().vault_save()

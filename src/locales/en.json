@@ -109,7 +109,8 @@
     "new": "Create new vault…",
     "recent": "Recent vaults",
     "in_use_by": "This vault is also open on {{host}} (process {{pid}}). Changes made in two places at once can conflict.",
-    "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}"
+    "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}",
+    "recovery_dismiss": "Dismiss"
   },
   "create": {
     "title": "Create new vault",

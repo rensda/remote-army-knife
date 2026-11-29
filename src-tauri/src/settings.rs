@@ -76,6 +76,9 @@ pub struct Settings {
     /// Minutes of inactivity before the vault locks; `None` = never.
     pub autolock_minutes: Option<u32>,
     pub copy_on_select: bool,
+    /// A recovery copy (unsaved changes kept by a lock) the user has not opened or
+    /// dismissed yet; shown on the unlock screen, also after a restart.
+    pub pending_recovery: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -85,6 +88,7 @@ impl Default for Settings {
             recent_vaults: Vec::new(),
             autolock_minutes: Some(15),
             copy_on_select: true,
+            pending_recovery: None,
         }
     }
 }
@@ -273,6 +277,6 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "recentVaults"]);
+        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "pendingRecovery", "recentVaults"]);
     }
 }
