@@ -54,11 +54,13 @@ pub struct ServerOptions {
     pub sftp: bool,
     /// File system behind SFTP/SCP.
     pub vfs: Option<SharedVfs>,
+    /// The password the server accepts for USER.
+    pub password: &'static str,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true, sftp: true, vfs: None }
+        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true, sftp: true, vfs: None, password: PASSWORD }
     }
 }
 
@@ -145,7 +147,7 @@ impl russh::server::Handler for Handler {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if self.opts.methods == Methods::Password && user == USER && password == PASSWORD {
+        if self.opts.methods == Methods::Password && user == USER && password == self.opts.password {
             Ok(Auth::Accept)
         } else {
             Ok(self.reject())
@@ -169,7 +171,7 @@ impl russh::server::Handler for Handler {
             }),
             Some(mut r) => {
                 let answer = r.next().map(|b| b.to_vec()).unwrap_or_default();
-                if user == USER && answer == PASSWORD.as_bytes() {
+                if user == USER && answer == self.opts.password.as_bytes() {
                     Ok(Auth::Accept)
                 } else {
                     Ok(self.reject())
