@@ -418,7 +418,14 @@ impl VaultService {
         if !self.settings.has_binding_baseline(id, &path) {
             let earlier = self.settings.baseline_scopes_at(&path);
             if earlier.is_empty() {
-                let now: Vec<(Uuid, Binding)> = v.data.sessions.iter().map(|s| (s.id, self.binding_now(s))).collect();
+                // Never over a binding this PC confirmed already (its baseline entry may be lost).
+                let now: Vec<(Uuid, Binding)> = v
+                    .data
+                    .sessions
+                    .iter()
+                    .filter(|s| self.settings.binding(&scope, s.id).is_none())
+                    .map(|s| (s.id, self.binding_now(s)))
+                    .collect();
                 for (session, b) in now {
                     self.settings.set_binding(&scope, session, b);
                 }
@@ -566,7 +573,7 @@ impl VaultService {
         // what this PC confirmed there.
         let canonical = canonical_path(path);
         self.settings.forget_marks_of_path(&canonical);
-        self.settings.forget_baseline_of_path(&canonical);
+        self.settings.forget_legacy_baseline(&canonical);
         self.mark_path = Some(canonical);
         self.raise_mark();
         self.adopt_bindings();
@@ -1190,6 +1197,7 @@ impl VaultService {
         Binding {
             host: hostkeys::normalize_host(&s.host),
             port: s.port,
+            protocol: s.protocol,
             username: self.login_name(s).filter(|u| !u.is_empty()),
             secret: self.secret_source(s),
             tunnel: s.options.vnc_tunnel.filter(|_| s.protocol == Protocol::Vnc),
@@ -1225,34 +1233,44 @@ impl VaultService {
         self.secret_chain(s).into_iter().find(|x| !self.may_send(x)).map(|x| (x, self.binding_now(x)))
     }
 
-    /// `admin@10.0.0.5:22 (Eintrag Domain-Admin)`, plus ` via <session>` for a VNC tunnel.
-    fn describe(&self, b: &Binding) -> String {
+    /// `b` for the confirmation dialog: names instead of ids; the UI words it.
+    fn describe(&self, b: &Binding) -> TargetDto {
         let data = self.vault().ok().map(|v| &v.data);
-        let host = if b.host.contains(':') { format!("[{}]", b.host) } else { b.host.clone() };
-        let mut text = match &b.username {
-            Some(u) => format!("{u}@{host}:{}", b.port),
-            None => format!("{host}:{}", b.port),
+        let (secret_kind, secret_name) = match &b.secret {
+            SecretSource::Own => (SecretKind::Own, None),
+            SecretSource::Credential(id) => {
+                (SecretKind::Credential, data.and_then(|d| d.credential(*id)).map(|c| c.name.clone()))
+            }
+            SecretSource::None => (SecretKind::None, None),
         };
-        if let SecretSource::Credential(id) = &b.secret {
-            let name = data.and_then(|d| d.credential(*id)).map_or_else(|| id.to_string(), |c| c.name.clone());
-            text.push_str(&format!(" (Eintrag {name})"));
+        TargetDto {
+            host: b.host.clone(),
+            port: b.port,
+            username: b.username.clone(),
+            protocol: b.protocol,
+            secret_kind,
+            secret_name,
+            tunnel_name: b.tunnel.and_then(|t| data?.sessions.iter().find(|s| s.id == t).map(|s| s.name.clone())),
         }
-        if let Some(t) = b.tunnel {
-            let name = data
-                .and_then(|d| d.sessions.iter().find(|s| s.id == t))
-                .map_or_else(|| t.to_string(), |s| s.name.clone());
-            text.push_str(&format!(" via {name}"));
-        }
-        text
+    }
+
+    /// What `session_confirm_target` needs back to confirm binding `b` of `session`: a hash
+    /// of all of it, ids included (the names shown may repeat; the ids do not).
+    fn target_token(session: Uuid, b: &Binding) -> String {
+        use sha2::{Digest, Sha256};
+        let b = Binding { fingerprint: None, ..b.clone() };
+        let bytes = serde_json::to_vec(&(session, b)).unwrap_or_default();
+        Sha256::digest(bytes).iter().map(|x| format!("{x:02x}")).collect()
     }
 
     /// `session.target_unconfirmed` for `s`, which points its secret at `now`.
     fn target_unconfirmed(&self, s: &Session, now: &Binding) -> CommandError {
-        CommandError::target_unconfirmed(
-            s.modified_by.clone().unwrap_or_else(|| "?".into()),
-            self.confirmed(s.id).map(|b| self.describe(b)),
-            self.describe(now),
-        )
+        CommandError::target_unconfirmed(TargetChange {
+            by: s.modified_by.clone().unwrap_or_else(|| "?".into()),
+            old: self.confirmed(s.id).map(|b| self.describe(b)),
+            new: self.describe(now),
+            token: Self::target_token(s.id, now),
+        })
     }
 
     /// M5, one check for every protocol: may the stored secrets of session `session_id` go
@@ -1310,17 +1328,50 @@ impl VaultService {
     }
 
     /// "Senden und merken": this PC confirms the target `check_binding` reported for session
-    /// `session_id` (its own, or its VNC tunnel's). `expected`: the `new` the user saw; a
-    /// target changed again meanwhile is reported again, nothing confirmed. Nothing to
-    /// confirm: `Ok`.
-    pub fn session_confirm_target(&mut self, session_id: &str, expected: Option<&str>) -> Res<()> {
+    /// `session_id` (its own, or its VNC tunnel's). `token` is the one that report carried:
+    /// another target there now (changed again while the user looked) is reported again with
+    /// its own token, nothing confirmed. Nothing to confirm: `Ok`.
+    pub fn session_confirm_target(&mut self, session_id: &str, token: &str) -> Res<()> {
         let s = self.session(session_id)?;
         let Some((x, now)) = self.first_unconfirmed(s) else { return Ok(()) };
-        if expected.is_some_and(|e| e != self.describe(&now)) {
+        if Self::target_token(x.id, &now) != token {
             return Err(self.target_unconfirmed(x, &now));
         }
         let id = x.id;
         if self.confirm_binding(id, now) {
+            self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
+        }
+        Ok(())
+    }
+
+    /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session, when the change
+    /// was the vault's (`changedBy` set, M5): this PC takes `fingerprint`, the new key the
+    /// dialog showed, as the one it trusts for the session's target, but only if the vault
+    /// trusts exactly that key there. Has the vault no key for that target any more, this PC
+    /// forgets its own instead: the next connect asks like a first contact. Otherwise (the
+    /// vault trusts another key, or the session points elsewhere now): `input.invalid`. Only
+    /// the local settings change; nothing is confirmed about where the secret goes.
+    pub fn session_trust_key(&mut self, session_id: &str, fingerprint: &str) -> Res<()> {
+        let s = self.session(session_id)?;
+        let (id, host, port) = (s.id, hostkeys::normalize_host(&s.host), s.port);
+        let Some(scope) = self.bound_scope.clone() else { return Err(CommandError::invalid()) };
+        let Some(mut b) = self.settings.binding(&scope, id).filter(|b| b.host == host && b.port == port).cloned()
+        else {
+            return Err(CommandError::invalid());
+        };
+        let entries: Vec<&KnownHost> = self
+            .vault()?
+            .data
+            .known_hosts
+            .iter()
+            .filter(|k| k.kind == TrustKind::SshHostKey && k.host == host && k.port == port)
+            .collect();
+        b.fingerprint = match entries.iter().any(|k| k.fingerprint_sha256 == fingerprint) {
+            true => Some(fingerprint.to_string()),
+            false if entries.is_empty() => None,
+            false => return Err(CommandError::invalid()),
+        };
+        if self.settings.set_binding(&scope, id, b) {
             self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         }
         Ok(())
@@ -4351,12 +4402,34 @@ mod tests {
         b
     }
 
-    /// `(by, old, new)` of a `session.target_unconfirmed`.
-    fn asked<T>(r: Res<T>) -> (String, Option<String>, String) {
+    /// The `session.target_unconfirmed` a call ended in.
+    fn question<T>(r: Res<T>) -> TargetChange {
         let Err(e) = r else { panic!("went ahead without asking") };
         assert_eq!(e.code, "session.target_unconfirmed", "{e:?}");
-        let t = e.target.expect("by, old, new");
-        (t.by, t.old, t.new)
+        *e.target.expect("by, old, new, token")
+    }
+
+    /// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel`.
+    fn shown(t: &TargetDto) -> String {
+        let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
+        let mut s = match &t.username {
+            Some(u) => format!("{u}@{host}:{}", t.port),
+            None => format!("{host}:{}", t.port),
+        };
+        if t.secret_kind == SecretKind::Credential {
+            s.push_str(&format!(" (Eintrag {})", t.secret_name.as_deref().unwrap_or("?")));
+        }
+        if let Some(n) = &t.tunnel_name {
+            s.push_str(&format!(" via {n}"));
+        }
+        s
+    }
+
+    /// `(by, old, new)` of a `session.target_unconfirmed`, the targets as [`shown`].
+    fn asked<T>(r: Res<T>) -> (String, Option<String>, String) {
+        let t = question(r);
+        assert_eq!(t.token.len(), 64, "a token always comes along");
+        (t.by, t.old.as_ref().map(shown), shown(&t.new))
     }
 
     /// `i` pointing at `host`, logging in as `user`.
@@ -4440,11 +4513,18 @@ mod tests {
         assert_eq!(by, "kollege@pc2");
         assert_eq!(old.as_deref(), Some("admin@host.example:22"));
         assert_eq!(new, "admin@evil.example:22");
+        // Structured, so the UI words it in its language; no text from the core.
         let e = f.svc.connect_params(&web, 80, 24, false).unwrap_err();
         let json = serde_json::to_value(&e).unwrap();
+        assert_eq!(json["code"], "session.target_unconfirmed");
         assert_eq!(json["by"], "kollege@pc2");
-        assert_eq!(json["old"], "admin@host.example:22");
-        assert_eq!(json["new"], "admin@evil.example:22");
+        assert_eq!(
+            json["old"],
+            serde_json::json!({ "host": "host.example", "port": 22, "username": "admin", "protocol": "ssh",
+                "secretKind": "own", "secretName": null, "tunnelName": null })
+        );
+        assert_eq!(json["new"]["host"], "evil.example");
+        assert_eq!(json["token"].as_str().map(str::len), Some(64), "{json}");
         // Telnet asks when connecting and refuses "send password".
         asked(f.svc.telnet_params(&tel, 80, 24, false));
         asked(f.svc.telnet_password(&tel, "evil.example", 23));
@@ -4587,16 +4667,19 @@ mod tests {
         let moved = |host: &str| at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), host, "admin");
         b.session_save(moved("neu.example")).unwrap();
         f.take_over();
-        let (_, _, shown) = asked(f.svc.connect_params(&web, 80, 24, false));
+        let seen = question(f.svc.connect_params(&web, 80, 24, false));
+        assert_eq!(shown(&seen.new), "admin@neu.example:22");
+        assert!(question(f.svc.session_confirm_target(&web, "made-up")).token == seen.token, "no token, no confirmation");
 
         // Changed again while the question was open: what the user saw is not confirmed.
         b.session_save(moved("evil.example")).unwrap();
         f.take_over();
-        let (_, _, now) = asked(f.svc.session_confirm_target(&web, Some(&shown)));
-        assert_eq!(now, "admin@evil.example:22");
+        let now = question(f.svc.session_confirm_target(&web, &seen.token));
+        assert_eq!(shown(&now.new), "admin@evil.example:22");
+        assert_ne!(now.token, seen.token);
         asked(f.svc.connect_params(&web, 80, 24, false));
 
-        f.svc.session_confirm_target(&web, Some(&now)).unwrap();
+        f.svc.session_confirm_target(&web, &now.token).unwrap();
         let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
         assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "pw1"));
         assert_eq!(p.confirmed_key, None, "a new host: no fingerprint of its own yet");
@@ -4675,7 +4758,8 @@ mod tests {
         let p = f.svc.vnc_params(&vnc, true).unwrap();
         assert!(p.password.is_none() && matches!(p.tunnel.unwrap().auth, Auth::None));
         // "Senden und merken" in the VNC tab confirms the jump session it was asked about.
-        f.svc.session_confirm_target(&vnc, Some(&new)).unwrap();
+        let token = question(f.svc.vnc_params(&vnc, false)).token;
+        f.svc.session_confirm_target(&vnc, &token).unwrap();
         let p = f.svc.vnc_params(&vnc, false).unwrap();
         assert_eq!(p.password.as_deref().map(|s| s.as_str()), Some("vnc-pw"));
         assert!(matches!(&p.tunnel.unwrap().auth, Auth::Password { password } if password.expose() == "Sprung-Geheim"));
@@ -4757,8 +4841,9 @@ mod tests {
             changed_by: Some("kollege@pc2".into()),
         };
         assert_eq!(serde_json::to_value(event).unwrap()["changedBy"], "kollege@pc2");
-        // Trusted again on this PC (after the known-hosts dialog): remembered, no more alarm.
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:falsch").unwrap();
+        // "Vertrauen" there takes only the key the vault trusts; then no more alarm.
+        assert_eq!(f.svc.session_trust_key(&web, "SHA256:anderer").unwrap_err().code, "input.invalid");
+        f.svc.session_trust_key(&web, "SHA256:falsch").unwrap();
         let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
         assert_eq!(
             check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:falsch", p.confirmed_key.as_deref()),
@@ -4782,6 +4867,93 @@ mod tests {
         // The user trusts it in the dialog: remembered.
         f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:BB").unwrap();
         assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status("SHA256:BB"), CertStatus::Trusted);
+    }
+
+    #[test]
+    fn deleted_host_key_entry_is_still_a_changed_key_until_trusted_here() {
+        use crate::hostkeys::{check_confirmed, HostKeyStatus, UNKNOWN_CHANGER};
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        // A colleague deletes the entry instead of replacing it.
+        let mut b = kollege(&f);
+        let entry = b.known_hosts_list().unwrap()[0].id.clone();
+        b.known_host_delete(&entry).unwrap();
+        f.take_over();
+        let known = f.svc.known_hosts_raw().unwrap();
+        assert!(known.is_empty());
+        let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        assert_eq!(
+            check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:neu", mine.as_deref()),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:echt".into(), changed_by: Some(UNKNOWN_CHANGER.into()) }
+        );
+        assert_eq!(check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:echt", mine.as_deref()), HostKeyStatus::Trusted);
+        // "Vertrauen" there: the vault has no key for it, so this PC forgets its own and the
+        // next connect asks like a first contact (and remembers what the user trusts then).
+        f.svc.session_trust_key(&web, "SHA256:neu").unwrap();
+        let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        assert_eq!(mine, None);
+        assert_eq!(
+            check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:neu", mine.as_deref()),
+            HostKeyStatus::Unknown { other_algorithms_known: false }
+        );
+        // RDP: the same; the question there is answered in place (and remembered).
+        let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
+        f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:AA").unwrap();
+        take_over(&mut b, &f.path());
+        let cert = b.known_hosts_list().unwrap().into_iter().find(|k| k.kind == "rdp").unwrap().id;
+        b.known_host_delete(&cert).unwrap();
+        f.take_over();
+        let known = f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap();
+        assert_eq!(known.shared, None);
+        assert_eq!(
+            known.status("SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some(UNKNOWN_CHANGER.into()) }
+        );
+        assert_eq!(known.status("SHA256:AA"), CertStatus::Trusted, "the same certificate is fine");
+    }
+
+    #[test]
+    fn protocol_change_asks_again() {
+        let mut f = team();
+        let mut i = input("web", Protocol::Ssh, pw("pw1"));
+        i.port = 22;
+        let web = f.svc.session_save(i).unwrap();
+        // The same host and port, now Telnet: the password would go out in plain text.
+        let mut b = kollege(&f);
+        let mut tel = edited(input("web", Protocol::Telnet, keep(AuthKind::Password)), &web);
+        tel.port = 22;
+        b.session_save(tel).unwrap();
+        f.take_over();
+        let t = question(f.svc.telnet_params(&web, 80, 24, false));
+        assert_eq!((t.old.as_ref().map(|o| o.protocol), t.new.protocol), (Some(Protocol::Ssh), Protocol::Telnet));
+        assert_eq!((t.new.host.as_str(), t.new.port), ("host.example", 22));
+        asked(f.svc.telnet_password(&web, "host.example", 22));
+    }
+
+    #[test]
+    fn rebaseline_never_overwrites_a_confirmed_binding() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        f.svc.vault_lock();
+        // This PC's record of having taken the vault over is gone (an older settings file, a
+        // hand edit), its confirmed target is not: the next open is a first contact again.
+        f.svc.settings.binding_baseline.clear();
+        f.svc.settings.save(&f.data_dir).unwrap();
+        let mut b = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
+        b.vault_open(&f.path(), "master").unwrap();
+        b.vault_mut().unwrap().set_writer("kollege@pc2".into());
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
+            .unwrap();
+        let late = b.session_save(at(input("neu", Protocol::Ssh, pw("x")), "neu.example", "x")).unwrap();
+
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        next_run.vault_open(&f.path(), "master").unwrap();
+        let (_, old, new) = asked(next_run.connect_params(&web, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
+        assert!(next_run.connect_params(&late, 80, 24, false).is_ok(), "only what had no binding is taken over");
     }
 
     #[test]

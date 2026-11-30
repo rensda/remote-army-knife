@@ -235,6 +235,7 @@ pub fn run() {
             commands::vnc_close,
             commands::session_ack_insecure,
             commands::session_confirm_target,
+            commands::session_trust_key,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;

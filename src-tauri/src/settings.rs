@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rm_vault::{Floor, Uuid};
+use rm_vault::{Floor, Protocol, Uuid};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -204,6 +204,8 @@ pub struct Binding {
     /// [`crate::hostkeys::normalize_host`].
     pub host: String,
     pub port: u16,
+    /// Another protocol on the same host and port is another target (e.g. SSH to Telnet).
+    pub protocol: Protocol,
     /// The user name it logs in with: a central entry's own, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -219,8 +221,8 @@ pub struct Binding {
 impl Binding {
     /// The same target and source of the secret; the fingerprint does not count.
     pub fn same_target(&self, other: &Binding) -> bool {
-        (&self.host, self.port, &self.username, &self.secret, self.tunnel)
-            == (&other.host, other.port, &other.username, &other.secret, other.tunnel)
+        (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
+            == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
     }
 }
 
@@ -423,9 +425,10 @@ impl Settings {
         v
     }
 
-    /// A new vault was created at `canonical`: what this PC took over there before is past.
-    pub fn forget_baseline_of_path(&mut self, canonical: &str) {
-        self.binding_baseline.retain(|k| path_of(k) != canonical);
+    /// A new vault was created at `canonical`: a vault without `vault_id` taken over there
+    /// before is past. Team vaults stay known by their `vault_id`.
+    pub fn forget_legacy_baseline(&mut self, canonical: &str) {
+        self.binding_baseline.remove(&mark_key(None, canonical));
     }
 }
 
@@ -608,6 +611,7 @@ mod tests {
         Binding {
             host: host.into(),
             port: 22,
+            protocol: Protocol::Ssh,
             username: Some("admin".into()),
             secret: SecretSource::Credential(Uuid::from_u128(7)),
             tunnel: None,
@@ -642,6 +646,8 @@ mod tests {
         let mut fp_only = binding("web02");
         fp_only.fingerprint = None;
         assert!(fp_only.same_target(&binding("web02")) && !binding("web01").same_target(&binding("web02")));
+        let telnet = Binding { protocol: Protocol::Telnet, ..binding("web02") };
+        assert!(!telnet.same_target(&binding("web02")), "another protocol is another target");
     }
 
     #[test]
@@ -656,8 +662,11 @@ mod tests {
         assert!(!s.has_binding_baseline(Some(Uuid::new_v4()), r"c:\b.rmvault"));
         assert_eq!(s.baseline_scopes_at(r"c:\a.rmvault"), [id.to_string()]);
         assert_eq!(s.baseline_scopes_at(r"c:\b.rmvault"), [r"|c:\b.rmvault".to_string()]);
-        s.forget_baseline_of_path(r"c:\a.rmvault");
-        assert!(!s.has_binding_baseline(Some(id), r"c:\a.rmvault"));
+        // A new vault created at a path forgets only what was taken over there without vault_id.
+        s.forget_legacy_baseline(r"c:\a.rmvault");
+        s.forget_legacy_baseline(r"c:\b.rmvault");
+        assert!(s.has_binding_baseline(Some(id), r"c:\a.rmvault"), "a team vault stays known");
+        assert!(!s.has_binding_baseline(None, r"c:\b.rmvault"));
     }
 
     fn floor(revision: u64, key: u8) -> Floor {

@@ -89,6 +89,7 @@ const COMMANDS: &[&str] = &[
     "vnc_close",
     "session_ack_insecure",
     "session_confirm_target",
+    "session_trust_key",
 ];
 
 fn main() {

@@ -422,9 +422,39 @@ pub struct TargetChange {
     pub by: String,
     /// The target this PC confirmed; `null` for a session it never confirmed (e.g. new from
     /// a colleague).
-    pub old: Option<String>,
+    pub old: Option<TargetDto>,
     /// Where the stored secret would go now.
-    pub new: String,
+    pub new: TargetDto,
+    /// Opaque; `session_confirm_target` needs it back. It stands for exactly the target shown
+    /// (ids included), so a target changed again meanwhile is not confirmed unseen.
+    pub token: String,
+}
+
+/// A session's target as the confirmation dialog shows it (M5); the UI words it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetDto {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub protocol: Protocol,
+    pub secret_kind: SecretKind,
+    /// The central entry's name (`secret_kind` `credential`), if it still exists.
+    pub secret_name: Option<String>,
+    /// VNC: the name of the SSH session it tunnels through.
+    pub tunnel_name: Option<String>,
+}
+
+/// Where a stored secret comes from, for the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretKind {
+    /// The session's own password or key.
+    Own,
+    /// A central entry.
+    Credential,
+    /// None stored.
+    None,
 }
 
 impl CommandError {
@@ -434,13 +464,11 @@ impl CommandError {
     pub fn with_who(code: &str, who: Option<String>) -> Self {
         CommandError { code: code.to_string(), who, file: None, mark: None, other_key: None, target: None }
     }
-    /// `session.target_unconfirmed { by, old, new }` (M5): the stored secret of a session
-    /// would go to `new`, which this PC has not confirmed (it confirmed `old`, if anything).
-    pub fn target_unconfirmed(by: String, old: Option<String>, new: String) -> Self {
-        CommandError {
-            target: Some(Box::new(TargetChange { by, old, new })),
-            ..Self::new("session.target_unconfirmed")
-        }
+    /// `session.target_unconfirmed { by, old, new, token }` (M5): the stored secret of a
+    /// session would go to `new`, which this PC has not confirmed (it confirmed `old`, if
+    /// anything).
+    pub fn target_unconfirmed(change: TargetChange) -> Self {
+        CommandError { target: Some(Box::new(change)), ..Self::new("session.target_unconfirmed") }
     }
     pub fn locked() -> Self {
         Self::new("vault.locked")

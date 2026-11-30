@@ -98,6 +98,7 @@
     "allow-vnc-close",
     "allow-session-ack-insecure",
     "allow-session-confirm-target",
+    "allow-session-trust-key",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]

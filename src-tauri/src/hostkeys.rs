@@ -35,10 +35,16 @@ pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, finger
     check_confirmed(known, host, port, algorithm, fingerprint, None)
 }
 
+/// `changed_by` when the vault's entry for a target is gone, or names nobody.
+pub const UNKNOWN_CHANGER: &str = "?";
+
 /// [`check`], plus the key this PC trusted at this target last (`confirmed`, M5). The
-/// known-hosts list is shared: a colleague may have put another key there. A key the list
-/// trusts that is not the one this PC trusted is `Changed` as well, with `changed_by` (the
-/// entry's `modified_by`). Without `confirmed` (first contact) the list decides alone.
+/// known-hosts list is shared: a colleague may have replaced or deleted its entry. Then a
+/// key that is not the one this PC trusted is `Changed` as well, with `changed_by` set (the
+/// entry's `modified_by`, [`UNKNOWN_CHANGER`] if none or the entry is gone): that is how
+/// it differs from a key the server itself changed. Exactly the key this PC trusted is
+/// fine even without an entry. Only without `confirmed` (first contact) the list decides
+/// alone.
 pub fn check_confirmed(
     known: &[KnownHost],
     host: &str,
@@ -50,20 +56,23 @@ pub fn check_confirmed(
     let host = normalize_host(host);
     let entries: Vec<&KnownHost> =
         known.iter().filter(|k| k.kind == TrustKind::SshHostKey && k.port == port && k.host == host).collect();
-    if let Some(k) = entries.iter().find(|k| k.algorithm == algorithm) {
-        return match confirmed {
-            _ if k.fingerprint_sha256 != fingerprint => {
-                HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone(), changed_by: None }
-            }
-            Some(mine) if mine != fingerprint => {
-                HostKeyStatus::Changed { old_fingerprint: mine.to_string(), changed_by: k.modified_by.clone() }
-            }
-            _ => HostKeyStatus::Trusted,
-        };
-    }
-    match entries.first() {
-        Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone(), changed_by: None },
-        None => HostKeyStatus::Unknown { other_algorithms_known: false },
+    let drifted = |mine: &str, by: Option<&String>| HostKeyStatus::Changed {
+        old_fingerprint: mine.to_string(),
+        changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
+    };
+    match (entries.iter().find(|k| k.algorithm == algorithm), confirmed) {
+        (Some(k), _) if k.fingerprint_sha256 != fingerprint => {
+            HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone(), changed_by: None }
+        }
+        (Some(k), Some(mine)) if mine != fingerprint => drifted(mine, k.modified_by.as_ref()),
+        (Some(_), _) => HostKeyStatus::Trusted,
+        // No entry for this key type (deleted, or never there): this PC's own record decides.
+        (None, Some(mine)) if mine == fingerprint => HostKeyStatus::Trusted,
+        (None, Some(mine)) => drifted(mine, None),
+        (None, None) => match entries.first() {
+            Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone(), changed_by: None },
+            None => HostKeyStatus::Unknown { other_algorithms_known: false },
+        },
     }
 }
 
@@ -92,16 +101,21 @@ pub struct KnownCert {
 
 impl KnownCert {
     /// Compare a presented certificate fingerprint. Unlike SSH, a change is not blocked; the
-    /// caller asks the user (spec 7). One the vault trusts but this PC did not is `Changed`
-    /// too, naming who changed the entry.
+    /// caller asks the user (spec 7). As in [`check_confirmed`]: a certificate that is not the
+    /// one this PC trusted is `Changed` with `changed_by` set also when the vault trusts it or
+    /// has no entry any more; exactly the one this PC trusted is fine without an entry.
     pub fn status(&self, fingerprint: &str) -> CertStatus {
+        let drifted = |mine: &String, by: Option<&String>| CertStatus::Changed {
+            old_fingerprint: mine.clone(),
+            changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
+        };
         match (&self.shared, &self.confirmed) {
             (Some(k), _) if k != fingerprint => CertStatus::Changed { old_fingerprint: k.clone(), changed_by: None },
-            (Some(_), Some(mine)) if mine != fingerprint => {
-                CertStatus::Changed { old_fingerprint: mine.clone(), changed_by: self.shared_by.clone() }
-            }
+            (Some(_), Some(mine)) if mine != fingerprint => drifted(mine, self.shared_by.as_ref()),
             (Some(_), _) => CertStatus::Trusted,
-            (None, _) => CertStatus::Unknown,
+            (None, Some(mine)) if mine == fingerprint => CertStatus::Trusted,
+            (None, Some(mine)) => drifted(mine, None),
+            (None, None) => CertStatus::Unknown,
         }
     }
 }
@@ -218,10 +232,6 @@ mod tests {
             check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")),
             HostKeyStatus::Changed { old_fingerprint: "SHA256:neu".into(), changed_by: None }
         );
-        assert_eq!(
-            check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")),
-            HostKeyStatus::Unknown { other_algorithms_known: false }
-        );
         let json = serde_json::to_value(check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:neu", Some("x"))).unwrap();
         assert_eq!(json["changedBy"], "kollege@pc2");
     }
@@ -235,7 +245,47 @@ mod tests {
         assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
         assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
         assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
-        assert_eq!(known_cert(&[], "dc", 3389, Some("SHA256:AA".into())).status("SHA256:AA"), CertStatus::Unknown);
+    }
+
+    #[test]
+    fn deleted_entry_with_confirmed_fingerprint_is_a_changed_key_ssh() {
+        // The vault forgot the key (a colleague deleted the entry); this PC still knows its own.
+        let unknown = Some(UNKNOWN_CHANGER.to_string());
+        assert_eq!(
+            check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", Some("SHA256:alt")),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: unknown.clone() }
+        );
+        // Only an entry for another key type is left: the same.
+        let other = [known("h", 22, "rsa-sha2-512", "SHA256:rsa")];
+        assert_eq!(
+            check_confirmed(&other, "h", 22, "ssh-ed25519", "SHA256:neu", Some("SHA256:alt")),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: unknown }
+        );
+        // An entry naming nobody still marks the change as the vault's.
+        let replaced = [known("h", 22, "ssh-ed25519", "SHA256:neu")];
+        assert_eq!(
+            check_confirmed(&replaced, "h", 22, "ssh-ed25519", "SHA256:neu", Some("SHA256:alt")),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: Some("?".into()) }
+        );
+        // First contact (nothing confirmed here): asked as before.
+        assert_eq!(check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", None), HostKeyStatus::Unknown { other_algorithms_known: false });
+    }
+
+    #[test]
+    fn deleted_entry_with_confirmed_fingerprint_is_a_changed_key_rdp() {
+        assert_eq!(
+            known_cert(&[], "dc", 3389, Some("SHA256:AA".into())).status("SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some(UNKNOWN_CHANGER.into()) }
+        );
+        assert_eq!(known_cert(&[], "dc", 3389, None).status("SHA256:BB"), CertStatus::Unknown, "first contact");
+    }
+
+    #[test]
+    fn deleted_entry_but_same_key_is_fine() {
+        assert_eq!(check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")), HostKeyStatus::Trusted);
+        let other = [known("h", 22, "rsa-sha2-512", "SHA256:rsa")];
+        assert_eq!(check_confirmed(&other, "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")), HostKeyStatus::Trusted);
+        assert_eq!(known_cert(&[], "dc", 3389, Some("SHA256:AA".into())).status("SHA256:AA"), CertStatus::Trusted);
     }
 
     #[test]

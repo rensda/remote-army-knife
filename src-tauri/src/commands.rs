@@ -1231,10 +1231,14 @@ pub fn rdp_connect(
     };
     params.keyboard_layout = crate::platform::keyboard_layout();
     // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
-    // goes with the attempt because starting it closes the tab's old entry.
-    let carried = state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();
+    // goes with the attempt because starting it closes the tab's old entry. Declined target
+    // (M5): nothing of it is used, nor kept.
+    let carried = match without_stored_secret {
+        true => TabCreds::default(),
+        false => state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default(),
+    };
     let requested_user = params.username.clone();
-    if let Some((user, pw)) = carried.login(&params.host, params.port, &requested_user) {
+    if let Some((user, pw)) = carried_rdp_login(&carried, &params, without_stored_secret) {
         params.username = user;
         params.password = Some(pw);
     }
@@ -1382,12 +1386,17 @@ pub fn vnc_connect(
             (None, None) => return Err(CommandError::invalid()),
         }
     };
-    // Reconnect: reuse the password this tab used, if the target is unchanged. The copy goes
-    // with the attempt because starting it closes the tab's old entry.
-    let carried = state.vnc.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();
-    if let Some((_, pw)) = carried.login(&params.host, params.port, "") {
+    // Reconnect: reuse the password this tab used, if the target and the route (tunnel) are
+    // unchanged. The copy goes with the attempt because starting it closes the tab's old
+    // entry. Declined target (M5): nothing of it is used, nor kept.
+    let carried = match without_stored_secret {
+        true => TabCreds::default(),
+        false => state.vnc.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default(),
+    };
+    if let Some(pw) = carried_vnc_password(&carried, &params, without_stored_secret) {
         params.password = Some(pw);
     }
+    let route = vnc_route(&params);
     let prompts = state.vnc.prompts().clone();
     let ui = Arc::new(TauriVncUi { tab: tab_id.clone(), prompts: prompts.clone(), events });
     ui.send(VncEvent::Connecting);
@@ -1435,7 +1444,7 @@ pub fn vnc_connect(
                 save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
             }
             let creds = match login.password {
-                Some(pw) => TabCreds::new(&params.host, params.port, "", pw),
+                Some(pw) => TabCreds::new(&params.host, params.port, &route, pw),
                 None => TabCreds::default(),
             };
             ui.send(VncEvent::Connected {
@@ -1572,11 +1581,55 @@ pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: Stri
 
 /// "Senden und merken" after `session.target_unconfirmed` (M5): this PC confirms the target
 /// it was asked about (the session's own, or its VNC tunnel's), then the tab connects again.
-/// `expected`: the `new` the dialog showed; a session changed again meanwhile is reported
-/// again (`session.target_unconfirmed`) instead. Only the local settings change.
+/// `token`: the one the error carried; a session changed again meanwhile is reported again
+/// (`session.target_unconfirmed`, new token) instead. Only the local settings change.
 #[tauri::command(async)]
-pub fn session_confirm_target(state: State<'_, AppState>, session_id: String, expected: Option<String>) -> Res<()> {
-    state.svc().session_confirm_target(&session_id, expected.as_deref())
+pub fn session_confirm_target(state: State<'_, AppState>, session_id: String, token: String) -> Res<()> {
+    state.svc().session_confirm_target(&session_id, &token)
+}
+
+/// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
+/// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Then the tab
+/// connects again. Only the local settings change.
+#[tauri::command(async)]
+pub fn session_trust_key(state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<()> {
+    state.svc().session_trust_key(&session_id, &fingerprint)
+}
+
+/// What an RDP tab logged in with last, for a reconnect to the same target as the same user
+/// (spec 6). Never after the user declined the target (M5): that tab connects with nothing
+/// stored, and the password it used before may well be the stored one.
+pub fn carried_rdp_login(carried: &TabCreds, params: &crate::rdp::RdpParams, without_stored_secret: bool) -> Option<(String, Zeroizing<String>)> {
+    if without_stored_secret {
+        return None;
+    }
+    carried.login(&params.host, params.port, &params.username)
+}
+
+/// The way a VNC password travels: directly (empty), or through the tunnel session and the
+/// SSH host it logs in to. A VNC tab keeps its password under host, port and this route (in
+/// place of a user name, which VNC has not): `localhost:5900` through another jump host is
+/// another target (M5).
+pub fn vnc_route(params: &crate::vnc::VncParams) -> String {
+    match &params.tunnel {
+        None => String::new(),
+        Some(ssh) => format!(
+            "via {} {}@{}:{}",
+            params.tunnel_session_id.as_deref().unwrap_or(""),
+            ssh.username,
+            crate::hostkeys::normalize_host(&ssh.host),
+            ssh.port
+        ),
+    }
+}
+
+/// The password a VNC tab used last, for a reconnect to the same target over the same route.
+/// Never after the user declined the target (M5).
+pub fn carried_vnc_password(carried: &TabCreds, params: &crate::vnc::VncParams, without_stored_secret: bool) -> Option<Zeroizing<String>> {
+    if without_stored_secret {
+        return None;
+    }
+    carried.get(&params.host, params.port, &vnc_route(params))
 }
 
 #[cfg(test)]
@@ -1921,5 +1974,156 @@ mod path_tests {
         // The confirmed one goes on to the service (locked here: its own error, the pick is used up).
         assert_eq!(restore_if_confirmed(&state, &mut svc, 7).unwrap_err().code, "vault.locked");
         assert!(state.picked_backup.lock().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod carried_tests {
+    //! M5 and the credentials a tab keeps for "reconnect" (spec 6): with the service as the
+    //! connect commands use it, and the helpers they decide with.
+    use super::*;
+    use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
+    use rm_vault::{KdfParams, Protocol};
+
+    fn auth(kind: AuthKind, password: Option<&str>, credential: Option<&str>) -> AuthInput {
+        AuthInput {
+            kind,
+            password: password.map(String::from),
+            private_key: None,
+            passphrase: None,
+            credential_id: credential.map(String::from),
+        }
+    }
+
+    fn session(id: Option<&str>, name: &str, protocol: Protocol, host: &str, auth: AuthInput) -> SessionInput {
+        SessionInput {
+            id: id.map(String::from),
+            folder_id: None,
+            name: name.into(),
+            protocol,
+            host: host.into(),
+            port: protocol.default_port(),
+            username: Some("admin".into()),
+            favorite: false,
+            notes: String::new(),
+            auth,
+            options: SessionOptionsDto::default(),
+            base_modified_ms: None,
+            overwrite: false,
+        }
+    }
+
+    /// This PC's RAK (`svc`) and a colleague's (`b`) on one vault file.
+    struct Two {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+        svc: VaultService,
+        b: VaultService,
+    }
+
+    fn two() -> Two {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.rmvault");
+        let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        svc.vault_create(&path, "master").unwrap();
+        let b = VaultService::new(dir.path().join("data-colleague"), Some(KdfParams::MIN));
+        Two { _dir: dir, path, svc, b }
+    }
+
+    impl Two {
+        /// The colleague opens the vault (after this PC's sessions exist).
+        fn colleague_opens(&mut self) {
+            self.b.vault_open(&self.path, "master").unwrap();
+        }
+        /// This PC takes over the file, as the background poll does.
+        fn take_over(&mut self) {
+            let stamp = rm_vault::file_stamp(&self.path).unwrap();
+            let bytes = std::fs::read(&self.path).unwrap();
+            self.svc.apply_refresh(&bytes, stamp).unwrap();
+        }
+    }
+
+    #[test]
+    fn declined_reconnect_never_reuses_the_carried_password() {
+        let mut t = two();
+        let rdp = t.svc.session_save(session(None, "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Password, Some("Gespeichert"), None))).unwrap();
+        // The tab connected with the stored password and keeps it for a reconnect.
+        let p = t.svc.rdp_params(&rdp, false).unwrap();
+        let tab = TabCreds::with_user(&p.host, p.port, &p.username, &p.username, p.password.clone().unwrap());
+        // A colleague switches it to a central entry with the same user name: host, port and
+        // user are the same, the target is not confirmed any more.
+        t.colleague_opens();
+        let CredentialSaveResult::Saved { id: entry } = t
+            .b
+            .credential_save(CredentialInput {
+                id: None,
+                name: "Domain-Admin".into(),
+                username: "admin".into(),
+                password: Some("Domain-Geheim".into()),
+                notes: String::new(),
+                allow_duplicate: false,
+                base_modified_ms: None,
+                overwrite: false,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        t.b.session_save(session(Some(&rdp), "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.take_over();
+        assert_eq!(t.svc.rdp_params(&rdp, false).err().unwrap().code, "session.target_unconfirmed");
+        // "Ohne gespeichertes Passwort verbinden": the tab's copy would match this target...
+        let declined = t.svc.rdp_params(&rdp, true).unwrap();
+        assert!(declined.password.is_none());
+        assert!(carried_rdp_login(&tab, &declined, false).is_some(), "the copy fits host, port and user");
+        // ... and is not used.
+        assert!(carried_rdp_login(&tab, &declined, true).is_none());
+
+        // VNC likewise.
+        let vnc = t.svc.session_save(session(None, "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None))).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        let tab = TabCreds::new(&p.host, p.port, &vnc_route(&p), p.password.clone().unwrap());
+        t.b.vault_lock();
+        t.colleague_opens();
+        t.b.session_save(session(Some(&vnc), "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.take_over();
+        let declined = t.svc.vnc_params(&vnc, true).unwrap();
+        assert!(declined.password.is_none());
+        assert!(carried_vnc_password(&tab, &declined, false).is_some(), "the copy fits host, port and route");
+        assert!(carried_vnc_password(&tab, &declined, true).is_none());
+    }
+
+    #[test]
+    fn vnc_carried_password_is_bound_to_the_tunnel() {
+        let mut t = two();
+        let jump = t.svc.session_save(session(None, "jump", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
+        let other = t.svc.session_save(session(None, "jump2", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
+        let mut v = session(None, "vnc", Protocol::Vnc, "localhost", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None));
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = t.svc.session_save(v).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        let tab = TabCreds::new(&p.host, p.port, &vnc_route(&p), p.password.clone().unwrap());
+        assert!(carried_vnc_password(&tab, &t.svc.vnc_params(&vnc, false).unwrap(), false).is_some(), "same route");
+
+        // A colleague points the jump session elsewhere; this PC confirms it ("Senden und
+        // merken"). localhost:5900 is the same, the way there is not: the tab's copy stays out.
+        t.colleague_opens();
+        t.b.session_save(session(Some(&jump), "jump", Protocol::Ssh, "evil.example", auth(AuthKind::Password, None, None))).unwrap();
+        t.take_over();
+        let err = t.svc.vnc_params(&vnc, false).err().unwrap();
+        t.svc.session_confirm_target(&vnc, &err.target.unwrap().token).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        assert_eq!((p.host.as_str(), p.port), ("localhost", 5900));
+        assert!(carried_vnc_password(&tab, &p, false).is_none(), "another jump host");
+
+        // Another tunnel session to the same jump host is another route as well.
+        let mut through = session(Some(&vnc), "vnc", Protocol::Vnc, "localhost", auth(AuthKind::Password, None, None));
+        through.options.vnc_tunnel = Some(other);
+        t.svc.session_save(through).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        assert!(carried_vnc_password(&tab, &p, false).is_none(), "another tunnel session");
+        // Direct is not the tunnel either.
+        assert_eq!(vnc_route(&t.svc.quick_vnc_params("localhost", 5900).unwrap()), "");
+        assert!(vnc_route(&p).contains("@jump.example:22"), "{}", vnc_route(&p));
     }
 }
