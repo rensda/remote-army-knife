@@ -1,9 +1,8 @@
 //! macOS: operating-system calls through libc and the Objective-C runtime (objc2).
 
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::mpsc::Sender;
-
-use std::ffi::c_void;
 
 use block2::RcBlock;
 use core_foundation::base::{CFRelease, TCFType};
@@ -126,6 +125,34 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
     }
 }
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyInputSourceID: CFStringRef;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+    fn TISGetInputSourceProperty(source: *const c_void, key: CFStringRef) -> *const c_void;
+}
+
+/// Id of the current keyboard layout input source, e.g. "com.apple.keylayout.German".
+/// Main thread only: HIToolbox (TIS/TSM) asserts its queue on recent macOS.
+pub fn current_input_source_id() -> Option<String> {
+    // SAFETY: Text Input Sources API. The copy is a +1 reference released below; the property
+    // is a CFString owned by the source (Get rule), so it is retained before the release.
+    unsafe {
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            return None;
+        }
+        let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+        let id = if value.is_null() {
+            None
+        } else {
+            Some(CFString::wrap_under_get_rule(value as CFStringRef).to_string())
+        };
+        CFRelease(source);
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,32 +171,5 @@ mod tests {
         let (resign, sleep) = unsafe { (NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification) };
         assert_eq!(event_for_notification(&resign.to_string()), Some(PlatformEvent::SessionLocked));
         assert_eq!(event_for_notification(&sleep.to_string()), Some(PlatformEvent::Suspending));
-    }
-}
-
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    static kTISPropertyInputSourceID: CFStringRef;
-    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
-    fn TISGetInputSourceProperty(source: *const c_void, key: CFStringRef) -> *const c_void;
-}
-
-/// Id of the current keyboard layout input source, e.g. "com.apple.keylayout.German".
-pub fn current_input_source_id() -> Option<String> {
-    // SAFETY: Text Input Sources API. The copy is a +1 reference released below; the property
-    // is a CFString owned by the source (Get rule), so it is retained before the release.
-    unsafe {
-        let source = TISCopyCurrentKeyboardLayoutInputSource();
-        if source.is_null() {
-            return None;
-        }
-        let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
-        let id = if value.is_null() {
-            None
-        } else {
-            Some(CFString::wrap_under_get_rule(value as CFStringRef).to_string())
-        };
-        CFRelease(source);
-        id
     }
 }

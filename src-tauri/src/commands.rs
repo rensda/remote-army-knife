@@ -781,7 +781,12 @@ pub fn rdp_connect(
             (None, None) => return Err(CommandError::invalid()),
         }
     };
-    params.keyboard_layout = crate::platform::keyboard_layout();
+    // macOS text input sources (TIS) must be queried on the main thread.
+    let (layout_tx, layout_rx) = std::sync::mpsc::channel();
+    let _ = app.run_on_main_thread(move || {
+        let _ = layout_tx.send(crate::platform::keyboard_layout());
+    });
+    params.keyboard_layout = layout_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(0);
     // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
     // goes with the attempt because starting it closes the tab's old entry.
     let carried = state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();
