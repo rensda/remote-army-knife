@@ -27,7 +27,9 @@
       "merge_conflict": "Jemand anderes hat dieselben Einträge geändert. Wählen Sie, welche Version gilt.",
       "busy": "Der Tresor wird gerade auf einem anderen Rechner gespeichert. Versuchen Sie es gleich noch einmal.",
       "password_changed": "Das Master-Passwort dieses Tresors wurde geändert. Geben Sie das neue ein, um zu speichern.",
-      "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein."
+      "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein.",
+      "rolled_back": "Die Tresor-Datei ist älter als der zuletzt auf diesem PC gesehene Stand.",
+      "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -183,7 +185,8 @@
     "known_hosts": "Bekannte Hosts…",
     "credentials": "Anmeldedaten…",
     "connect_new_window": "In neuem Fenster verbinden",
-    "connect_here": "In diesem Fenster verbinden"
+    "connect_here": "In diesem Fenster verbinden",
+    "restore_backup": "Aus Sicherung wiederherstellen…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -223,7 +226,9 @@
     "save_again": "Erneut speichern",
     "weak_password": "Das Master-Passwort ist schwach – bitte ändern",
     "weak_change": "Passwort ändern",
-    "weak_dismiss": "Ausblenden"
+    "weak_dismiss": "Ausblenden",
+    "rollback_pending": "Die Tresor-Datei ist älter als der zuletzt gesehene Stand – Speichern ist gesperrt",
+    "rollback_write_back": "Meinen Stand zurückschreiben"
   },
   "settings": {
     "title": "Einstellungen",
@@ -551,5 +556,27 @@
     "changed_elsewhere": "{{who}} hat das inzwischen geändert. Ihre Version speichern?",
     "changed_elsewhere_unknown": "Das wurde inzwischen anderswo geändert. Ihre Version speichern?",
     "upgrade_later": "Später entscheiden"
+  },
+  "rollback": {
+    "title": "Tresor-Datei ist älter",
+    "text": "Die Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision {{file}} statt {{mark}}). Möglicherweise wurde sie zurückgesetzt oder manipuliert.",
+    "write_back": "Meinen Stand zurückschreiben",
+    "later": "Später entscheiden",
+    "accept": "Trotzdem öffnen und diesen Stand übernehmen",
+    "other_key": "Diese Datei verwendet ein früheres Master-Passwort. Sie wird aus Sicherheitsgründen nicht geöffnet. Stellen Sie den aktuellen Tresor wieder her oder nutzen Sie ‚Aus Sicherung wiederherstellen‘ in einem entsperrten Tresor.",
+    "forget_warning": "Nur wenn die Datei rechtmäßig ersetzt wurde (z. B. von der IT aus einer Sicherung).",
+    "forget": "Gemerkten Stand dieser Datei vergessen"
+  },
+  "restore": {
+    "title": "Aus Sicherung wiederherstellen",
+    "intro": "Geben Sie das Master-Passwort der Sicherung ein und wählen Sie dann die Sicherungsdatei. Der Inhalt der Sicherung ersetzt den Inhalt dieses Tresors.",
+    "password": "Master-Passwort der Sicherung",
+    "choose": "Sicherungsdatei wählen…",
+    "revision": "Revision: {{revision}}",
+    "saved": "Gespeichert: {{time}}",
+    "by": "Von: {{by}}",
+    "sessions": "Sessions: {{count}}",
+    "unknown": "unbekannt",
+    "confirm": "Wiederherstellen"
   }
 }

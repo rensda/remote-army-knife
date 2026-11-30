@@ -228,6 +228,16 @@ export interface VaultStatus {
   unsaved?: boolean;
 }
 
+/** A backup picked for "Aus Sicherung wiederherstellen", shown before the user confirms. */
+export interface BackupInfo {
+  revision: number;
+  /** Unix ms; null if unknown. */
+  savedAtMs: number | null;
+  /** `Benutzer@Rechner` of its last writer. */
+  by: string | null;
+  sessions: number;
+}
+
 export interface LockHolder {
   host: string;
   pid: number;

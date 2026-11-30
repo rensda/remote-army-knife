@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ApiError } from "../api";
+import { api, ApiError, type RolledBackInfo } from "../api";
+import { RolledBackOpenDialog } from "../dialogs/RolledBackDialog";
 import { errorKey } from "../i18n";
 import { useVault } from "../stores/vault";
 import { masterPasswordOk } from "../lib/passwordStrength";
@@ -22,26 +23,78 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The file is older than the newest state this PC saw; the question is open (the typed
+   *  password waits here for it, or for the retry after the mark was forgotten). */
+  const [rolled, setRolled] = useState<RolledBackInfo | null>(null);
+  const [rolledError, setRolledError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!password || busy) return;
+  const opened = (result: OpenResult, typed: string) => {
+    // Judged here and only the verdict leaves this component.
+    useVault.setState({ weakPassword: !masterPasswordOk(typed) });
+    setPassword("");
+    setRolled(null);
+    onUnlocked(result);
+  };
+
+  const attempt = async () => {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.vaultOpen(vaultPath, password);
-      // Judged here and only the verdict leaves this component.
-      useVault.setState({ weakPassword: !masterPasswordOk(password) });
-      setPassword("");
-      onUnlocked(result);
+      opened(await api.vaultOpen(vaultPath, password), password);
     } catch (err) {
+      const info = err instanceof ApiError ? err.rolledBack : null;
+      if (info) {
+        setRolledError(null);
+        setRolled(info);
+        return;
+      }
       setError(err instanceof ApiError ? err.code : "unknown");
       setPassword("");
       field.current?.focus();
     } finally {
       setBusy(false);
     }
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!password || busy) return;
+    await attempt();
+  };
+
+  const closeRolled = () => {
+    setRolled(null);
+    setRolledError(null);
+    setPassword("");
+    field.current?.focus();
+  };
+
+  /** Same key: the core asks once more in a native dialog; `null` = declined, stay here. */
+  const accept = async () => {
+    if (!rolled) return;
+    setRolledError(null);
+    try {
+      const result = await api.vaultOpenAcceptOlder(vaultPath, password, rolled.file);
+      if (result) opened(result, password);
+    } catch (err) {
+      const info = err instanceof ApiError ? err.rolledBack : null;
+      if (info) setRolled(info); // another file is there now: ask about that one
+      else setRolledError(err instanceof ApiError ? err.code : "unknown");
+    }
+  };
+
+  /** Other key: only after the core's own warning; then the open is a first contact. */
+  const forget = async () => {
+    setRolledError(null);
+    try {
+      if (!(await api.vaultForgetMark(vaultPath))) return;
+    } catch (err) {
+      setRolledError(err instanceof ApiError ? err.code : "unknown");
+      return;
+    }
+    setRolled(null);
+    await attempt();
   };
 
   const openOther = async () => {
@@ -57,6 +110,7 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
   };
 
   return (
+    <>
     <form className="screen-card" onSubmit={submit}>
       <h1>{t("unlock.title")}</h1>
       <div className="vault-name">
@@ -116,5 +170,15 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         </button>
       </div>
     </form>
+      {rolled && (
+        <RolledBackOpenDialog
+          info={rolled}
+          onAccept={accept}
+          onCancel={closeRolled}
+          onForget={rolled.otherKey ? forget : undefined}
+          error={rolledError}
+        />
+      )}
+    </>
   );
 }

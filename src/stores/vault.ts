@@ -13,8 +13,16 @@ import type { Settings, TreeDto, VaultStatus } from "../types";
  * - `upgrade`: the first save asks whether to convert the vault for team use
  * - `busy`: a colleague is writing the file right now (`problemWho`)
  * - `password`: a colleague changed the master password
+ * - `rolledBack`: the file is older than the newest state this PC saw (`rollback`); the state
+ *   in memory is kept and saving stays blocked until it is written back
  */
-export type SaveProblem = "conflict" | "missing" | "merge" | "upgrade" | "busy" | "password" | null;
+export type SaveProblem = "conflict" | "missing" | "merge" | "upgrade" | "busy" | "password" | "rolledBack" | null;
+
+/** The revisions a rollback names: the file's and the newest this PC saw. */
+export interface Rollback {
+  file: number;
+  mark: number;
+}
 
 /** A colleague's save taken over in the background (`vault-refreshed`). */
 export interface LastRefresh {
@@ -35,6 +43,12 @@ interface VaultStore {
   lastRefresh: LastRefresh | null;
   /** Deleted records a save brought back because something still uses them. */
   restored: string[] | null;
+  /**
+   * The file was found older than the mark and the state in memory is not yet written back.
+   * Stays after "Später entscheiden" (the status bar shows it); gone once nothing is waiting
+   * in the core any more (`refresh`).
+   */
+  rollback: Rollback | null;
   /** The master password typed at the last unlock is weak; the status line offers to change it. */
   weakPassword: boolean;
   refresh: () => Promise<void>;
@@ -86,6 +100,8 @@ export function saveProblemOf(code: string): SaveProblem {
       return "busy";
     case "vault.password_changed":
       return "password";
+    case "vault.rolled_back":
+      return "rolledBack";
     default:
       return null;
   }
@@ -103,7 +119,19 @@ const LOCKED: VaultStatus = { unlocked: false, path: null, name: null, recovery:
 const lockedStatus = () => api.vaultStatus().catch(() => LOCKED);
 const EMPTY_TREE: TreeDto = { folders: [], sessions: [] };
 /** Nothing of the closed vault stays on screen. */
-const CLEARED = { saveProblem: null, problemWho: null, lastRefresh: null, restored: null, weakPassword: false };
+const CLEARED = {
+  saveProblem: null,
+  problemWho: null,
+  rollback: null,
+  lastRefresh: null,
+  restored: null,
+  weakPassword: false,
+};
+
+/** `{file, mark}` of a rolled-back payload or error, else null. */
+function rollbackOf(v: { file?: unknown; mark?: unknown } | null | undefined): Rollback | null {
+  return v && typeof v.file === "number" && typeof v.mark === "number" ? { file: v.file, mark: v.mark } : null;
+}
 
 export const useVault = create<VaultStore>((set, get) => {
   /** A saving call: flags a change left waiting, refreshes afterwards. `answering`: it
@@ -115,7 +143,10 @@ export const useVault = create<VaultStore>((set, get) => {
       result = await fn();
     } catch (e) {
       const problem = e instanceof ApiError ? saveProblemOf(e.code) : null;
-      if (problem) set({ saveProblem: problem, problemWho: (e as ApiError).who });
+      if (problem) {
+        const rollback = rollbackOf(e as ApiError);
+        set({ saveProblem: problem, problemWho: (e as ApiError).who, ...(rollback ? { rollback } : {}) });
+      }
       await get().refresh().catch(() => {});
       throw e;
     }
@@ -132,6 +163,7 @@ export const useVault = create<VaultStore>((set, get) => {
     settings: null,
     saveProblem: null,
     problemWho: null,
+    rollback: null,
     lastRefresh: null,
     restored: null,
     weakPassword: false,
@@ -139,7 +171,8 @@ export const useVault = create<VaultStore>((set, get) => {
     refresh: async () => {
       const status = await api.vaultStatus();
       const tree = status.unlocked ? await api.tree() : EMPTY_TREE;
-      set({ status, tree });
+      // Nothing waits in the core any more (written back, here or in another window): no hint.
+      set({ status, tree, ...(status.unsaved ? {} : { rollback: null }) });
     },
     lock: async () => {
       await api.vaultLock();
@@ -195,9 +228,18 @@ export function listenForVaultEvents(): Promise<() => void> {
       useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
     }),
     listen("vault-password-changed", () => useVault.setState({ saveProblem: "password", problemWho: null })),
-    listen<{ code: string; who: string | null } | null>("vault-save-problem", (e) => {
+    // The background poll found an older file; the core kept the newer state in memory.
+    listen<{ file: number; mark: number } | null>("vault-rolled-back", async (e) => {
+      const rollback = rollbackOf(e.payload);
+      if (!rollback) return;
+      useVault.setState({ saveProblem: "rolledBack", problemWho: null, rollback });
+      await useVault.getState().refresh().catch(() => {});
+    }),
+    listen<{ code: string; who: string | null; file?: number; mark?: number } | null>("vault-save-problem", (e) => {
       const problem = saveProblemOf(e.payload?.code ?? "");
-      if (problem) useVault.setState({ saveProblem: problem, problemWho: e.payload?.who ?? null });
+      if (!problem) return;
+      const rollback = rollbackOf(e.payload);
+      useVault.setState({ saveProblem: problem, problemWho: e.payload?.who ?? null, ...(rollback ? { rollback } : {}) });
     }),
     listen<{ names: string[] } | null>("vault-restored", (e) => {
       const names = e.payload?.names ?? [];

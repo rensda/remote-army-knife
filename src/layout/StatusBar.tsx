@@ -30,10 +30,13 @@ export default function StatusBar({ onChangePassword }: { onChangePassword?: () 
   const problemOpen = useVault((s) => s.saveProblem !== null);
   const answer = useVault((s) => s.answer);
   const weakPassword = useVault((s) => s.weakPassword);
+  // The file is older than the mark and "Später entscheiden" was chosen: saving stays blocked.
+  const rollback = useVault((s) => s.rollback);
   const dismissWeakPassword = useVault((s) => s.dismissWeakPassword);
   const [savingAgain, setSavingAgain] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const waiting = status.unsaved === true && !problemOpen;
+  const rolledBackPending = rollback !== null && status.unsaved === true && !problemOpen;
+  const waiting = status.unsaved === true && !problemOpen && rollback === null;
   const saveAgain = async () => {
     if (savingAgain) return;
     setSavingAgain(true);
@@ -41,6 +44,19 @@ export default function StatusBar({ onChangePassword }: { onChangePassword?: () 
     try {
       // still waiting (busy, conflict, upgrade question …): its dialog opens again
       await answer(() => api.vaultSave());
+    } catch (e) {
+      setSaveError(e instanceof ApiError ? e.code : "unknown");
+    } finally {
+      setSavingAgain(false);
+    }
+  };
+  // "Meinen Stand zurückschreiben" from the status line; still older → the dialog opens again.
+  const writeBack = async () => {
+    if (savingAgain) return;
+    setSavingAgain(true);
+    setSaveError(null);
+    try {
+      await answer(() => api.vaultWriteBack());
     } catch (e) {
       setSaveError(e instanceof ApiError ? e.code : "unknown");
     } finally {
@@ -147,6 +163,14 @@ export default function StatusBar({ onChangePassword }: { onChangePassword?: () 
       {warn && <span className="warn-text">{warn}</span>}
       {refreshLine && <span role="status">{refreshLine}</span>}
       {restored && <span role="status">{t("status.restored", { names: restored.join(", ") })}</span>}
+      {rolledBackPending && (
+        <>
+          <span className="warn-text">{saveError ? t(errorKey(saveError)) : t("status.rollback_pending")}</span>
+          <button className="statusbar-action" onClick={writeBack} disabled={savingAgain}>
+            {t("status.rollback_write_back")}
+          </button>
+        </>
+      )}
       {waiting && (
         <>
           <span className="warn-text">{saveError ? t(errorKey(saveError)) : t("status.pending")}</span>

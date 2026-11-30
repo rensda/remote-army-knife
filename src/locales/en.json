@@ -27,7 +27,9 @@
       "merge_conflict": "Someone else changed the same entries. Choose which version to keep.",
       "busy": "The vault is being saved on another computer right now. Try again in a moment.",
       "password_changed": "The master password of this vault was changed. Enter the new one to save.",
-      "password_too_short": "The master password must be at least 12 characters long."
+      "password_too_short": "The master password must be at least 12 characters long.",
+      "rolled_back": "The vault file is older than the last state seen on this PC.",
+      "backup_foreign": "This backup belongs to a different vault."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -183,7 +185,8 @@
     "known_hosts": "Known hosts…",
     "credentials": "Credentials…",
     "connect_new_window": "Connect in new window",
-    "connect_here": "Connect in this window"
+    "connect_here": "Connect in this window",
+    "restore_backup": "Restore from backup…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -223,7 +226,9 @@
     "save_again": "Save again",
     "weak_password": "The master password is weak – please change it",
     "weak_change": "Change password",
-    "weak_dismiss": "Dismiss"
+    "weak_dismiss": "Dismiss",
+    "rollback_pending": "The vault file is older than the last state seen – saving is blocked",
+    "rollback_write_back": "Write my state back"
   },
   "settings": {
     "title": "Settings",
@@ -551,5 +556,27 @@
     "changed_elsewhere": "{{who}} has changed this in the meantime. Save your version?",
     "changed_elsewhere_unknown": "This was changed elsewhere in the meantime. Save your version?",
     "upgrade_later": "Decide later"
+  },
+  "rollback": {
+    "title": "Vault file is older",
+    "text": "The vault file is older than the last state seen (revision {{file}} instead of {{mark}}). It may have been reset or tampered with.",
+    "write_back": "Write my state back",
+    "later": "Decide later",
+    "accept": "Open anyway and adopt this state",
+    "other_key": "This file uses an earlier master password. It is not opened for security reasons. Restore the current vault, or use “Restore from backup” in an unlocked vault.",
+    "forget_warning": "Only if the file was replaced legitimately (e.g. by IT from a backup).",
+    "forget": "Forget the stored state of this file"
+  },
+  "restore": {
+    "title": "Restore from backup",
+    "intro": "Enter the master password of the backup, then choose the backup file. The contents of the backup replace the contents of this vault.",
+    "password": "Master password of the backup",
+    "choose": "Choose backup file…",
+    "revision": "Revision: {{revision}}",
+    "saved": "Saved: {{time}}",
+    "by": "By: {{by}}",
+    "sessions": "Sessions: {{count}}",
+    "unknown": "unknown",
+    "confirm": "Restore"
   }
 }

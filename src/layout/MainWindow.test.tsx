@@ -30,6 +30,7 @@ vi.mock("../api", async (orig) => {
       vaultPickNew: vi.fn(),
       vaultExport: vi.fn(async () => {}),
       sessionSave: vi.fn(),
+      vaultRestoreCancel: vi.fn(async () => {}),
     },
   };
 });
@@ -223,4 +224,19 @@ test("export_asks_the_core_for_a_place_with_the_purpose_export", async () => {
   await userEvent.click(screen.getByRole("menuitem", { name: "Export backup copy…" }));
   expect(api.vaultPickNew).toHaveBeenCalledWith("export", "main-backup.rmvault");
   await waitFor(() => expect(api.vaultExport).toHaveBeenCalledWith("D:/x/backup.rmvault"));
+});
+
+test("restore_menu_entry_opens_the_dialog_and_esc_drops_the_pick", async () => {
+  useVault.setState({
+    status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
+    tree: { folders: [], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Restore from backup…" }));
+  expect(await screen.findByRole("dialog", { name: "Restore from backup" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.vaultRestoreCancel).toHaveBeenCalled();
 });

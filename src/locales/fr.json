@@ -27,7 +27,9 @@
       "merge_conflict": "Quelqu’un d’autre a modifié les mêmes éléments. Choisissez la version à conserver.",
       "busy": "Le coffre est en cours d’enregistrement sur un autre ordinateur. Réessayez dans un instant.",
       "password_changed": "Le mot de passe maître de ce coffre a été modifié. Saisissez le nouveau pour enregistrer.",
-      "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères."
+      "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères.",
+      "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
+      "backup_foreign": "Cette sauvegarde appartient à un autre coffre."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -183,7 +185,8 @@
     "known_hosts": "Hôtes connus…",
     "credentials": "Identifiants…",
     "connect_new_window": "Se connecter dans une nouvelle fenêtre",
-    "connect_here": "Se connecter dans cette fenêtre"
+    "connect_here": "Se connecter dans cette fenêtre",
+    "restore_backup": "Restaurer depuis une sauvegarde…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -223,7 +226,9 @@
     "save_again": "Enregistrer à nouveau",
     "weak_password": "Le mot de passe maître est faible – veuillez le modifier",
     "weak_change": "Modifier le mot de passe",
-    "weak_dismiss": "Masquer"
+    "weak_dismiss": "Masquer",
+    "rollback_pending": "Le fichier du coffre est plus ancien que le dernier état vu – l'enregistrement est bloqué",
+    "rollback_write_back": "Réécrire mon état"
   },
   "settings": {
     "title": "Paramètres",
@@ -551,5 +556,27 @@
     "changed_elsewhere": "{{who}} a modifié cet élément entre-temps. Enregistrer votre version ?",
     "changed_elsewhere_unknown": "Cet élément a été modifié ailleurs entre-temps. Enregistrer votre version ?",
     "upgrade_later": "Décider plus tard"
+  },
+  "rollback": {
+    "title": "Le fichier du coffre est plus ancien",
+    "text": "Le fichier du coffre est plus ancien que le dernier état vu (révision {{file}} au lieu de {{mark}}). Il a peut-être été réinitialisé ou manipulé.",
+    "write_back": "Réécrire mon état",
+    "later": "Décider plus tard",
+    "accept": "Ouvrir quand même et adopter cet état",
+    "other_key": "Ce fichier utilise un ancien mot de passe principal. Il n'est pas ouvert pour des raisons de sécurité. Restaurez le coffre actuel ou utilisez « Restaurer depuis une sauvegarde » dans un coffre déverrouillé.",
+    "forget_warning": "Uniquement si le fichier a été remplacé légitimement (p. ex. par le service informatique à partir d'une sauvegarde).",
+    "forget": "Oublier l'état mémorisé de ce fichier"
+  },
+  "restore": {
+    "title": "Restaurer depuis une sauvegarde",
+    "intro": "Saisissez le mot de passe principal de la sauvegarde, puis choisissez le fichier de sauvegarde. Son contenu remplace celui de ce coffre.",
+    "password": "Mot de passe principal de la sauvegarde",
+    "choose": "Choisir le fichier de sauvegarde…",
+    "revision": "Révision : {{revision}}",
+    "saved": "Enregistrée : {{time}}",
+    "by": "Par : {{by}}",
+    "sessions": "Sessions : {{count}}",
+    "unknown": "inconnu",
+    "confirm": "Restaurer"
   }
 }

@@ -10,7 +10,7 @@ vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
     ...real,
-    api: { ...real.api, vaultOpen: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null) },
+    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null) },
   };
 });
 
@@ -114,4 +114,49 @@ test("a_failed_unlock_sets_no_weak_flag", async () => {
   await user.type(screen.getByLabelText("Master password"), "nope{Enter}");
   await screen.findByText(/Wrong master password/);
   expect(useVault.getState().weakPassword).toBe(false);
+});
+
+const rolledBack = (otherKey: boolean) =>
+  Object.assign(new ApiError("vault.rolled_back"), { file: 4, mark: 7, otherKey });
+
+test("rolled_back_on_open_same_key_opens_only_after_the_core_confirmed", async () => {
+  const result = { status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null }, lockHolder: null };
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(rolledBack(false));
+  vi.mocked(api.vaultOpenAcceptOlder).mockResolvedValueOnce(null).mockResolvedValueOnce(result);
+  const { onUnlocked, user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  expect(await screen.findByText(/revision 4 instead of 7/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Open anyway and adopt this state" }));
+  // the native confirmation was cancelled: nothing opened, the question stays
+  expect(api.vaultOpenAcceptOlder).toHaveBeenCalledWith("C:\\v\\firma.rmvault", "secret", 4);
+  expect(onUnlocked).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Open anyway and adopt this state" }));
+  expect(onUnlocked).toHaveBeenCalledWith(result);
+});
+
+test("rolled_back_on_open_other_key_offers_forget_and_retries_the_open", async () => {
+  const result = { status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null }, lockHolder: null };
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(rolledBack(true)).mockResolvedValueOnce(result);
+  vi.mocked(api.vaultForgetMark).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const { onUnlocked, user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  expect(await screen.findByText(/uses an earlier master password/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /adopt this state/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Forget the stored state of this file" }));
+  expect(api.vaultForgetMark).toHaveBeenCalledWith("C:\\v\\firma.rmvault");
+  expect(api.vaultOpen).toHaveBeenCalledTimes(1); // declined natively: no retry
+  await user.click(screen.getByRole("button", { name: "Forget the stored state of this file" }));
+  await vi.waitFor(() => expect(onUnlocked).toHaveBeenCalledWith(result));
+  expect(api.vaultOpen).toHaveBeenCalledTimes(2);
+  expect(api.vaultOpen).toHaveBeenLastCalledWith("C:\\v\\firma.rmvault", "secret");
+});
+
+test("cancelling_the_rollback_question_forgets_the_typed_password", async () => {
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(rolledBack(false));
+  const { user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  await screen.findByText(/revision 4 instead of 7/);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByText(/revision 4 instead of 7/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Master password")).toHaveValue("");
 });

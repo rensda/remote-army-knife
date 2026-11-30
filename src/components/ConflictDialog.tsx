@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import MergeConflictDialog from "../dialogs/MergeConflictDialog";
 import PasswordChangedDialog from "../dialogs/PasswordChangedDialog";
+import RolledBackDialog from "../dialogs/RolledBackDialog";
 import TeamUpgradeDialog from "../dialogs/TeamUpgradeDialog";
 import { errorKey } from "../i18n";
 import { pickNewVaultLocation } from "../lib/vaultFiles";
@@ -21,6 +22,8 @@ export default function ConflictDialog() {
       return <TeamUpgradeDialog />;
     case "password":
       return <PasswordChangedDialog />;
+    case "rolledBack":
+      return <RolledBackDialog />;
     default:
       return <FileProblemDialog problem={saveProblem} />;
   }
@@ -31,7 +34,7 @@ export default function ConflictDialog() {
  * e.g. USB stick unplugged (`missing`), or a colleague is writing it right now (`busy`).
  * Unsaved changes stay in memory meanwhile.
  */
-function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "password" | null> }) {
+function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "password" | "rolledBack" | null> }) {
   const { t } = useTranslation();
   const { problemWho, dismissProblem, answer } = useVault();
   const [password, setPassword] = useState("");

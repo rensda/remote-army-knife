@@ -22,20 +22,39 @@ import type {
   SecretField,
   SessionDetail,
   SessionInput,
+  BackupInfo,
   Settings,
   TreeDto,
   VaultStatus,
 } from "./types";
 
+/** `vault.rolled_back`: the file's revision, the newest revision this PC saw, and whether the
+ *  file uses another key (an earlier master password). */
+export interface RolledBackInfo {
+  file: number;
+  mark: number;
+  otherKey: boolean;
+}
+
 /** Error from the core; `code` is translated via `errors.<code>`. `who` (`Benutzer@Rechner`):
- *  who holds the write lock (`vault.busy`) or changed the record (`*.changed_elsewhere`). */
+ *  who holds the write lock (`vault.busy`) or changed the record (`*.changed_elsewhere`).
+ *  `file`, `mark`, `otherKey`: only with `vault.rolled_back`. */
 export class ApiError extends Error {
   constructor(
     public readonly code: string,
     public readonly who: string | null = null,
+    public readonly file: number | null = null,
+    public readonly mark: number | null = null,
+    public readonly otherKey: boolean | null = null,
   ) {
     super(code);
     this.name = "ApiError";
+  }
+
+  /** The values of `vault.rolled_back`, null for any other error. */
+  get rolledBack(): RolledBackInfo | null {
+    if (this.code !== "vault.rolled_back" || this.file === null || this.mark === null) return null;
+    return { file: this.file, mark: this.mark, otherKey: this.otherKey === true };
   }
 }
 
@@ -43,9 +62,18 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    const err = typeof e === "object" && e !== null ? (e as { code?: unknown; who?: unknown }) : {};
+    const err =
+      typeof e === "object" && e !== null
+        ? (e as { code?: unknown; who?: unknown; file?: unknown; mark?: unknown; otherKey?: unknown })
+        : {};
     const code = typeof err.code === "string" ? err.code : "unknown";
-    throw new ApiError(code, typeof err.who === "string" ? err.who : null);
+    throw new ApiError(
+      code,
+      typeof err.who === "string" ? err.who : null,
+      typeof err.file === "number" ? err.file : null,
+      typeof err.mark === "number" ? err.mark : null,
+      typeof err.otherKey === "boolean" ? err.otherKey : null,
+    );
   }
 }
 
@@ -71,6 +99,22 @@ export const api = {
   vaultResolve: (picks: MergePick[]) => call<void>("vault_resolve", { picks }),
   vaultTeamUpgrade: (accept: boolean) => call<void>("vault_team_upgrade", { accept }),
   vaultReopen: (password: string) => call<void>("vault_reopen", { password }),
+  /** "Meinen Stand zurückschreiben" after `vault.rolled_back` while the vault is open. */
+  vaultWriteBack: () => call<void>("vault_write_back"),
+  /**
+   * After `vault.rolled_back` with `otherKey: false` at open: `path` is the one just tried. The
+   * core asks natively (the second confirmation); `null`: the user said no, nothing changed.
+   */
+  vaultOpenAcceptOlder: (path: string, password: string, expectedRevision: number) =>
+    call<OpenResult | null>("vault_open_accept_older", { path, password, expectedRevision }),
+  /** The core opens the file dialog; `null`: cancelled. A backup of another vault: `vault.backup_foreign`. */
+  vaultRestorePick: (password: string) => call<BackupInfo | null>("vault_restore_pick", { password }),
+  /** `false`: the native confirmation was declined, the pick stays. */
+  vaultRestoreConfirm: (expectedRevision: number) => call<boolean>("vault_restore_confirm", { expectedRevision }),
+  /** Whenever the restore dialog is dismissed: drops a pick that was not confirmed. */
+  vaultRestoreCancel: () => call<void>("vault_restore_cancel"),
+  /** Locked open screen only, after `vault.rolled_back` with `otherKey`; the core warns natively. */
+  vaultForgetMark: (path: string) => call<boolean>("vault_forget_mark", { path }),
   vaultProblemCleared: (origin: string) => call<void>("vault_problem_cleared", { origin }),
 
   tree: () => call<TreeDto>("tree"),

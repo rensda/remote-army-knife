@@ -132,3 +132,19 @@ test("answer_in_one_window_closes_the_dialog_in_the_others", async () => {
   expect(screen.queryByText(/converted for team use/)).not.toBeInTheDocument();
   expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();
 });
+
+test("detached_window_shows_the_rollback_dialog_too", async () => {
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /dc01/ });
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null, unsaved: true });
+  await act(async () => {
+    await listeners.get("vault-rolled-back")?.({ payload: { file: 4, mark: 7 } });
+  });
+  expect(await screen.findByText(/revision 4 instead of 7/)).toBeInTheDocument();
+  // answered in the main window: closes here as well
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
+  await act(async () => {
+    await listeners.get("vault-save-problem-cleared")?.({ payload: { origin: "main-window" } });
+  });
+  expect(screen.queryByText(/revision 4 instead of 7/)).not.toBeInTheDocument();
+});

@@ -27,7 +27,9 @@
       "merge_conflict": "Otra persona cambió las mismas entradas. Elija qué versión conservar.",
       "busy": "La bóveda se está guardando en otro ordenador en este momento. Inténtelo de nuevo en un momento.",
       "password_changed": "La contraseña maestra de esta bóveda ha cambiado. Introduzca la nueva para guardar.",
-      "password_too_short": "La contraseña maestra debe tener al menos 12 caracteres."
+      "password_too_short": "La contraseña maestra debe tener al menos 12 caracteres.",
+      "rolled_back": "El archivo de la bóveda es más antiguo que el último estado visto en este PC.",
+      "backup_foreign": "Esta copia de seguridad pertenece a otra bóveda."
     },
     "session": {
       "not_found": "La sesión ya no existe.",
@@ -183,7 +185,8 @@
     "known_hosts": "Hosts conocidos…",
     "credentials": "Credenciales…",
     "connect_new_window": "Conectar en una ventana nueva",
-    "connect_here": "Conectar en esta ventana"
+    "connect_here": "Conectar en esta ventana",
+    "restore_backup": "Restaurar desde copia de seguridad…"
   },
   "tree": {
     "search_placeholder": "Buscar o user@host …",
@@ -223,7 +226,9 @@
     "save_again": "Guardar de nuevo",
     "weak_password": "La contraseña maestra es débil: cámbiela, por favor",
     "weak_change": "Cambiar contraseña",
-    "weak_dismiss": "Ocultar"
+    "weak_dismiss": "Ocultar",
+    "rollback_pending": "El archivo de la bóveda es más antiguo que el último estado visto: el guardado está bloqueado",
+    "rollback_write_back": "Reescribir mi estado"
   },
   "settings": {
     "title": "Configuración",
@@ -551,5 +556,27 @@
     "changed_elsewhere": "{{who}} ha modificado esto mientras tanto. ¿Guardar su versión?",
     "changed_elsewhere_unknown": "Esto se modificó en otro lugar mientras tanto. ¿Guardar su versión?",
     "upgrade_later": "Decidir más tarde"
+  },
+  "rollback": {
+    "title": "El archivo de la bóveda es más antiguo",
+    "text": "El archivo de la bóveda es más antiguo que el último estado visto (revisión {{file}} en lugar de {{mark}}). Puede que se haya restablecido o manipulado.",
+    "write_back": "Reescribir mi estado",
+    "later": "Decidir más tarde",
+    "accept": "Abrir de todos modos y adoptar este estado",
+    "other_key": "Este archivo usa una contraseña maestra anterior. Por motivos de seguridad no se abre. Restaure la bóveda actual o use «Restaurar desde copia de seguridad» en una bóveda desbloqueada.",
+    "forget_warning": "Solo si el archivo se sustituyó legítimamente (p. ej., por el departamento de TI desde una copia de seguridad).",
+    "forget": "Olvidar el estado guardado de este archivo"
+  },
+  "restore": {
+    "title": "Restaurar desde copia de seguridad",
+    "intro": "Introduzca la contraseña maestra de la copia de seguridad y elija después el archivo. Su contenido sustituye al de esta bóveda.",
+    "password": "Contraseña maestra de la copia de seguridad",
+    "choose": "Elegir archivo de copia de seguridad…",
+    "revision": "Revisión: {{revision}}",
+    "saved": "Guardada: {{time}}",
+    "by": "Por: {{by}}",
+    "sessions": "Sesiones: {{count}}",
+    "unknown": "desconocido",
+    "confirm": "Restaurar"
   }
 }

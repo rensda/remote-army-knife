@@ -27,7 +27,9 @@
       "merge_conflict": "Qualcun altro ha modificato le stesse voci. Scegli quale versione tenere.",
       "busy": "La cassaforte è in fase di salvataggio su un altro computer. Riprova tra un attimo.",
       "password_changed": "La password principale di questa cassaforte è stata cambiata. Inserisci quella nuova per salvare.",
-      "password_too_short": "La password principale deve contenere almeno 12 caratteri."
+      "password_too_short": "La password principale deve contenere almeno 12 caratteri.",
+      "rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo PC.",
+      "backup_foreign": "Questo backup appartiene a un'altra cassaforte."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -183,7 +185,8 @@
     "known_hosts": "Host noti…",
     "credentials": "Credenziali…",
     "connect_new_window": "Connetti in una nuova finestra",
-    "connect_here": "Connetti in questa finestra"
+    "connect_here": "Connetti in questa finestra",
+    "restore_backup": "Ripristina da backup…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -223,7 +226,9 @@
     "save_again": "Salva di nuovo",
     "weak_password": "La password principale è debole: la modifichi, per favore",
     "weak_change": "Cambia password",
-    "weak_dismiss": "Nascondi"
+    "weak_dismiss": "Nascondi",
+    "rollback_pending": "Il file della cassaforte è più vecchio dell'ultimo stato visto: il salvataggio è bloccato",
+    "rollback_write_back": "Riscrivi il mio stato"
   },
   "settings": {
     "title": "Impostazioni",
@@ -551,5 +556,27 @@
     "changed_elsewhere": "{{who}} ha modificato questo elemento nel frattempo. Salvare la tua versione?",
     "changed_elsewhere_unknown": "Questo elemento è stato modificato altrove nel frattempo. Salvare la tua versione?",
     "upgrade_later": "Decidi più tardi"
+  },
+  "rollback": {
+    "title": "Il file della cassaforte è più vecchio",
+    "text": "Il file della cassaforte è più vecchio dell'ultimo stato visto (revisione {{file}} invece di {{mark}}). Potrebbe essere stato reimpostato o manomesso.",
+    "write_back": "Riscrivi il mio stato",
+    "later": "Decidi più tardi",
+    "accept": "Apri comunque e adotta questo stato",
+    "other_key": "Questo file usa una password principale precedente. Per motivi di sicurezza non viene aperto. Ripristini la cassaforte attuale oppure usi «Ripristina da backup» in una cassaforte sbloccata.",
+    "forget_warning": "Solo se il file è stato sostituito legittimamente (ad es. dal reparto IT da un backup).",
+    "forget": "Dimentica lo stato memorizzato di questo file"
+  },
+  "restore": {
+    "title": "Ripristina da backup",
+    "intro": "Inserisca la password principale del backup, poi scelga il file di backup. Il suo contenuto sostituisce quello di questa cassaforte.",
+    "password": "Password principale del backup",
+    "choose": "Scegli il file di backup…",
+    "revision": "Revisione: {{revision}}",
+    "saved": "Salvato: {{time}}",
+    "by": "Da: {{by}}",
+    "sessions": "Sessioni: {{count}}",
+    "unknown": "sconosciuto",
+    "confirm": "Ripristina"
   }
 }

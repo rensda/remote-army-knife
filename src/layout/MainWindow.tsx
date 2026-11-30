@@ -11,6 +11,7 @@ import {
 } from "../dialogs/SimpleDialogs";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
+import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
@@ -45,6 +46,7 @@ type Dialog =
   | { kind: "settings" }
   | { kind: "about" }
   | { kind: "changepw" }
+  | { kind: "restore" }
   | { kind: "knownhosts" }
   | { kind: "credentials" }
   | null;
@@ -242,6 +244,11 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.open_vault"), onSelect: openVault },
         { label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
         { label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
+        {
+          label: t("menu.restore_backup"),
+          onSelect: () => setDialog({ kind: "restore" }),
+          disabled: locked || !status.unlocked,
+        },
         { label: t("menu.lock"), onSelect: () => lock(), shortcut: "Ctrl+L", separatorBefore: true },
         { label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
       ],
@@ -473,6 +480,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "restore" && <RestoreBackupDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />
       )}
