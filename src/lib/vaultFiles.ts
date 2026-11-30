@@ -1,15 +1,18 @@
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { api } from "../api";
 
-const FILTERS = [{ name: "RAK vault", extensions: ["rmvault"] }];
+// The core opens the file dialogs itself and remembers what was chosen: the commands that take a
+// vault path accept nothing else. The returned path is for display only.
 
-export async function pickExistingVault(): Promise<string | null> {
-  const r = await open({ multiple: false, directory: false, filters: FILTERS });
-  return typeof r === "string" ? r : null;
+export function pickExistingVault(): Promise<string | null> {
+  return api.vaultPickExisting();
 }
 
-export async function pickNewVaultLocation(defaultName = "connections.rmvault"): Promise<string | null> {
-  const r = await save({ defaultPath: defaultName, filters: FILTERS });
-  return r ?? null;
+/** `purpose`: what the file is for; the chosen path works for that purpose only. */
+export function pickNewVaultLocation(
+  purpose: "create" | "export" | "copy",
+  defaultName = "connections.rmvault",
+): Promise<string | null> {
+  return api.vaultPickNew(purpose, defaultName);
 }
 
 /** File name without directory and `.rmvault` extension. */

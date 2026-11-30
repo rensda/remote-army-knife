@@ -13,12 +13,14 @@ vi.mock("../api", async (orig) => {
       ...real.api,
       vaultSave: vi.fn(async () => {}),
       vaultReload: vi.fn(async () => {}),
+      vaultPickNew: vi.fn(async () => "D:/x/copy.rmvault"),
+      vaultSaveAsCopy: vi.fn(async () => {}),
       vaultStatus: vi.fn(async () => ({ unlocked: true, path: "p", name: "n" })),
       tree: vi.fn(async () => ({ folders: [], sessions: [] })),
     },
   };
 });
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => null), open: vi.fn() }));
+
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -65,4 +67,13 @@ test("busy again after a retry keeps the dialog open", async () => {
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText(/being saved by c@pc3/)).toBeInTheDocument();
   expect(useVault.getState().saveProblem).toBe("busy");
+});
+
+test("save as copy asks the core for a place with the purpose copy", async () => {
+  useVault.setState({ saveProblem: "conflict" });
+  const user = userEvent.setup();
+  render(<ConflictDialog />);
+  await user.click(screen.getByRole("button", { name: /Save my version as a copy/ }));
+  expect(api.vaultPickNew).toHaveBeenCalledWith("copy", "connections-copy.rmvault");
+  expect(api.vaultSaveAsCopy).toHaveBeenCalledWith("D:/x/copy.rmvault");
 });

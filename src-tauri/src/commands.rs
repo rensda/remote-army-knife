@@ -61,6 +61,122 @@ pub struct AppState {
     pub tab_windows: Mutex<std::collections::HashMap<String, TabWindowSpec>>,
     /// WebView2 data folder (portable: next to the exe); every window uses the same.
     pub webview_dir: Mutex<Option<PathBuf>>,
+    /// The vault file path last chosen in the core's own dialog, per purpose (`"open"`,
+    /// `"create"`, `"export"`, `"copy"`). Path-taking commands accept nothing the UI names itself.
+    pub picked: Mutex<std::collections::HashMap<&'static str, PathBuf>>,
+    /// What `vault_restore_pick` returned for the backup the service keeps: `vault_restore_confirm`
+    /// must name the same revision.
+    pub picked_backup: Mutex<Option<BackupInfo>>,
+}
+
+/// The purposes `vault_pick_new` serves; `"open"` has its own command.
+pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
+    ["create", "export", "copy"].into_iter().find(|p| *p == purpose)
+}
+
+/// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
+/// one of the recent vaults, or the pending recovery copy. Every other purpose: only the path
+/// chosen for exactly that purpose. Paths compare as the marks do (case, `\\?\`, trailing dot).
+pub fn path_allowed(state: &AppState, purpose: &str, path: &Path, settings: &Settings, recovery: Option<&Path>) -> bool {
+    let want = crate::settings::canonical_path(path);
+    let same = |p: &Path| crate::settings::canonical_path(p) == want;
+    let picked = state.picked.lock().unwrap_or_else(|e| e.into_inner());
+    if picked.get(purpose).is_some_and(|p| same(p)) {
+        return true;
+    }
+    purpose == "open" && (settings.recent_vaults.iter().any(|p| same(p)) || recovery.is_some_and(same))
+}
+
+/// `path` without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), as a person knows it; the
+/// resolved path when the file exists, else as given. Shown in native questions.
+pub fn display_path(path: &Path) -> String {
+    let s = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+    match (s.strip_prefix(r"\\?\UNC\"), s.strip_prefix(r"\\?\")) {
+        (Some(unc), _) => format!(r"\\{unc}"),
+        (None, Some(local)) => local.to_string(),
+        (None, None) => s,
+    }
+}
+
+/// Text of the question before an older file replaces the team's state (German, English, file).
+pub fn accept_older_question(file: u64, mark: u64, path: &str) -> String {
+    format!(
+        "Diese Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision {file} statt {mark}). Übernehmen ersetzt \
+         den Stand für das ganze Team.\n\nThis vault file is older than the last known state (revision {file} instead of \
+         {mark}). Taking it over replaces the state for the whole team.\n\n{path}"
+    )
+}
+
+/// `ms` since the Unix epoch as `YYYY-MM-DD HH:MM UTC` (before the epoch: the epoch).
+pub fn utc_text(ms: i64) -> String {
+    let secs = ms.max(0) / 1000;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Civil date from a day count (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+}
+
+/// Text of the question before a backup replaces the vault's content for the team.
+pub fn restore_question(info: &BackupInfo) -> String {
+    let when = info.saved_at_ms.map_or_else(|| "?".to_string(), utc_text);
+    let by = info.by.as_deref().unwrap_or("?");
+    let rev = info.revision;
+    format!(
+        "Die Sicherung (Revision {rev}, gespeichert {when} von {by}) ersetzt den Inhalt des Tresors für das ganze \
+         Team.\n\nThe backup (revision {rev}, saved {when} by {by}) replaces the vault's content for the whole team."
+    )
+}
+
+/// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
+/// oneshot, so no worker thread waits while the dialog is open.
+async fn native_confirm(app: &AppHandle, text: String, ok: &str, cancel: &str) -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .message(text)
+        .title("RAK")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into()));
+    if let Some(w) = main_window(app) {
+        dialog = dialog.parent(&w);
+    }
+    dialog.show(move |answer| {
+        let _ = tx.send(answer);
+    });
+    rx.await.unwrap_or(false)
+}
+
+impl AppState {
+    /// Remember the path chosen for `purpose` (a later pick replaces it).
+    pub fn remember_pick(&self, purpose: &'static str, path: PathBuf) {
+        self.picked.lock().unwrap_or_else(|e| e.into_inner()).insert(purpose, path);
+    }
+
+    /// `input.path_not_chosen` unless the core chose `path` for `purpose` (see [`path_allowed`]).
+    pub fn check_path(&self, purpose: &str, path: &Path) -> Res<()> {
+        let settings = self.svc().settings_get();
+        if path_allowed(self, purpose, path, &settings, settings.pending_recovery.as_deref()) {
+            Ok(())
+        } else {
+            Err(CommandError::new("input.path_not_chosen"))
+        }
+    }
+
+    /// The revision the user confirms must be the one of the backup the core keeps.
+    pub fn check_restore_revision(&self, expected: u64) -> Res<()> {
+        match &*self.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(info) if info.revision == expected => Ok(()),
+            _ => Err(CommandError::invalid()),
+        }
+    }
 }
 
 impl AppState {
@@ -140,6 +256,8 @@ impl AppState {
             last_log_pick: Mutex::new(None),
             tab_windows: Mutex::new(std::collections::HashMap::new()),
             webview_dir: Mutex::new(None),
+            picked: Mutex::new(std::collections::HashMap::new()),
+            picked_backup: Mutex::new(None),
         }
     }
 
@@ -218,6 +336,7 @@ pub fn master_password_ok(pw: &str) -> bool {
 
 #[tauri::command(async)]
 pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
+    state.check_path("create", &path)?;
     let password = Zeroizing::new(password);
     if !master_password_ok(&password) {
         return Err(CommandError::new("vault.password_too_short"));
@@ -232,6 +351,7 @@ pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, p
 
 #[tauri::command(async)]
 pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
+    state.check_path("open", &path)?;
     let password = Zeroizing::new(password);
     let r = state.open_vault(&path, &password);
     state.touch();
@@ -244,22 +364,40 @@ pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, pas
 /// After `vault.rolled_back` with `otherKey: false` and the user's second confirmation: open
 /// the older file anyway and write it back at once above the high-water mark.
 /// `expected_revision`: the `file` revision the user confirmed; any other file there now is
-/// refused with `vault.rolled_back` and its values.
-#[tauri::command(async)]
-pub fn vault_open_accept_older(
+/// refused with `vault.rolled_back` and its values. Replacing the state of the whole team is
+/// irreversible, so the core asks in a native dialog of its own first (a script in the UI alone
+/// cannot confirm it). `None`: the user said no, nothing changed.
+#[tauri::command]
+pub async fn vault_open_accept_older(
     app: AppHandle,
     state: State<'_, AppState>,
     path: PathBuf,
     password: String,
     expected_revision: u64,
-) -> Res<OpenResult> {
+) -> Res<Option<OpenResult>> {
+    state.check_path("open", &path)?;
+    // No mark: there is nothing to take over.
+    let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
+    let mark = mark.ok_or_else(CommandError::invalid)?.revision;
+    let question = accept_older_question(expected_revision, mark, &display_path(&path));
+    if !native_confirm(&app, question, "Übernehmen", "Abbrechen").await {
+        return Ok(None);
+    }
     let password = Zeroizing::new(password);
-    let r = state.open_vault_accept_older(&path, &password, expected_revision);
-    state.touch();
+    let handle = app.clone();
+    // Argon2 and the back-off sleep: off the async workers.
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        let r = state.open_vault_accept_older(&path, &password, expected_revision);
+        state.touch();
+        r
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?;
     if r.is_ok() {
         let _ = app.emit("vault-unlocked", ());
     }
-    r
+    r.map(Some)
 }
 
 #[tauri::command(async)]
@@ -338,6 +476,7 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
     let start = {
         let mut svc = state.svc();
         svc.vault_restore_cancel(); // a new pick drops the previous one, even if cancelled
+        *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let status = svc.vault_status();
         if !status.unlocked {
             return Err(CommandError::locked());
@@ -356,19 +495,82 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
         let _ = tx.send(r);
     });
     let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
-    state.svc().vault_restore_pick(&backup, &password).map(Some)
+    let info = state.svc().vault_restore_pick(&backup, &password)?;
+    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
+    Ok(Some(info))
 }
 
 /// "Aus Sicherung wiederherstellen…", step 2: the user confirmed the picked backup.
-#[tauri::command(async)]
-pub fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
-    saving(&app, &state, |svc| svc.vault_restore_confirm())
+/// `expected_revision` is the revision `vault_restore_pick` returned; another one is refused
+/// (`input.invalid`), the pick stays. The core asks once more in a native dialog of its own,
+/// because the backup replaces the vault's content for the whole team and a script in the UI
+/// alone must not be able to confirm that. `false`: the user said no, the pick stays.
+#[tauri::command]
+pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
+    state.check_restore_revision(expected_revision)?;
+    let info = state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(CommandError::invalid)?;
+    if !native_confirm(&app, restore_question(&info), "Wiederherstellen", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    // Saving can wait for the write lock: off the async workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        let r = saving(&handle, &state, |svc| svc.vault_restore_confirm());
+        *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        r
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
 }
 
 /// The user did not confirm the picked backup: it is dropped.
 #[tauri::command(async)]
 pub fn vault_restore_cancel(state: State<'_, AppState>) {
     state.svc().vault_restore_cancel();
+    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// "Open…": the core asks for an existing vault file in its own dialog and remembers the path;
+/// `vault_open` accepts it. The return value is for display only. `None`: cancelled.
+#[tauri::command]
+pub async fn vault_pick_existing(app: AppHandle, state: State<'_, AppState>) -> Res<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().add_filter("RAK vault", &["rmvault"]);
+    if let Some(w) = main_window(&app) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_file(move |r| {
+        let _ = tx.send(r);
+    });
+    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    state.remember_pick("open", path.clone());
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// A place for a new vault file in the core's own save dialog. `purpose`: `"create"`,
+/// `"export"` or `"copy"`; the path counts for that purpose only (`vault_create`,
+/// `vault_export`, `vault_save_as_copy`). `None`: cancelled.
+#[tauri::command]
+pub async fn vault_pick_new(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    purpose: String,
+    default_name: String,
+) -> Res<Option<String>> {
+    let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().add_filter("RAK vault", &["rmvault"]).set_file_name(default_name);
+    if let Some(w) = main_window(&app) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.save_file(move |r| {
+        let _ = tx.send(r);
+    });
+    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    state.remember_pick(purpose, path.clone());
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// Text of the core's own question before a mark is forgotten. The UI language is not known
@@ -385,21 +587,13 @@ pub fn forget_mark_question(path: &Path) -> String {
 /// This PC forgets its high-water marks of the vault file at `path`: the next open is a
 /// first contact (e.g. after the only copy was restored from a backup with an earlier key).
 /// The core asks first in a native dialog of its own, so a script in the UI alone can never
-/// forget a mark. `false`: the user said no, nothing changed. `async`: the blocking dialog
-/// never runs on the main thread.
-#[tauri::command(async)]
-pub fn vault_forget_mark(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<bool> {
+/// forget a mark; `path` must be one the core knows (picked, recent, recovery copy). `false`:
+/// the user said no, nothing changed.
+#[tauri::command]
+pub async fn vault_forget_mark(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<bool> {
     let path = PathBuf::from(path);
-    let mut dialog = app
-        .dialog()
-        .message(forget_mark_question(&path))
-        .title("RAK")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom("Vergessen".into(), "Abbrechen".into()));
-    if let Some(w) = main_window(&app) {
-        dialog = dialog.parent(&w);
-    }
-    if !dialog.blocking_show() {
+    state.check_path("open", &path)?;
+    if !native_confirm(&app, forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
         return Ok(false);
     }
     state.svc().vault_forget_mark(&path)?;
@@ -425,11 +619,13 @@ pub fn vault_change_password(state: State<'_, AppState>, old: String, new: Strin
 
 #[tauri::command(async)]
 pub fn vault_export(state: State<'_, AppState>, dest: PathBuf) -> Res<()> {
+    state.check_path("export", &dest)?;
     state.svc().vault_export(&dest)
 }
 
 #[tauri::command(async)]
 pub fn vault_save_as_copy(state: State<'_, AppState>, dest: PathBuf) -> Res<()> {
+    state.check_path("copy", &dest)?;
     state.svc().vault_save_as_copy(&dest)
 }
 
@@ -1481,5 +1677,138 @@ mod lock_tests {
         state.rdp.each(|t| empty.push(t.creds.is_empty()));
         state.vnc.each(|t| empty.push(t.creds.is_empty()));
         assert_eq!(empty, vec![true, true]);
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use rm_vault::KdfParams;
+
+    fn state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        (dir, state)
+    }
+
+    fn settings(recent: &[&str], recovery: Option<&str>) -> Settings {
+        Settings {
+            recent_vaults: recent.iter().map(PathBuf::from).collect(),
+            pending_recovery: recovery.map(PathBuf::from),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn only_chosen_recent_or_recovery_paths_open() {
+        let (_d, state) = state();
+        let s = settings(&[r"C:\v\recent.rmvault"], Some(r"C:\data\recovery\x-recovery-1.rmvault"));
+        let allowed = |p: &str| path_allowed(&state, "open", Path::new(p), &s, s.pending_recovery.as_deref());
+        assert!(!allowed(r"C:\v\picked.rmvault"), "nothing picked yet");
+        state.remember_pick("open", PathBuf::from(r"C:\v\picked.rmvault"));
+        assert!(allowed(r"C:\v\picked.rmvault"));
+        assert!(allowed(r"C:\V\PICKED.rmvault"), "another spelling of the same file");
+        assert!(allowed(r"C:\v\recent.rmvault"));
+        assert!(allowed(r"C:\data\recovery\x-recovery-1.rmvault"));
+        assert!(!allowed(r"C:\v\other.rmvault"));
+        assert!(!allowed(r"C:\Users\x\secret.rmvault"));
+        // Without a pending recovery copy, that path is just another path.
+        assert!(!path_allowed(&state, "open", Path::new(r"C:\data\recovery\x-recovery-1.rmvault"), &s, None));
+    }
+
+    #[test]
+    fn create_export_copy_need_their_own_pick() {
+        let (_d, state) = state();
+        let s = settings(&[r"C:\v\recent.rmvault"], None);
+        let p = Path::new(r"C:\v\picked.rmvault");
+        state.remember_pick("open", p.to_path_buf());
+        for purpose in ["create", "export", "copy"] {
+            assert!(!path_allowed(&state, purpose, p, &s, None), "{purpose}: picked for opening only");
+        }
+        // A recent vault is no target for writing either.
+        assert!(!path_allowed(&state, "export", Path::new(r"C:\v\recent.rmvault"), &s, None));
+        state.remember_pick("export", p.to_path_buf());
+        assert!(path_allowed(&state, "export", p, &s, None));
+        assert!(!path_allowed(&state, "create", p, &s, None));
+        assert!(!path_allowed(&state, "copy", p, &s, None));
+        assert!(!path_allowed(&state, "export", Path::new(r"C:\v\else.rmvault"), &s, None));
+        assert!(!path_allowed(&state, "nonsense", p, &s, None));
+    }
+
+    #[test]
+    fn check_path_refuses_with_path_not_chosen() {
+        let (_d, state) = state();
+        let e = state.check_path("create", Path::new(r"C:\v\x.rmvault")).unwrap_err();
+        assert_eq!(e.code, "input.path_not_chosen");
+        state.remember_pick("create", PathBuf::from(r"C:\v\x.rmvault"));
+        assert!(state.check_path("create", Path::new(r"C:\v\x.rmvault")).is_ok());
+    }
+
+    #[test]
+    fn pick_purposes_are_a_closed_set() {
+        assert_eq!(pick_purpose("create"), Some("create"));
+        assert_eq!(pick_purpose("export"), Some("export"));
+        assert_eq!(pick_purpose("copy"), Some("copy"));
+        assert_eq!(pick_purpose("open"), None, "open has its own command");
+        assert_eq!(pick_purpose(""), None);
+    }
+
+    #[test]
+    fn capabilities_grant_no_dialog_rights() {
+        let caps = include_str!("../capabilities/default.json");
+        let entries: Vec<&str> = caps.split('"').collect();
+        assert!(!entries.iter().any(|s| s.starts_with("dialog:")), "the UI gets no dialog permission");
+        assert!(entries.contains(&"allow-vault-pick-existing"));
+        assert!(entries.contains(&"allow-vault-pick-new"));
+    }
+
+    #[test]
+    fn accept_older_question_names_both_revisions_and_the_file() {
+        let q = accept_older_question(4, 7, r"c:\team\rak.rmvault");
+        assert_eq!(
+            q,
+            "Diese Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision 4 statt 7). Übernehmen ersetzt den \
+             Stand für das ganze Team.\n\nThis vault file is older than the last known state (revision 4 instead of 7). \
+             Taking it over replaces the state for the whole team.\n\nc:\\team\\rak.rmvault"
+        );
+    }
+
+    #[test]
+    fn restore_question_names_revision_date_and_writer() {
+        let info = BackupInfo { revision: 12, saved_at_ms: Some(1_767_225_600_000), by: Some("anna@pc1".into()), sessions: 3 };
+        let q = restore_question(&info);
+        assert_eq!(
+            q,
+            "Die Sicherung (Revision 12, gespeichert 2026-01-01 00:00 UTC von anna@pc1) ersetzt den Inhalt des Tresors \
+             für das ganze Team.\n\nThe backup (revision 12, saved 2026-01-01 00:00 UTC by anna@pc1) replaces the \
+             vault's content for the whole team."
+        );
+        let unknown = BackupInfo { revision: 1, saved_at_ms: None, by: None, sessions: 0 };
+        let q = restore_question(&unknown);
+        assert!(q.contains("gespeichert ? von ?") && q.contains("saved ? by ?"), "{q}");
+    }
+
+    #[test]
+    fn utc_text_is_exact_around_epoch_and_leap_days() {
+        assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_text(951_782_400_000 + 3_600_000 * 13 + 60_000 * 5), "2000-02-29 13:05 UTC");
+        assert_eq!(utc_text(-1), "1970-01-01 00:00 UTC", "before the epoch is clamped");
+    }
+
+    #[test]
+    fn restore_confirm_needs_the_revision_of_the_kept_pick() {
+        let (_d, state) = state();
+        assert_eq!(state.check_restore_revision(5).unwrap_err().code, "input.invalid", "no pick kept");
+        *state.picked_backup.lock().unwrap() = Some(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 1 });
+        assert_eq!(state.check_restore_revision(6).unwrap_err().code, "input.invalid");
+        assert!(state.picked_backup.lock().unwrap().is_some(), "a mismatch keeps the pick");
+        assert!(state.check_restore_revision(5).is_ok());
+    }
+
+    #[test]
+    fn forget_dialog_shows_the_path_without_the_verbatim_prefix() {
+        assert_eq!(display_path(Path::new(r"\\?\C:\v\a.rmvault")), r"C:\v\a.rmvault");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\team\a.rmvault")), r"\\srv\team\a.rmvault");
+        assert_eq!(display_path(Path::new(r"Z:\nowhere\A.rmvault")), r"Z:\nowhere\A.rmvault");
     }
 }

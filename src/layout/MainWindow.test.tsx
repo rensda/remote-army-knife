@@ -27,6 +27,8 @@ vi.mock("../api", async (orig) => {
       openTabWindow: vi.fn(async () => {}),
       sessionSetFavorite: vi.fn(async () => {}),
       sessionGet: vi.fn(),
+      vaultPickNew: vi.fn(),
+      vaultExport: vi.fn(async () => {}),
       sessionSave: vi.fn(),
     },
   };
@@ -211,4 +213,14 @@ test("the_weak_password_hint_opens_the_change_password_dialog", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Change password" }));
   expect(screen.getByRole("dialog", { name: "Change master password" })).toBeInTheDocument();
   useVault.setState({ weakPassword: false });
+});
+
+test("export_asks_the_core_for_a_place_with_the_purpose_export", async () => {
+  withTabs(0);
+  vi.mocked(api.vaultPickNew).mockResolvedValueOnce("D:/x/backup.rmvault");
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Export backup copy…" }));
+  expect(api.vaultPickNew).toHaveBeenCalledWith("export", "main-backup.rmvault");
+  await waitFor(() => expect(api.vaultExport).toHaveBeenCalledWith("D:/x/backup.rmvault"));
 });

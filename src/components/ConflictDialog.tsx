@@ -69,7 +69,7 @@ function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" 
 
   const saveCopy = () =>
     run(async () => {
-      const dest = await pickNewVaultLocation("connections-copy.rmvault");
+      const dest = await pickNewVaultLocation("copy", "connections-copy.rmvault");
       if (!dest) return;
       await api.vaultSaveAsCopy(dest);
       setCopied(true);

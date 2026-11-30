@@ -168,6 +168,8 @@ pub fn run() {
             commands::vault_restore_confirm,
             commands::vault_restore_cancel,
             commands::vault_forget_mark,
+            commands::vault_pick_existing,
+            commands::vault_pick_new,
             commands::tree,
             commands::session_get,
             commands::session_save,

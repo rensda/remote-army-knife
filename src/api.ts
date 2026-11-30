@@ -60,6 +60,10 @@ export const api = {
     call<void>("vault_change_password", { old, new: newPassword }),
   vaultExport: (dest: string) => call<void>("vault_export", { dest }),
   vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
+  /** The core opens the file dialogs; only paths chosen there work in the commands that take one. */
+  vaultPickExisting: () => call<string | null>("vault_pick_existing"),
+  vaultPickNew: (purpose: "create" | "export" | "copy", defaultName: string) =>
+    call<string | null>("vault_pick_new", { purpose, defaultName }),
   vaultReload: (password: string) => call<void>("vault_reload", { password }),
   vaultSave: () => call<void>("vault_save"),
   // Answers to a change waiting in the core (never resend the original command).

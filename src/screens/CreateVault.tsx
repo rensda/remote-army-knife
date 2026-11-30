@@ -26,7 +26,7 @@ export default function CreateVault({ initialPath = "", onCreated, onCancel }: P
   const canCreate = !!path && masterPasswordOk(password) && password === repeat && ack && !busy;
 
   const choose = async () => {
-    const p = await pickNewVaultLocation();
+    const p = await pickNewVaultLocation("create");
     if (p) setPath(p);
   };
 

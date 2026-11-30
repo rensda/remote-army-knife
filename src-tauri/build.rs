@@ -22,6 +22,8 @@ const COMMANDS: &[&str] = &[
     "vault_restore_confirm",
     "vault_restore_cancel",
     "vault_forget_mark",
+    "vault_pick_existing",
+    "vault_pick_new",
     "tree",
     "session_get",
     "session_save",

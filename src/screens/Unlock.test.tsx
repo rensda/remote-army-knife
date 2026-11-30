@@ -8,9 +8,12 @@ import { useVault } from "../stores/vault";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
-  return { ...real, api: { ...real.api, vaultOpen: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}) } };
+  return {
+    ...real,
+    api: { ...real.api, vaultOpen: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null) },
+  };
 });
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn() }));
+
 
 function setup() {
   const onUnlocked = vi.fn();

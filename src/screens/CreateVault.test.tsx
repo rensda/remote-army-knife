@@ -6,9 +6,9 @@ import { api } from "../api";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
-  return { ...real, api: { ...real.api, vaultCreate: vi.fn() } };
+  return { ...real, api: { ...real.api, vaultCreate: vi.fn(), vaultPickNew: vi.fn(async () => "D:/x/new.rmvault") } };
 });
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => "C:\\x\\new.rmvault") }));
+
 
 const STRONG = "correct horse battery staple 42!";
 
@@ -61,10 +61,11 @@ test("submits path and password and reports the result", async () => {
   expect(onCreated).toHaveBeenCalledWith(status);
 });
 
-test("choose asks for a file location", async () => {
+test("choose asks the core for a file location with the purpose create", async () => {
   const { user } = setup();
   await user.click(screen.getByRole("button", { name: "Choose…" }));
-  expect(screen.getByDisplayValue("C:\\x\\new.rmvault")).toBeInTheDocument();
+  expect(api.vaultPickNew).toHaveBeenCalledWith("create", "connections.rmvault");
+  expect(screen.getByDisplayValue("D:/x/new.rmvault")).toBeInTheDocument();
 });
 
 test("create_button_needs_length_and_strength", async () => {

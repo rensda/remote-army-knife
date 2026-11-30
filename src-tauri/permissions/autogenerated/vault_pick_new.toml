@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-pick-new"
+description = "Enables the vault_pick_new command without any pre-configured scope."
+commands.allow = ["vault_pick_new"]
+
+[[permission]]
+identifier = "deny-vault-pick-new"
+description = "Denies the vault_pick_new command without any pre-configured scope."
+commands.deny = ["vault_pick_new"]

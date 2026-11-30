@@ -219,7 +219,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   };
 
   const exportBackup = async () => {
-    const dest = await pickNewVaultLocation(`${status.name ?? "vault"}-backup.rmvault`);
+    const dest = await pickNewVaultLocation("export", `${status.name ?? "vault"}-backup.rmvault`);
     if (!dest) return;
     try {
       await api.vaultExport(dest);
