@@ -1,12 +1,12 @@
 import { useRef } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useDesktopInput, type DesktopInput, type InputMode } from "./useDesktopInput";
 
-function Harness({ send, mode = "characters", active = true }: { send: (e: DesktopInput) => void; mode?: InputMode; active?: boolean }) {
+function Harness({ send, mode = "characters", active = true, mac }: { send: (e: DesktopInput) => void; mode?: InputMode; active?: boolean; mac?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const remote = useRef({ w: 100, h: 50 });
-  const h = useDesktopInput({ send, mode, active, box, canvas, remote, onToggleStats: () => {}, onToggleFullscreen: () => {} });
+  const h = useDesktopInput({ send, mode, active, box, canvas, remote, onToggleStats: () => {}, onToggleFullscreen: () => {}, mac });
   return (
     <div ref={box} aria-label="desk" tabIndex={0} {...h}>
       <canvas ref={canvas} />
@@ -14,9 +14,9 @@ function Harness({ send, mode = "characters", active = true }: { send: (e: Deskt
   );
 }
 
-function setup(mode: InputMode = "characters", active = true) {
+function setup(mode: InputMode = "characters", active = true, mac?: boolean) {
   const sent: DesktopInput[] = [];
-  render(<Harness send={(e) => sent.push(e)} mode={mode} active={active} />);
+  render(<Harness send={(e) => sent.push(e)} mode={mode} active={active} mac={mac} />);
   return { sent, desk: screen.getByLabelText("desk") };
 }
 
@@ -113,4 +113,167 @@ test("app shortcuts do not reach window listeners", () => {
   fireEvent.keyDown(desk, { code: "KeyW", key: "w", ctrlKey: true });
   window.removeEventListener("keydown", onWindowKey);
   expect(onWindowKey).not.toHaveBeenCalled();
+});
+
+// --- macOS: ⌘ acts like a Mac user expects ---
+
+const META = { code: "MetaLeft", key: "Meta" };
+const ctrlTap = (code: string, key: string): DesktopInput[] => [
+  { kind: "key", code: "ControlLeft", key: "Control", down: true },
+  { kind: "key", code, key, down: true },
+  { kind: "key", code, key, down: false },
+  { kind: "key", code: "ControlLeft", key: "Control", down: false },
+];
+
+test("mac_cmd_c_v_x_a_z_f_become_ctrl_shortcuts_without_meta", () => {
+  for (const letter of ["c", "v", "x", "a", "z", "f"]) {
+    const { sent, desk } = setup("characters", true, true);
+    const code = `Key${letter.toUpperCase()}`;
+    expect(fireEvent.keyDown(desk, { ...META, metaKey: true })).toBe(false);
+    expect(fireEvent.keyDown(desk, { code, key: letter, metaKey: true })).toBe(false); // preventDefault
+    expect(fireEvent.keyUp(desk, { code, key: letter, metaKey: true })).toBe(false);
+    expect(fireEvent.keyUp(desk, META)).toBe(false);
+    expect(sent, letter).toEqual(ctrlTap(code, letter));
+    cleanup();
+  }
+});
+
+test("mac_cmd_shortcut_survives_the_missing_keyup_while_cmd_is_held", () => {
+  // macOS does not deliver keyup for keys released while ⌘ is down: nothing may stay pressed.
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.keyDown(desk, { code: "KeyV", key: "v", metaKey: true });
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual(ctrlTap("KeyV", "v"));
+});
+
+test("mac_cmd_alone_is_the_windows_key_on_release", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  expect(sent).toEqual([]);
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([
+    { kind: "key", code: "MetaLeft", key: "Meta", down: true },
+    { kind: "key", code: "MetaLeft", key: "Meta", down: false },
+  ]);
+});
+
+test("mac_other_cmd_combos_send_nothing", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  expect(fireEvent.keyDown(desk, { code: "KeyR", key: "r", metaKey: true })).toBe(false);
+  fireEvent.keyUp(desk, { code: "KeyR", key: "r", metaKey: true });
+  fireEvent.keyUp(desk, META);
+  // a late keyup after ⌘ is gone stays swallowed too
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.keyDown(desk, { code: "KeyT", key: "t", metaKey: true });
+  fireEvent.keyUp(desk, META);
+  fireEvent.keyUp(desk, { code: "KeyT", key: "t" });
+  expect(sent).toEqual([]);
+});
+
+test("mac_cmd_shift_z_is_ctrl_shift_z", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.keyDown(desk, { code: "ShiftLeft", key: "Shift", metaKey: true, shiftKey: true });
+  fireEvent.keyDown(desk, { code: "KeyZ", key: "z", metaKey: true, shiftKey: true });
+  fireEvent.keyUp(desk, { code: "ShiftLeft", key: "Shift", metaKey: true });
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([
+    { kind: "key", code: "ShiftLeft", key: "Shift", down: true },
+    ...ctrlTap("KeyZ", "z"),
+    { kind: "key", code: "ShiftLeft", key: "Shift", down: false },
+  ]);
+});
+
+test("mac_blur_or_click_while_cmd_is_held_never_sends_the_windows_key_later", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.blur(desk);
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([{ kind: "releaseAll" }]);
+  sent.length = 0;
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.pointerDown(desk, { button: 0, metaKey: true });
+  fireEvent.pointerUp(desk, { button: 0, metaKey: true });
+  fireEvent.keyUp(desk, META);
+  expect(sent.filter((e) => e.kind === "key")).toEqual([]);
+});
+
+test("mac_hidden_window_clears_a_pending_cmd", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  vis.mockRestore();
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([{ kind: "releaseAll" }]);
+});
+
+test("mac_option_characters_go_out_as_characters_without_alt", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { code: "AltLeft", key: "Alt", altKey: true });
+  fireEvent.keyDown(desk, { code: "KeyL", key: "@", altKey: true });
+  fireEvent.keyUp(desk, { code: "KeyL", key: "@", altKey: true });
+  fireEvent.keyUp(desk, { code: "AltLeft", key: "Alt" });
+  expect(sent).toEqual([
+    { kind: "char", ch: "@", code: "KeyL", down: true },
+    { kind: "char", ch: "@", code: "KeyL", down: false },
+  ]);
+});
+
+test("mac_option_with_a_special_key_is_alt", () => {
+  // ⌥Tab / ⌥F4 still reach the server as Alt+Tab / Alt+F4: Alt goes down with the key.
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { code: "AltLeft", key: "Alt", altKey: true });
+  fireEvent.keyDown(desk, { code: "Tab", key: "Tab", altKey: true });
+  fireEvent.keyUp(desk, { code: "Tab", key: "Tab", altKey: true });
+  fireEvent.keyDown(desk, { code: "KeyL", key: "@", altKey: true });
+  fireEvent.keyUp(desk, { code: "KeyL", key: "@", altKey: true });
+  fireEvent.keyUp(desk, { code: "AltLeft", key: "Alt" });
+  expect(sent).toEqual([
+    { kind: "key", code: "AltLeft", key: "Alt", down: true },
+    { kind: "key", code: "Tab", key: "Tab", down: true },
+    { kind: "key", code: "Tab", key: "Tab", down: false },
+    // a character while the server sees Alt: Alt goes up first, like the fake Ctrl of AltGr
+    { kind: "key", code: "AltLeft", key: "Alt", down: false },
+    { kind: "char", ch: "@", code: "KeyL", down: true },
+    { kind: "char", ch: "@", code: "KeyL", down: false },
+  ]);
+});
+
+test("mac_ctrl_option_forward_delete_is_ctrl_alt_del", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { code: "Delete", key: "Delete", ctrlKey: true, altKey: true });
+  fireEvent.keyUp(desk, { code: "Delete", key: "Delete", ctrlKey: true, altKey: true });
+  fireEvent.keyDown(desk, { code: "End", key: "End", ctrlKey: true, altKey: true });
+  fireEvent.keyDown(desk, { code: "End", key: "End", ctrlKey: true, altKey: true, modifierAltGraph: true });
+  expect(sent).toEqual([{ kind: "ctrlAltDel" }, { kind: "ctrlAltDel" }, { kind: "ctrlAltDel" }]);
+});
+
+test("mac_physical_mode_sends_option_as_alt_and_cmd_c_as_ctrl_c", () => {
+  const { sent, desk } = setup("physical", true, true);
+  fireEvent.keyDown(desk, { code: "AltLeft", key: "Alt", altKey: true });
+  fireEvent.keyUp(desk, { code: "AltLeft", key: "Alt" });
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.keyDown(desk, { code: "KeyC", key: "c", metaKey: true });
+  fireEvent.keyUp(desk, { code: "KeyC", key: "c", metaKey: true });
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([
+    { kind: "key", code: "AltLeft", key: "Alt", down: true },
+    { kind: "key", code: "AltLeft", key: "Alt", down: false },
+    ...ctrlTap("KeyC", "c"),
+  ]);
+});
+
+test("not_mac_keeps_windows_behaviour", () => {
+  const { sent, desk } = setup("characters", true, false);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.keyDown(desk, { code: "KeyC", key: "c", ctrlKey: true });
+  fireEvent.keyDown(desk, { code: "Delete", key: "Delete", ctrlKey: true, altKey: true });
+  expect(sent).toEqual([
+    { kind: "key", code: "MetaLeft", key: "Meta", down: true },
+    { kind: "key", code: "KeyC", key: "c", down: true },
+    { kind: "key", code: "Delete", key: "Delete", down: true },
+  ]);
 });

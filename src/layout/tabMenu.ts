@@ -1,4 +1,5 @@
 import type { MenuItem } from "./ContextMenu";
+import { isMac } from "../lib/platform";
 import type { TabCommand } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
 
@@ -37,6 +38,8 @@ export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t
       label: t("tabmenu.ctrl_alt_del"),
       onSelect: () => a.send("ctrlAltDel"),
       disabled: !connected || tab.info?.viewOnly === true,
+      // A Mac keyboard has no Ctrl+Alt+Del of its own; the desktop takes ⌃⌥⌦ instead.
+      ...(isMac() ? { shortcut: "⌃⌥⌦" } : {}),
     });
     items.push({ label: t("tabmenu.fullscreen"), onSelect: () => a.send("fullscreen") });
   }
