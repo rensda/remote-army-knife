@@ -260,6 +260,8 @@ const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.
 
 test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_super", async () => {
   const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+  // "⌘ alone" goes out after a short delay, if the app still has the focus
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   try {
     await connected();
     fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
@@ -267,7 +269,9 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_super", async () => {
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
     fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
-    const keys = vi.mocked(api.vncInput).mock.calls.map((c) => c[1]).filter((e) => e.type === "key");
+    const keysSent = () => vi.mocked(api.vncInput).mock.calls.map((c) => c[1]).filter((e) => e.type === "key");
+    await waitFor(() => expect(keysSent()).toHaveLength(6));
+    const keys = keysSent();
     expect(keys).toEqual([
       { type: "key", keysym: 0xffe3, scancode: 0x1d, down: true },
       { type: "key", keysym: 0x63, scancode: 0x2e, down: true },
@@ -278,5 +282,6 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_super", async () => {
     ]);
   } finally {
     ua.mockRestore();
+    focus.mockRestore();
   }
 });

@@ -35,6 +35,12 @@ const WHEEL_PAGE_PX = 800;
 const MAC_CTRL_KEYS = new Set(["c", "v", "x", "a", "z", "f"]);
 const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 
+/**
+ * macOS: how long "⌘ alone" waits before it goes out as the Windows key. ⌘Tab looks the same
+ * to the page (macOS keeps the Tab), only the app losing focus right after tells them apart.
+ */
+export const META_ALONE_DELAY_MS = 250;
+
 interface Options {
   send: (e: DesktopInput) => void;
   /** Connected and input allowed (not view-only). */
@@ -61,12 +67,16 @@ export function useDesktopInput(o: Options) {
   const wheelAcc = useRef({ x: 0, y: 0 });
   /** macOS: ⌘ held with no other key yet (by code); it becomes the Windows key on release. */
   const metaPending = useRef<string | null>(null);
+  /** macOS: "⌘ alone" released, the Windows key waits for META_ALONE_DELAY_MS. */
+  const metaTimer = useRef<{ id: number; fire: () => void } | null>(null);
   /** macOS: keys taken by a ⌘ combination, their keyup stays local too. */
   const swallowed = useRef(new Set<string>());
   /** macOS characters mode: ⌥ held but not sent (by code). */
   const altPending = useRef<string | null>(null);
 
   const releaseAll = useCallback(() => {
+    if (metaTimer.current) window.clearTimeout(metaTimer.current.id);
+    metaTimer.current = null;
     pressed.current.clear();
     charsDown.current.clear();
     metaPending.current = null;
@@ -86,6 +96,7 @@ export function useDesktopInput(o: Options) {
     return () => {
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("blur", releaseAll);
+      if (metaTimer.current) window.clearTimeout(metaTimer.current.id);
     };
   }, [releaseAll]);
 
@@ -136,12 +147,27 @@ export function useDesktopInput(o: Options) {
       }
     };
     if (mac) {
+      // A key right after "⌘ alone": the Windows key goes out first, in order.
+      if (down && metaTimer.current) {
+        window.clearTimeout(metaTimer.current.id);
+        const t = metaTimer.current;
+        metaTimer.current = null;
+        t.fire();
+      }
       if (e.key === "Meta") {
         if (down) metaPending.current = keyId;
         else if (metaPending.current === keyId) {
           metaPending.current = null;
-          send({ kind: "key", code: keyId, key: "Meta", down: true });
-          send({ kind: "key", code: keyId, key: "Meta", down: false });
+          const fire = () => {
+            send({ kind: "key", code: keyId, key: "Meta", down: true });
+            send({ kind: "key", code: keyId, key: "Meta", down: false });
+          };
+          // ⌘Tab: the window blurs (releaseAll cancels) or has lost focus by then.
+          const id = window.setTimeout(() => {
+            metaTimer.current = null;
+            if (document.hasFocus()) fire();
+          }, META_ALONE_DELAY_MS);
+          metaTimer.current = { id, fire };
         }
         return;
       }
