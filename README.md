@@ -59,6 +59,12 @@ Get-FileHash .\RAK_1.2.0_x64_de-DE.msi -Algorithm SHA256
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
 
+RAK needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10/11. The installer adds it
+if it is missing; the portable version shows a message with the download link.
+
+Vaults (`*.rmvault`) are files you choose; uninstalling RAK never deletes them. Settings of
+earlier builds named "RemoteManager" are taken over on first start.
+
 ### macOS: first start
 
 The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an Apple Developer ID.**
@@ -71,12 +77,6 @@ shasum -a 256 RAK_1.2.0_universal.dmg
 Open the DMG in Finder and drag RAK to Applications. On the first start macOS refuses to open it.
 Either right-click RAK → Open → Open, or go to System Settings → Privacy & Security and click
 "Open Anyway" next to the RAK message. This is needed only once.
-
-RAK needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10/11. The installer adds it
-if it is missing; the portable version shows a message with the download link.
-
-Vaults (`*.rmvault`) are files you choose; uninstalling RAK never deletes them. Settings of
-earlier builds named "RemoteManager" are taken over on first start.
 
 ## Team vault on a network drive
 
@@ -129,7 +129,7 @@ cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
 npm install
 npm run dev           # run the app
 npm run check         # all tests, licences, advisories, clippy, type check
-npm run release:mac   # universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>/
+npm run release:mac   # universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
