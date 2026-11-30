@@ -252,6 +252,17 @@ test("mac_hidden_window_clears_a_pending_cmd", () => {
   expect(sent).toEqual([{ kind: "releaseAll" }]);
 });
 
+test("mac_cmd_tab_away_and_back_never_sends_the_windows_key", () => {
+  // ⌘Tab: the app loses focus with ⌘ held (WKWebView: only the window blurs, not the element);
+  // coming back, the ⌘ keyup arrives without a keydown.
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.blur(window);
+  fireEvent.focus(window);
+  fireEvent.keyUp(desk, META);
+  expect(sent.filter((e) => e.kind === "key")).toEqual([]);
+});
+
 test("mac_option_characters_go_out_as_characters_without_alt", () => {
   const { sent, desk } = setup("characters", true, true);
   fireEvent.keyDown(desk, { code: "AltLeft", key: "Alt", altKey: true });

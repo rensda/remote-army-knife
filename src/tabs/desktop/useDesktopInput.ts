@@ -80,7 +80,13 @@ export function useDesktopInput(o: Options) {
       if (document.visibilityState === "hidden") releaseAll();
     };
     document.addEventListener("visibilitychange", onHidden);
-    return () => document.removeEventListener("visibilitychange", onHidden);
+    // Switching apps (⌘Tab) blurs only the window in WKWebView, not the focused element:
+    // without this a ⌘ pressed before the switch counted as "⌘ alone" when its keyup came back.
+    window.addEventListener("blur", releaseAll);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("blur", releaseAll);
+    };
   }, [releaseAll]);
 
   const key = (e: KeyboardEvent, down: boolean) => {
