@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.2.1 – 2026-11-30
+
+Windows and macOS are released together from now on, with the same version.
+
+### Fixes
+
+- **Session tree:** "Delete" and "Rename…" in the right-click menu acted on the row selected before instead of the one right-clicked, so the confirmation could name the wrong session. They now act on the clicked row.
+- **Terminal paste:** text for the terminal is read by the core instead of the web view. On macOS ⌘V and right-click used to show an extra "Paste" bubble before anything was pasted; now they paste right away (multi-line text still asks first).
+
+### macOS
+
+First macOS version, with the same features and the same version number as Windows (1.2.0 was released for Windows only).
+
+- **Universal DMG** for Apple silicon and Intel (macOS 11 or newer), ad-hoc signed, not notarized. First start: right-click → Open, or System Settings → Privacy & Security → "Open Anyway".
+- **Mac shortcuts with ⌘:** ⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab / ⌃⇧Tab switch tab, ⌘+/−/0 and ⌘+mouse wheel zoom, ⌘-click on links. In the terminal ⌘C (with a selection), ⌘V and ⌘F; Ctrl+C still goes to the server.
+- **Mac-style ⌘ in RDP and VNC:** ⌘C/V/X/A/Z/F act as Ctrl+C/V/X/A/Z/F, ⌘ alone opens the Start menu, ⌃⌥⌦ sends Ctrl+Alt+Del.
+- **Vault locks** on screen lock (⌃⌘Q), fast user switching and sleep.
+- **Concealed clipboard:** "Copy password" stays out of clipboard history tools.
+- **Native app menu:** RAK (About, Hide, Quit), Edit and Window; it follows the UI language.
+- **Team vault:** the writer shown in conflicts and recorded for each change is "user@computer", using the Mac login name and the computer name from System Settings → General → Sharing. The `.lock` file names that computer.
+- Settings in `~/Library/Application Support/RAK`, session recordings in `~/Documents/RAK/Logs`.
+- **⌘Tab in RDP/VNC:** switching apps with ⌘Tab does not send the Windows key to the server; ⌘ alone still opens the Start menu.
+- **Updating from the DMG:** quit RAK first (⌘Q). While it is running, Finder silently refuses to replace it.
+
 ## 1.2.0 – 2026-11-30
 
 ### Team vault on a network drive
@@ -14,19 +38,6 @@ Several people can now use one vault on a shared folder (SMB share, mapped drive
 - **Who changed what:** the vault records who saved last (`user@PC`) and who changed each record, shown in the conflict dialog.
 - **Master password changed by a colleague:** RAK asks for the new password; until then your changes stay in memory.
 - **Format version 3:** on the first save with 1.2 RAK asks once whether to convert the vault for team use. Everyone in the team needs RAK 1.2 once the vault is converted; RAK 1.1 and 1.0 refuse it with a clear message instead of dropping the new data. Answer "No" to save that one change the 1.1 way; RAK asks again the next time the vault is opened. New vaults are team vaults from the start.
-
-### macOS
-
-First macOS version, with the same features and the same version number as Windows.
-
-- **Universal DMG** for Apple silicon and Intel (macOS 11 or newer), ad-hoc signed, not notarized. First start: right-click → Open, or System Settings → Privacy & Security → "Open Anyway".
-- **Mac shortcuts with ⌘:** ⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab / ⌃⇧Tab switch tab, ⌘+/−/0 and ⌘+mouse wheel zoom, ⌘-click on links. In the terminal ⌘C (with a selection), ⌘V and ⌘F; Ctrl+C still goes to the server.
-- **Mac-style ⌘ in RDP and VNC:** ⌘C/V/X/A/Z/F act as Ctrl+C/V/X/A/Z/F, ⌘ alone opens the Start menu, ⌃⌥⌦ sends Ctrl+Alt+Del.
-- **Vault locks** on screen lock (⌃⌘Q), fast user switching and sleep.
-- **Concealed clipboard:** "Copy password" stays out of clipboard history tools.
-- **Native app menu:** RAK (About, Hide, Quit), Edit and Window; it follows the UI language.
-- **Team vault:** the writer shown in conflicts and recorded for each change is "user@computer", using the Mac login name and the computer name from System Settings → General → Sharing. The `.lock` file names that computer.
-- Settings in `~/Library/Application Support/RAK`, session recordings in `~/Documents/RAK/Logs`.
 
 ## 1.1.0 – 2026-11-29
 

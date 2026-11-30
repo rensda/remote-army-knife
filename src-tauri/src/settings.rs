@@ -359,7 +359,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
-        assert_eq!(conf["version"], "1.2.0");
+        assert_eq!(conf["version"], "1.2.1");
         assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 
