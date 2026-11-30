@@ -564,7 +564,7 @@
     "later": "Decide later",
     "accept": "Open anyway and adopt this state",
     "other_key": "This file uses an earlier master password. It is not opened for security reasons. Restore the current vault, or use “Restore from backup” in an unlocked vault.",
-    "forget_warning": "Only if the file was replaced legitimately (e.g. by IT from a backup).",
+    "forget_warning": "Forget the stored state only if the file was replaced legitimately (e.g. by IT from a backup).",
     "forget": "Forget the stored state of this file"
   },
   "restore": {

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import RestoreBackupDialog from "./RestoreBackupDialog";
@@ -88,4 +88,43 @@ test("a_declined_native_confirmation_keeps_the_pick", async () => {
   await user.click(screen.getByRole("button", { name: "Restore" }));
   expect(onClose).not.toHaveBeenCalled();
   expect(screen.getByText("Revision: 5")).toBeInTheDocument();
+});
+
+async function pickedDialog() {
+  const user = userEvent.setup();
+  vi.mocked(api.vaultRestorePick).mockResolvedValue({ revision: 5, savedAtMs: null, by: null, sessions: 0 });
+  vi.mocked(api.vaultRestoreCancel).mockResolvedValue();
+  const onClose = vi.fn();
+  const view = render(<RestoreBackupDialog onClose={onClose} />);
+  await user.type(screen.getByLabelText("Master password of the backup"), "pw");
+  await user.click(screen.getByRole("button", { name: "Choose backup file…" }));
+  await screen.findByText("Revision: 5");
+  return { user, onClose, view };
+}
+
+test("unmount_after_pick_cancels_the_pick", async () => {
+  const { view } = await pickedDialog();
+  view.unmount();
+  expect(api.vaultRestoreCancel).toHaveBeenCalledTimes(1);
+});
+
+test("unmount_after_a_confirmed_restore_does_not_cancel", async () => {
+  const { user, view } = await pickedDialog();
+  vi.mocked(api.vaultRestoreConfirm).mockResolvedValue(true);
+  await user.click(screen.getByRole("button", { name: "Restore" }));
+  view.unmount();
+  expect(api.vaultRestoreCancel).not.toHaveBeenCalled();
+});
+
+test("cancel_is_disabled_while_confirming", async () => {
+  const { user, onClose } = await pickedDialog();
+  let done: (v: boolean) => void = () => {};
+  vi.mocked(api.vaultRestoreConfirm).mockReturnValue(new Promise<boolean>((r) => (done = r)));
+  await user.click(screen.getByRole("button", { name: "Restore" }));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(api.vaultRestoreCancel).not.toHaveBeenCalled();
+  await act(async () => done(false));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
 });

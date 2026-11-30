@@ -564,7 +564,7 @@
     "later": "Später entscheiden",
     "accept": "Trotzdem öffnen und diesen Stand übernehmen",
     "other_key": "Diese Datei verwendet ein früheres Master-Passwort. Sie wird aus Sicherheitsgründen nicht geöffnet. Stellen Sie den aktuellen Tresor wieder her oder nutzen Sie ‚Aus Sicherung wiederherstellen‘ in einem entsperrten Tresor.",
-    "forget_warning": "Nur wenn die Datei rechtmäßig ersetzt wurde (z. B. von der IT aus einer Sicherung).",
+    "forget_warning": "Vergessen Sie den Stand nur, wenn die Datei rechtmäßig ersetzt wurde (z. B. von der IT aus einer Sicherung).",
     "forget": "Gemerkten Stand dieser Datei vergessen"
   },
   "restore": {

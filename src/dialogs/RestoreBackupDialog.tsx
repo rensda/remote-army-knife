@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
@@ -19,8 +19,20 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // The pick in the core is settled: confirmed, or already dropped. Otherwise leaving the
+  // dialog in any way (also unmounted by a lock) drops it.
+  const settled = useRef(false);
+  useEffect(
+    () => () => {
+      if (!settled.current) api.vaultRestoreCancel().catch(() => {});
+    },
+    [],
+  );
+
   const dismiss = () => {
+    if (busy) return; // the confirmation is in flight
     setPassword("");
+    settled.current = true;
     api.vaultRestoreCancel().catch(() => {});
     onClose();
   };
@@ -52,6 +64,7 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
     try {
       // false: the native confirmation was declined; the pick stays
       if (await api.vaultRestoreConfirm(info.revision)) {
+        settled.current = true;
         await useVault.getState().refresh().catch(() => {});
         onClose();
       }
@@ -74,7 +87,9 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
         </ul>
         {error && <p className="error-text">{t(errorKey(error))}</p>}
         <div className="actions">
-          <button onClick={dismiss}>{t("common.cancel")}</button>
+          <button onClick={dismiss} disabled={busy}>
+            {t("common.cancel")}
+          </button>
           <button className="primary" onClick={confirm} disabled={busy} autoFocus>
             {t("restore.confirm")}
           </button>

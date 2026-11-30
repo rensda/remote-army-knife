@@ -86,7 +86,7 @@ test("rolled_back_on_open_other_key_cannot_be_opened", async () => {
   expect(screen.getByText(/uses an earlier master password/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /adopt this state/ })).not.toBeInTheDocument();
   // the legitimate way out, with its warning
-  expect(screen.getByText(/Only if the file was replaced legitimately/)).toBeInTheDocument();
+  expect(screen.getByText(/Forget the stored state only if the file was replaced legitimately/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Forget the stored state of this file" }));
   expect(onForget).toHaveBeenCalledTimes(1);
 });

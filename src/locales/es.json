@@ -564,7 +564,7 @@
     "later": "Decidir más tarde",
     "accept": "Abrir de todos modos y adoptar este estado",
     "other_key": "Este archivo usa una contraseña maestra anterior. Por motivos de seguridad no se abre. Restaure la bóveda actual o use «Restaurar desde copia de seguridad» en una bóveda desbloqueada.",
-    "forget_warning": "Solo si el archivo se sustituyó legítimamente (p. ej., por el departamento de TI desde una copia de seguridad).",
+    "forget_warning": "Olvide el estado guardado solo si el archivo se sustituyó legítimamente (p. ej., por el departamento de TI desde una copia de seguridad).",
     "forget": "Olvidar el estado guardado de este archivo"
   },
   "restore": {

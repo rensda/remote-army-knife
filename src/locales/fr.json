@@ -564,7 +564,7 @@
     "later": "Décider plus tard",
     "accept": "Ouvrir quand même et adopter cet état",
     "other_key": "Ce fichier utilise un ancien mot de passe principal. Il n'est pas ouvert pour des raisons de sécurité. Restaurez le coffre actuel ou utilisez « Restaurer depuis une sauvegarde » dans un coffre déverrouillé.",
-    "forget_warning": "Uniquement si le fichier a été remplacé légitimement (p. ex. par le service informatique à partir d'une sauvegarde).",
+    "forget_warning": "N'oubliez l'état mémorisé que si le fichier a été remplacé légitimement (p. ex. par le service informatique à partir d'une sauvegarde).",
     "forget": "Oublier l'état mémorisé de ce fichier"
   },
   "restore": {

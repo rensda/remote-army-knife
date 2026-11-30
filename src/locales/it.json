@@ -564,7 +564,7 @@
     "later": "Decidi più tardi",
     "accept": "Apri comunque e adotta questo stato",
     "other_key": "Questo file usa una password principale precedente. Per motivi di sicurezza non viene aperto. Ripristini la cassaforte attuale oppure usi «Ripristina da backup» in una cassaforte sbloccata.",
-    "forget_warning": "Solo se il file è stato sostituito legittimamente (ad es. dal reparto IT da un backup).",
+    "forget_warning": "Dimentichi lo stato memorizzato solo se il file è stato sostituito legittimamente (ad es. dal reparto IT da un backup).",
     "forget": "Dimentica lo stato memorizzato di questo file"
   },
   "restore": {
