@@ -79,6 +79,9 @@ first start macOS refuses to open it. Either right-click Remote Army Knife → O
 System Settings → Privacy & Security and click "Open Anyway" next to the message about Remote Army
 Knife. This is needed once per version.
 
+To update, quit RAK first (⌘Q). While RAK is running from Applications, Finder silently refuses the
+drop: the icon springs back and nothing is copied.
+
 macOS also asks once for access to the Documents folder (session recordings go to
 `~/Documents/RAK/Logs`) and to network volumes (a team vault under `/Volumes/…`). Allow both if you use
 them. With ad-hoc signing macOS does not recognize a new version as the same app, so after an
