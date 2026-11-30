@@ -80,10 +80,15 @@ fn writer_name() -> String {
 }
 
 /// Computer named in the advisory `.lock` file: as in [`writer_name`], else `HOSTNAME`,
-/// else `unknown`.
-fn lock_host() -> String {
-    crate::platform::computer_name()
-        .or_else(|| std::env::var("HOSTNAME").ok())
+/// else `unknown`. Looked up once, so removing the lock checks the name it was written with.
+fn lock_host() -> &'static str {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| lock_host_from(crate::platform::computer_name(), std::env::var("HOSTNAME").ok()))
+}
+
+fn lock_host_from(computer: Option<String>, hostname: Option<String>) -> String {
+    computer
+        .or_else(|| crate::platform::non_empty(hostname))
         .unwrap_or_else(|| "unknown".into())
 }
 
@@ -466,7 +471,7 @@ impl VaultService {
         // A team vault from the start: nobody with an older RAK has used it yet.
         let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
-        let _ = lockfile::write(v.path(), &lock_host());
+        let _ = lockfile::write(v.path(), lock_host());
         self.install(v);
         self.failed_attempts = 0;
         self.remember(path);
@@ -486,7 +491,7 @@ impl VaultService {
         self.failed_attempts = 0;
         let lock_holder =
             lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
-        let _ = lockfile::write(path, &lock_host());
+        let _ = lockfile::write(path, lock_host());
         self.install(v);
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
@@ -545,7 +550,7 @@ impl VaultService {
                     let _ = self.settings.save(&self.data_dir);
                 }
             }
-            lockfile::remove(v.path(), &lock_host());
+            lockfile::remove(v.path(), lock_host());
         }
     }
 
@@ -2178,6 +2183,25 @@ mod tests {
         let f = unlocked();
         let h = lockfile::read(&f.vault_dir.join("main.rmvault")).unwrap();
         assert_eq!(h.host, pc, "the lock file names the same computer");
+    }
+
+    #[test]
+    fn lock_host_falls_back_to_a_non_empty_hostname() {
+        assert_eq!(lock_host_from(Some("MAC01".into()), Some("other".into())), "MAC01");
+        assert_eq!(lock_host_from(None, Some(" mac02 \n".into())), "mac02");
+        assert_eq!(lock_host_from(None, Some("  ".into())), "unknown");
+        assert_eq!(lock_host_from(None, None), "unknown");
+    }
+
+    #[test]
+    fn lock_host_is_the_same_for_write_and_remove() {
+        // remove() only deletes a lock naming this host: both must see the same name.
+        assert!(std::ptr::eq(lock_host(), lock_host()));
+        let f = unlocked();
+        let vault = f.vault_dir.join("main.rmvault");
+        assert_eq!(lockfile::read(&vault).unwrap().host, lock_host());
+        lockfile::remove(&vault, lock_host());
+        assert!(lockfile::read(&vault).is_none());
     }
 
     #[test]

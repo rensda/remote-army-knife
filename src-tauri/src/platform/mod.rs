@@ -63,7 +63,7 @@ pub fn computer_name() -> Option<String> {
 }
 
 /// `s` trimmed, if anything is left.
-fn non_empty(s: Option<String>) -> Option<String> {
+pub(crate) fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
