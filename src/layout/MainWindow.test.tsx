@@ -176,3 +176,40 @@ test("session_set_to_its_own_window_can_still_connect_here", async () => {
   expect(api.openTabWindow).not.toHaveBeenCalled();
   expect(useTabs.getState().tabs).toHaveLength(1);
 });
+
+describe("mac shortcuts", () => {
+  const key = (init: KeyboardEventInit) => fireEvent.keyDown(window, init);
+  beforeEach(() => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test("command_l_locks_but_ctrl_l_does_nothing", () => {
+    withTabs(1);
+    const lock = vi.fn();
+    useVault.setState({ lock });
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "l", ctrlKey: true });
+    expect(lock).not.toHaveBeenCalled();
+    key({ key: "l", metaKey: true });
+    expect(lock).toHaveBeenCalledTimes(1);
+  });
+
+  test("command_w_closes_the_tab_ctrl_w_does_not", () => {
+    withTabs(2);
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "w", ctrlKey: true });
+    expect(useTabs.getState().tabs).toHaveLength(2);
+    key({ key: "w", metaKey: true });
+    expect(useTabs.getState().tabs).toHaveLength(1);
+  });
+
+  test("ctrl_tab_switches_tabs", () => {
+    withTabs(3);
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "Tab", ctrlKey: true });
+    expect(useTabs.getState().activeId).toBe("t1");
+    key({ key: "Tab", ctrlKey: true, shiftKey: true });
+    expect(useTabs.getState().activeId).toBe("t0");
+  });
+});

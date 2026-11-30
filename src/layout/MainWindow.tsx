@@ -28,6 +28,7 @@ import MenuBar, { type MenuDef } from "./MenuBar";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
+import { primaryMod, shortcutLabel } from "../lib/platform";
 
 interface Props {
   onNewVault: () => void;
@@ -255,7 +256,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.open_vault"), onSelect: openVault },
         { label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
         { label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
-        { label: t("menu.lock"), onSelect: () => lock(), shortcut: "Ctrl+L", separatorBefore: true },
+        { label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
         { label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
       ],
     },
@@ -334,9 +335,19 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   useEffect(() => {
     if (locked) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey) return;
-      const k = e.key.toLowerCase();
       const st = useTabs.getState();
+      // Ctrl+Tab switches tabs on every platform; L/T/W use ⌘ on macOS.
+      if (e.ctrlKey && !e.metaKey && e.key === "Tab") {
+        if (st.tabs.length > 1) {
+          e.preventDefault();
+          const i = st.tabs.findIndex((x) => x.id === st.activeId);
+          const n = st.tabs.length;
+          st.activate(st.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id);
+        }
+        return;
+      }
+      if (!primaryMod(e)) return;
+      const k = e.key.toLowerCase();
       if (k === "l") {
         e.preventDefault();
         lock();
@@ -347,11 +358,6 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       } else if (k === "w" && st.activeId) {
         e.preventDefault();
         st.close(st.activeId);
-      } else if (e.key === "Tab" && st.tabs.length > 1) {
-        e.preventDefault();
-        const i = st.tabs.findIndex((x) => x.id === st.activeId);
-        const n = st.tabs.length;
-        st.activate(st.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n].id);
       }
     };
     window.addEventListener("keydown", onKey);
