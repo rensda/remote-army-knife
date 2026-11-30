@@ -238,3 +238,50 @@ test("favorite_toggle_uses_the_personal_command", async () => {
   expect(api.sessionSave).not.toHaveBeenCalled();
 });
 
+
+// The tree's context menu acts on the row that was right-clicked, not on the row selected before.
+function twoOfEach() {
+  useVault.setState({
+    status: { unlocked: true, path: "v", name: "v", recovery: null },
+    tree: {
+      folders: [
+        { id: "f1", parentId: null, name: "Eins" },
+        { id: "f2", parentId: null, name: "Zwei" },
+      ],
+      sessions: [
+        { id: "s1", folderId: null, name: "Alpha", protocol: "ssh", host: "a", port: 22, username: "u", favorite: false, authKind: "password" },
+        { id: "s2", folderId: null, name: "Bravo", protocol: "ssh", host: "b", port: 22, username: "u", favorite: false, authKind: "password" },
+      ],
+    },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+}
+
+test("context_menu_delete_names_the_right_clicked_session", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText("Alpha"));
+  fireEvent.contextMenu(screen.getByText("Bravo"));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  expect(await screen.findByText("Delete session “Bravo”?")).toBeInTheDocument();
+  expect(screen.queryByText("Delete session “Alpha”?")).not.toBeInTheDocument();
+});
+
+test("context_menu_rename_uses_the_right_clicked_folder", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText(/Eins/));
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+  expect(await screen.findByDisplayValue("Zwei")).toBeInTheDocument();
+  expect(screen.queryByDisplayValue("Eins")).not.toBeInTheDocument();
+});
+
+test("context_menu_delete_names_the_right_clicked_folder", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText(/Eins/));
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  expect(await screen.findByText(/Zwei/, { selector: "p" })).toBeInTheDocument();
+  expect(screen.queryByText(/Eins/, { selector: "p" })).not.toBeInTheDocument();
+});

@@ -185,25 +185,27 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const newSession = () => setEditing({ sessionId: null, folderId: folderOfSelection() });
   const newFolder = () => setDialog({ kind: "folder", id: null, parentId: folderOfSelection(), name: "" });
 
-  const editSelected = () => {
-    if (selection?.kind === "session") setEditing({ sessionId: selection.id, folderId: null });
-    if (selection?.kind === "folder") {
-      const f = folder(selection.id);
+  // Take the item as an argument: the tree's context menu selects the row and opens the menu in
+  // the same event, so `selection` here would still be the row selected before.
+  const editItem = (item: Selection) => {
+    if (item?.kind === "session") setEditing({ sessionId: item.id, folderId: null });
+    if (item?.kind === "folder") {
+      const f = folder(item.id);
       if (f) setDialog({ kind: "folder", id: f.id, parentId: f.parentId, name: f.name });
     }
   };
 
-  const deleteSelected = () => {
-    if (selection?.kind === "session") {
-      const s = session(selection.id);
+  const deleteItem = (item: Selection) => {
+    if (item?.kind === "session") {
+      const s = session(item.id);
       if (s)
         setDialog({
           kind: "confirm",
           text: t("confirm.delete_session", { name: s.name }),
           onConfirm: () => run(() => api.sessionDelete(s.id)).then(() => setSelection(null)),
         });
-    } else if (selection?.kind === "folder") {
-      const f = folder(selection.id);
+    } else if (item?.kind === "folder") {
+      const f = folder(item.id);
       if (f)
         setDialog({
           kind: "confirm",
@@ -212,6 +214,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         });
     }
   };
+
+  const editSelected = () => editItem(selection);
+  const deleteSelected = () => deleteItem(selection);
 
   /** The tree shows this user's star (personal in a team vault); only that changes. */
   const toggleFavorite = (id: string) => {
@@ -291,14 +296,14 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
-        { label: t("menu.delete"), onSelect: deleteSelected, danger: true, separatorBefore: true },
+        { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true, separatorBefore: true },
       ];
     } else if (sel?.kind === "folder") {
       items = [
         { label: t("menu.new_session"), onSelect: () => setEditing({ sessionId: null, folderId: sel.id }) },
         { label: t("menu.new_folder"), onSelect: () => setDialog({ kind: "folder", id: null, parentId: sel.id, name: "" }) },
-        { label: t("menu.rename"), onSelect: editSelected, separatorBefore: true },
-        { label: t("menu.delete"), onSelect: deleteSelected, danger: true },
+        { label: t("menu.rename"), onSelect: () => editItem(sel), separatorBefore: true },
+        { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true },
       ];
     } else {
       items = [
