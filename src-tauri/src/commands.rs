@@ -1588,12 +1588,38 @@ pub fn session_confirm_target(state: State<'_, AppState>, session_id: String, to
     state.svc().session_confirm_target(&session_id, &token)
 }
 
+/// Text of the core's own question before this PC trusts a host key the vault changed (German,
+/// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
+pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: &str) -> String {
+    format!(
+        "Der Host-Schlüssel von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: {fingerprint}\n\
+         Im Tresor geändert von: {changed_by}\n\nNur vertrauen, wenn Sie den Schlüssel geprüft haben (z. B. beim \
+         Administrator des Servers).\n\nThe host key of {host}:{port} differs from the one this PC last trusted.\nNew: \
+         {fingerprint}\nChanged in the vault by: {changed_by}\n\nOnly trust it if you have verified the key (e.g. with \
+         the server's administrator)."
+    )
+}
+
 /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
-/// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Then the tab
-/// connects again. Only the local settings change.
-#[tauri::command(async)]
-pub fn session_trust_key(state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<()> {
-    state.svc().session_trust_key(&session_id, &fingerprint)
+/// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Trusting a key
+/// a colleague planted is exactly what M5 guards against, so the core asks in a native dialog
+/// of its own first (a script in the UI alone cannot confirm it). `false`: the user said no,
+/// nothing changed; `true`: trusted, the tab connects again. Only the local settings change.
+#[tauri::command]
+pub async fn session_trust_key(app: AppHandle, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
+    // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
+    let (host, port, changed_by) = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
+    if !native_confirm(&app, trust_key_question(&host, port, &fingerprint, &changed_by), "Vertrauen", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    // Checked again under the lock: the vault may have changed while the dialog was open.
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AppState>().svc().session_trust_key(&session_id, &fingerprint)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
 }
 
 /// What an RDP tab logged in with last, for a reconnect to the same target as the same user
@@ -1880,6 +1906,20 @@ mod path_tests {
         assert!(!entries.iter().any(|s| s.starts_with("dialog:")), "the UI gets no dialog permission");
         assert!(entries.contains(&"allow-vault-pick-existing"));
         assert!(entries.contains(&"allow-vault-pick-new"));
+    }
+
+    #[test]
+    fn trust_key_question_names_host_fingerprint_and_author() {
+        let q = trust_key_question("web01.example", 22, "SHA256:neu", "kollege@pc2");
+        assert_eq!(
+            q,
+            "Der Host-Schlüssel von web01.example:22 weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: \
+             SHA256:neu\nIm Tresor geändert von: kollege@pc2\n\nNur vertrauen, wenn Sie den Schlüssel geprüft haben \
+             (z. B. beim Administrator des Servers).\n\nThe host key of web01.example:22 differs from the one this PC \
+             last trusted.\nNew: SHA256:neu\nChanged in the vault by: kollege@pc2\n\nOnly trust it if you have \
+             verified the key (e.g. with the server's administrator)."
+        );
+        assert!(trust_key_question("h", 2222, "SHA256:x", "?").contains("Im Tresor geändert von: ?\n"));
     }
 
     #[test]
