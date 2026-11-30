@@ -10,6 +10,26 @@ pub enum PlatformEvent {
     Suspending,
 }
 
+/// The operating system family the app runs on; paths and shortcuts branch on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    MacOs,
+    Other,
+}
+
+impl Os {
+    pub fn current() -> Os {
+        if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else {
+            Os::Other
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows;
 pub mod webview2;
