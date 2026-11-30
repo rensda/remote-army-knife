@@ -224,10 +224,12 @@ export function listenForAutoLock(): Promise<() => void> {
 export function listenForVaultEvents(): Promise<() => void> {
   const subs = [
     listen<LastRefresh | null>("vault-refreshed", async (e) => {
+      // The core takes a file over only above the mark: a rollback shown before is over.
+      // One reported while refreshing (a save refused meanwhile) stays.
+      const rollbackShown = useVault.getState().saveProblem === "rolledBack";
+      if (rollbackShown) useVault.setState({ saveProblem: null, problemWho: null });
       await useVault.getState().refresh().catch(() => {});
       useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
-      // The core takes a file over only at or above the mark: a rollback shown here is over.
-      if (useVault.getState().saveProblem === "rolledBack") useVault.setState({ saveProblem: null, problemWho: null });
     }),
     listen("vault-password-changed", () => useVault.setState({ saveProblem: "password", problemWho: null })),
     // The background poll found an older file; the core kept the newer state in memory.

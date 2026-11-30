@@ -57,6 +57,17 @@ test("a_refresh_after_a_rollback_closes_the_rollback_message", async () => {
   expect(useVault.getState().saveProblem).toBe("busy");
 });
 
+test("a_rollback_reported_while_refreshing_stays_open", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
+  vi.mocked(api.tree).mockImplementation(async () => {
+    useVault.setState({ saveProblem: "rolledBack" }); // a save in this window was refused meanwhile
+    return { folders: [], sessions: [] };
+  });
+  await listenForVaultEvents();
+  await listeners.get("vault-refreshed")!({ payload: { by: "a@pc1", at: 1_764_430_800_000 } });
+  expect(useVault.getState().saveProblem).toBe("rolledBack");
+});
+
 test("waiting_change_events_open_the_matching_dialog", async () => {
   await listenForVaultEvents();
   await listeners.get("vault-save-problem")!({ payload: { code: "vault.busy", who: "b@pc2" } });

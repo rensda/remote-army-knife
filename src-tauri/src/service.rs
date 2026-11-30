@@ -909,6 +909,15 @@ impl VaultService {
         }
         let waiting = self.rolled_back;
         let Some(v) = self.vault.as_mut() else { return Ok(RefreshOutcome::Unchanged) };
+        // A repair (write-back, restore) is always above the mark. Another state at exactly
+        // the mark's revision was saved onto the older file by a PC that never saw the
+        // newest one: taking it over would drop this PC's newer state. It waits for the user.
+        if waiting
+            && rm_vault::peek(bytes).is_ok_and(|file| file.revision == v.floor().revision)
+            && !v.is_last_read(bytes)
+        {
+            return Ok(RefreshOutcome::Unchanged);
+        }
         Ok(match v.refresh_from(bytes, stamp) {
             // After a rollback this happens only without an own change (data == base).
             Ok(Refreshed::Updated { by }) => {
@@ -948,12 +957,19 @@ impl VaultService {
         }
         match self.vault_save() {
             Ok(()) => RefreshOutcome::Updated { by: None },
-            Err(e) if matches!(e.code.as_str(), "vault.rolled_back" | "vault.busy") => RefreshOutcome::Unchanged,
-            Err(e) => {
+            Err(e) if Self::needs_the_user(&e.code) => {
                 self.rolled_back = false;
                 RefreshOutcome::SaveProblem { code: e.code }
             }
+            Err(_) => RefreshOutcome::Unchanged,
         }
+    }
+
+    /// After a repaired rollback, a save error the user has to decide (a conflict, the
+    /// team-upgrade question) ends the wait; any other (busy, put back again, a share
+    /// error) is tried again at the next poll.
+    fn needs_the_user(code: &str) -> bool {
+        matches!(code, "vault.merge_conflict" | "vault.upgrade_question")
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -4487,6 +4503,41 @@ mod tests {
         assert_eq!(names(&b), ["db", "mail", "smtp", "web"]);
         assert!(matches!(poll(&mut f.svc, &p), RefreshOutcome::Updated { .. }));
         assert_eq!(names(&f.svc), ["db", "mail", "smtp", "web"]);
+    }
+
+    #[test]
+    fn a_different_file_at_the_mark_revision_is_not_taken_over_while_waiting() {
+        let mut f = team();
+        let p = f.path();
+        let mut b = colleague(&f);
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(&p).unwrap();
+        // A third PC opens now and never sees the next revision.
+        let mut c = VaultService::new(f.vault_dir.with_file_name("data-third"), Some(KdfParams::MIN));
+        c.vault_open(&p, "master").unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        let mark = revision(&p);
+        fs::write(&p, &older).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::RolledBack { .. }));
+        // The third PC saves onto the older file: a different state at B's mark revision.
+        c.session_save(ssh("mail")).unwrap();
+        assert_eq!(revision(&p), mark);
+
+        // Not a repair (that is always above the mark): B keeps its state and waits.
+        assert_eq!(poll(&mut b, &p), RefreshOutcome::Unchanged);
+        assert_eq!(names(&b), ["db", "web"]);
+        assert!(b.vault_status().unsaved);
+        assert!(b.watch_target().is_some());
+    }
+
+    #[test]
+    fn only_a_conflict_or_the_upgrade_question_ends_the_wait_after_a_rollback() {
+        assert!(VaultService::needs_the_user("vault.merge_conflict"));
+        assert!(VaultService::needs_the_user("vault.upgrade_question"));
+        for code in ["vault.io", "vault.busy", "vault.rolled_back", "vault.missing", "vault.password_changed"] {
+            assert!(!VaultService::needs_the_user(code), "{code} waits for the next poll");
+        }
     }
 
     #[test]

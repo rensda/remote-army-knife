@@ -460,6 +460,17 @@ impl UnlockedVault {
         Ok(outcome)
     }
 
+    /// Whether the state in memory differs from the file's as last read or written by us
+    /// (a change not yet on the disk).
+    pub fn has_own_change(&self) -> bool {
+        self.data != self.base
+    }
+
+    /// Whether `bytes` are exactly the file as last read or written by us.
+    pub fn is_last_read(&self, bytes: &[u8]) -> bool {
+        sha256(bytes) == self.loaded_hash
+    }
+
     /// Take over the file's state, read by the caller without any lock (`bytes`, at
     /// `stamp`): `data` and the merge base become its content. No key derivation, so
     /// this is quick.
@@ -470,12 +481,6 @@ impl UnlockedVault {
     /// another data key (a colleague changed the master password):
     /// [`VaultError::PasswordChanged`]. A file below [`Self::floor`] that is still on disk
     /// as read: [`VaultError::RolledBack`].
-    /// Whether the state in memory differs from the file's as last read or written by us
-    /// (a change not yet on the disk).
-    pub fn has_own_change(&self) -> bool {
-        self.data != self.base
-    }
-
     pub fn refresh_from(&mut self, bytes: &[u8], stamp: FileStamp) -> Result<Refreshed, VaultError> {
         let hash = sha256(bytes);
         if hash == self.loaded_hash {
