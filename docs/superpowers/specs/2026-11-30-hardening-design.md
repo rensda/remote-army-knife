@@ -80,7 +80,7 @@ RAK soll gegen die Angriffe, die die Prüfung vom 2026-11-30 gefunden hat, stand
 
 - **Neue Befehle:**
   - `vault_pick_existing() -> Option<String>` (Datei-öffnen-Dialog, Filter `*.rmvault`).
-  - Die Sicherungsdatei für „Aus Sicherung wiederherstellen“ (H1) wählt der Kern ebenfalls selbst, im selben Befehl wie die Wiederherstellung.
+  - Die Sicherungsdatei für „Aus Sicherung wiederherstellen“ (H1) wählt der Kern ebenfalls selbst, in zwei Schritten: `vault_restore_pick(password)` öffnet den Dateidialog, öffnet die Sicherung und liefert Revision, Zeit, Schreiber und Anzahl der Sessions; erst `vault_restore_confirm()` ersetzt den Inhalt, nach einer nativen Bestätigung des Kerns (und mit der bestätigten Revision). `vault_restore_cancel()` verwirft die Wahl.
   - `vault_pick_new(purpose: "create"|"export"|"copy", default_name: String) -> Option<String>` (Speichern-Dialog).
   - Der Kern merkt sich den zuletzt gewählten Pfad je Zweck. Der Rückgabewert dient nur der Anzeige.
 - **Bestehende Befehle prüfen den Pfad:**

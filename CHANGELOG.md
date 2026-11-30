@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0 – unreleased
+
+Security hardening (plan 10). Existing vaults of every format still open; there is no new file format.
+
+> **Team vaults:** the rollback protection only takes full effect once everyone in the team runs 1.3. RAK 1.2 does not check the file's state.
+
+### Security
+
+- **Rollback protection:** each PC remembers the newest state of every vault file it has seen. A file that is older (an old copy or snapshot put back on the share) is never taken over or merged. With the vault open, RAK says so and offers "Meinen Stand zurückschreiben" (writes your state back so the others accept it) or "Später entscheiden". When opening, you can still open it deliberately ("Trotzdem öffnen und diesen Stand übernehmen"); a file that uses an earlier master password is never opened, and RAK points to the restore.
+- **Restore from backup:** File → "Aus Sicherung wiederherstellen…" asks for the backup's password and shows its revision, date, writer and number of sessions before anything changes. The restored vault keeps the current master password, and the other PCs take it as the newest state. A backup of another vault is refused.
+- **Master password minimum:** a new or changed master password needs at least 12 characters (and "good" strength in the dialog). Existing weak passwords still unlock; RAK shows a hint "Das Master-Passwort ist schwach – bitte ändern" with a "Passwort ändern" button.
+- **Stored passwords only to confirmed targets:** a stored password, key or credential entry is only sent to a target this PC has confirmed. Sessions a colleague adds or changes (host, port, protocol, user, or the entry used) ask once: "Senden und merken", "Ohne gespeichertes Passwort verbinden" or "Abbrechen". Choosing the second never sends the secret, not even through Telnet "send password". Existing sessions count as confirmed when you first open the vault with 1.3. A changed SSH host key that came from the vault shows who changed it and can be trusted once.
+- **Vault file paths only from RAK's own dialogs:** opening, creating, exporting and saving a copy use file dialogs of RAK's core; the page can no longer name any path of its own.
+- **Native confirmations:** forgetting a remembered vault state, opening an older file, restoring a backup, trusting a changed host key and confirming a target each ask in a window of RAK itself, so a compromised page cannot do them alone.
+- **WebView2 environment:** `WEBVIEW2_*` environment variables (browser arguments, runtime and profile folders) are removed at start. A fixed runtime folder under Program Files or Windows is kept.
+- **Narrower event rights:** the page can no longer send arbitrary events.
+
+### Improvements
+
+- **Credentials without a user name:** a central credential entry may have a password only, for example for VNC. The session's own user name is used where needed.
+
+### Documentation
+
+- README: share permissions for the team only (never "Everyone"), how rollback protection works, and the native confirmations.
+
 ## 1.2.1 – 2026-11-30
 
 Windows and macOS are released together from now on, with the same version.
