@@ -120,3 +120,28 @@ test("status_bar_shows_a_pending_change_after_dismiss", async () => {
   await waitFor(() => expect(screen.queryByText("A change has not been saved yet.")).not.toBeInTheDocument());
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
+
+test("weak_password_after_unlock_shows_the_hint_once", async () => {
+  const user = userEvent.setup();
+  useVault.setState({ weakPassword: true });
+  useTabs.setState({ tabs: [], activeId: null });
+  const onChange = vi.fn();
+  const { unmount } = render(<StatusBar onChangePassword={onChange} />);
+  expect(screen.getByText("The master password is weak – please change it")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Change password" }));
+  expect(onChange).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText("The master password is weak – please change it")).not.toBeInTheDocument();
+  expect(useVault.getState().weakPassword).toBe(false);
+  // stays hidden when the bar is shown again, until the next unlock sets the flag
+  unmount();
+  render(<StatusBar onChangePassword={onChange} />);
+  expect(screen.queryByText("The master password is weak – please change it")).not.toBeInTheDocument();
+});
+
+test("no_hint_without_the_flag_or_without_a_way_to_change", () => {
+  useVault.setState({ weakPassword: false });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<StatusBar onChangePassword={() => {}} />);
+  expect(screen.queryByText(/master password is weak/)).not.toBeInTheDocument();
+});

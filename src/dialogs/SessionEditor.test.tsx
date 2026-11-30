@@ -380,3 +380,17 @@ test("save_is_disabled_while_saving", async () => {
   await act(async () => finish("new-id"));
   expect(onClose).toHaveBeenCalled();
 });
+
+test("editor_shows_username_for_credential_without_username", async () => {
+  vi.mocked(api.credentialsList).mockResolvedValueOnce([
+    { id: "c1", name: "Domain-Admin", username: "CORP\admin", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
+    { id: "c2", name: "Nur-Passwort", username: "", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
+  ]);
+  const user = await loginTab();
+  await screen.findByRole("option", { name: "Nur-Passwort" });
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c2");
+  expect(screen.getByLabelText("User name")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
+  expect(screen.queryByLabelText("User name")).not.toBeInTheDocument();
+});

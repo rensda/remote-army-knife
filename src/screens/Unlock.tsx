@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
 import { useVault } from "../stores/vault";
+import { masterPasswordOk } from "../lib/passwordStrength";
 import { pickExistingVault, vaultName } from "../lib/vaultFiles";
 import type { OpenResult } from "../types";
 
@@ -30,6 +31,8 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
     setError(null);
     try {
       const result = await api.vaultOpen(vaultPath, password);
+      // Judged here and only the verdict leaves this component.
+      useVault.setState({ weakPassword: !masterPasswordOk(password) });
       setPassword("");
       onUnlocked(result);
     } catch (err) {

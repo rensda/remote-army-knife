@@ -199,3 +199,16 @@ test("favorite_toggle_uses_the_personal_command", async () => {
   expect(api.sessionGet).not.toHaveBeenCalled();
   expect(api.sessionSave).not.toHaveBeenCalled();
 });
+
+test("the_weak_password_hint_opens_the_change_password_dialog", async () => {
+  useVault.setState({
+    status: { unlocked: true, path: "C:\v\main.rmvault", name: "main", recovery: null },
+    tree: { folders: [], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+    weakPassword: true,
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Change password" }));
+  expect(screen.getByRole("dialog", { name: "Change master password" })).toBeInTheDocument();
+  useVault.setState({ weakPassword: false });
+});

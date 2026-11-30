@@ -26,7 +26,8 @@
       "upgrade_question": "The vault has to be converted for team use before this change can be saved.",
       "merge_conflict": "Someone else changed the same entries. Choose which version to keep.",
       "busy": "The vault is being saved on another computer right now. Try again in a moment.",
-      "password_changed": "The master password of this vault was changed. Enter the new one to save."
+      "password_changed": "The master password of this vault was changed. Enter the new one to save.",
+      "password_too_short": "The master password must be at least 12 characters long."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -140,7 +141,8 @@
     "weak": "This password is weak. Anyone who gets hold of the file could guess it.",
     "no_recovery_ack": "I understand: without the master password all data is lost for good. There is no recovery.",
     "create": "Create vault",
-    "creating": "Creating…"
+    "creating": "Creating…",
+    "too_short": "At least {{count}} characters are required."
   },
   "conflict": {
     "title": "Vault changed elsewhere",
@@ -217,7 +219,10 @@
     "refreshed_unknown": "Vault refreshed ({{time}})",
     "restored": "Restored because still in use: {{names}}",
     "pending": "A change has not been saved yet.",
-    "save_again": "Save again"
+    "save_again": "Save again",
+    "weak_password": "The master password is weak – please change it",
+    "weak_change": "Change password",
+    "weak_dismiss": "Dismiss"
   },
   "settings": {
     "title": "Settings",
@@ -312,7 +317,8 @@
     "log_dir": "Session Log folder",
     "log_dir_default": "Default: Documents\\RAK\\Logs",
     "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked.",
-    "open_in_window": "Always open in its own window"
+    "open_in_window": "Always open in its own window",
+    "credential_no_user": "This entry has no user name; the one entered here is used."
   },
   "folder": {
     "new_title": "New folder",
@@ -490,7 +496,8 @@
     "merge_default_name": "Shared login",
     "merge": "Merge",
     "merge_link": "Link to “{{name}}”",
-    "confirm_password": "The new password replaces the old one in all {{count}} sessions using this entry:"
+    "confirm_password": "The new password replaces the old one in all {{count}} sessions using this entry:",
+    "username_hint": "Optional, e.g. for VNC. Without it, the session's own user name is used."
   },
   "tabmenu": {
     "end_session": "End session",

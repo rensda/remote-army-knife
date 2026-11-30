@@ -26,7 +26,8 @@
       "upgrade_question": "La bóveda debe convertirse para uso en equipo antes de poder guardar este cambio.",
       "merge_conflict": "Otra persona cambió las mismas entradas. Elija qué versión conservar.",
       "busy": "La bóveda se está guardando en otro ordenador en este momento. Inténtelo de nuevo en un momento.",
-      "password_changed": "La contraseña maestra de esta bóveda ha cambiado. Introduzca la nueva para guardar."
+      "password_changed": "La contraseña maestra de esta bóveda ha cambiado. Introduzca la nueva para guardar.",
+      "password_too_short": "La contraseña maestra debe tener al menos 12 caracteres."
     },
     "session": {
       "not_found": "La sesión ya no existe.",
@@ -140,7 +141,8 @@
     "weak": "Esta contraseña es débil. Quien obtenga el archivo podría adivinarla.",
     "no_recovery_ack": "Entiendo: sin la contraseña maestra todos los datos se pierden para siempre. No hay forma de recuperarlos.",
     "create": "Crear bóveda",
-    "creating": "Creando…"
+    "creating": "Creando…",
+    "too_short": "Se requieren al menos {{count}} caracteres."
   },
   "conflict": {
     "title": "Bóveda modificada en otro lugar",
@@ -217,7 +219,10 @@
     "refreshed_unknown": "Bóveda actualizada ({{time}})",
     "restored": "Restaurado porque aún se usa: {{names}}",
     "pending": "Un cambio aún no se ha guardado.",
-    "save_again": "Guardar de nuevo"
+    "save_again": "Guardar de nuevo",
+    "weak_password": "La contraseña maestra es débil: cámbiela, por favor",
+    "weak_change": "Cambiar contraseña",
+    "weak_dismiss": "Ocultar"
   },
   "settings": {
     "title": "Configuración",
@@ -312,7 +317,8 @@
     "log_dir": "Carpeta de Session Logs",
     "log_dir_default": "Predeterminada: Documentos\\RAK\\Logs",
     "log_hint": "Cada conexión se escribe en un archivo de texto con el nombre del host, la fecha y la hora. El archivo no está cifrado: contiene lo que muestra el servidor, incluidos los comandos que devuelve. Las contraseñas guardadas se ocultan.",
-    "open_in_window": "Abrir siempre en una ventana propia"
+    "open_in_window": "Abrir siempre en una ventana propia",
+    "credential_no_user": "Esta entrada no tiene usuario; se usa el que se indica aquí."
   },
   "folder": {
     "new_title": "Nueva carpeta",
@@ -490,7 +496,8 @@
     "merge_default_name": "Inicio de sesión compartido",
     "merge": "Unificar",
     "merge_link": "Vincular a «{{name}}»",
-    "confirm_password": "La nueva contraseña sustituye a la anterior en las {{count}} sesiones que usan esta credencial:"
+    "confirm_password": "La nueva contraseña sustituye a la anterior en las {{count}} sesiones que usan esta credencial:",
+    "username_hint": "Opcional, p. ej. para VNC. Sin él se usa el usuario de la sesión."
   },
   "tabmenu": {
     "end_session": "Terminar sesión",

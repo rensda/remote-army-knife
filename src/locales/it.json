@@ -26,7 +26,8 @@
       "upgrade_question": "La cassaforte deve essere convertita per l’uso in team prima di poter salvare questa modifica.",
       "merge_conflict": "Qualcun altro ha modificato le stesse voci. Scegli quale versione tenere.",
       "busy": "La cassaforte è in fase di salvataggio su un altro computer. Riprova tra un attimo.",
-      "password_changed": "La password principale di questa cassaforte è stata cambiata. Inserisci quella nuova per salvare."
+      "password_changed": "La password principale di questa cassaforte è stata cambiata. Inserisci quella nuova per salvare.",
+      "password_too_short": "La password principale deve contenere almeno 12 caratteri."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -140,7 +141,8 @@
     "weak": "Questa password è debole. Chi ottiene il file potrebbe indovinarla.",
     "no_recovery_ack": "Ho capito: senza la password principale tutti i dati sono persi per sempre. Non è possibile recuperarli.",
     "create": "Crea cassaforte",
-    "creating": "Creazione in corso…"
+    "creating": "Creazione in corso…",
+    "too_short": "Sono richiesti almeno {{count}} caratteri."
   },
   "conflict": {
     "title": "Cassaforte modificata altrove",
@@ -217,7 +219,10 @@
     "refreshed_unknown": "Cassaforte aggiornata ({{time}})",
     "restored": "Ripristinato perché ancora in uso: {{names}}",
     "pending": "Una modifica non è ancora stata salvata.",
-    "save_again": "Salva di nuovo"
+    "save_again": "Salva di nuovo",
+    "weak_password": "La password principale è debole: la modifichi, per favore",
+    "weak_change": "Cambia password",
+    "weak_dismiss": "Nascondi"
   },
   "settings": {
     "title": "Impostazioni",
@@ -312,7 +317,8 @@
     "log_dir": "Cartella dei Session Log",
     "log_dir_default": "Predefinita: Documenti\\RAK\\Logs",
     "log_hint": "Ogni connessione viene scritta in un file di testo con il nome dell'host, la data e l'ora. Il file non è cifrato: contiene ciò che mostra il server, compresi i comandi che il server rimanda. Le password salvate vengono mascherate.",
-    "open_in_window": "Apri sempre in una finestra separata"
+    "open_in_window": "Apri sempre in una finestra separata",
+    "credential_no_user": "Questa voce non ha un nome utente; viene usato quello inserito qui."
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -490,7 +496,8 @@
     "merge_default_name": "Accesso condiviso",
     "merge": "Unisci",
     "merge_link": "Collega a «{{name}}»",
-    "confirm_password": "La nuova password sostituisce quella vecchia in tutte le {{count}} sessioni che usano questa credenziale:"
+    "confirm_password": "La nuova password sostituisce quella vecchia in tutte le {{count}} sessioni che usano questa credenziale:",
+    "username_hint": "Facoltativo, ad es. per VNC. Senza di esso si usa il nome utente della sessione."
   },
   "tabmenu": {
     "end_session": "Termina sessione",

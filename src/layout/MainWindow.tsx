@@ -441,7 +441,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           </div>
         </main>
       </div>
-      <StatusBar />
+      <StatusBar onChangePassword={() => setDialog({ kind: "changepw" })} />
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {editing && (

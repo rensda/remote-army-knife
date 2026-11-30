@@ -1227,7 +1227,11 @@ impl VaultService {
     fn resolve(&self, s: &Session) -> (Option<String>, Auth) {
         match s.auth {
             Auth::Credential { id } => match self.vault().ok().and_then(|v| v.data.credential(id)) {
-                Some(c) => (Some(c.username.clone()), Auth::Password { password: c.password.clone() }),
+                Some(c) => (
+                    // An entry without a username (VNC, password only) uses the session's own.
+                    Some(c.username.clone()).filter(|u| !u.is_empty()).or_else(|| s.username.clone()),
+                    Auth::Password { password: c.password.clone() },
+                ),
                 None => (s.username.clone(), Auth::Password { password: Secret::new(String::new()) }),
             },
             _ => (s.username.clone(), s.auth.clone()),
@@ -1273,7 +1277,7 @@ impl VaultService {
     pub fn credential_save(&mut self, input: CredentialInput) -> Res<CredentialSaveResult> {
         let name = input.name.trim().to_string();
         let username = input.username.trim().to_string();
-        if name.is_empty() || username.is_empty() {
+        if name.is_empty() {
             return Err(CommandError::invalid());
         }
         let id = match &input.id {
@@ -2443,6 +2447,34 @@ mod tests {
     }
 
     #[test]
+    fn credential_without_username_is_saved() {
+        let mut f = unlocked();
+        let id = saved(f.svc.credential_save(cred_input("VNC-Pass", "", Some("geheim"))).unwrap());
+        let l = f.svc.credentials_list().unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].id, id);
+        assert_eq!(l[0].username, "");
+        assert!(f.svc.credential_save(cred_input("  ", "", Some("x"))).is_err(), "the name stays mandatory");
+        // With empty usernames, duplicate detection is password-only equality.
+        assert!(matches!(
+            f.svc.credential_save(cred_input("Zweiter", "", Some("geheim"))).unwrap(),
+            CredentialSaveResult::Duplicate { .. }
+        ));
+    }
+
+    #[test]
+    fn credential_without_username_uses_the_session_username() {
+        let mut f = unlocked();
+        let c = saved(f.svc.credential_save(cred_input("Nur-Passwort", "", Some("geheim"))).unwrap());
+        let ssh = session_via(&mut f, "ssh", Protocol::Ssh, &c);
+        let p = f.svc.connect_params(&ssh, 80, 24).unwrap();
+        assert_eq!(p.username, "ignored");
+        assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "geheim"));
+        let rdp = session_via(&mut f, "rdp", Protocol::Rdp, &c);
+        assert_eq!(f.svc.rdp_params(&rdp).unwrap().username, "ignored");
+    }
+
+    #[test]
     fn changing_the_credential_password_changes_every_session() {
         let mut f = unlocked();
         let c = saved(f.svc.credential_save(cred_input("A", "root", Some("alt"))).unwrap());
@@ -2505,7 +2537,6 @@ mod tests {
         let err = f.svc.credential_save(cred_input("domain-admin", "b", Some("2"))).unwrap_err();
         assert_eq!(err.code, "input.duplicate_name");
         assert_eq!(f.svc.credential_save(cred_input(" ", "b", Some("2"))).unwrap_err().code, "input.invalid");
-        assert_eq!(f.svc.credential_save(cred_input("X", "", Some("2"))).unwrap_err().code, "input.invalid");
     }
 
     #[test]

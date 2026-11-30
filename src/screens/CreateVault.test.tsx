@@ -33,13 +33,14 @@ test("create button enabled only with matching passwords and acknowledgement", a
   expect(button).toBeDisabled();
 });
 
-test("weak password shows warning but does not block", async () => {
+test("weak password shows the warnings and blocks", async () => {
   const { button, user } = setup();
   await user.type(screen.getByLabelText("Master password"), "abc");
   await user.type(screen.getByLabelText("Repeat master password"), "abc");
   await user.click(screen.getByRole("checkbox"));
   expect(screen.getByText(/This password is weak/)).toBeInTheDocument();
-  expect(button).toBeEnabled();
+  expect(screen.getByText("At least 12 characters are required.")).toBeInTheDocument();
+  expect(button).toBeDisabled();
 });
 
 test("strong password shows no weakness warning", async () => {
@@ -64,4 +65,25 @@ test("choose asks for a file location", async () => {
   const { user } = setup();
   await user.click(screen.getByRole("button", { name: "Choose…" }));
   expect(screen.getByDisplayValue("C:\\x\\new.rmvault")).toBeInTheDocument();
+});
+
+test("create_button_needs_length_and_strength", async () => {
+  const { button, user } = setup();
+  await user.click(screen.getByRole("checkbox"));
+  // short (11 characters) but not weak by itself: still refused
+  await user.type(screen.getByLabelText("Master password"), "Xk9#vQ2$mLp");
+  await user.type(screen.getByLabelText("Repeat master password"), "Xk9#vQ2$mLp");
+  expect(button).toBeDisabled();
+  // long enough (12) but weak: refused
+  await user.clear(screen.getByLabelText("Master password"));
+  await user.clear(screen.getByLabelText("Repeat master password"));
+  await user.type(screen.getByLabelText("Master password"), "passwordpassword");
+  await user.type(screen.getByLabelText("Repeat master password"), "passwordpassword");
+  expect(button).toBeDisabled();
+  // long and strong: allowed
+  await user.clear(screen.getByLabelText("Master password"));
+  await user.clear(screen.getByLabelText("Repeat master password"));
+  await user.type(screen.getByLabelText("Master password"), STRONG);
+  await user.type(screen.getByLabelText("Repeat master password"), STRONG);
+  expect(button).toBeEnabled();
 });

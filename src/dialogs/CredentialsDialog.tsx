@@ -186,7 +186,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
     }
   };
 
-  const valid = !!draft && draft.name.trim() !== "" && draft.username.trim() !== "";
+  const valid = !!draft && draft.name.trim() !== "";
 
   return (
     <Modal title={t("credmgr.title")} onClose={onClose} width={760}>
@@ -260,6 +260,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
               autoComplete="off"
               spellCheck={false}
             />
+            <span className="muted small">{t("credmgr.username_hint")}</span>
           </label>
           <label className="field">
             <span>{t("credmgr.password")}</span>

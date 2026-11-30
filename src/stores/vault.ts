@@ -35,7 +35,11 @@ interface VaultStore {
   lastRefresh: LastRefresh | null;
   /** Deleted records a save brought back because something still uses them. */
   restored: string[] | null;
+  /** The master password typed at the last unlock is weak; the status line offers to change it. */
+  weakPassword: boolean;
   refresh: () => Promise<void>;
+  /** Hide the weak-password hint until the next unlock. */
+  dismissWeakPassword: () => void;
   lock: () => Promise<void>;
   loadSettings: () => Promise<Settings>;
   saveSettings: (s: Settings) => Promise<void>;
@@ -99,7 +103,7 @@ const LOCKED: VaultStatus = { unlocked: false, path: null, name: null, recovery:
 const lockedStatus = () => api.vaultStatus().catch(() => LOCKED);
 const EMPTY_TREE: TreeDto = { folders: [], sessions: [] };
 /** Nothing of the closed vault stays on screen. */
-const CLEARED = { saveProblem: null, problemWho: null, lastRefresh: null, restored: null };
+const CLEARED = { saveProblem: null, problemWho: null, lastRefresh: null, restored: null, weakPassword: false };
 
 export const useVault = create<VaultStore>((set, get) => {
   /** A saving call: flags a change left waiting, refreshes afterwards. `answering`: it
@@ -130,6 +134,8 @@ export const useVault = create<VaultStore>((set, get) => {
     problemWho: null,
     lastRefresh: null,
     restored: null,
+    weakPassword: false,
+    dismissWeakPassword: () => set({ weakPassword: false }),
     refresh: async () => {
       const status = await api.vaultStatus();
       const tree = status.unlocked ? await api.tree() : EMPTY_TREE;

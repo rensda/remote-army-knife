@@ -90,3 +90,25 @@ test("recovery_notice_can_be_dismissed", async () => {
   expect(api.vaultRecoveryDismiss).toHaveBeenCalled();
   expect(useVault.getState().status.recovery).toBeNull();
 });
+
+test("weak_password_after_unlock_sets_the_flag", async () => {
+  const result = { status: { unlocked: true, path: "C:\v\firma.rmvault", name: "firma", recovery: null }, lockHolder: null };
+  vi.mocked(api.vaultOpen).mockResolvedValue(result);
+  useVault.setState({ weakPassword: false });
+  const { user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  await vi.waitFor(() => expect(useVault.getState().weakPassword).toBe(true));
+  useVault.setState({ weakPassword: false });
+  await user.type(screen.getByLabelText("Master password"), "correct horse battery staple 42!{Enter}");
+  await vi.waitFor(() => expect(api.vaultOpen).toHaveBeenCalledTimes(2));
+  expect(useVault.getState().weakPassword).toBe(false);
+});
+
+test("a_failed_unlock_sets_no_weak_flag", async () => {
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(new ApiError("vault.wrong_password"));
+  useVault.setState({ weakPassword: false });
+  const { user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "nope{Enter}");
+  await screen.findByText(/Wrong master password/);
+  expect(useVault.getState().weakPassword).toBe(false);
+});

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import PasswordStrength from "../components/PasswordStrength";
+import { masterPasswordOk } from "../lib/passwordStrength";
 import { errorKey } from "../i18n";
 import { pickNewVaultLocation } from "../lib/vaultFiles";
 import type { VaultStatus } from "../types";
@@ -22,7 +23,7 @@ export default function CreateVault({ initialPath = "", onCreated, onCancel }: P
   const [error, setError] = useState<string | null>(null);
 
   const mismatch = repeat.length > 0 && password !== repeat;
-  const canCreate = !!path && password.length > 0 && password === repeat && ack && !busy;
+  const canCreate = !!path && masterPasswordOk(password) && password === repeat && ack && !busy;
 
   const choose = async () => {
     const p = await pickNewVaultLocation();

@@ -194,9 +194,20 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
     state.svc().vault_status()
 }
 
+/// Minimum length of a new master password: 12 Unicode characters after NFC normalisation
+/// (the same normalisation the key derivation applies). Checked at the command boundary only,
+/// so service-level tests and existing vaults with shorter passwords keep working.
+pub fn master_password_ok(pw: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    pw.nfc().count() >= 12
+}
+
 #[tauri::command(async)]
 pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
+    if !master_password_ok(&password) {
+        return Err(CommandError::new("vault.password_too_short"));
+    }
     let r = state.create_vault(&path, &password);
     state.touch();
     if r.is_ok() {
@@ -286,6 +297,9 @@ pub fn vault_problem_cleared(app: AppHandle, origin: String) {
 #[tauri::command(async)]
 pub fn vault_change_password(state: State<'_, AppState>, old: String, new: String) -> Res<()> {
     let (old, new) = (Zeroizing::new(old), Zeroizing::new(new));
+    if !master_password_ok(&new) {
+        return Err(CommandError::new("vault.password_too_short"));
+    }
     state.svc().vault_change_password(&old, &new)
 }
 
@@ -1190,6 +1204,18 @@ mod lock_tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn short_master_password_is_refused_at_the_command_boundary() {
+        assert!(!master_password_ok(&"a".repeat(11)));
+        assert!(master_password_ok(&"a".repeat(12)));
+        // "a" + combining diaeresis (NFD, 2 code points) composes to one character.
+        let nfd = "a\u{308}".repeat(11);
+        assert_eq!(nfd.chars().count(), 22);
+        assert!(!master_password_ok(&nfd));
+        assert!(master_password_ok(&"a\u{308}".repeat(12)));
+        assert!(!master_password_ok(""));
     }
 
     #[test]

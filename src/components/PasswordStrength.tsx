@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { passwordScore, WEAK_BELOW } from "../lib/passwordStrength";
+import { MASTER_MIN_LENGTH, passwordScore, WEAK_BELOW } from "../lib/passwordStrength";
 
 const COLORS = ["#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#15803d"];
 
@@ -17,6 +17,9 @@ export default function PasswordStrength({ password }: { password: string }) {
         ))}
       </div>
       {score < WEAK_BELOW && <p className="warn-text">{t("create.weak")}</p>}
+      {[...password.normalize("NFC")].length < MASTER_MIN_LENGTH && (
+        <p className="warn-text">{t("create.too_short", { count: MASTER_MIN_LENGTH })}</p>
+      )}
     </div>
   );
 }

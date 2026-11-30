@@ -31,3 +31,11 @@ export function passwordScore(password: string): 0 | 1 | 2 | 3 | 4 {
 
 /** Below this score the UI warns (but does not block). */
 export const WEAK_BELOW = 3;
+
+/** A new master password needs at least this many characters (counted after NFC, as the core does). */
+export const MASTER_MIN_LENGTH = 12;
+
+/** The rule for a new master password: long enough and not weak. The core enforces the length. */
+export function masterPasswordOk(pw: string): boolean {
+  return [...pw.normalize("NFC")].length >= MASTER_MIN_LENGTH && passwordScore(pw) >= WEAK_BELOW;
+}

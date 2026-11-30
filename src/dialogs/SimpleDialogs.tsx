@@ -7,6 +7,7 @@ import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import PasswordStrength from "../components/PasswordStrength";
+import { masterPasswordOk } from "../lib/passwordStrength";
 import { errorKey, LANGUAGE_NAMES, LANGUAGES } from "../i18n";
 import i18n, { detectLanguage } from "../i18n";
 import { keepsChange, useVault } from "../stores/vault";
@@ -208,7 +209,7 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const ok = old.length > 0 && next.length > 0 && next === repeat && !busy;
+  const ok = old.length > 0 && masterPasswordOk(next) && next === repeat && !busy;
 
   // Not a save that leaves a change waiting: every error (also a busy write lock) stays in
   // this form, and trying again means changing the password again.

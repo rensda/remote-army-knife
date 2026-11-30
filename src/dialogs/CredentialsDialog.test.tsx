@@ -243,3 +243,15 @@ test("save_is_disabled_while_saving", async () => {
   await act(async () => finish({ kind: "saved", id: "c2" }));
   expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
 });
+
+test("credentials_dialog_saves_without_username", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialSave).mockResolvedValue({ kind: "saved", id: "c3" });
+  render(<CredentialsDialog onClose={() => {}} />);
+  await screen.findByText("Domain-Admin");
+  await user.click(screen.getByRole("button", { name: "New entry" }));
+  await user.type(screen.getByLabelText("Name"), "VNC Unraid");
+  await user.type(screen.getByLabelText("Password"), "vncpw");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.credentialSave).toHaveBeenCalledWith(expect.objectContaining({ name: "VNC Unraid", username: "", password: "vncpw" }));
+});

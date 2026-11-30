@@ -49,3 +49,22 @@ test("change_password_busy_stays_in_the_form", async () => {
   expect(api.vaultSave).not.toHaveBeenCalled();
   expect(onDone).toHaveBeenCalled();
 });
+
+test("change_password_button_needs_length_and_strength", async () => {
+  const user = userEvent.setup();
+  render(<ChangePasswordDialog onClose={() => {}} onDone={() => {}} />);
+  const ok = screen.getByRole("button", { name: "OK" });
+  const type = async (pw: string) => {
+    await user.clear(screen.getByLabelText("New master password"));
+    await user.clear(screen.getByLabelText("Repeat new master password"));
+    await user.type(screen.getByLabelText("New master password"), pw);
+    await user.type(screen.getByLabelText("Repeat new master password"), pw);
+  };
+  await user.type(screen.getByLabelText("Current master password"), "alt");
+  await type("Xk9#vQ2$mLp");
+  expect(ok).toBeDisabled();
+  await type("passwordpassword");
+  expect(ok).toBeDisabled();
+  await type("correct horse battery staple 42!");
+  expect(ok).toBeEnabled();
+});

@@ -63,6 +63,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [revealed, setRevealed] = useState<Partial<Record<SecretField, boolean>>>({});
   const [credentials, setCredentials] = useState<CredentialDto[]>([]);
   const [manageCredentials, setManageCredentials] = useState(false);
+  // Username of the chosen central entry; "" = the entry has none, the session's own applies.
+  const chosenUser = form?.authKind === "credential" ? credentials.find((c) => c.id === form?.credentialId)?.username : undefined;
   /** The session's own auth kind before an entry was chosen ("own" brings it back). */
   const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
   /** `modifiedMs` of the session as it was opened: a colleague's change since is asked about. */
@@ -343,11 +345,20 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </label>
             {form.authKind === "credential" ? (
               <>
-                <p>
-                  {t("editor.credential_user", {
-                    user: credentials.find((c) => c.id === form.credentialId)?.username ?? "–",
-                  })}
-                </p>
+                {chosenUser === "" ? (
+                  <label className="field">
+                    <span>{t("editor.username")}</span>
+                    <input
+                      value={form.username}
+                      onChange={(e) => set("username", e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                ) : (
+                  <p>{t("editor.credential_user", { user: chosenUser ?? "–" })}</p>
+                )}
+                {chosenUser === "" && <p className="muted small">{t("editor.credential_no_user")}</p>}
                 {form.protocol === "vnc" && <p className="muted small">{t("editor.credential_vnc_hint")}</p>}
                 <button type="button" onClick={() => setManageCredentials(true)}>
                   {t("editor.credential_manage")}

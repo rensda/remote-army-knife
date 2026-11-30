@@ -20,7 +20,8 @@ function useBriefly<T>(value: T | null): T | null {
   return value !== expired ? value : null;
 }
 
-export default function StatusBar() {
+/** `onChangePassword`: opens the change-password dialog; without it the weak-password hint is not shown. */
+export default function StatusBar({ onChangePassword }: { onChangePassword?: () => void }) {
   const { t, i18n } = useTranslation();
   const { status } = useVault();
   const refreshed = useBriefly(useVault((s) => s.lastRefresh));
@@ -28,6 +29,8 @@ export default function StatusBar() {
   // A change waits in the core with its dialog closed: until saved, offer to save it again.
   const problemOpen = useVault((s) => s.saveProblem !== null);
   const answer = useVault((s) => s.answer);
+  const weakPassword = useVault((s) => s.weakPassword);
+  const dismissWeakPassword = useVault((s) => s.dismissWeakPassword);
   const [savingAgain, setSavingAgain] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const waiting = status.unsaved === true && !problemOpen;
@@ -149,6 +152,17 @@ export default function StatusBar() {
           <span className="warn-text">{saveError ? t(errorKey(saveError)) : t("status.pending")}</span>
           <button className="statusbar-action" onClick={saveAgain} disabled={savingAgain}>
             {t("status.save_again")}
+          </button>
+        </>
+      )}
+      {weakPassword && onChangePassword && (
+        <>
+          <span className="warn-text">{t("status.weak_password")}</span>
+          <button className="statusbar-action" onClick={onChangePassword}>
+            {t("status.weak_change")}
+          </button>
+          <button className="statusbar-action" onClick={dismissWeakPassword}>
+            {t("status.weak_dismiss")}
           </button>
         </>
       )}

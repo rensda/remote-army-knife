@@ -26,7 +26,8 @@
       "upgrade_question": "Le coffre doit être converti pour le travail en équipe avant que cette modification puisse être enregistrée.",
       "merge_conflict": "Quelqu’un d’autre a modifié les mêmes éléments. Choisissez la version à conserver.",
       "busy": "Le coffre est en cours d’enregistrement sur un autre ordinateur. Réessayez dans un instant.",
-      "password_changed": "Le mot de passe maître de ce coffre a été modifié. Saisissez le nouveau pour enregistrer."
+      "password_changed": "Le mot de passe maître de ce coffre a été modifié. Saisissez le nouveau pour enregistrer.",
+      "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -140,7 +141,8 @@
     "weak": "Ce mot de passe est faible. Quiconque obtient le fichier pourrait le deviner.",
     "no_recovery_ack": "J’ai compris : sans le mot de passe maître, toutes les données sont définitivement perdues. Aucune récupération n’est possible.",
     "create": "Créer le coffre",
-    "creating": "Création…"
+    "creating": "Création…",
+    "too_short": "Au moins {{count}} caractères sont requis."
   },
   "conflict": {
     "title": "Coffre modifié ailleurs",
@@ -217,7 +219,10 @@
     "refreshed_unknown": "Coffre actualisé ({{time}})",
     "restored": "Restauré car encore utilisé : {{names}}",
     "pending": "Une modification n’est pas encore enregistrée.",
-    "save_again": "Enregistrer à nouveau"
+    "save_again": "Enregistrer à nouveau",
+    "weak_password": "Le mot de passe maître est faible – veuillez le modifier",
+    "weak_change": "Modifier le mot de passe",
+    "weak_dismiss": "Masquer"
   },
   "settings": {
     "title": "Paramètres",
@@ -312,7 +317,8 @@
     "log_dir": "Dossier des Session Logs",
     "log_dir_default": "Par défaut : Documents\\RAK\\Logs",
     "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués.",
-    "open_in_window": "Toujours ouvrir dans une fenêtre séparée"
+    "open_in_window": "Toujours ouvrir dans une fenêtre séparée",
+    "credential_no_user": "Cette entrée n'a pas de nom d'utilisateur ; celui saisi ici est utilisé."
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -490,7 +496,8 @@
     "merge_default_name": "Connexion partagée",
     "merge": "Regrouper",
     "merge_link": "Lier à « {{name}} »",
-    "confirm_password": "Le nouveau mot de passe remplace l'ancien dans les {{count}} sessions qui utilisent cet identifiant :"
+    "confirm_password": "Le nouveau mot de passe remplace l'ancien dans les {{count}} sessions qui utilisent cet identifiant :",
+    "username_hint": "Facultatif, p. ex. pour VNC. Sans valeur, le nom d'utilisateur de la session est utilisé."
   },
   "tabmenu": {
     "end_session": "Terminer la session",

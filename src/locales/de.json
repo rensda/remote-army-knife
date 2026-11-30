@@ -26,7 +26,8 @@
       "upgrade_question": "Der Tresor muss für den Teambetrieb umgestellt werden, bevor diese Änderung gespeichert werden kann.",
       "merge_conflict": "Jemand anderes hat dieselben Einträge geändert. Wählen Sie, welche Version gilt.",
       "busy": "Der Tresor wird gerade auf einem anderen Rechner gespeichert. Versuchen Sie es gleich noch einmal.",
-      "password_changed": "Das Master-Passwort dieses Tresors wurde geändert. Geben Sie das neue ein, um zu speichern."
+      "password_changed": "Das Master-Passwort dieses Tresors wurde geändert. Geben Sie das neue ein, um zu speichern.",
+      "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -140,7 +141,8 @@
     "weak": "Dieses Passwort ist schwach. Wer die Datei in die Hände bekommt, könnte es erraten.",
     "no_recovery_ack": "Ich verstehe: Ohne Master-Passwort sind alle Daten unwiederbringlich verloren. Es gibt keine Wiederherstellung.",
     "create": "Tresor anlegen",
-    "creating": "Wird angelegt…"
+    "creating": "Wird angelegt…",
+    "too_short": "Mindestens {{count}} Zeichen erforderlich."
   },
   "conflict": {
     "title": "Tresor wurde anderswo geändert",
@@ -217,7 +219,10 @@
     "refreshed_unknown": "Tresor aktualisiert ({{time}})",
     "restored": "Wiederhergestellt, weil noch verwendet: {{names}}",
     "pending": "Eine Änderung ist noch nicht gespeichert.",
-    "save_again": "Erneut speichern"
+    "save_again": "Erneut speichern",
+    "weak_password": "Das Master-Passwort ist schwach – bitte ändern",
+    "weak_change": "Passwort ändern",
+    "weak_dismiss": "Ausblenden"
   },
   "settings": {
     "title": "Einstellungen",
@@ -312,7 +317,8 @@
     "log_dir": "Ordner für Session Logs",
     "log_dir_default": "Standard: Dokumente\\RAK\\Logs",
     "log_hint": "Jede Verbindung wird in eine Textdatei geschrieben, benannt nach Host, Datum und Uhrzeit. Die Datei ist nicht verschlüsselt: Sie enthält, was der Server anzeigt, auch Befehle, die der Server zurückgibt. Gespeicherte Passwörter werden maskiert.",
-    "open_in_window": "Immer in eigenem Fenster öffnen"
+    "open_in_window": "Immer in eigenem Fenster öffnen",
+    "credential_no_user": "Dieser Eintrag hat keinen Benutzernamen; es gilt der hier eingetragene."
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -490,7 +496,8 @@
     "merge_default_name": "Gemeinsame Anmeldung",
     "merge": "Zusammenfassen",
     "merge_link": "Mit „{{name}}“ verknüpfen",
-    "confirm_password": "Das neue Passwort ersetzt das alte in allen {{count}} Sessions mit diesem Eintrag:"
+    "confirm_password": "Das neue Passwort ersetzt das alte in allen {{count}} Sessions mit diesem Eintrag:",
+    "username_hint": "Optional, z. B. für VNC. Ohne Angabe gilt der Benutzername der Session."
   },
   "tabmenu": {
     "end_session": "Sitzung beenden",
