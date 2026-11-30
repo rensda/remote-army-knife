@@ -1,6 +1,6 @@
 # Geteilter Tresor (RAK 1.2) – Umsetzungsplan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Fünf Personen nutzen eine `.rmvault`-Datei auf einer SMB-Freigabe gleichzeitig. Änderungen anderer erscheinen von selbst, gleichzeitige Änderungen an verschiedenen Datensätzen werden ohne Rückfrage zusammengeführt, und nur echte Konflikte werden gefragt.
 
@@ -56,17 +56,17 @@
   - `Header::for_data`: `vault_id.is_some()` → 3, sonst `needs_v2()` → 2, sonst 1.
   - `decode` bereitet die Wraps *aller* anderen Versionen vor; `new_header` erzeugt alle drei.
 
-- [ ] **Step 1: Tests in `format.rs`:**
+- [x] **Step 1: Tests in `format.rs`:**
   - `v3_written_when_vault_id_is_set`: Header-Version des kodierten Tresors = 3.
   - `without_vault_id_versions_1_and_2_stay`: wie bisher 1 bzw. 2.
   - `v3_refused_by_a_reader_that_knows_only_2`: `Header::parse_with_max(&b, 2)` → `UnsupportedVersion(3)`.
   - `v1_file_opens_and_saves_as_v3_after_vault_id`: alter Tresor öffnen, `vault_id` setzen, speichern → v3, öffnet wieder mit Passwort.
   - `future_version_rejected`: auf `b[8] = 4` / `UnsupportedVersion(4)` umstellen.
   - `old_payload_without_new_fields_loads`: msgpack ohne `vault_id`/`modified_by` → `None`.
-- [ ] **Step 2: Run** `cargo test -p rm-vault` — Expected: FAIL (Felder fehlen).
-- [ ] **Step 3: Implementieren** wie in Interfaces; Fuzz-Seeds um einen v3-Seed ergänzen.
-- [ ] **Step 4: Run** `cargo test -p rm-vault && cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(vault): format version 3 for team vaults, writer fields`.
+- [x] **Step 2: Run** `cargo test -p rm-vault` — Expected: FAIL (Felder fehlen).
+- [x] **Step 3: Implementieren** wie in Interfaces; Fuzz-Seeds um einen v3-Seed ergänzen.
+- [x] **Step 4: Run** `cargo test -p rm-vault && cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke` — Expected: PASS.
+- [x] **Step 5: Commit** `feat(vault): format version 3 for team vaults, writer fields`.
 
 ### Task 2: Drei-Wege-Zusammenführen
 
@@ -99,7 +99,7 @@
 - **Regeln:** Tabelle in Spec §3. „Geändert“ heißt Inhaltsvergleich ohne `modified_ms`/`modified_by`. Ein gelöschter Datensatz, auf den noch etwas verweist (`Session.folder`, `Folder.parent`, `Auth::Credential{id}`), kommt zurück und steht in `restored`.
 - **Übrige Felder:** `schema` = Maximum; `vault_id` = theirs, sonst mine; Reihenfolge der Listen = theirs, neue eigene Einträge hinten.
 
-- [ ] **Step 1: Tests in `merge.rs`**, je einer pro Zeile der Spec-Tabelle:
+- [x] **Step 1: Tests in `merge.rs`**, je einer pro Zeile der Spec-Tabelle:
   - `only_mine_changed_takes_mine`, `only_theirs_changed_takes_theirs`, `both_same_change_is_no_conflict`
   - `both_changed_differently_is_a_conflict` (Konflikt mit `mine == Modified`, `theirs == Modified`, `theirs_by` aus `modified_by`)
   - `mine_changed_theirs_deleted_is_a_conflict`, `mine_deleted_theirs_changed_is_a_conflict`
@@ -110,10 +110,10 @@
   - `same_known_host_added_twice_stays_one`: gleicher Host/Port/Art, gleicher Fingerabdruck, verschiedene `id`s → ein Eintrag.
   - `same_known_host_with_other_fingerprint_is_a_conflict`
   - `modified_stamps_are_not_a_change`: nur `modified_ms` anders → kein Konflikt.
-- [ ] **Step 2: Run** `cargo test -p rm-vault merge` — Expected: FAIL (Modul fehlt).
-- [ ] **Step 3: Implementieren** `merge` (Maps nach `key`; erst entscheiden, dann Verweise reparieren).
-- [ ] **Step 4: Run** `cargo test -p rm-vault` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(vault): three-way merge per record`.
+- [x] **Step 2: Run** `cargo test -p rm-vault merge` — Expected: FAIL (Modul fehlt).
+- [x] **Step 3: Implementieren** `merge` (Maps nach `key`; erst entscheiden, dann Verweise reparieren).
+- [x] **Step 4: Run** `cargo test -p rm-vault` — Expected: PASS.
+- [x] **Step 5: Commit** `feat(vault): three-way merge per record`.
 
 ### Task 3: Schreibsperre, zusammenführendes Speichern, Neuladen
 
@@ -143,23 +143,23 @@
   - `pub fn reopen(&mut self, password: &str) -> Result<(), VaultError>`: Datei mit neuem Passwort öffnen, eigene ungespeicherte Änderung per `merge` gegen den neuen Stand legen (Basis = alte `base`).
   - `writelock::acquire(path: &Path, who: &str, timeout: Duration) -> Result<WriteLock, VaultError>`. `WriteLock` entfernt die Datei bei `Drop`. Verwaist = Inhalt seit **30 s beobachtet** unverändert *oder* mtime älter als 30 s. Die Uhr ist für Tests injizierbar: `acquire_with(path, who, timeout, stale_after, now: impl Fn() -> Instant)`.
 
-- [ ] **Step 1: Tests** in `store.rs`, mit zwei `UnlockedVault::open` derselben Temp-Datei, beide mit `vault_id`:
+- [x] **Step 1: Tests** in `store.rs`, mit zwei `UnlockedVault::open` derselben Temp-Datei, beide mit `vault_id`:
   - `two_writers_on_different_sessions_both_survive`: A ändert S1, B ändert S2, A speichert, B speichert → Datei enthält beide; `B.save()` liefert `merged_from == Some("a@pc1")`.
   - `same_session_changed_twice_is_a_merge_conflict`: B → `MergeConflict` mit einem Eintrag; `save_with({S1: Theirs})` → A's Version steht in der Datei.
   - `legacy_vault_without_id_still_reports_conflict`
   - `password_changed_elsewhere_is_reported`: A ändert Passwort, B speichert → `PasswordChanged`; `B.reopen(neu)`, dann `save` → B's Änderung ist drin.
   - `refresh_from_takes_the_other_writers_state`: nach A's Speichern liefert `B.refresh_from(bytes)` `Some(writer a@pc1)`, und B sieht S1 neu.
   - `modified_by_is_stamped_only_on_changed_records`
-- [ ] **Step 2: Tests** in `writelock.rs`:
+- [x] **Step 2: Tests** in `writelock.rs`:
   - `second_acquire_waits_then_reports_busy`: Timeout 300 ms → `Busy { holder: "a@pc1" }`.
   - `released_lock_can_be_taken`
   - `stale_lock_by_mtime_is_removed`
   - `lock_with_future_time_is_taken_over_after_30s_observed` (injizierte Uhr, mtime in der Zukunft)
   - `lock_file_contains_no_secret`
-- [ ] **Step 3: Run** `cargo test -p rm-vault` — Expected: FAIL.
-- [ ] **Step 4: Implementieren.** `change_password` läuft ebenfalls unter der Sperre.
-- [ ] **Step 5: Run** `cargo test -p rm-vault` — Expected: PASS.
-- [ ] **Step 6: Commit** `feat(vault): write lock, merging save, refresh without KDF`.
+- [x] **Step 3: Run** `cargo test -p rm-vault` — Expected: FAIL.
+- [x] **Step 4: Implementieren.** `change_password` läuft ebenfalls unter der Sperre.
+- [x] **Step 5: Run** `cargo test -p rm-vault` — Expected: PASS.
+- [x] **Step 6: Commit** `feat(vault): write lock, merging save, refresh without KDF`.
 
 ### Task 4: Service – Umstellung, Konflikte, persönliche Werte, offene Formulare
 
@@ -187,7 +187,7 @@
 - **Persönlich nach Umstellung:** `session_set_favorite`, `session_set_font_size` und `session_ack_insecure` schreiben nur `Settings.personal`, kein Tresor-Speichern. `session_save` schreibt `favorite` ebenfalls nur persönlich; `options.font_size` aus dem Editor bleibt im Tresor.
 - **Offene Formulare:** `base_modified_ms` gesetzt und ≠ aktuellem `modified_ms` und `!overwrite` → `changed_elsewhere`.
 
-- [ ] **Step 1: Tests in `service.rs`:**
+- [x] **Step 1: Tests in `service.rs`:**
   - `first_save_of_an_old_vault_asks_for_the_team_upgrade`: `session_save` → `vault.upgrade_question`; `vault_team_upgrade(true)` → Datei v3, Session gespeichert.
   - `declined_upgrade_saves_like_1_1_until_reopened`
   - `merge_conflict_is_listed_and_resolved`: zwei Services auf derselben Datei → `vault_conflicts()` 1 Eintrag; `vault_resolve([Mine])` → gespeichert.
@@ -202,10 +202,10 @@
   - `lock_with_pending_merge_conflict_keeps_a_recovery_copy`
   - `missing_log_dir_on_this_pc_falls_back_to_default`: `session_log_dir` liefert den Standardordner, wenn der gespeicherte Ordner auf diesem Rechner nicht existiert.
   - `restored_records_are_reported`: Speichern, das eine Löschung zurücknimmt, liefert die Namen in `SaveOutcome.restored` (Rückgabe der ändernden Befehle bleibt `()`; der Kern sendet stattdessen `vault-restored { names }`).
-- [ ] **Step 2: Run** `cd src-tauri && cargo test --lib` — Expected: FAIL.
-- [ ] **Step 3: Implementieren**, inkl. Allow-Liste der 5 neuen Befehle (`vault_conflicts`, `vault_resolve`, `vault_team_upgrade`, `vault_reopen`, `session_set_favorite`) und Spec-Anpassung.
-- [ ] **Step 4: Run** `cd src-tauri && cargo test --lib && cargo clippy --workspace --all-targets -- -D warnings` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat: team upgrade, merge conflicts, personal session values`.
+- [x] **Step 2: Run** `cd src-tauri && cargo test --lib` — Expected: FAIL.
+- [x] **Step 3: Implementieren**, inkl. Allow-Liste der 5 neuen Befehle (`vault_conflicts`, `vault_resolve`, `vault_team_upgrade`, `vault_reopen`, `session_set_favorite`) und Spec-Anpassung.
+- [x] **Step 4: Run** `cd src-tauri && cargo test --lib && cargo clippy --workspace --all-targets -- -D warnings` — Expected: PASS.
+- [x] **Step 5: Commit** `feat: team upgrade, merge conflicts, personal session values`.
 
 ### Task 5: Hintergrund-Abfrage
 
@@ -224,17 +224,17 @@
     - `vault-password-changed` (einmal pro Ereignis, nicht jeden Takt).
 - **Ablauf pro 3-s-Takt:** Mutex kurz → `watch_target`; freigeben → `probe`; bei Bytes Mutex kurz → `apply_refresh` → Ereignis.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - `probe_returns_nothing_for_an_unchanged_file`, `probe_returns_bytes_after_a_change`.
   - `probe_needs_no_service_lock`: `probe` hat keinen Service-Parameter (kompiliert nur so); Test ruft ihn mit nur Pfad + Stamp auf.
   - `apply_refresh_reports_the_writer`
   - `refresh_with_damaged_file_keeps_the_old_state_quietly`: abgeschnittene Bytes → `Unchanged`, Daten unverändert.
   - `no_watch_target_while_unsaved_or_locked`
   - `password_changed_is_reported_once`
-- [ ] **Step 2: Run** `cd src-tauri && cargo test --lib vault_watch` — Expected: FAIL.
-- [ ] **Step 3: Implementieren** (Thread im Stil von `autolock::spawn`).
-- [ ] **Step 4: Run** `cd src-tauri && cargo test --lib` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat: watch the vault file and refresh in the background`.
+- [x] **Step 2: Run** `cd src-tauri && cargo test --lib vault_watch` — Expected: FAIL.
+- [x] **Step 3: Implementieren** (Thread im Stil von `autolock::spawn`).
+- [x] **Step 4: Run** `cd src-tauri && cargo test --lib` — Expected: PASS.
+- [x] **Step 5: Commit** `feat: watch the vault file and refresh in the background`.
 
 ### Task 6: Oberfläche
 
@@ -253,7 +253,7 @@
 **Interfaces:**
 - Consumes: Befehle und Ereignisse aus Task 4/5.
 
-- [ ] **Step 1: Tests (vitest):**
+- [x] **Step 1: Tests (vitest):**
   - `MergeConflictDialog`: `lists_conflicts_and_sends_the_picks` (zwei Einträge; „Meine Version“ / „Version von b@pc2“, „Alle meine“ → `vaultResolve` mit beiden `Mine`).
   - `TeamUpgradeDialog`: `accept_and_decline_call_team_upgrade`.
   - `PasswordChangedDialog`: `new_password_reopens`.
@@ -264,10 +264,10 @@
   - `TerminalTab`: `personal_font_size_wins`.
   - `DetachedWindow`: `detached_window_refreshes_on_vault_refreshed`.
   - `TerminalTab`: `reconnect_after_session_deleted_elsewhere_shows_not_found`.
-- [ ] **Step 2: Run** `npx vitest run` — Expected: FAIL.
-- [ ] **Step 3: Implementieren;** Locales per Node-Skript; `npm run translations`.
-- [ ] **Step 4: Run** `npx vitest run && npx tsc --noEmit` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(ui): shared vault dialogs, background refresh, personal values`.
+- [x] **Step 2: Run** `npx vitest run` — Expected: FAIL.
+- [x] **Step 3: Implementieren;** Locales per Node-Skript; `npm run translations`.
+- [x] **Step 4: Run** `npx vitest run && npx tsc --noEmit` — Expected: PASS.
+- [x] **Step 5: Commit** `feat(ui): shared vault dialogs, background refresh, personal values`.
 
 ### Task 7: Abschluss – Sicherheit, Version, Doku, Abnahme
 
@@ -275,14 +275,14 @@
 - Modify: `src-tauri/tests/secrets_on_disk.rs`, `docs/superpowers/security/2026-11-29-review.md` (Nachtrag), `README.md` (Abschnitt „Team vault on a network drive“), `CHANGELOG.md` (1.2.0), Versionen (1.2.0 in `Cargo.toml`, `package.json`, `package-lock.json`, `tauri.conf.json`)
 - Create: `docs/superpowers/spikes/2026-11-29-plan9-acceptance.md`
 
-- [ ] **Step 1: `no_secret_reaches_the_disk` erweitern:** zwei Services auf einem Tresor, Konflikt erzeugen und auflösen, Favorit setzen. Danach `.writing`, `.lock`, Einstellungen und Tresor-Ordner scannen.
+- [x] **Step 1: `no_secret_reaches_the_disk` erweitern:** zwei Services auf einem Tresor, Konflikt erzeugen und auflösen, Favorit setzen. Danach `.writing`, `.lock`, Einstellungen und Tresor-Ordner scannen.
   Run: `cd src-tauri && cargo test --test secrets_on_disk` — Expected: PASS.
-- [ ] **Step 2: Version und Doku.** Im Nachtrag zum Sicherheitsbericht festhalten:
+- [x] **Step 2: Version und Doku.** Im Nachtrag zum Sicherheitsbericht festhalten:
   - `.writing` und `.lock` sind unverschlüsselt und ohne Geheimnisse;
   - `modified_by` und `last_writer` stehen verschlüsselt im Tresor;
   - persönliche Werte liegen unverschlüsselt in den lokalen Einstellungen und enthalten keine Geheimnisse.
-- [ ] **Step 3: Run** `npm run check` — Expected: PASS.
-- [ ] **Step 4: Abnahme durch den Auftraggeber.** Zwei Rechner (oder zwei RAK-Instanzen mit eigenem Datenordner) auf einer SMB-Freigabe:
+- [x] **Step 3: Run** `npm run check` — Expected: PASS.
+- [x] **Step 4: Abnahme durch den Auftraggeber.** Zwei Rechner (oder zwei RAK-Instanzen mit eigenem Datenordner) auf einer SMB-Freigabe:
   1. Umstellungsfrage beim ersten Speichern.
   2. Neue Session auf Rechner 1 erscheint nach ≤ 3 s auf Rechner 2.
   3. Gleichzeitig verschiedene Sessions ändern: beide bleiben.
@@ -291,4 +291,4 @@
   6. Favorit und Zoom bleiben persönlich.
   7. Kollege ändert das Master-Passwort: Passwortdialog.
   8. RAK 1.1 öffnet den umgestellten Tresor nicht.
-- [ ] **Step 5: Commit** `docs: plan 9 acceptance`; Plan-Kästchen abhaken.
+- [x] **Step 5: Commit** `docs: plan 9 acceptance`; Plan-Kästchen abhaken.
