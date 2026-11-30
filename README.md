@@ -74,9 +74,15 @@ Check the download against `SHA256SUMS-macos.txt` first:
 shasum -a 256 RAK_1.2.0_universal.dmg
 ```
 
-Open the DMG in Finder and drag RAK to Applications. On the first start macOS refuses to open it.
-Either right-click RAK → Open → Open, or go to System Settings → Privacy & Security and click
-"Open Anyway" next to the RAK message. This is needed only once.
+Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
+first start macOS refuses to open it. Either right-click Remote Army Knife → Open → Open, or go to
+System Settings → Privacy & Security and click "Open Anyway" next to the message about Remote Army
+Knife. This is needed once per version.
+
+macOS also asks once for access to the Documents folder (session recordings go to
+`~/Documents/RAK/Logs`) and to network volumes (a team vault under `/Volumes/…`). Allow both if you use
+them. With ad-hoc signing macOS does not recognize a new version as the same app, so after an
+update it may ask again.
 
 ## Team vault on a network drive
 
