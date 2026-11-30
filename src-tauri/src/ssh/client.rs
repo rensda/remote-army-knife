@@ -41,6 +41,9 @@ pub struct ConnectParams {
     /// Budget for TCP connect + key exchange. Time the user spends on the host-key
     /// question does not count.
     pub connect_timeout: Duration,
+    /// The host key this PC trusted for the session at this target last (M5): another key
+    /// the shared known-hosts list trusts in its place is refused as changed.
+    pub confirmed_key: Option<String>,
 }
 
 /// Flow control: stop reading from the server while this much output is not yet
@@ -87,7 +90,9 @@ pub enum DisconnectReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SshError {
-    HostKeyChanged { old: String, new: String },
+    /// `changed_by`: the vault trusts `new`, put there by this colleague in place of `old`,
+    /// the key this PC trusted (M5).
+    HostKeyChanged { old: String, new: String, changed_by: Option<String> },
     HostKeyRejected,
     AuthFailed,
     NoAuthMethods,
@@ -129,6 +134,8 @@ pub trait SshUi: Send + Sync + 'static {
     fn closed(&self, reason: DisconnectReason);
     fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str);
     fn password_to_save(&self, password: Zeroizing<String>);
+    /// The host key passed the check (known, or just trusted by the user), before the login.
+    fn host_key_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +193,8 @@ pub struct ClientHandler {
     host: String,
     port: u16,
     known: Vec<KnownHost>,
+    /// [`ConnectParams::confirmed_key`].
+    confirmed: Option<String>,
     ui: Arc<dyn SshUi>,
     /// Why the host key was refused, if it was.
     refusal: Arc<Mutex<Option<SshError>>>,
@@ -206,10 +215,13 @@ impl client::Handler for ClientHandler {
         };
         let algorithm = key.algorithm().to_string();
         let fp = hostkeys::fingerprint(key);
-        match hostkeys::check(&self.known, &self.host, self.port, &algorithm, &fp) {
-            HostKeyStatus::Trusted => Ok(true),
-            HostKeyStatus::Changed { old_fingerprint } => {
-                *self.refusal.lock().unwrap() = Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp });
+        match hostkeys::check_confirmed(&self.known, &self.host, self.port, &algorithm, &fp, self.confirmed.as_deref()) {
+            HostKeyStatus::Trusted => {
+                self.ui.host_key_accepted(&hostkeys::normalize_host(&self.host), self.port, &fp);
+                Ok(true)
+            }
+            HostKeyStatus::Changed { old_fingerprint, changed_by } => {
+                *self.refusal.lock().unwrap() = Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp, changed_by });
                 Ok(false)
             }
             HostKeyStatus::Unknown { other_algorithms_known } => {
@@ -224,7 +236,9 @@ impl client::Handler for ClientHandler {
                 let trusted = self.ui.host_key(q).await;
                 self.asking.store(false, Ordering::SeqCst);
                 if trusted {
-                    self.ui.host_key_trusted(&hostkeys::normalize_host(&self.host), self.port, &algorithm, &fp);
+                    let host = hostkeys::normalize_host(&self.host);
+                    self.ui.host_key_trusted(&host, self.port, &algorithm, &fp);
+                    self.ui.host_key_accepted(&host, self.port, &fp);
                     Ok(true)
                 } else {
                     *self.refusal.lock().unwrap() = Some(SshError::HostKeyRejected);
@@ -313,6 +327,7 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         host: p.host.clone(),
         port: p.port,
         known,
+        confirmed: p.confirmed_key.clone(),
         ui: ui.clone(),
         refusal: refusal.clone(),
         net_error: net_error.clone(),

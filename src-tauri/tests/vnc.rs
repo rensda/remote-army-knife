@@ -405,6 +405,7 @@ mod tunnel {
             rows: 24,
             can_save: false,
             connect_timeout: Duration::from_secs(15),
+            confirmed_key: None,
         }
     }
 

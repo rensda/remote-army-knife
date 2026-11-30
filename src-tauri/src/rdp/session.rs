@@ -38,6 +38,9 @@ pub enum RdpEvent {
         old_fingerprint: Option<String>,
         /// Issued for a different host name (possibly by a trusted authority).
         name_mismatch: bool,
+        /// The vault trusts this certificate: this colleague put it there in place of the one
+        /// this PC trusted (M5, `modified_by` of the entry).
+        changed_by: Option<String>,
     },
     Credentials { prompt_id: u64, username: String, failed: u32 },
     Connected { width: u16, height: u16, cert: CertState },
@@ -466,8 +469,10 @@ mod tests {
             fingerprint: "SHA256:AA".into(),
             old_fingerprint: None,
             name_mismatch: true,
+            changed_by: Some("kollege@pc2".into()),
         })
         .unwrap();
+        assert_eq!(j["changedBy"], "kollege@pc2");
         assert_eq!(j["type"], "certQuestion");
         assert_eq!(j["nameMismatch"], true);
         assert_eq!(j["promptId"], 3);

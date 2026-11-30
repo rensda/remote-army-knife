@@ -88,6 +88,7 @@ const COMMANDS: &[&str] = &[
     "vnc_clipboard_poll",
     "vnc_close",
     "session_ack_insecure",
+    "session_confirm_target",
 ];
 
 fn main() {

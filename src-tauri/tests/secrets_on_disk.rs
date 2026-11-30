@@ -161,7 +161,7 @@ async fn no_secret_reaches_the_disk() {
 
     // Connect with the stored password (resolved from the entry, as the app does), with a
     // recording running, to a server that echoes what is typed.
-    let params = svc.connect_params(&id, 80, 24).unwrap();
+    let params = svc.connect_params(&id, 80, 24, false).unwrap();
     let logs = TerminalLogs::default();
     let at = LocalTime { year: 2026, month: 11, day: 29, hour: 12, minute: 0, second: 0 };
     let target = LogTarget {

@@ -28,6 +28,8 @@ struct TestUi {
     closed: Mutex<Option<DisconnectReason>>,
     trusted: Mutex<Vec<String>>,
     saved_password: Mutex<Option<String>>,
+    /// Fingerprints reported as accepted (M5).
+    accepted: Mutex<Vec<String>>,
 }
 
 impl TestUi {
@@ -78,6 +80,9 @@ impl SshUi for TestUi {
     fn password_to_save(&self, password: Zeroizing<String>) {
         *self.saved_password.lock().unwrap() = Some(password.to_string());
     }
+    fn host_key_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
+        self.accepted.lock().unwrap().push(fingerprint.to_string());
+    }
 }
 
 fn params(port: u16, auth: Auth) -> ConnectParams {
@@ -92,6 +97,7 @@ fn params(port: u16, auth: Auth) -> ConnectParams {
         rows: 24,
         can_save: false,
         connect_timeout: Duration::from_secs(15),
+        confirmed_key: None,
     }
 }
 
@@ -152,13 +158,42 @@ async fn changed_host_key_is_refused_without_asking() {
     let ui = TestUi::trusting();
     let err = connect(params(s.port, password(PASSWORD)), known, ui.clone()).await.unwrap_err();
     match err {
-        SshError::HostKeyChanged { old, new } => {
+        SshError::HostKeyChanged { old, new, changed_by: None } => {
             assert_eq!(old, "SHA256:somethingelse");
             assert_eq!(new, hostkeys::fingerprint(&s.host_key));
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(*ui.host_key_asked.lock().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn key_the_vault_trusts_but_this_pc_did_not_is_refused_as_changed() {
+    // M5: a colleague put this key into the shared list in place of the one this PC trusted.
+    let s = start(ServerOptions::default()).await;
+    let mut known = known_for(&s);
+    known[0].modified_by = Some("kollege@pc2".into());
+    let ui = TestUi::trusting();
+    let mut p = params(s.port, password(PASSWORD));
+    p.confirmed_key = Some("SHA256:what-this-pc-trusted".into());
+    let err = connect(p, known.clone(), ui.clone()).await.unwrap_err();
+    assert_eq!(
+        err,
+        SshError::HostKeyChanged {
+            old: "SHA256:what-this-pc-trusted".into(),
+            new: hostkeys::fingerprint(&s.host_key),
+            changed_by: Some("kollege@pc2".into()),
+        }
+    );
+    assert_eq!(*ui.host_key_asked.lock().unwrap(), 0);
+    assert!(ui.accepted.lock().unwrap().is_empty(), "refused during the key exchange, before any login");
+
+    // The key this PC trusted: connects, and it is reported as accepted.
+    let ui = TestUi::trusting();
+    let mut p = params(s.port, password(PASSWORD));
+    p.confirmed_key = Some(hostkeys::fingerprint(&s.host_key));
+    connect(p, known, ui.clone()).await.unwrap();
+    assert_eq!(*ui.accepted.lock().unwrap(), vec![hostkeys::fingerprint(&s.host_key)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

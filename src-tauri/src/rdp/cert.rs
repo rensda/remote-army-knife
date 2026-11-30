@@ -34,7 +34,7 @@ pub fn fingerprint(der: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertDecision {
     Accept,
-    Ask { fingerprint: String, old_fingerprint: Option<String> },
+    Ask { fingerprint: String, old_fingerprint: Option<String>, changed_by: Option<String> },
 }
 
 /// Accept a known fingerprint or exactly the one the user just confirmed; ask otherwise.
@@ -42,11 +42,11 @@ pub fn decide(status: &CertStatus, fingerprint: &str, confirmed: Option<&str>) -
     if *status == CertStatus::Trusted || confirmed == Some(fingerprint) {
         return CertDecision::Accept;
     }
-    let old_fingerprint = match status {
-        CertStatus::Changed { old_fingerprint } => Some(old_fingerprint.clone()),
-        _ => None,
+    let (old_fingerprint, changed_by) = match status {
+        CertStatus::Changed { old_fingerprint, changed_by } => (Some(old_fingerprint.clone()), changed_by.clone()),
+        _ => (None, None),
     };
-    CertDecision::Ask { fingerprint: fingerprint.to_string(), old_fingerprint }
+    CertDecision::Ask { fingerprint: fingerprint.to_string(), old_fingerprint, changed_by }
 }
 
 /// What the user is asked after the strict check failed.
@@ -58,6 +58,9 @@ pub struct CertAsk {
     /// The certificate is not issued for the host name we connect to (it may still come
     /// from a trusted authority): the dialog says so.
     pub name_mismatch: bool,
+    /// The vault trusts this certificate: this colleague put it there in place of the one this
+    /// PC trusted (M5).
+    pub changed_by: Option<String>,
 }
 
 /// rustls reports a wrong host name as `NotValidForName` (older) or "not valid for name".
@@ -70,6 +73,8 @@ pub fn is_name_mismatch(error: &str) -> bool {
 struct GateState {
     question: Option<CertAsk>,
     pinned: bool,
+    /// The fingerprint accepted by pinning.
+    accepted: Option<String>,
 }
 
 /// Bridges the synchronous TLS callback and the asynchronous user question.
@@ -95,10 +100,12 @@ impl CertGate {
             match decision {
                 CertDecision::Accept => {
                     s.pinned = true;
+                    s.accepted = Some(fp);
                     true
                 }
-                CertDecision::Ask { fingerprint, old_fingerprint } => {
-                    s.question = Some(CertAsk { fingerprint, old_fingerprint, name_mismatch: is_name_mismatch(error) });
+                CertDecision::Ask { fingerprint, old_fingerprint, changed_by } => {
+                    let name_mismatch = is_name_mismatch(error);
+                    s.question = Some(CertAsk { fingerprint, old_fingerprint, name_mismatch, changed_by });
                     false
                 }
             }
@@ -112,6 +119,11 @@ impl CertGate {
 
     pub fn pinned(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).pinned
+    }
+
+    /// The fingerprint of the certificate accepted by pinning, if one was.
+    pub fn accepted(&self) -> Option<String> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).accepted.clone()
     }
 }
 
@@ -136,15 +148,19 @@ mod tests {
     fn decide_unknown_asks_without_old() {
         assert_eq!(
             decide(&CertStatus::Unknown, "SHA256:AA", None),
-            CertDecision::Ask { fingerprint: "SHA256:AA".into(), old_fingerprint: None }
+            CertDecision::Ask { fingerprint: "SHA256:AA".into(), old_fingerprint: None, changed_by: None }
         );
     }
 
     #[test]
     fn decide_changed_asks_with_old() {
         assert_eq!(
-            decide(&CertStatus::Changed { old_fingerprint: "SHA256:OLD".into() }, "SHA256:NEW", None),
-            CertDecision::Ask { fingerprint: "SHA256:NEW".into(), old_fingerprint: Some("SHA256:OLD".into()) }
+            decide(&CertStatus::Changed { old_fingerprint: "SHA256:OLD".into(), changed_by: Some("kollege@pc2".into()) }, "SHA256:NEW", None),
+            CertDecision::Ask {
+                fingerprint: "SHA256:NEW".into(),
+                old_fingerprint: Some("SHA256:OLD".into()),
+                changed_by: Some("kollege@pc2".into())
+            }
         );
     }
 
@@ -165,7 +181,7 @@ mod tests {
         assert!(!cb(b"der-bytes", "dc01", "UnknownIssuer"));
         assert_eq!(
             gate.take_question(),
-            Some(CertAsk { fingerprint: fingerprint(b"der-bytes"), old_fingerprint: None, name_mismatch: false })
+            Some(CertAsk { fingerprint: fingerprint(b"der-bytes"), old_fingerprint: None, name_mismatch: false, changed_by: None })
         );
         assert_eq!(gate.take_question(), None, "taken once");
         assert!(!gate.pinned());
@@ -189,6 +205,7 @@ mod tests {
         let gate = CertGate::new(lookup(CertStatus::Trusted), None);
         assert!(gate.callback()(b"der", "dc01", "UnknownIssuer"));
         assert!(gate.pinned());
+        assert_eq!(gate.accepted(), Some(fingerprint(b"der")));
         assert_eq!(gate.take_question(), None);
     }
 

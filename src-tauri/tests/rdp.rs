@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use remote_manager_lib::rdp::cert::{fingerprint, CertAsk};
-use remote_manager_lib::rdp::connect::{connect, ChannelSetup, LoginAnswer, RdpError, RdpUi};
+use remote_manager_lib::rdp::connect::{connect, ChannelSetup, KnownCert, LoginAnswer, RdpError, RdpUi};
 use remote_manager_lib::rdp::RdpParams;
 use rm_vault::RdpResolution;
 use support::rdp_server::{self_signed, start, Select};
@@ -16,9 +16,15 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 struct TestUi {
     known: Option<String>,
+    /// Who changed the vault's entry; the fingerprint this PC trusted (M5).
+    known_by: Option<String>,
+    confirmed: Option<String>,
     confirm: bool,
     password: Option<&'static str>,
     log: Mutex<Vec<String>>,
+    /// `changed_by` of each question; fingerprints reported as accepted.
+    asked_by: Mutex<Vec<Option<String>>>,
+    accepted: Mutex<Vec<String>>,
 }
 
 impl TestUi {
@@ -32,6 +38,7 @@ impl RdpUi for TestUi {
     async fn confirm_cert(&self, _host: &str, _port: u16, ask: &CertAsk) -> bool {
         let (fingerprint, old) = (&ask.fingerprint, ask.old_fingerprint.as_deref());
         self.log.lock().unwrap().push(format!("confirm {fingerprint} old={old:?}"));
+        self.asked_by.lock().unwrap().push(ask.changed_by.clone());
         self.confirm
     }
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
@@ -45,8 +52,11 @@ impl RdpUi for TestUi {
     fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));
     }
-    fn known_cert(&self, _host: &str, _port: u16) -> Option<String> {
-        self.known.clone()
+    fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
+        KnownCert { shared: self.known.clone(), shared_by: self.known_by.clone(), confirmed: self.confirmed.clone() }
+    }
+    fn cert_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
+        self.accepted.lock().unwrap().push(fingerprint.to_string());
     }
 }
 
@@ -102,6 +112,38 @@ async fn known_cert_connects_without_question() {
     let _ = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
     assert!(ui.log().is_empty(), "{:?}", ui.log());
     assert_eq!(server.tls_ok_eventually(1).await, 1);
+}
+
+#[tokio::test]
+async fn known_cert_is_reported_as_accepted() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { known: Some(fp.clone()), confirmed: Some(fp.clone()), ..Default::default() };
+    let _ = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert!(ui.log().is_empty(), "{:?}", ui.log());
+    assert_eq!(*ui.accepted.lock().unwrap(), vec![fp]);
+}
+
+#[tokio::test]
+async fn cert_the_vault_trusts_but_this_pc_did_not_asks_and_names_who_changed_it() {
+    // M5: a colleague replaced the vault's entry; this PC trusted another certificate here.
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi {
+        known: Some(fp.clone()),
+        known_by: Some("kollege@pc2".into()),
+        confirmed: Some("SHA256:MINE".into()),
+        confirm: false,
+        ..Default::default()
+    };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=Some(\"SHA256:MINE\")")]);
+    assert_eq!(*ui.asked_by.lock().unwrap(), vec![Some("kollege@pc2".to_string())]);
+    assert!(ui.accepted.lock().unwrap().is_empty());
+    assert_eq!(server.bytes_after_tls(), 0, "no password went out");
 }
 
 #[tokio::test]

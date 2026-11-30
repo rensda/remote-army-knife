@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
 use super::cert::CertAsk;
-use super::connect::{LoginAnswer, RdpError, RdpUi};
+use super::connect::{KnownCert, LoginAnswer, RdpError, RdpUi};
 use super::creds::TabCreds;
 use super::session::{RdpConn, RdpEvent};
 use crate::commands::{save_in_background, AppState};
@@ -66,6 +66,8 @@ pub fn login_answer(username: &str, mut values: Vec<Zeroizing<String>>, save: bo
 pub struct TauriRdpUi {
     pub app: AppHandle,
     pub tab: String,
+    /// The stored session connected (M5: its confirmed certificate), `None` for a quick connect.
+    pub session_id: Option<String>,
     pub prompts: Prompts,
     pub events: Channel<RdpEvent>,
 }
@@ -100,6 +102,7 @@ impl RdpUi for TauriRdpUi {
                 fingerprint: ask.fingerprint.clone(),
                 old_fingerprint: ask.old_fingerprint.clone(),
                 name_mismatch: ask.name_mismatch,
+                changed_by: ask.changed_by.clone(),
             })
             .await;
         matches!(a, Some(PromptAnswer::HostKey { trust: true }))
@@ -119,8 +122,17 @@ impl RdpUi for TauriRdpUi {
         save_in_background(&self.app, |svc| svc.rdp_cert_trust(host, port, fingerprint));
     }
 
-    fn known_cert(&self, host: &str, port: u16) -> Option<String> {
-        self.app.state::<AppState>().svc().rdp_known_cert(host, port).ok().flatten()
+    fn known_cert(&self, host: &str, port: u16) -> KnownCert {
+        let state = self.app.state::<AppState>();
+        let known = state.svc().rdp_cert_known(self.session_id.as_deref(), host, port);
+        known.unwrap_or_default()
+    }
+
+    fn cert_accepted(&self, host: &str, port: u16, fingerprint: &str) {
+        // M5: the certificate this PC trusts at the session's target (local settings only).
+        if let Some(id) = &self.session_id {
+            let _ = self.app.state::<AppState>().svc().session_key_seen(id, host, port, fingerprint);
+        }
     }
 }
 

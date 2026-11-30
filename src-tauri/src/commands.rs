@@ -891,7 +891,10 @@ pub struct QuickTargetDto {
 }
 
 /// Open (or re-open) the SSH connection of a tab. Progress, questions and errors arrive
-/// on `events`, terminal output as raw UTF-8 on `data`. Needs an unlocked vault.
+/// on `events`, terminal output as raw UTF-8 on `data`. Needs an unlocked vault. A session
+/// whose stored secret would go to a target this PC has not confirmed fails with
+/// `session.target_unconfirmed { by, old, new }` (M5); `without_stored_secret` (the user
+/// declined) connects without anything stored, the connection asks.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn ssh_connect(
@@ -904,11 +907,12 @@ pub fn ssh_connect(
     rows: u16,
     data: Channel<InvokeResponseBody>,
     events: Channel<SshEvent>,
+    without_stored_secret: Option<bool>,
 ) -> Res<()> {
     let (params, known) = {
         let svc = state.svc();
         let params = match (&session_id, quick) {
-            (Some(id), _) => svc.connect_params(id, cols, rows)?,
+            (Some(id), _) => svc.connect_params(id, cols, rows, without_stored_secret.unwrap_or(false))?,
             (None, Some(q)) => svc.quick_params(&q.host, q.port, q.user, cols, rows)?,
             (None, None) => return Err(CommandError::invalid()),
         };
@@ -918,6 +922,7 @@ pub fn ssh_connect(
         app,
         tab: tab_id.clone(),
         session_id,
+        target: (params.host.clone(), params.port),
         prompts: state.ssh.prompts().clone(),
         events,
         data: Some(data),
@@ -1025,7 +1030,9 @@ fn watch_connection(handle: Arc<russh::client::Handle<ClientHandler>>, net_error
 
 /// Open (or re-open) the file connection of a tab: SFTP, or SCP if the server has no
 /// SFTP. Connection progress and questions arrive on `events` (like a terminal tab),
-/// transfer progress and conflict questions on `transfers`.
+/// transfer progress and conflict questions on `transfers`. `without_stored_secret` as in
+/// [`ssh_connect`].
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn files_connect(
     app: AppHandle,
@@ -1035,11 +1042,12 @@ pub fn files_connect(
     quick: Option<QuickTargetDto>,
     events: Channel<SshEvent>,
     transfers: Channel<TransferEvent>,
+    without_stored_secret: Option<bool>,
 ) -> Res<()> {
     let (params, known) = {
         let svc = state.svc();
         let params = match (&session_id, quick) {
-            (Some(id), _) => svc.connect_params(id, 80, 24)?,
+            (Some(id), _) => svc.connect_params(id, 80, 24, without_stored_secret.unwrap_or(false))?,
             (None, Some(q)) => svc.quick_params(&q.host, q.port, q.user, 80, 24)?,
             (None, None) => return Err(CommandError::invalid()),
         };
@@ -1050,6 +1058,7 @@ pub fn files_connect(
         app,
         tab: tab_id.clone(),
         session_id,
+        target: (params.host.clone(), params.port),
         prompts: prompts.clone(),
         events,
         data: None,
@@ -1194,7 +1203,8 @@ pub fn files_close(state: State<'_, AppState>, tab_id: String) {
 /// Open (or re-open) the RDP connection of a tab. `width`/`height` are the tab size in CSS
 /// pixels, `dpr` the `devicePixelRatio`. Frames arrive on `frames` (rectangle packets),
 /// everything else on `events`. A reconnect of the same tab to the same target reuses the
-/// password the tab already used (spec 6).
+/// password the tab already used (spec 6). `without_stored_secret` as in [`ssh_connect`]; then
+/// nothing typed is saved to the session either.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn rdp_connect(
@@ -1208,11 +1218,13 @@ pub fn rdp_connect(
     dpr: f64,
     frames: Channel<InvokeResponseBody>,
     events: Channel<RdpEvent>,
+    without_stored_secret: Option<bool>,
 ) -> Res<()> {
+    let without_stored_secret = without_stored_secret.unwrap_or(false);
     let mut params = {
         let svc = state.svc();
         match (&session_id, quick) {
-            (Some(id), _) => svc.rdp_params(id)?,
+            (Some(id), _) => svc.rdp_params(id, without_stored_secret)?,
             (None, Some(q)) => svc.quick_rdp_params(&q.host, q.port, q.user)?,
             (None, None) => return Err(CommandError::invalid()),
         }
@@ -1229,7 +1241,13 @@ pub fn rdp_connect(
     let size = rdp_config::desktop_size(params.resolution, width, height, dpr);
     let scale = rdp_config::scale_factor(dpr);
     let fit = params.resolution == rm_vault::RdpResolution::Fit;
-    let ui = Arc::new(TauriRdpUi { app: app.clone(), tab: tab_id.clone(), prompts: state.rdp.prompts().clone(), events });
+    let ui = Arc::new(TauriRdpUi {
+        app: app.clone(),
+        tab: tab_id.clone(),
+        session_id: params.session_id.clone(),
+        prompts: state.rdp.prompts().clone(),
+        events,
+    });
     ui.send(RdpEvent::Connecting);
     let lock_app = app.clone();
     state.rdp.start_with_hook(
@@ -1244,8 +1262,9 @@ pub fn rdp_connect(
                     return Ok::<_, ()>(tab_after_failure(&e, carried, params.session_id.clone()));
                 }
             };
-            if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_password(id, pw));
+            // Declined target (M5): nothing typed there goes into the vault either.
+            if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
+                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),
@@ -1339,7 +1358,8 @@ where
 }
 
 /// Open (or re-open) the VNC connection of a tab, directly or through the session's SSH
-/// tunnel. Questions of the tunnel's SSH login arrive on `tunnel_events` as `SshEvent`s.
+/// tunnel. Questions of the tunnel's SSH login arrive on `tunnel_events` as `SshEvent`s. The
+/// tunnel's session is checked as well (M5); `without_stored_secret` as in [`ssh_connect`], for both.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn vnc_connect(
@@ -1351,11 +1371,13 @@ pub fn vnc_connect(
     frames: Channel<InvokeResponseBody>,
     events: Channel<VncEvent>,
     tunnel_events: Channel<SshEvent>,
+    without_stored_secret: Option<bool>,
 ) -> Res<()> {
+    let without_stored_secret = without_stored_secret.unwrap_or(false);
     let mut params = {
         let svc = state.svc();
         match (&session_id, quick) {
-            (Some(id), _) => svc.vnc_params(id)?,
+            (Some(id), _) => svc.vnc_params(id, without_stored_secret)?,
             (None, Some(q)) => svc.quick_vnc_params(&q.host, q.port)?,
             (None, None) => return Err(CommandError::invalid()),
         }
@@ -1380,6 +1402,7 @@ pub fn vnc_connect(
                         app: app.clone(),
                         tab: tab_id.clone(),
                         session_id: params.tunnel_session_id.clone(),
+                        target: (ssh.host.clone(), ssh.port),
                         prompts,
                         events: tunnel_events,
                         data: None,
@@ -1407,8 +1430,9 @@ pub fn vnc_connect(
                     return Ok::<_, ()>(vnc_tab_after_failure(&e, carried, params.session_id.clone()));
                 }
             };
-            if let (true, Some(id), Some(pw)) = (login.save, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_password(id, pw));
+            // Declined target (M5): nothing typed there goes into the vault either.
+            if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
+                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::new(&params.host, params.port, "", pw),
@@ -1463,7 +1487,8 @@ fn telnet_not_connected() -> CommandError {
 }
 
 /// Open (or re-open) the Telnet connection of a tab. Same channels as `ssh_connect`.
-/// No credentials are sent automatically (spec 7).
+/// No credentials are sent automatically (spec 7). A stored password asks already here (M5);
+/// `without_stored_secret`: connect anyway, "send password" stays refused.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn telnet_connect(
@@ -1475,11 +1500,12 @@ pub fn telnet_connect(
     rows: u16,
     data: Channel<InvokeResponseBody>,
     events: Channel<SshEvent>,
+    without_stored_secret: Option<bool>,
 ) -> Res<()> {
     let params = {
         let svc = state.svc();
         match (&session_id, quick) {
-            (Some(id), _) => svc.telnet_params(id, cols, rows)?,
+            (Some(id), _) => svc.telnet_params(id, cols, rows, without_stored_secret.unwrap_or(false))?,
             (None, Some(q)) => svc.quick_telnet_params(&q.host, q.port, cols, rows)?,
             (None, None) => return Err(CommandError::invalid()),
         }
@@ -1542,6 +1568,15 @@ pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<(
 #[tauri::command(async)]
 pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     saving(&app, &state, |svc| svc.session_ack_insecure(&id))
+}
+
+/// "Senden und merken" after `session.target_unconfirmed` (M5): this PC confirms the target
+/// it was asked about (the session's own, or its VNC tunnel's), then the tab connects again.
+/// `expected`: the `new` the dialog showed; a session changed again meanwhile is reported
+/// again (`session.target_unconfirmed`) instead. Only the local settings change.
+#[tauri::command(async)]
+pub fn session_confirm_target(state: State<'_, AppState>, session_id: String, expected: Option<String>) -> Res<()> {
+    state.svc().session_confirm_target(&session_id, expected.as_deref())
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ fn params(port: u16) -> ConnectParams {
         rows: 24,
         can_save: false,
         connect_timeout: Duration::from_secs(15),
+        confirmed_key: None,
     }
 }
 

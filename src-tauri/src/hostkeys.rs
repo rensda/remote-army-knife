@@ -9,8 +9,10 @@ pub enum HostKeyStatus {
     Trusted,
     #[serde(rename_all = "camelCase")]
     Unknown { other_algorithms_known: bool },
+    /// `changed_by`: the vault trusts the key, but a colleague (`modified_by` of the entry)
+    /// put it there in place of the one this PC trusted (`old_fingerprint`).
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String },
+    Changed { old_fingerprint: String, changed_by: Option<String> },
 }
 
 /// Lowercase, trimmed, IPv6 without brackets — one spelling per host.
@@ -30,18 +32,37 @@ pub fn fingerprint(key: &russh::keys::PublicKey) -> String {
 /// blocked: we ask the server for the known types first, so a legitimate server presents
 /// the stored key, and anything else is an attack until proven otherwise.
 pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, fingerprint: &str) -> HostKeyStatus {
+    check_confirmed(known, host, port, algorithm, fingerprint, None)
+}
+
+/// [`check`], plus the key this PC trusted at this target last (`confirmed`, M5). The
+/// known-hosts list is shared: a colleague may have put another key there. A key the list
+/// trusts that is not the one this PC trusted is `Changed` as well, with `changed_by` (the
+/// entry's `modified_by`). Without `confirmed` (first contact) the list decides alone.
+pub fn check_confirmed(
+    known: &[KnownHost],
+    host: &str,
+    port: u16,
+    algorithm: &str,
+    fingerprint: &str,
+    confirmed: Option<&str>,
+) -> HostKeyStatus {
     let host = normalize_host(host);
     let entries: Vec<&KnownHost> =
         known.iter().filter(|k| k.kind == TrustKind::SshHostKey && k.port == port && k.host == host).collect();
     if let Some(k) = entries.iter().find(|k| k.algorithm == algorithm) {
-        return if k.fingerprint_sha256 == fingerprint {
-            HostKeyStatus::Trusted
-        } else {
-            HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone() }
+        return match confirmed {
+            _ if k.fingerprint_sha256 != fingerprint => {
+                HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone(), changed_by: None }
+            }
+            Some(mine) if mine != fingerprint => {
+                HostKeyStatus::Changed { old_fingerprint: mine.to_string(), changed_by: k.modified_by.clone() }
+            }
+            _ => HostKeyStatus::Trusted,
         };
     }
     match entries.first() {
-        Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone() },
+        Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone(), changed_by: None },
         None => HostKeyStatus::Unknown { other_algorithms_known: false },
     }
 }
@@ -52,19 +73,53 @@ pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, finger
 pub enum CertStatus {
     Trusted,
     Unknown,
+    /// `changed_by`: as in [`HostKeyStatus::Changed`].
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String },
+    Changed { old_fingerprint: String, changed_by: Option<String> },
+}
+
+/// What is known about the certificate of an RDP host:port: the vault's entry and this
+/// PC's own record for the session (M5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownCert {
+    /// The fingerprint the vault remembers.
+    pub shared: Option<String>,
+    /// Who added or changed that entry last.
+    pub shared_by: Option<String>,
+    /// The fingerprint this PC trusted at this target last.
+    pub confirmed: Option<String>,
+}
+
+impl KnownCert {
+    /// Compare a presented certificate fingerprint. Unlike SSH, a change is not blocked; the
+    /// caller asks the user (spec 7). One the vault trusts but this PC did not is `Changed`
+    /// too, naming who changed the entry.
+    pub fn status(&self, fingerprint: &str) -> CertStatus {
+        match (&self.shared, &self.confirmed) {
+            (Some(k), _) if k != fingerprint => CertStatus::Changed { old_fingerprint: k.clone(), changed_by: None },
+            (Some(_), Some(mine)) if mine != fingerprint => {
+                CertStatus::Changed { old_fingerprint: mine.clone(), changed_by: self.shared_by.clone() }
+            }
+            (Some(_), _) => CertStatus::Trusted,
+            (None, _) => CertStatus::Unknown,
+        }
+    }
+}
+
+/// The vault's entry for the certificate of host:port, with `confirmed` (this PC's own).
+pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<String>) -> KnownCert {
+    let host = normalize_host(host);
+    let entry = known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host);
+    KnownCert {
+        shared: entry.map(|k| k.fingerprint_sha256.clone()),
+        shared_by: entry.and_then(|k| k.modified_by.clone()),
+        confirmed,
+    }
 }
 
 /// Compare a presented RDP certificate fingerprint with the one remembered for host:port.
-/// Unlike SSH, a change is not blocked; the caller asks the user (spec 7).
 pub fn check_cert(known: &[KnownHost], host: &str, port: u16, fingerprint: &str) -> CertStatus {
-    let host = normalize_host(host);
-    match known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host) {
-        Some(k) if k.fingerprint_sha256 == fingerprint => CertStatus::Trusted,
-        Some(k) => CertStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone() },
-        None => CertStatus::Unknown,
-    }
+    known_cert(known, host, port, None).status(fingerprint)
 }
 
 #[cfg(test)]
@@ -102,7 +157,7 @@ mod tests {
     fn cert_changed_reports_old_fingerprint() {
         assert_eq!(
             check_cert(&[rdp("dc", 3389, "SHA256:AA")], "dc", 3389, "SHA256:BB"),
-            CertStatus::Changed { old_fingerprint: "SHA256:AA".into() }
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: None }
         );
         assert_eq!(check_cert(&[rdp("dc", 3390, "SHA256:AA")], "dc", 3389, "SHA256:BB"), CertStatus::Unknown);
     }
@@ -132,12 +187,12 @@ mod tests {
         assert_eq!(check(&k, "H", 22, "ssh-ed25519", "SHA256:a"), HostKeyStatus::Trusted);
         assert_eq!(
             check(&k, "h", 22, "ssh-ed25519", "SHA256:b"),
-            HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into() }
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into(), changed_by: None }
         );
         // A known host suddenly presenting a key of another type is blocked like a changed key.
         assert_eq!(
             check(&k, "h", 22, "rsa-sha2-512", "SHA256:c"),
-            HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into() }
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into(), changed_by: None }
         );
     }
 
@@ -145,6 +200,42 @@ mod tests {
     fn port_matters() {
         let k = [known("h", 22, "ssh-ed25519", "SHA256:a")];
         assert_eq!(check(&k, "h", 2222, "ssh-ed25519", "SHA256:a"), HostKeyStatus::Unknown { other_algorithms_known: false });
+    }
+
+    #[test]
+    fn a_key_the_vault_trusts_but_this_pc_did_not_is_changed() {
+        let mut k = known("h", 22, "ssh-ed25519", "SHA256:neu");
+        k.modified_by = Some("kollege@pc2".into());
+        let k = [k];
+        assert_eq!(
+            check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:neu", Some("SHA256:alt")),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: Some("kollege@pc2".into()) }
+        );
+        assert_eq!(check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:neu", Some("SHA256:neu")), HostKeyStatus::Trusted);
+        assert_eq!(check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:neu", None), HostKeyStatus::Trusted, "first contact");
+        // A key the vault does not trust stays the plain change (or question) it was.
+        assert_eq!(
+            check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")),
+            HostKeyStatus::Changed { old_fingerprint: "SHA256:neu".into(), changed_by: None }
+        );
+        assert_eq!(
+            check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")),
+            HostKeyStatus::Unknown { other_algorithms_known: false }
+        );
+        let json = serde_json::to_value(check_confirmed(&k, "h", 22, "ssh-ed25519", "SHA256:neu", Some("x"))).unwrap();
+        assert_eq!(json["changedBy"], "kollege@pc2");
+    }
+
+    #[test]
+    fn a_cert_the_vault_trusts_but_this_pc_did_not_is_changed() {
+        let mut e = rdp("dc", 3389, "SHA256:BB");
+        e.modified_by = Some("kollege@pc2".into());
+        let mine = known_cert(&[e.clone()], "DC", 3389, Some("SHA256:AA".into()));
+        assert_eq!(mine.status("SHA256:BB"), CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) });
+        assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
+        assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
+        assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
+        assert_eq!(known_cert(&[], "dc", 3389, Some("SHA256:AA".into())).status("SHA256:AA"), CertStatus::Unknown);
     }
 
     #[test]

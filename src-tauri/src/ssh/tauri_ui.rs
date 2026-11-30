@@ -4,13 +4,13 @@
 use async_trait::async_trait;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
 use super::client::{
     CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
 };
-use crate::commands::save_in_background;
+use crate::commands::{save_in_background, AppState};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,6 +38,9 @@ pub enum SshEvent {
         port: u16,
         old_fingerprint: String,
         new_fingerprint: String,
+        /// The vault trusts the new key: this colleague put it there in place of the one
+        /// this PC trusted (M5, `modified_by` of the entry). `None`: the server changed.
+        changed_by: Option<String>,
     },
     Credentials {
         prompt_id: u64,
@@ -68,6 +71,9 @@ pub struct TauriSshUi {
     pub app: AppHandle,
     pub tab: String,
     pub session_id: Option<String>,
+    /// Host and port this connection goes to (a password typed for it is saved only to a
+    /// session still pointing there).
+    pub target: (String, u16),
     pub prompts: Prompts,
     pub events: Channel<SshEvent>,
     /// Terminal output; `None` for file tabs.
@@ -111,11 +117,12 @@ impl TauriSshUi {
     /// Event for a failed connect.
     pub fn report_error(&self, host: &str, port: u16, e: &SshError) {
         match e {
-            SshError::HostKeyChanged { old, new } => self.send(SshEvent::HostKeyChanged {
+            SshError::HostKeyChanged { old, new, changed_by } => self.send(SshEvent::HostKeyChanged {
                 host: host.to_string(),
                 port,
                 old_fingerprint: old.clone(),
                 new_fingerprint: new.clone(),
+                changed_by: changed_by.clone(),
             }),
             other => {
                 let timed_out = self.timed_out.load(std::sync::atomic::Ordering::SeqCst);
@@ -191,7 +198,15 @@ impl SshUi for TauriSshUi {
 
     fn password_to_save(&self, password: Zeroizing<String>) {
         if let Some(id) = &self.session_id {
-            save_in_background(&self.app, |svc| svc.session_store_password(id, &password));
+            let (host, port) = (&self.target.0, self.target.1);
+            save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, &password));
+        }
+    }
+
+    fn host_key_accepted(&self, host: &str, port: u16, fingerprint: &str) {
+        // M5: the key this PC trusts at the session's target (only the local settings change).
+        if let Some(id) = &self.session_id {
+            let _ = self.app.state::<AppState>().svc().session_key_seen(id, host, port, fingerprint);
         }
     }
 }

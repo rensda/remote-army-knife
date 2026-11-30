@@ -1,6 +1,6 @@
 //! Non-secret application settings and where they live (portable vs. installed).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -97,11 +97,16 @@ pub struct Settings {
     /// dismissed yet; shown on the unlock screen, also after a restart.
     pub pending_recovery: Option<PathBuf>,
     /// This user's own values for sessions of team vaults: `vault_id` → session `id` →
-    /// values. They never go into the shared file.
+    /// values. They never go into the shared file. A vault without `vault_id` keeps only
+    /// its confirmed targets here, under `"|{canonical path}"` ([`binding_scope`]).
     pub personal: HashMap<String, HashMap<String, PersonalSession>>,
     /// High-water marks: the newest state this PC saw of each vault file, by
     /// [`mark_key`]. A file below it was put back and is not taken over. Owned by the core.
     pub marks: HashMap<String, MarkDto>,
+    /// The vault files whose sessions this PC took over as confirmed (M5), by [`mark_key`]:
+    /// the baseline made on the first open with 1.3. A vault known here by its `vault_id`,
+    /// or another one at a known path, is never taken over again. Owned by the core.
+    pub binding_baseline: HashSet<String>,
 }
 
 /// The newest state of a vault file seen on this PC (see [`rm_vault::Floor`]). Nothing
@@ -162,6 +167,63 @@ fn path_of(key: &str) -> &str {
     key.split_once('|').map_or(key, |(_, p)| p)
 }
 
+/// Where this PC keeps the confirmed targets of a vault's sessions in `personal`: its
+/// `vault_id`, or `"|{canonical path}"` for a vault without one (like [`mark_key`]).
+pub fn binding_scope(vault_id: Option<Uuid>, canonical: &str) -> String {
+    match vault_id {
+        Some(id) => id.to_string(),
+        None => mark_key(None, canonical),
+    }
+}
+
+/// The [`binding_scope`] a baseline entry ([`mark_key`]) stands for.
+fn scope_of_mark_key(key: &str) -> String {
+    match key.split_once('|') {
+        Some((id, _)) if !id.is_empty() => id.to_string(),
+        _ => key.to_string(),
+    }
+}
+
+/// Where a stored secret of a session comes from (M5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretSource {
+    /// The session's own password or key.
+    Own,
+    /// A central entry (its id).
+    Credential(Uuid),
+    /// No stored secret.
+    None,
+}
+
+/// A session's target as this PC confirmed it (M5): its stored secret goes nowhere else.
+/// Nothing secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    /// [`crate::hostkeys::normalize_host`].
+    pub host: String,
+    pub port: u16,
+    /// The user name it logs in with: a central entry's own, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    pub secret: SecretSource,
+    /// VNC: the SSH session it tunnels through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<Uuid>,
+    /// The SSH host key or RDP certificate (SHA-256) this PC last trusted at this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+impl Binding {
+    /// The same target and source of the secret; the fingerprint does not count.
+    pub fn same_target(&self, other: &Binding) -> bool {
+        (&self.host, self.port, &self.username, &self.secret, self.tunnel)
+            == (&other.host, other.port, &other.username, &other.secret, other.tunnel)
+    }
+}
+
 /// What a user sets for a session of a team vault for themselves; `None` = the vault's
 /// value applies. Nothing secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +237,9 @@ pub struct PersonalSession {
     /// The Telnet warning was confirmed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insecure_ack: Option<bool>,
+    /// The target this PC confirmed for the session's stored secret (M5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<Binding>,
 }
 
 impl Default for Settings {
@@ -187,6 +252,7 @@ impl Default for Settings {
             pending_recovery: None,
             personal: HashMap::new(),
             marks: HashMap::new(),
+            binding_baseline: HashSet::new(),
         }
     }
 }
@@ -280,8 +346,86 @@ impl Settings {
             t.favorite = p.favorite.or(t.favorite);
             t.font_size = p.font_size.or(t.font_size);
             t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
+            t.binding = p.binding.or(t.binding.take());
         }
         true
+    }
+
+    /// The target this PC confirmed for `session` under `scope` ([`binding_scope`]).
+    pub fn binding(&self, scope: &str, session: Uuid) -> Option<&Binding> {
+        self.personal.get(scope)?.get(&session.to_string())?.binding.as_ref()
+    }
+
+    /// Confirm `b` for `session` under `scope`. Returns whether anything changed.
+    pub fn set_binding(&mut self, scope: &str, session: Uuid, b: Binding) -> bool {
+        let slot = &mut self.personal.entry(scope.to_string()).or_default().entry(session.to_string()).or_default().binding;
+        if slot.as_ref() == Some(&b) {
+            return false;
+        }
+        *slot = Some(b);
+        true
+    }
+
+    /// The confirmed targets kept under `from` belong to `to` now (the open vault changed its
+    /// `vault_id`). With `take`, they leave `from` and win over those under `to`; without,
+    /// they are copied where `to` has none. Returns whether anything changed.
+    pub fn carry_bindings(&mut self, from: &str, to: &str, take: bool) -> bool {
+        if from == to {
+            return false;
+        }
+        let Some(source) = self.personal.get_mut(from) else { return false };
+        let mut carried = Vec::new();
+        for (session, p) in source.iter_mut() {
+            let b = if take { p.binding.take() } else { p.binding.clone() };
+            if let Some(b) = b {
+                carried.push((session.clone(), b));
+            }
+        }
+        if take {
+            source.retain(|_, p| *p != PersonalSession::default());
+            if source.is_empty() {
+                self.personal.remove(from);
+            }
+        }
+        let mut changed = take && !carried.is_empty();
+        let target = self.personal.entry(to.to_string()).or_default();
+        for (session, b) in carried {
+            let slot = &mut target.entry(session).or_default().binding;
+            if take || slot.is_none() {
+                changed |= slot.as_ref() != Some(&b);
+                *slot = Some(b);
+            }
+        }
+        if target.is_empty() {
+            self.personal.remove(to);
+        }
+        changed
+    }
+
+    /// Did this PC take over the sessions of this vault before (M5)? A team vault counts by
+    /// its `vault_id` (at any path), a vault without one by its path.
+    pub fn has_binding_baseline(&self, vault_id: Option<Uuid>, canonical: &str) -> bool {
+        match vault_id {
+            Some(id) => {
+                let id = id.to_string();
+                self.binding_baseline.iter().any(|k| k.split_once('|').is_some_and(|(i, _)| i == id))
+            }
+            None => self.binding_baseline.contains(&mark_key(None, canonical)),
+        }
+    }
+
+    /// The [`binding_scope`]s of the vaults this PC took over at `canonical` (sorted).
+    pub fn baseline_scopes_at(&self, canonical: &str) -> Vec<String> {
+        let mut v: Vec<String> =
+            self.binding_baseline.iter().filter(|k| path_of(k) == canonical).map(|k| scope_of_mark_key(k)).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// A new vault was created at `canonical`: what this PC took over there before is past.
+    pub fn forget_baseline_of_path(&mut self, canonical: &str) {
+        self.binding_baseline.retain(|k| path_of(k) != canonical);
     }
 }
 
@@ -454,7 +598,66 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "marks", "pendingRecovery", "personal", "recentVaults"]);
+        assert_eq!(
+            keys,
+            ["autolockMinutes", "bindingBaseline", "copyOnSelect", "language", "marks", "pendingRecovery", "personal", "recentVaults"]
+        );
+    }
+
+    fn binding(host: &str) -> Binding {
+        Binding {
+            host: host.into(),
+            port: 22,
+            username: Some("admin".into()),
+            secret: SecretSource::Credential(Uuid::from_u128(7)),
+            tunnel: None,
+            fingerprint: Some("SHA256:a".into()),
+        }
+    }
+
+    #[test]
+    fn bindings_are_kept_per_scope_and_carried_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = Settings::default();
+        let path = binding_scope(None, r"\\server\team\a.rmvault");
+        assert_eq!(path, r"|\\server\team\a.rmvault");
+        assert!(s.set_binding(&path, session, binding("web01")));
+        assert!(!s.set_binding(&path, session, binding("web01")), "unchanged");
+        s.personal_session_mut(vault, session).favorite = Some(true);
+        // copied where the target has none
+        assert!(s.carry_bindings(&path, &vault.to_string(), false));
+        assert_eq!(s.binding(&path, session), Some(&binding("web01")), "still there");
+        assert_eq!(s.binding(&vault.to_string(), session), Some(&binding("web01")));
+        // taken: wins and leaves the source
+        assert!(s.set_binding(&path, session, binding("web02")));
+        assert!(s.carry_bindings(&path, &vault.to_string(), true));
+        assert_eq!(s.binding(&vault.to_string(), session), Some(&binding("web02")));
+        assert!(!s.personal.contains_key(&path), "nothing left under the path");
+        assert_eq!(s.personal_session(vault, session).and_then(|p| p.favorite), Some(true), "other values stay");
+        s.save(dir.path()).unwrap();
+        let json = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(json.contains("\"credential\": \"00000000-0000-0000-0000-000000000007\""), "{json}");
+        assert_eq!(Settings::load(dir.path()).binding(&vault.to_string(), session), Some(&binding("web02")));
+        let mut fp_only = binding("web02");
+        fp_only.fingerprint = None;
+        assert!(fp_only.same_target(&binding("web02")) && !binding("web01").same_target(&binding("web02")));
+    }
+
+    #[test]
+    fn baseline_is_known_by_vault_id_or_path() {
+        let id = Uuid::new_v4();
+        let mut s = Settings::default();
+        s.binding_baseline.insert(mark_key(Some(id), r"c:\a.rmvault"));
+        s.binding_baseline.insert(mark_key(None, r"c:\b.rmvault"));
+        assert!(s.has_binding_baseline(Some(id), r"d:\elsewhere.rmvault"), "a vault_id counts at any path");
+        assert!(!s.has_binding_baseline(None, r"c:\a.rmvault"));
+        assert!(s.has_binding_baseline(None, r"c:\b.rmvault"));
+        assert!(!s.has_binding_baseline(Some(Uuid::new_v4()), r"c:\b.rmvault"));
+        assert_eq!(s.baseline_scopes_at(r"c:\a.rmvault"), [id.to_string()]);
+        assert_eq!(s.baseline_scopes_at(r"c:\b.rmvault"), [r"|c:\b.rmvault".to_string()]);
+        s.forget_baseline_of_path(r"c:\a.rmvault");
+        assert!(!s.has_binding_baseline(Some(id), r"c:\a.rmvault"));
     }
 
     fn floor(revision: u64, key: u8) -> Floor {

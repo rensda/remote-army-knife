@@ -15,7 +15,8 @@ use ironrdp_connector::{ClientConnector, ConnectionOutcome, ConnectionResult, Co
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
-use super::cert::{CertAsk, CertGate, CertState, CertStatus, CertStatusLookup};
+use super::cert::{CertAsk, CertGate, CertState, CertStatusLookup};
+pub use crate::hostkeys::KnownCert;
 use super::config::{build_config, split_account};
 use super::RdpParams;
 
@@ -75,8 +76,10 @@ pub trait RdpUi: Send + Sync {
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer>;
     /// Remember a confirmed certificate (called only after a TLS session with it succeeded).
     fn trust_cert(&self, host: &str, port: u16, fingerprint: &str);
-    /// The remembered certificate fingerprint for host:port, if any.
-    fn known_cert(&self, host: &str, port: u16) -> Option<String>;
+    /// What the vault and this PC know about the certificate of host:port.
+    fn known_cert(&self, host: &str, port: u16) -> KnownCert;
+    /// A TLS session with this pinned certificate (known or just confirmed) succeeded.
+    fn cert_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
 }
 
 /// Outcome of one network attempt.
@@ -286,13 +289,9 @@ async fn attempt_inner(
     })?;
     let tcp = framed.into_inner_no_leftover();
 
-    // The TLS callback must own its data: take the remembered fingerprint now.
+    // The TLS callback must own its data: take what is remembered now.
     let known = ui.known_cert(&p.host, p.port);
-    let lookup: CertStatusLookup = Arc::new(move |fp: &str| match &known {
-        Some(k) if k == fp => CertStatus::Trusted,
-        Some(k) => CertStatus::Changed { old_fingerprint: k.clone() },
-        None => CertStatus::Unknown,
-    });
+    let lookup: CertStatusLookup = Arc::new(move |fp: &str| known.status(fp));
     let gate = CertGate::new(lookup, confirmed.clone());
     let (tls, cert) = match ironrdp_tls::upgrade_with_certificate_validation_callback(tcp, &p.host, gate.callback()).await {
         Ok(v) => v,
@@ -308,6 +307,9 @@ async fn attempt_inner(
     // succeeded, even if the login fails afterwards.
     if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
         ui.trust_cert(&p.host, p.port, fp);
+    }
+    if let Some(fp) = gate.accepted() {
+        ui.cert_accepted(&p.host, p.port, &fp);
     }
     let Some(password) = password else {
         return Ok(Step::AskPassword);
@@ -399,8 +401,8 @@ mod tests {
         fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
             self.log.lock().unwrap().push(format!("trust {host}:{port} {fingerprint}"));
         }
-        fn known_cert(&self, _host: &str, _port: u16) -> Option<String> {
-            None
+        fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
+            KnownCert::default()
         }
     }
 
@@ -424,7 +426,7 @@ mod tests {
     }
 
     fn ask(fp: &str) -> Result<Step<u32>, RdpError> {
-        Ok(Step::AskCert(CertAsk { fingerprint: fp.into(), old_fingerprint: None, name_mismatch: false }))
+        Ok(Step::AskCert(CertAsk { fingerprint: fp.into(), old_fingerprint: None, name_mismatch: false, changed_by: None }))
     }
 
     #[tokio::test]
@@ -461,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn changed_cert_passes_old_fingerprint() {
         let ui = FakeUi { confirm: Mutex::new(vec![false]), ..Default::default() };
-        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk { fingerprint: "NEW".into(), old_fingerprint: Some("OLD".into()), name_mismatch: false }))]);
+        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk { fingerprint: "NEW".into(), old_fingerprint: Some("OLD".into()), name_mismatch: false, changed_by: None }))]);
         let _ = drive("dc", 3389, "alice", None, &ui, f).await;
         assert_eq!(ui.log(), vec!["confirm dc:3389 NEW old=Some(\"OLD\")"]);
     }
@@ -601,8 +603,8 @@ mod username_tests {
             Some(LoginAnswer { username: "CORP\\bob".into(), password: Zeroizing::new("pw2".into()), save: true })
         }
         fn trust_cert(&self, _: &str, _: u16, _: &str) {}
-        fn known_cert(&self, _: &str, _: u16) -> Option<String> {
-            None
+        fn known_cert(&self, _: &str, _: u16) -> KnownCert {
+            KnownCert::default()
         }
     }
 

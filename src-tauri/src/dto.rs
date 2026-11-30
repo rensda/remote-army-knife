@@ -408,6 +408,23 @@ pub struct CommandError {
     /// `vault.rolled_back`: the file uses another key (an earlier master password).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_key: Option<bool>,
+    /// `session.target_unconfirmed`: `by`, `old`, `new` (flattened into the error).
+    #[serde(flatten)]
+    pub target: Option<Box<TargetChange>>,
+}
+
+/// Where a session would send its stored secret, unconfirmed on this PC (M5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetChange {
+    /// Who changed the session last (`modified_by`): for the text only, anybody with the
+    /// master password can write any name there.
+    pub by: String,
+    /// The target this PC confirmed; `null` for a session it never confirmed (e.g. new from
+    /// a colleague).
+    pub old: Option<String>,
+    /// Where the stored secret would go now.
+    pub new: String,
 }
 
 impl CommandError {
@@ -415,7 +432,15 @@ impl CommandError {
         Self::with_who(code, None)
     }
     pub fn with_who(code: &str, who: Option<String>) -> Self {
-        CommandError { code: code.to_string(), who, file: None, mark: None, other_key: None }
+        CommandError { code: code.to_string(), who, file: None, mark: None, other_key: None, target: None }
+    }
+    /// `session.target_unconfirmed { by, old, new }` (M5): the stored secret of a session
+    /// would go to `new`, which this PC has not confirmed (it confirmed `old`, if anything).
+    pub fn target_unconfirmed(by: String, old: Option<String>, new: String) -> Self {
+        CommandError {
+            target: Some(Box::new(TargetChange { by, old, new })),
+            ..Self::new("session.target_unconfirmed")
+        }
     }
     pub fn locked() -> Self {
         Self::new("vault.locked")

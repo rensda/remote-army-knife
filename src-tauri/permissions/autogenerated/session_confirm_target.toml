@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-confirm-target"
+description = "Enables the session_confirm_target command without any pre-configured scope."
+commands.allow = ["session_confirm_target"]
+
+[[permission]]
+identifier = "deny-session-confirm-target"
+description = "Denies the session_confirm_target command without any pre-configured scope."
+commands.deny = ["session_confirm_target"]
