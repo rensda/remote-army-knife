@@ -3,9 +3,10 @@ import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, installActivityTracking } from "../api";
+import ConflictDialog from "../components/ConflictDialog";
 import { tabCommands } from "../stores/tabCommands";
 import { useTabs, type Tab } from "../stores/tabs";
-import { useVault } from "../stores/vault";
+import { listenForAutoLock, listenForVaultEvents, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import PromptLayer from "./PromptLayer";
@@ -17,7 +18,8 @@ import { tabMenuItems } from "./tabMenu";
  * A window of its own for one tab ("Open in new window"), e.g. on a second monitor. It
  * connects by itself; the vault and the connections live in the core, shared with the main
  * window. While the vault is locked the window is covered; unlocking happens in the main
- * window. Closing the last tab closes the window.
+ * window. Background refreshes and save problems are shown here as well. Closing the last tab
+ * closes the window.
  */
 export default function DetachedWindow() {
   const { t } = useTranslation();
@@ -30,7 +32,9 @@ export default function DetachedWindow() {
     const stopTracking = installActivityTracking();
     const refresh = () => useVault.getState().refresh().catch(() => {});
     void refresh();
-    const subs = [listen("vault-locked", refresh), listen("vault-unlocked", refresh)];
+    // A colleague's save and the save-problem dialogs reach this window too (a zoom saved
+    // here can ask the team-upgrade question); locking closes such a dialog.
+    const subs = [listenForAutoLock(), listen("vault-unlocked", refresh), listenForVaultEvents()];
     // StrictMode (dev) starts this effect twice: only the run still mounted opens the tab.
     let cancelled = false;
     api
@@ -109,6 +113,7 @@ export default function DetachedWindow() {
       <StatusBar />
       <PromptLayer tab={active} locked={locked} />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {!locked && <ConflictDialog />}
     </div>
   );
 }

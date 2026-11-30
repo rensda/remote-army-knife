@@ -64,6 +64,12 @@ test("every core error code has a translation", () => {
     "folder.not_found",
     "input.invalid",
     "clipboard.unavailable",
+    "vault.upgrade_question",
+    "vault.merge_conflict",
+    "vault.busy",
+    "vault.password_changed",
+    "session.changed_elsewhere",
+    "credential.changed_elsewhere",
     "unknown",
   ]) {
     expect(lookup(en, `errors.${c}`), c).toBeTruthy();
@@ -74,4 +80,14 @@ test("no_visible_text_says_remotemanager", () => {
   for (const [name, l] of Object.entries({ en, de, fr, es, it })) {
     for (const k of flatKeys(l)) expect(lookup(l, k) as string, `${name}:${k}`).not.toMatch(/RemoteManager/);
   }
+});
+
+test("shared_vault_texts_are_the_fixed_ones", () => {
+  expect(lookup(de, "team.upgrade_text")).toBe(
+    "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.2 und neuer öffnen. Umstellen?",
+  );
+  expect(lookup(de, "status.refreshed")).toBe("Tresor aktualisiert (von {{who}}, {{time}})");
+  expect(lookup(de, "status.restored")).toBe("Wiederhergestellt, weil noch verwendet: {{names}}");
+  expect(lookup(de, "team.changed_elsewhere")).toBe("{{who}} hat das inzwischen geändert. Ihre Version speichern?");
+  expect(lookup(de, "conflict.busy_text")).toMatch(/^Tresor wird gerade von \{\{who\}\} gespeichert/);
 });

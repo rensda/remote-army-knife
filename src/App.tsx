@@ -7,7 +7,7 @@ import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
 import { useTabs } from "./stores/tabs";
-import { listenForAutoLock, useVault } from "./stores/vault";
+import { listenForAutoLock, listenForVaultEvents, useVault } from "./stores/vault";
 import type { LockHolder } from "./types";
 
 type Screen = { kind: "auto" } | { kind: "create" } | { kind: "unlock"; path: string };
@@ -22,10 +22,10 @@ export default function App() {
     refresh().catch(() => {});
     loadSettings().catch(() => {});
     const stopTracking = installActivityTracking();
-    const unlisten = listenForAutoLock();
+    const subs = [listenForAutoLock(), listenForVaultEvents()];
     return () => {
       stopTracking();
-      unlisten.then((f) => f()).catch(() => {});
+      subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
   }, [refresh, loadSettings]);
 

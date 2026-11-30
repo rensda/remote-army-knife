@@ -22,10 +22,15 @@
       "backup_not_rotated": "The master password was changed, but the old backup file (.bak) is in use and could not be replaced. It still opens with the old password; delete it once it is free.",
       "io": "The file could not be read or written. Check that it is not read-only or in use.",
       "serialization": "The vault contents could not be read.",
-      "locked": "The vault is locked."
+      "locked": "The vault is locked.",
+      "upgrade_question": "The vault has to be converted for team use before this change can be saved.",
+      "merge_conflict": "Someone else changed the same entries. Choose which version to keep.",
+      "busy": "The vault is being saved on another computer right now. Try again in a moment.",
+      "password_changed": "The master password of this vault was changed. Enter the new one to save."
     },
     "session": {
-      "not_found": "The session no longer exists."
+      "not_found": "The session no longer exists.",
+      "changed_elsewhere": "The session was changed elsewhere in the meantime."
     },
     "folder": {
       "not_found": "The folder no longer exists."
@@ -101,6 +106,9 @@
     "log": {
       "write_failed": "The recording could not be written and was stopped (disk full or folder not writable?).",
       "start_failed": "The recording could not be started: the folder cannot be written."
+    },
+    "credential": {
+      "changed_elsewhere": "The entry was changed elsewhere in the meantime."
     }
   },
   "welcome": {
@@ -142,7 +150,9 @@
     "password": "Master password",
     "missing_title": "Vault file not found",
     "missing_text": "The vault file could not be found, for example because the USB drive was removed. Your changes are still here. Reconnect the drive and try again, or save them as a copy.",
-    "retry": "Try again"
+    "retry": "Try again",
+    "busy_title": "Vault is being saved",
+    "busy_text": "The vault is being saved by {{who}} right now. Your change is still here; try again in a moment."
   },
   "menu": {
     "file": "File",
@@ -202,7 +212,12 @@
     "scaled": "scaled",
     "vnc": "VNC · {{target}}",
     "vnc_tunnel": "via SSH tunnel {{name}}",
-    "view_only": "View only"
+    "view_only": "View only",
+    "refreshed": "Vault refreshed (by {{who}}, {{time}})",
+    "refreshed_unknown": "Vault refreshed ({{time}})",
+    "restored": "Restored because still in use: {{names}}",
+    "pending": "A change has not been saved yet.",
+    "save_again": "Save again"
   },
   "settings": {
     "title": "Settings",
@@ -313,7 +328,8 @@
     "old": "Current master password",
     "new": "New master password",
     "repeat": "Repeat new master password",
-    "done": "The master password has been changed."
+    "done": "The master password has been changed.",
+    "busy": "The vault is being saved by {{who}} right now. Try again in a moment."
   },
   "export": {
     "done": "Backup copy saved."
@@ -498,5 +514,34 @@
   },
   "detached": {
     "locked": "The vault is locked. Unlock it in the main window."
+  },
+  "team": {
+    "upgrade_title": "Team vault",
+    "upgrade_text": "This vault will be converted for team use. Afterwards only RAK 1.2 and newer can open it. Convert?",
+    "upgrade_hint": "Team use: changes made at the same time are merged, favourites stay personal. No: this change is saved in the previous format, and you will be asked again the next time the vault is opened.",
+    "merge_title": "Changed at the same time",
+    "merge_text": "These entries were changed by you and by someone else at the same time. Choose which version to keep.",
+    "merge_again": "Someone saved again meanwhile. Please choose again.",
+    "kind_Folder": "Folder",
+    "kind_Session": "Session",
+    "kind_Credential": "Credential",
+    "kind_KnownHost": "Known host",
+    "conflict_modified": "Changed on both sides",
+    "conflict_deleted_theirs": "Deleted elsewhere, changed by you",
+    "conflict_deleted_mine": "Deleted by you, changed elsewhere",
+    "mine": "My version",
+    "theirs": "Version by {{who}}",
+    "theirs_unknown": "Other version",
+    "all_mine": "All mine",
+    "all_theirs": "All by {{who}}",
+    "all_theirs_unknown": "All others",
+    "save_choice": "Save choice",
+    "password_title": "Master password changed",
+    "password_text": "The master password of this vault was changed on another computer. Enter the new password to continue. Until then nothing is saved; your changes stay here.",
+    "password_new": "New master password",
+    "password_continue": "Continue",
+    "changed_elsewhere": "{{who}} has changed this in the meantime. Save your version?",
+    "changed_elsewhere_unknown": "This was changed elsewhere in the meantime. Save your version?",
+    "upgrade_later": "Decide later"
   }
 }

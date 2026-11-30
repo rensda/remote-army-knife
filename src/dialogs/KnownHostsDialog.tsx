@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
+import { keepsChange, useVault } from "../stores/vault";
 import type { KnownHost } from "../types";
 
 /** List of trusted server keys; removing one makes the next connection ask again. */
@@ -18,18 +19,21 @@ export default function KnownHostsDialog({ onClose }: { onClose: () => void }) {
       .then(setHosts)
       .catch((e) => setError(e instanceof ApiError ? e.code : "unknown"));
 
+  // Again after a colleague's save was taken over.
+  const lastRefresh = useVault((s) => s.lastRefresh);
   useEffect(() => {
     load();
-  }, []);
+  }, [lastRefresh]);
 
   const remove = async (h: KnownHost) => {
     setConfirm(null);
     try {
-      await api.knownHostDelete(h.id);
-      await load();
+      await useVault.getState().mutate(() => api.knownHostDelete(h.id));
     } catch (e) {
-      setError(e instanceof ApiError ? e.code : "unknown");
+      // a change waiting in the core is shown by the save-problem dialog
+      if (!keepsChange(e)) setError(e instanceof ApiError ? e.code : "unknown");
     }
+    await load();
   };
 
   return (

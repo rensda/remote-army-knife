@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0 – unreleased
+
+### Team vault on a network drive
+
+Several people can now use one vault on a shared folder (SMB share, mapped drive) at the same time.
+
+- **Live reload:** while unlocked, RAK checks the vault file every 3 seconds. A session a colleague adds or changes shows up without reopening the vault. Open tabs keep running.
+- **No lost changes:** saves are merged per record (session, folder, credential, known host) against what you last loaded. Different records changed at the same time are both kept.
+- **Conflict dialog:** if you and a colleague changed the same record, RAK lists it with the name of the other writer and lets you pick "my version" or "their version" per record, or for all. An open session editor is checked the same way, so a colleague's change is never overwritten silently.
+- **Write lock:** a short `.writing` file next to the vault keeps two saves from overlapping. A lock older than 30 seconds (crashed PC) is removed; if it is busy, RAK offers "Try again".
+- **Personal values stay personal:** favorite, saved font size and the Telnet warning confirmation are stored in your local settings, not in the shared vault. The font size field in the session editor stays a team default.
+- **Who changed what:** the vault records who saved last (`user@PC`) and who changed each record, shown in the conflict dialog.
+- **Master password changed by a colleague:** RAK asks for the new password; until then your changes stay in memory.
+- **Format version 3:** on the first save with 1.2 RAK asks once whether to convert the vault for team use. Everyone in the team needs RAK 1.2 once the vault is converted; RAK 1.1 and 1.0 refuse it with a clear message instead of dropping the new data. Answer "No" to save that one change the 1.1 way; RAK asks again the next time the vault is opened. New vaults are team vaults from the start.
+
 ## 1.1.0 – 2026-11-29
 
 ### Credentials

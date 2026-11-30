@@ -9,11 +9,17 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::format::{decode, encode, new_header, Header};
+use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VERSION};
+use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
+use crate::model::{now_ms, Writer};
+use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
 
 /// Leftover temp files older than this are removed when a vault is opened.
 const STALE_TMP_AGE: Duration = Duration::from_secs(3600);
+
+/// The writer until [`UnlockedVault::set_writer`] is called, and an unknown one.
+const UNKNOWN_WRITER: &str = "?";
 
 /// A decrypted vault. Dropping it wipes the data key.
 pub struct UnlockedVault {
@@ -22,7 +28,46 @@ pub struct UnlockedVault {
     dek: Zeroizing<[u8; 32]>,
     /// SHA-256 of the file bytes as last read or written by us.
     loaded_hash: [u8; 32],
+    /// The content of the file as last read or written by us: the base of a merge.
+    base: VaultData,
+    /// `Benutzer@Rechner`, for `modified_by`, `last_writer` and the write lock.
+    writer: String,
+    /// Size and modification time of the file as last read or written by us.
+    stamp: Option<FileStamp>,
     pub data: VaultData,
+}
+
+/// What a save did besides writing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveOutcome {
+    /// Someone else had saved meanwhile and their changes were merged in: the file's last
+    /// writer (`"?"` if unknown).
+    pub merged_from: Option<String>,
+    /// Deleted records the merge brought back because something still refers to them, and
+    /// folders it moved back because crossing moves made a loop.
+    pub restored: Vec<(RecordKind, String)>,
+}
+
+/// Result of [`UnlockedVault::refresh_from`].
+#[derive(Debug, PartialEq)]
+pub enum Refreshed {
+    /// Nothing taken over.
+    Unchanged,
+    /// `data` is the file's state now; `by` is its last writer (`None` if it has none,
+    /// e.g. written by RAK 1.0/1.1).
+    Updated { by: Option<Writer> },
+}
+
+/// Size and modification time of a file: a cheap way to notice that it changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+pub fn file_stamp(path: &Path) -> io::Result<FileStamp> {
+    let m = fs::metadata(path)?;
+    Ok(FileStamp { len: m.len(), modified: m.modified()? })
 }
 
 impl std::fmt::Debug for UnlockedVault {
@@ -48,21 +93,64 @@ pub fn bak_path(path: &Path) -> PathBuf {
 /// Write `bytes` to a random temp file next to `path`, flush it to disk and rename it
 /// over `path`. On any error the temp file is removed and `path` is left untouched.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, bytes, || Ok(()))
+}
+
+/// [`write_atomic`], asking `ready` right before the rename: an error there leaves `path`
+/// untouched as well.
+fn write_atomic_with<E: From<io::Error>>(
+    path: &Path,
+    bytes: &[u8],
+    ready: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(io::Error::other)?;
     let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
     let tmp = with_suffix(path, &format!(".tmp-{hex}"));
-    let result = (|| {
+    let result = (|| -> Result<(), E> {
         let mut f = File::create_new(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)
+        ready()?;
+        fs::rename(&tmp, path)?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: runs once just before the final rename of a save or password change, e.g. to
+    /// let a colleague take the write lock over or save meanwhile.
+    static BEFORE_RENAME: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn before_rename() {
+    if let Some(f) = BEFORE_RENAME.with(|h| h.borrow_mut().take()) {
+        f();
+    }
+}
+
+#[cfg(not(test))]
+fn before_rename() {}
+
+/// Right before the final rename: we still hold the write lock, and the file is still
+/// `previous`, the state we read (and merged against) under it. A writer that hung for
+/// longer than the stale limit may have lost the lock to a colleague who saved meanwhile;
+/// it must not put an older state back. Otherwise [`VaultError::Busy`]: nothing is written
+/// and the change stays in memory, so a retry merges it with the newer file.
+fn still_ours(path: &Path, lock: &WriteLock, previous: &[u8]) -> Result<(), VaultError> {
+    before_rename();
+    lock.check_held()?;
+    match fs::read(path) {
+        Ok(now) if now == previous => Ok(()),
+        _ => Err(VaultError::Busy { holder: UNKNOWN_WRITER.into() }),
+    }
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
@@ -95,57 +183,237 @@ fn remove_stale_tmp_files(path: &Path) {
     }
 }
 
+/// Conflicts for the caller. Where the other side's author is unknown (they deleted the
+/// record), the file's last writer stands in.
+fn merge_conflict(mut conflicts: Vec<MergeConflict>, theirs: &VaultData) -> VaultError {
+    let last = theirs.last_writer.as_ref().map(|w| w.who.clone());
+    for c in conflicts.iter_mut().filter(|c| c.theirs_by.is_none()) {
+        c.theirs_by.clone_from(&last);
+    }
+    VaultError::MergeConflict(conflicts)
+}
+
 impl UnlockedVault {
+    fn loaded(
+        path: &Path,
+        header: Header,
+        dek: Zeroizing<[u8; 32]>,
+        bytes: &[u8],
+        data: VaultData,
+        stamp: Option<FileStamp>,
+    ) -> UnlockedVault {
+        UnlockedVault {
+            path: path.to_path_buf(),
+            header,
+            dek,
+            loaded_hash: sha256(bytes),
+            base: data.clone(),
+            writer: UNKNOWN_WRITER.into(),
+            stamp,
+            data,
+        }
+    }
+
     /// Create a new, empty vault at `path`. Fails if the file already exists.
     pub fn create(path: &Path, password: &str, kdf: KdfParams) -> Result<UnlockedVault, VaultError> {
+        Self::create_with(path, password, kdf, VaultData::default())
+    }
+
+    /// Create a new vault at `path` holding `data`, in the format version it needs (with a
+    /// `vault_id`: a team vault from the start). Fails if the file already exists.
+    pub fn create_with(path: &Path, password: &str, kdf: KdfParams, data: VaultData) -> Result<UnlockedVault, VaultError> {
         let (header, dek) = new_header(password, kdf)?;
-        let data = VaultData::default();
+        let header = header.for_data(&data)?;
         let bytes = encode(&header, &dek, &data)?;
         write_new(path, &bytes)?;
-        Ok(UnlockedVault { path: path.to_path_buf(), header, dek, loaded_hash: sha256(&bytes), data })
+        Ok(Self::loaded(path, header, dek, &bytes, data, file_stamp(path).ok()))
     }
 
     pub fn open(path: &Path, password: &str) -> Result<UnlockedVault, VaultError> {
         remove_stale_tmp_files(path);
+        // Stamp first: should the file change while we read, the next poll reads it again.
+        let stamp = file_stamp(path).ok();
         let bytes = fs::read(path)?;
         let (header, dek, data) = decode(&bytes, password)?;
-        Ok(UnlockedVault { path: path.to_path_buf(), header, dek, loaded_hash: sha256(&bytes), data })
+        Ok(Self::loaded(path, header, dek, &bytes, data, stamp))
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// `Benutzer@Rechner` written into `modified_by`, `last_writer` and the write lock.
+    pub fn set_writer(&mut self, who: String) {
+        self.writer = who;
+    }
+
+    /// Size and modification time of the file as we last read or wrote it.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        self.stamp
+    }
+
+    /// The content of the file as we last read or wrote it: the base of the next merge.
+    /// `data` minus `base` is the own change not saved yet.
+    pub fn base(&self) -> &VaultData {
+        &self.base
+    }
+
     /// Re-read the file from disk, discarding unsaved in-memory changes.
     pub fn reload(self, password: &str) -> Result<UnlockedVault, VaultError> {
-        UnlockedVault::open(&self.path, password)
+        let mut v = UnlockedVault::open(&self.path, password)?;
+        v.writer = self.writer;
+        Ok(v)
+    }
+
+    fn read_file(&self) -> Result<Vec<u8>, VaultError> {
+        match fs::read(&self.path) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Fails with [`VaultError::Conflict`] if the file changed since we read it, or
     /// [`VaultError::Missing`] if it is gone.
     fn current_file_unchanged(&self) -> Result<Vec<u8>, VaultError> {
-        let on_disk = match fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(VaultError::Missing),
-            Err(e) => return Err(e.into()),
-        };
+        let on_disk = self.read_file()?;
         if sha256(&on_disk) != self.loaded_hash {
             return Err(VaultError::Conflict);
         }
         Ok(on_disk)
     }
 
-    /// Save: conflict check, keep the previous version as `.bak`, then write atomically.
-    pub fn save(&mut self) -> Result<(), VaultError> {
-        let previous = self.current_file_unchanged()?;
-        // Version 2 while central credentials are in use, else 1 (see format.rs).
-        let mut header = self.header.for_data(&self.data)?;
-        header.revision += 1;
-        let bytes = encode(&header, &self.dek, &self.data)?;
-        write_atomic(&bak_path(&self.path), &previous)?;
-        write_atomic(&self.path, &bytes)?;
+    /// Whether a file header uses this vault's data key. Salt and KDF parameters change
+    /// with every new key (password change), so they identify it.
+    fn same_key(&self, h: &Header) -> bool {
+        h.salt == self.header.salt && h.kdf == self.header.kdf
+    }
+
+    /// The write lock `<vault>.writing`. A vanished folder (USB stick removed) is
+    /// [`VaultError::Missing`], as for the file itself.
+    fn write_lock(&self) -> Result<WriteLock, VaultError> {
+        match writelock::acquire(&self.path, &self.writer, writelock::TIMEOUT) {
+            Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
+            other => other,
+        }
+    }
+
+    /// Memory in step with the file just written (still under the write lock).
+    fn written(&mut self, header: Header, bytes: &[u8]) {
         self.header = header;
+        self.loaded_hash = sha256(bytes);
+        self.base = self.data.clone();
+        self.stamp = file_stamp(&self.path).ok();
+    }
+
+    /// [`Self::save_with`] without picks.
+    pub fn save(&mut self) -> Result<SaveOutcome, VaultError> {
+        self.save_with(&Picks::new())
+    }
+
+    /// Save under the write lock and keep the previous file as `.bak`.
+    ///
+    /// Is the file still what we last read or wrote, it is simply replaced. Otherwise
+    /// someone else saved meanwhile: a vault without `vault_id` fails with
+    /// [`VaultError::Conflict`] as in 1.1, unless the file has become a team vault (a
+    /// colleague converted it); a team vault is merged record by record with the file and
+    /// written, and takes over the file's `vault_id`. Records both sides changed
+    /// differently fail with [`VaultError::MergeConflict`] until `picks` decides them;
+    /// `data` keeps the own change then. Records new or changed since the last read get `modified_by`. Should
+    /// the write lock have been lost meanwhile (we hung past its stale limit), or the file
+    /// have changed anyway, nothing is written: [`VaultError::Busy`].
+    pub fn save_with(&mut self, picks: &Picks) -> Result<SaveOutcome, VaultError> {
+        let lock = self.write_lock()?;
+        let previous = self.read_file()?;
+        merge::stamp_changes(&self.base, &mut self.data, &self.writer);
+        let mut outcome = SaveOutcome::default();
+        let mut revision = self.header.revision;
+        let mut merged = None;
+        if sha256(&previous) != self.loaded_hash {
+            // Without `vault_id` this is the 1.1 conflict, unless a colleague made the file a
+            // team vault meanwhile (rollout day): then it is merged like a team save, and the
+            // merge takes over their `vault_id`.
+            let their_header = Header::parse(&previous);
+            if self.data.vault_id.is_none() && !their_header.as_ref().is_ok_and(|h| h.version >= TEAM_VERSION) {
+                return Err(VaultError::Conflict);
+            }
+            if !self.same_key(&their_header?) {
+                return Err(VaultError::PasswordChanged);
+            }
+            let (their_header, theirs) = decode_with_dek(&previous, &self.dek)?;
+            let m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
+            revision = revision.max(their_header.revision);
+            let from = theirs.last_writer.map_or_else(|| UNKNOWN_WRITER.to_string(), |w| w.who);
+            outcome = SaveOutcome { merged_from: Some(from), restored: m.restored };
+            merged = Some(m.data);
+        }
+        let data = merged.as_mut().unwrap_or(&mut self.data);
+        data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
+        // Version 3 for a team vault, 2 with central credentials, else 1 (see format.rs).
+        let mut header = self.header.for_data(data)?;
+        header.revision = revision + 1;
+        let bytes = encode(&header, &self.dek, data)?;
+        write_atomic(&bak_path(&self.path), &previous)?;
+        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
+        if let Some(m) = merged {
+            self.data = m;
+        }
+        self.written(header, &bytes);
+        Ok(outcome)
+    }
+
+    /// Take over the file's state, read by the caller without any lock (`bytes`, at
+    /// `stamp`): `data` and the merge base become its content. No key derivation, so
+    /// this is quick.
+    ///
+    /// [`Refreshed::Unchanged`] and nothing taken over: the same content as last read or
+    /// written (only the stamp is kept), bytes older than our own last save or password
+    /// change (read before it finished), or an own change not saved yet. A file with
+    /// another data key (a colleague changed the master password):
+    /// [`VaultError::PasswordChanged`].
+    pub fn refresh_from(&mut self, bytes: &[u8], stamp: FileStamp) -> Result<Refreshed, VaultError> {
+        let hash = sha256(bytes);
+        if hash == self.loaded_hash {
+            self.stamp = Some(stamp);
+            return Ok(Refreshed::Unchanged);
+        }
+        // Every writer takes the larger revision plus one under the write lock, so a
+        // lower one was read before our own write.
+        let their_header = Header::parse(bytes)?;
+        if their_header.revision < self.header.revision {
+            return Ok(Refreshed::Unchanged);
+        }
+        if !self.same_key(&their_header) {
+            return Err(VaultError::PasswordChanged);
+        }
+        if self.data != self.base {
+            return Ok(Refreshed::Unchanged);
+        }
+        let (their_header, data) = decode_with_dek(bytes, &self.dek)?;
+        self.header.revision = their_header.revision;
+        self.loaded_hash = hash;
+        self.stamp = Some(stamp);
+        self.base = data.clone();
+        self.data = data;
+        Ok(Refreshed::Updated { by: self.data.last_writer.clone() })
+    }
+
+    /// Open the file again with its new master password (a colleague changed it) and keep
+    /// working with its key. The own unsaved change is merged onto the file's state, with
+    /// the state before as base. Should that conflict, [`VaultError::MergeConflict`] is
+    /// returned: the new key is in use anyway and `data` keeps the own change, so
+    /// [`Self::save_with`] resolves it. A wrong password changes nothing.
+    pub fn reopen(&mut self, password: &str) -> Result<(), VaultError> {
+        let stamp = file_stamp(&self.path).ok();
+        let bytes = self.read_file()?;
+        let (header, dek, theirs) = decode(&bytes, password)?;
+        self.header = header;
+        self.dek = dek;
+        let m = merge(&self.base, &self.data, &theirs, &Picks::new()).map_err(|c| merge_conflict(c, &theirs))?;
+        self.data = m.data;
+        self.base = theirs;
         self.loaded_hash = sha256(&bytes);
+        self.stamp = stamp;
         Ok(())
     }
 
@@ -158,18 +426,19 @@ impl UnlockedVault {
     /// New salt, new data key, everything re-encrypted. The `.bak` is rewritten with the
     /// new key too, so the old password opens nothing any more. If the `.bak` cannot be
     /// rewritten it is deleted; if even that fails, [`VaultError::BackupNotRotated`] is
-    /// returned — the main file and this vault already use the new password then.
+    /// returned — the main file and this vault already use the new password then. Runs
+    /// under the write lock like [`Self::save_with`], with the same check before the rename.
     pub fn change_password(&mut self, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
-        self.current_file_unchanged()?;
+        let lock = self.write_lock()?;
+        let on_disk = self.current_file_unchanged()?;
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut header = fresh.for_data(&self.data)?;
         header.revision = self.header.revision + 1;
         let bytes = encode(&header, &dek, &self.data)?;
-        write_atomic(&self.path, &bytes)?;
+        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
-        self.header = header;
         self.dek = dek;
-        self.loaded_hash = sha256(&bytes);
+        self.written(header, &bytes);
 
         let bak_file = bak_path(&self.path);
         let bak = encode(&self.header, &self.dek, &self.data)?;
@@ -184,14 +453,10 @@ impl UnlockedVault {
     }
 
     /// Whether the vault file at `path` uses this vault's key, e.g. a copy made with
-    /// [`Self::save_as_copy`]. Salt and KDF parameters change with every new key, so they
-    /// identify it (the wrapped key itself differs between format versions). Unreadable
-    /// files: `false`.
+    /// [`Self::save_as_copy`] (the wrapped key itself differs between format versions).
+    /// Unreadable files: `false`.
     pub fn shares_key_with(&self, path: &Path) -> bool {
-        fs::read(path)
-            .ok()
-            .and_then(|b| Header::parse(&b).ok())
-            .is_some_and(|h| h.salt == self.header.salt && h.kdf == self.header.kdf)
+        fs::read(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
     }
 
     /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
@@ -210,5 +475,116 @@ impl UnlockedVault {
     pub fn export_backup(&self, dest: &Path) -> Result<(), VaultError> {
         let bytes = self.current_file_unchanged()?;
         write_new(dest, &bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Folder, Uuid};
+
+    fn team(dir: &Path) -> PathBuf {
+        let p = dir.join("team.rmvault");
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_with(&p, "pw", KdfParams::MIN, data).unwrap();
+        p
+    }
+
+    fn opened_by(p: &Path, who: &str) -> UnlockedVault {
+        let mut v = UnlockedVault::open(p, "pw").unwrap();
+        v.set_writer(who.into());
+        v
+    }
+
+    fn folder(name: &str) -> Folder {
+        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None }
+    }
+
+    fn names(d: &VaultData) -> Vec<String> {
+        let mut n: Vec<String> = d.folders.iter().map(|f| f.name.clone()).collect();
+        n.sort();
+        n
+    }
+
+    fn tmp_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp-"))
+            .collect()
+    }
+
+    /// Run `f` once just before the next final rename on this thread.
+    fn on_rename(f: impl FnOnce() + 'static) {
+        BEFORE_RENAME.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    /// The writer that hangs: a save or a password change.
+    fn write(v: &mut UnlockedVault, change_password: bool) -> Result<(), VaultError> {
+        if change_password {
+            v.change_password("neu", KdfParams::MIN)
+        } else {
+            v.save().map(|_| ())
+        }
+    }
+
+    #[test]
+    fn stolen_lock_is_detected_before_rename() {
+        for change_password in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = team(dir.path());
+            let mut a = opened_by(&p, "a@pc1");
+            a.data.folders.push(folder("from-a"));
+            let before = fs::read(&p).unwrap();
+            // A hangs past the stale limit after reading; B takes the write lock over.
+            let lock = writelock::writing_path(&p);
+            let taken = lock.clone();
+            on_rename(move || fs::write(&taken, "b@pc2\n42\n2\n").unwrap());
+
+            match write(&mut a, change_password) {
+                Err(VaultError::Busy { holder }) => assert_eq!(holder, "b@pc2"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(fs::read(&p).unwrap(), before, "nothing renamed over the file");
+            assert_eq!(fs::read_to_string(&lock).unwrap(), "b@pc2\n42\n2\n", "B's lock stays");
+            assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+            assert_eq!(names(&a.data), ["from-a"], "the change stays in memory");
+
+            // B is done: the retry writes it.
+            fs::remove_file(&lock).unwrap();
+            write(&mut a, change_password).unwrap();
+            let pw = if change_password { "neu" } else { "pw" };
+            assert_eq!(names(&UnlockedVault::open(&p, pw).unwrap().data), ["from-a"]);
+        }
+    }
+
+    #[test]
+    fn file_changed_under_us_is_detected_before_rename() {
+        for change_password in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = team(dir.path());
+            let original = fs::read(&p).unwrap();
+            let mut a = opened_by(&p, "a@pc1");
+            a.data.folders.push(folder("from-a"));
+            // B's save, landing while A hangs after reading the file (A's lock unchanged).
+            let mut b = opened_by(&p, "b@pc2");
+            b.data.folders.push(folder("from-b"));
+            b.save().unwrap();
+            let newer = fs::read(&p).unwrap();
+            fs::write(&p, &original).unwrap();
+            let (target, landed) = (p.clone(), newer.clone());
+            on_rename(move || fs::write(&target, &landed).unwrap());
+
+            let r = write(&mut a, change_password);
+            assert!(matches!(r, Err(VaultError::Busy { .. })), "{r:?}");
+            assert_eq!(fs::read(&p).unwrap(), newer, "B's save is not overwritten");
+            assert!(!writelock::writing_path(&p).exists(), "A's own lock is released");
+            assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+            assert_eq!(names(&a.data), ["from-a"], "the change stays in memory");
+
+            // The retry merges with B's state.
+            a.save().unwrap();
+            assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a", "from-b"]);
+        }
     }
 }

@@ -4,18 +4,20 @@ import { vi } from "vitest";
 import DetachedWindow from "./DetachedWindow";
 import { api } from "../api";
 import { useTabs } from "../stores/tabs";
+import { useVault } from "../stores/vault";
 
 const close = vi.hoisted(() => vi.fn(async () => {}));
-const listeners = vi.hoisted(() => new Map<string, () => void>());
+const listeners = vi.hoisted(() => new Map<string, (e?: { payload: unknown }) => unknown>());
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ close, setFullscreen: vi.fn(), isFullscreen: async () => false, setTitle: vi.fn() }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (name: string, cb: () => void) => {
+  listen: vi.fn(async (name: string, cb: (e?: { payload: unknown }) => unknown) => {
     listeners.set(name, cb);
     return () => listeners.delete(name);
   }),
+  emit: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => null),
@@ -48,6 +50,7 @@ vi.mock("../api", async (orig) => {
       rdpConnect: vi.fn(async () => {}),
       rdpClose: vi.fn(async () => {}),
       activityPing: vi.fn(async () => {}),
+      vaultTeamUpgrade: vi.fn(async () => {}),
     },
   };
 });
@@ -55,6 +58,7 @@ vi.mock("../api", async (orig) => {
 beforeEach(() => {
   vi.clearAllMocks();
   useTabs.setState({ tabs: [], activeId: null });
+  useVault.setState({ saveProblem: null, problemWho: null, lastRefresh: null, restored: null });
 });
 
 test("shows_the_tab_it_was_opened_for_and_connects", async () => {
@@ -91,4 +95,40 @@ test("strict_mode_double_start_opens_the_tab_once", async () => {
   await new Promise((r) => setTimeout(r, 20));
   expect(screen.getAllByRole("tab")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "New connection" })).not.toBeInTheDocument();
+});
+
+test("detached_window_refreshes_on_vault_refreshed", async () => {
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /dc01/ });
+  await waitFor(() => expect(api.tree).toHaveBeenCalled());
+  vi.mocked(api.tree).mockClear();
+  await act(async () => {
+    await listeners.get("vault-refreshed")?.({ payload: { by: "b@pc2", at: Date.now() } });
+  });
+  expect(api.tree).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText(/Vault refreshed \(by b@pc2/)).toBeInTheDocument();
+});
+
+test("detached_window_shows_the_save_problem_dialogs", async () => {
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /dc01/ });
+  await act(async () => {
+    await listeners.get("vault-save-problem")?.({ payload: { code: "vault.upgrade_question", who: null } });
+  });
+  expect(await screen.findByText(/converted for team use/)).toBeInTheDocument();
+});
+
+test("answer_in_one_window_closes_the_dialog_in_the_others", async () => {
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /dc01/ });
+  await act(async () => {
+    await listeners.get("vault-save-problem")?.({ payload: { code: "vault.upgrade_question", who: null } });
+  });
+  expect(await screen.findByText(/converted for team use/)).toBeInTheDocument();
+  // "Nein" in the main window
+  await act(async () => {
+    await listeners.get("vault-save-problem-cleared")?.({ payload: { from: "main-window" } });
+  });
+  expect(screen.queryByText(/converted for team use/)).not.toBeInTheDocument();
+  expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();
 });

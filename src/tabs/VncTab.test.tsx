@@ -58,6 +58,9 @@ const detail = (options: Partial<SessionDetail["options"]> = {}): SessionDetail 
   hasPassword: false,
   hasPrivateKey: false,
   hasPassphrase: false,
+  modifiedMs: 1000,
+  modifiedBy: null,
+  personal: { favorite: false, fontSize: null, insecureAck: false },
 });
 
 function Harness() {

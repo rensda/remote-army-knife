@@ -22,10 +22,15 @@
       "backup_not_rotated": "La password principale è stata cambiata, ma il vecchio file di backup (.bak) è in uso e non è stato possibile sostituirlo. Si apre ancora con la vecchia password; eliminalo appena è libero.",
       "io": "Impossibile leggere o scrivere il file. Verifica che non sia di sola lettura o in uso.",
       "serialization": "Impossibile leggere il contenuto della cassaforte.",
-      "locked": "La cassaforte è bloccata."
+      "locked": "La cassaforte è bloccata.",
+      "upgrade_question": "La cassaforte deve essere convertita per l’uso in team prima di poter salvare questa modifica.",
+      "merge_conflict": "Qualcun altro ha modificato le stesse voci. Scegli quale versione tenere.",
+      "busy": "La cassaforte è in fase di salvataggio su un altro computer. Riprova tra un attimo.",
+      "password_changed": "La password principale di questa cassaforte è stata cambiata. Inserisci quella nuova per salvare."
     },
     "session": {
-      "not_found": "La sessione non esiste più."
+      "not_found": "La sessione non esiste più.",
+      "changed_elsewhere": "Nel frattempo la sessione è stata modificata altrove."
     },
     "folder": {
       "not_found": "La cartella non esiste più."
@@ -101,6 +106,9 @@
     "log": {
       "write_failed": "Impossibile scrivere la registrazione, che è stata interrotta (disco pieno o cartella non scrivibile?).",
       "start_failed": "Impossibile avviare la registrazione: la cartella non è scrivibile."
+    },
+    "credential": {
+      "changed_elsewhere": "Nel frattempo la voce è stata modificata altrove."
     }
   },
   "welcome": {
@@ -142,7 +150,9 @@
     "password": "Password principale",
     "missing_title": "File della cassaforte non trovato",
     "missing_text": "Il file della cassaforte non è stato trovato, ad esempio perché la chiavetta USB è stata rimossa. Le tue modifiche sono ancora qui. Ricollega l’unità e riprova, oppure salvale come copia.",
-    "retry": "Riprova"
+    "retry": "Riprova",
+    "busy_title": "Salvataggio della cassaforte in corso",
+    "busy_text": "{{who}} sta salvando la cassaforte in questo momento. La tua modifica è ancora qui; riprova tra un attimo."
   },
   "menu": {
     "file": "File",
@@ -202,7 +212,12 @@
     "scaled": "ridimensionato",
     "vnc": "VNC · {{target}}",
     "vnc_tunnel": "tramite tunnel SSH {{name}}",
-    "view_only": "Solo visualizzazione"
+    "view_only": "Solo visualizzazione",
+    "refreshed": "Cassaforte aggiornata (da {{who}}, {{time}})",
+    "refreshed_unknown": "Cassaforte aggiornata ({{time}})",
+    "restored": "Ripristinato perché ancora in uso: {{names}}",
+    "pending": "Una modifica non è ancora stata salvata.",
+    "save_again": "Salva di nuovo"
   },
   "settings": {
     "title": "Impostazioni",
@@ -313,7 +328,8 @@
     "old": "Password principale attuale",
     "new": "Nuova password principale",
     "repeat": "Ripeti nuova password principale",
-    "done": "La password principale è stata cambiata."
+    "done": "La password principale è stata cambiata.",
+    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo."
   },
   "export": {
     "done": "Copia di backup salvata."
@@ -498,5 +514,34 @@
   },
   "detached": {
     "locked": "La cassaforte è bloccata. Sbloccarla nella finestra principale."
+  },
+  "team": {
+    "upgrade_title": "Cassaforte del team",
+    "upgrade_text": "Questa cassaforte verrà convertita per l’uso in team. Dopo potranno aprirla solo RAK 1.2 e versioni successive. Convertire?",
+    "upgrade_hint": "Uso in team: le modifiche contemporanee vengono unite, i preferiti restano personali. No: questa modifica viene salvata nel formato precedente e la domanda verrà riproposta alla prossima apertura della cassaforte.",
+    "merge_title": "Modificato contemporaneamente",
+    "merge_text": "Queste voci sono state modificate contemporaneamente da te e da qualcun altro. Scegli quale versione tenere.",
+    "merge_again": "Nel frattempo qualcuno ha salvato di nuovo. Scegli di nuovo.",
+    "kind_Folder": "Cartella",
+    "kind_Session": "Sessione",
+    "kind_Credential": "Credenziale",
+    "kind_KnownHost": "Host noto",
+    "conflict_modified": "Modificato da entrambe le parti",
+    "conflict_deleted_theirs": "Eliminato altrove, modificato da te",
+    "conflict_deleted_mine": "Eliminato da te, modificato altrove",
+    "mine": "La mia versione",
+    "theirs": "Versione di {{who}}",
+    "theirs_unknown": "Altra versione",
+    "all_mine": "Tutte le mie",
+    "all_theirs": "Tutte quelle di {{who}}",
+    "all_theirs_unknown": "Tutte le altre",
+    "save_choice": "Salva la scelta",
+    "password_title": "Password principale cambiata",
+    "password_text": "La password principale di questa cassaforte è stata cambiata su un altro computer. Inserisci la nuova password per continuare. Fino ad allora non viene salvato nulla; le tue modifiche restano qui.",
+    "password_new": "Nuova password principale",
+    "password_continue": "Continua",
+    "changed_elsewhere": "{{who}} ha modificato questo elemento nel frattempo. Salvare la tua versione?",
+    "changed_elsewhere_unknown": "Questo elemento è stato modificato altrove nel frattempo. Salvare la tua versione?",
+    "upgrade_later": "Decidi più tardi"
   }
 }

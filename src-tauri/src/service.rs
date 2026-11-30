@@ -1,12 +1,13 @@
 //! All vault logic behind the Tauri commands, testable without a window.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rm_vault::lockfile;
 use rm_vault::{
-    now_ms, Auth, Credential, Folder, KdfParams, Protocol, Secret, Session, UnlockedVault, Uuid, VaultData,
-    VaultError,
+    now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
+    FileStamp, Refreshed, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
 use crate::dto::*;
@@ -15,7 +16,7 @@ use crate::rdp::RdpParams;
 use crate::vnc::VncParams;
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
-use crate::settings::Settings;
+use crate::settings::{PersonalSession, Settings};
 use rm_vault::SessionOptions;
 use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
@@ -32,6 +33,16 @@ pub fn backoff(failures: u32) -> Duration {
     Duration::from_millis(ms.min(8_000))
 }
 
+/// What [`VaultService::apply_refresh`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    Unchanged,
+    /// A colleague's save was taken over; `by` is the last writer, if known.
+    Updated { by: Option<String> },
+    /// The file uses another master password: the user has to enter the new one.
+    PasswordChanged,
+}
+
 pub struct VaultService {
     data_dir: PathBuf,
     settings: Settings,
@@ -39,13 +50,116 @@ pub struct VaultService {
     failed_attempts: u32,
     /// Fixed KDF parameters (tests); `None` = calibrate on this machine.
     kdf_override: Option<KdfParams>,
-    /// The vault in memory holds changes the file does not (conflict or missing file).
+    /// The vault in memory holds changes the file does not (see [`Self::commit`]).
     unsaved: bool,
+    /// The user said no to the team upgrade: saved like 1.1 until the vault is opened again.
+    upgrade_declined: bool,
+    /// The team-upgrade question is open (the last save returned `vault.upgrade_question`).
+    /// Only then does `vault_team_upgrade` act: an answer from a dialog another window
+    /// still shows must not convert the vault after the user said no.
+    upgrade_pending: bool,
+    /// Records the last save could not merge (`vault.merge_conflict`), until saved.
+    conflicts: Vec<MergeConflict>,
+    /// Deleted records that saves brought back because something still uses them (names),
+    /// until [`Self::take_restored`].
+    restored: Vec<String>,
 }
 
 /// User name of the logged-in OS user (like OpenSSH when no user is given).
 fn os_user() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "root".into())
+}
+
+/// `Benutzer@Rechner` for `modified_by`, `last_writer` and the write lock; `"?"` if the
+/// Windows logon or computer name is unknown.
+fn writer_name() -> String {
+    match (std::env::var("USERNAME"), std::env::var("COMPUTERNAME")) {
+        (Ok(user), Ok(pc)) if !user.is_empty() && !pc.is_empty() => format!("{user}@{pc}"),
+        _ => "?".into(),
+    }
+}
+
+/// Errors after which a change stays in memory: it is saved by a retry, resolved, or kept
+/// in a recovery copy when the vault is locked. Anything else is undone.
+fn keeps_change(e: &VaultError) -> bool {
+    matches!(
+        e,
+        VaultError::Conflict
+            | VaultError::Missing
+            | VaultError::MergeConflict(_)
+            | VaultError::Busy { .. }
+            | VaultError::PasswordChanged
+    )
+}
+
+/// The team upgrade moves the user's own values out of the vault `v`; returns them per
+/// session. A favorite, Telnet confirmation or zoom changed since the file was read (the
+/// change that asked the question) becomes the user's own value, and the record in memory
+/// gets the file's value back, so it is not written for everyone; the rest of that change
+/// stays shared. Favorites and confirmations already in the file stay everyone's default
+/// and become the user's own values as well. The editor's font size of a session new in
+/// this change is shared, like any editor save in a team vault.
+fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
+    let in_file: HashMap<Uuid, (bool, bool, u16)> =
+        v.base().sessions.iter().map(|s| (s.id, (s.favorite, s.options.insecure_ack, s.options.font_size))).collect();
+    let mut out = Vec::new();
+    for s in &mut v.data.sessions {
+        // A new session is nobody's favorite and confirmed by nobody else.
+        let (favorite, ack, font_size) = in_file.get(&s.id).copied().unwrap_or((false, false, s.options.font_size));
+        let mut p = PersonalSession::default();
+        if s.favorite != favorite {
+            p.favorite = Some(s.favorite);
+            s.favorite = favorite;
+        } else if s.favorite {
+            p.favorite = Some(true);
+        }
+        if s.options.insecure_ack {
+            p.insecure_ack = Some(true);
+            s.options.insecure_ack = ack;
+        }
+        if s.options.font_size != font_size {
+            p.font_size = Some(s.options.font_size);
+            s.options.font_size = font_size;
+        }
+        if p != PersonalSession::default() {
+            out.push((s.id, p));
+        }
+    }
+    out
+}
+
+/// Names of the records a merge restored (folders and credentials).
+fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<String> {
+    restored
+        .iter()
+        .map(|(kind, key)| {
+            let name = match kind {
+                RecordKind::Folder => data.folders.iter().find(|f| f.id.to_string() == *key).map(|f| f.name.clone()),
+                RecordKind::Credential => {
+                    data.credentials.iter().find(|c| c.id.to_string() == *key).map(|c| c.name.clone())
+                }
+                RecordKind::Session | RecordKind::KnownHost => None,
+            };
+            name.unwrap_or_else(|| key.clone())
+        })
+        .collect()
+}
+
+/// An edit form showed the record at `base` (`modified_ms`); saving over a newer state, or
+/// over a deletion (`current` = `None`), needs `overwrite`. `current`: `modified_ms` and
+/// `modified_by` now.
+fn form_up_to_date(
+    base: Option<i64>,
+    overwrite: bool,
+    current: Option<(i64, Option<String>)>,
+    code: &str,
+) -> Res<()> {
+    match (base, current) {
+        (None, _) => Ok(()),
+        _ if overwrite => Ok(()),
+        (Some(b), Some((now, _))) if b == now => Ok(()),
+        (Some(_), current) => Err(CommandError::with_who(code, current.and_then(|(_, by)| by))),
+    }
 }
 
 fn parse_id(s: &str) -> Res<Uuid> {
@@ -77,7 +191,16 @@ fn auth_kind(a: &Auth) -> AuthKind {
     }
 }
 
-fn summary(s: &Session) -> SessionSummary {
+/// The user's own values of `s`: `p` (team vault, local settings) where set, else the vault's.
+fn personal_view(s: &Session, p: Option<&PersonalSession>) -> PersonalSessionDto {
+    PersonalSessionDto {
+        favorite: p.and_then(|p| p.favorite).unwrap_or(s.favorite),
+        font_size: p.and_then(|p| p.font_size),
+        insecure_ack: p.and_then(|p| p.insecure_ack).unwrap_or(s.options.insecure_ack),
+    }
+}
+
+fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
     SessionSummary {
         id: s.id.to_string(),
         folder_id: s.folder.map(|f| f.to_string()),
@@ -86,7 +209,7 @@ fn summary(s: &Session) -> SessionSummary {
         host: s.host.clone(),
         port: s.port,
         username: s.username.clone(),
-        favorite: s.favorite,
+        favorite: personal_view(s, p).favorite,
         auth_kind: auth_kind(&s.auth),
         credential_id: match s.auth {
             Auth::Credential { id } => Some(id.to_string()),
@@ -138,7 +261,18 @@ fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
 impl VaultService {
     pub fn new(data_dir: PathBuf, kdf_override: Option<KdfParams>) -> Self {
         let settings = Settings::load(&data_dir);
-        VaultService { data_dir, settings, vault: None, failed_attempts: 0, kdf_override, unsaved: false }
+        VaultService {
+            data_dir,
+            settings,
+            vault: None,
+            failed_attempts: 0,
+            kdf_override,
+            unsaved: false,
+            upgrade_declined: false,
+            upgrade_pending: false,
+            conflicts: Vec::new(),
+            restored: Vec::new(),
+        }
     }
 
     fn kdf(&self) -> KdfParams {
@@ -158,32 +292,141 @@ impl VaultService {
         Ok(self.vault()?.data.clone())
     }
 
-    /// Persist the in-memory change. If the file changed elsewhere or is gone, the change
-    /// stays in memory so the user can save it as a copy or retry. Any other failure
-    /// (file locked, read-only, disk full) undoes it, so a retry never applies it twice.
-    fn commit(&mut self, before: VaultData) -> Res<()> {
-        let v = self.vault_mut()?;
-        match v.save() {
-            Ok(()) => {
+    /// Write the in-memory state, with `picks` for records both sides changed. A vault
+    /// without `vault_id` is not written before the user answered the team upgrade
+    /// (`vault.upgrade_question`). `Err((error, kept))`: `kept` = the change stays in
+    /// memory and `unsaved` is set (see [`keeps_change`]).
+    fn persist(&mut self, picks: &Picks) -> Result<(), (CommandError, bool)> {
+        let Some(v) = self.vault.as_mut() else { return Err((CommandError::locked(), false)) };
+        if v.data.vault_id.is_none() && !self.upgrade_declined {
+            self.unsaved = true;
+            self.upgrade_pending = true;
+            return Err((CommandError::new("vault.upgrade_question"), true));
+        }
+        self.upgrade_pending = false;
+        let id_before = v.data.vault_id;
+        match v.save_with(picks) {
+            Ok(outcome) => {
+                self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
+                self.conflicts.clear();
+                self.follow_vault_id(id_before);
                 Ok(())
             }
-            Err(e @ (VaultError::Conflict | VaultError::Missing)) => {
-                self.unsaved = true;
-                Err(e.into())
-            }
             Err(e) => {
-                v.data = before;
-                Err(e.into())
+                let kept = keeps_change(&e);
+                self.unsaved |= kept;
+                let error = CommandError::from(&e);
+                if let VaultError::MergeConflict(c) = e {
+                    self.conflicts = c;
+                }
+                Err((error, kept))
             }
         }
     }
 
-    /// Save the current in-memory state again (retry after `vault.missing`).
+    /// A merge took over a colleague's `vault_id` (they converted the vault first, rollout
+    /// day): the own values kept under the one the vault had `before` move along.
+    fn follow_vault_id(&mut self, before: Option<Uuid>) {
+        let now = self.vault.as_ref().and_then(|v| v.data.vault_id);
+        let (Some(from), Some(to)) = (before, now) else { return };
+        if self.settings.move_personal(from, to) {
+            let _ = self.settings.save(&self.data_dir);
+        }
+    }
+
+    /// Persist the in-memory change. If it cannot be written for now (team upgrade not
+    /// answered, file changed elsewhere or gone, merge conflict, write lock busy, master
+    /// password changed elsewhere), the change stays in memory: it is saved by a retry or
+    /// resolve, or kept in a recovery copy on lock. Any other failure (read-only, disk
+    /// full) undoes it, so a retry never applies it twice.
+    fn commit(&mut self, before: VaultData) -> Res<()> {
+        self.persist(&Picks::new()).map_err(|(e, kept)| {
+            if let (false, Some(v)) = (kept, self.vault.as_mut()) {
+                v.data = before;
+            }
+            e
+        })
+    }
+
+    /// Save the current in-memory state again (retry after `vault.missing` or `vault.busy`).
     pub fn vault_save(&mut self) -> Res<()> {
-        self.vault_mut()?.save()?;
-        self.unsaved = false;
-        Ok(())
+        self.persist(&Picks::new()).map_err(|(e, _)| e)
+    }
+
+    /// The records the last save could not merge.
+    pub fn vault_conflicts(&self) -> Vec<MergeConflictDto> {
+        self.conflicts.iter().map(MergeConflictDto::from).collect()
+    }
+
+    /// Save again with the user's choice per conflicting record. Records that are in
+    /// conflict anew (a colleague saved again meanwhile) are listed again.
+    pub fn vault_resolve(&mut self, picks: Vec<PickDto>) -> Res<()> {
+        let picks: Picks = picks.into_iter().map(|p| ((p.kind, p.key), p.side)).collect();
+        self.persist(&picks).map_err(|(e, _)| e)
+    }
+
+    /// The answer to `vault.upgrade_question`. Yes: the vault gets a `vault_id` (format
+    /// version 3, merging saves, personal values in the local settings) and is saved. No:
+    /// saved like 1.1; asked again the next time it is opened. Without an open question
+    /// (answered already, e.g. in another window) nothing happens.
+    pub fn vault_team_upgrade(&mut self, accept: bool) -> Res<()> {
+        self.vault()?;
+        if !std::mem::take(&mut self.upgrade_pending) {
+            return Ok(());
+        }
+        if !accept {
+            self.upgrade_declined = true;
+            return self.vault_save();
+        }
+        if self.team_id()?.is_some() {
+            return self.vault_save(); // a colleague upgraded it meanwhile
+        }
+        let before = self.snapshot()?;
+        let vault_id = Uuid::new_v4();
+        let v = self.vault_mut()?;
+        let personal = take_personal_out(v);
+        v.data.vault_id = Some(vault_id);
+        let result = self.commit(before);
+        // Kept under the `vault_id` the vault ends up with: a colleague's, should they have
+        // converted it first and the save merged with that (rollout day). None: the save
+        // failed and undid the upgrade (then it is asked again).
+        if let Some(id) = self.vault()?.data.vault_id {
+            for (session, p) in personal {
+                *self.settings.personal_session_mut(id, session) = p;
+            }
+            let _ = self.settings.save(&self.data_dir);
+        }
+        result
+    }
+
+    /// Names of deleted records that saves brought back since the last call, because a
+    /// session or folder still uses them.
+    pub fn take_restored(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.restored)
+    }
+
+    /// The vault's `vault_id` if it is a team vault.
+    fn team_id(&self) -> Res<Option<Uuid>> {
+        Ok(self.vault()?.data.vault_id)
+    }
+
+    /// This user's own values for `s`, if it belongs to a team vault and any are set.
+    fn personal_of(&self, s: &Session) -> Option<&PersonalSession> {
+        self.settings.personal_session(self.vault.as_ref()?.data.vault_id?, s.id)
+    }
+
+    /// Change this user's own values for a session of the team vault `vault_id`: only the
+    /// local settings are written, never the shared file.
+    fn set_personal(&mut self, vault_id: Uuid, session: Uuid, change: impl FnOnce(&mut PersonalSession)) -> Res<()> {
+        change(self.settings.personal_session_mut(vault_id, session));
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
+    }
+
+    /// Use `v`: it writes as this PC's `Benutzer@Rechner`.
+    fn install(&mut self, mut v: UnlockedVault) {
+        v.set_writer(writer_name());
+        self.vault = Some(v);
     }
 
     fn remember(&mut self, path: &Path) {
@@ -204,16 +447,19 @@ impl VaultService {
                 path: Some(v.path().to_string_lossy().into_owned()),
                 name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
                 recovery: self.recovery_path(),
+                unsaved: self.unsaved,
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path() },
+            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false },
         }
     }
 
     pub fn vault_create(&mut self, path: &Path, password: &str) -> Res<VaultStatus> {
         self.vault_lock();
-        let v = UnlockedVault::create(path, password, self.kdf())?;
+        // A team vault from the start: nobody with an older RAK has used it yet.
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
         let _ = lockfile::write(v.path());
-        self.vault = Some(v);
+        self.install(v);
         self.failed_attempts = 0;
         self.remember(path);
         Ok(self.vault_status())
@@ -233,7 +479,7 @@ impl VaultService {
         let lock_holder =
             lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
         let _ = lockfile::write(path);
-        self.vault = Some(v);
+        self.install(v);
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
         }
@@ -273,6 +519,10 @@ impl VaultService {
     /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
     /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
+        self.upgrade_declined = false;
+        self.upgrade_pending = false;
+        self.conflicts.clear();
+        self.restored.clear();
         if let Some(v) = self.vault.take() {
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -322,9 +572,52 @@ impl VaultService {
     pub fn vault_reload(&mut self, password: &str) -> Res<()> {
         let path = self.vault()?.path().to_path_buf();
         let fresh = UnlockedVault::open(&path, password)?;
-        self.vault = Some(fresh);
+        self.install(fresh);
         self.unsaved = false;
+        self.upgrade_pending = false;
+        self.conflicts.clear();
         Ok(())
+    }
+
+    /// Where the background poll looks: the vault file and the stamp it was last read at.
+    /// `None` while locked or while an own change is not saved yet (nothing is taken over).
+    pub fn watch_target(&self) -> Option<(PathBuf, Option<FileStamp>)> {
+        let v = self.vault.as_ref().filter(|_| !self.unsaved)?;
+        Some((v.path().to_path_buf(), v.stamp()))
+    }
+
+    /// Take over the file's state read by the poll (`bytes` at `stamp`, no lock held while
+    /// reading). Checks again that the vault is unlocked and has no unsaved change, as
+    /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file
+    /// keeps the old state, quietly: it is probably being written right now.
+    pub fn apply_refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> Res<RefreshOutcome> {
+        let Some(v) = self.vault.as_mut().filter(|_| !self.unsaved) else { return Ok(RefreshOutcome::Unchanged) };
+        Ok(match v.refresh_from(bytes, stamp) {
+            Ok(Refreshed::Updated { by }) => RefreshOutcome::Updated { by: by.map(|w| w.who) },
+            Err(VaultError::PasswordChanged) => RefreshOutcome::PasswordChanged,
+            Ok(Refreshed::Unchanged) | Err(_) => RefreshOutcome::Unchanged,
+        })
+    }
+
+    /// A colleague changed the master password (`vault.password_changed`): continue with
+    /// the new one. An unsaved change is merged onto the file's state and saved; should
+    /// that conflict, `vault.merge_conflict` lists the records (`vault_conflicts`).
+    pub fn vault_reopen(&mut self, password: &str) -> Res<()> {
+        let v = self.vault_mut()?;
+        let id_before = v.data.vault_id;
+        let reopened = v.reopen(password);
+        v.set_writer(writer_name());
+        self.follow_vault_id(id_before);
+        match reopened {
+            Ok(()) if self.unsaved => self.vault_save(),
+            Ok(()) => Ok(()),
+            Err(VaultError::MergeConflict(c)) => {
+                self.conflicts = c;
+                self.unsaved = true;
+                Err(CommandError::new("vault.merge_conflict"))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     // ----- tree --------------------------------------------------------------------------
@@ -341,7 +634,7 @@ impl VaultService {
                     name: f.name.clone(),
                 })
                 .collect(),
-            sessions: d.sessions.iter().map(summary).collect(),
+            sessions: d.sessions.iter().map(|s| summary(s, self.personal_of(s))).collect(),
         })
     }
 
@@ -361,13 +654,17 @@ impl VaultService {
             Auth::Key { private_key, passphrase } => (false, !private_key.is_empty(), non_empty(passphrase)),
             _ => (false, false, false),
         };
+        let personal = self.personal_of(s);
         Ok(SessionDetail {
-            summary: summary(s),
+            summary: summary(s, personal),
             notes: s.notes.clone(),
             options: s.options.clone().into(),
             has_password,
             has_private_key,
             has_passphrase,
+            modified_ms: s.modified_ms,
+            modified_by: s.modified_by.clone(),
+            personal: personal_view(s, personal),
         })
     }
 
@@ -417,6 +714,17 @@ impl VaultService {
         // An id that does not exist yet is a create with a client-chosen id, so retrying
         // a create never makes a second session.
         let prev = id.and_then(|id| self.vault().ok()?.data.sessions.iter().find(|s| s.id == id).cloned());
+        form_up_to_date(
+            input.base_modified_ms,
+            input.overwrite,
+            prev.as_ref().map(|p| (p.modified_ms, p.modified_by.clone())),
+            "session.changed_elsewhere",
+        )?;
+        let team = self.team_id()?;
+        let same_target = prev.as_ref().is_some_and(|p| {
+            p.host == input.host.trim() && p.port == input.port && p.protocol == input.protocol
+        });
+        let shown_favorite = prev.as_ref().is_some_and(|p| personal_view(p, self.personal_of(p)).favorite);
         let session = Session {
             id: id.unwrap_or_else(Uuid::new_v4),
             folder,
@@ -426,30 +734,51 @@ impl VaultService {
             port: input.port,
             username: input.username.clone().filter(|u| !u.is_empty()),
             auth: build_auth(&input.auth, prev.as_ref().map(|p| &p.auth)),
-            favorite: input.favorite,
+            // In a team vault the editor's tick is personal (below); the vault keeps its value.
+            favorite: match team {
+                Some(_) => prev.as_ref().is_some_and(|p| p.favorite),
+                None => input.favorite,
+            },
             notes: input.notes.clone(),
             options: SessionOptions {
                 // Only `session_ack_insecure` sets this; the editor cannot change it. A new
                 // target (host, port, protocol) means the user is warned again.
-                insecure_ack: prev.as_ref().is_some_and(|p| {
-                    p.options.insecure_ack
-                        && p.host == input.host.trim()
-                        && p.port == input.port
-                        && p.protocol == input.protocol
-                }),
+                insecure_ack: same_target && prev.as_ref().is_some_and(|p| p.options.insecure_ack),
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
+            modified_by: None,
         };
-        let new_id = session.id.to_string();
+        let sid = session.id;
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
             Some(slot) => *slot = session,
             None => sessions.push(session),
         }
-        self.commit(before)?;
-        Ok(new_id)
+        let result = self.commit(before);
+        if let Some(vault_id) = team {
+            let favorite = (input.favorite != shown_favorite).then_some(input.favorite);
+            self.keep_editor_personal(vault_id, sid, favorite, prev.is_some() && !same_target);
+        }
+        result?;
+        Ok(sid.to_string())
+    }
+
+    /// The personal part of an editor save in a team vault: the favorite tick (`Some` if
+    /// the user changed it) and, for a new target, forgetting the Telnet confirmation. Only
+    /// for a session still in memory. Not reported if it fails: the shared save stands on
+    /// its own, and a retry of the form would find its own change "changed elsewhere".
+    fn keep_editor_personal(&mut self, vault_id: Uuid, session: Uuid, favorite: Option<bool>, new_target: bool) {
+        let exists = self.vault.as_ref().is_some_and(|v| v.data.sessions.iter().any(|s| s.id == session));
+        if exists && (favorite.is_some() || new_target) {
+            let _ = self.set_personal(vault_id, session, |p| {
+                p.favorite = favorite.or(p.favorite);
+                if new_target {
+                    p.insecure_ack = None;
+                }
+            });
+        }
     }
 
     pub fn session_delete(&mut self, id: &str) -> Res<()> {
@@ -499,11 +828,13 @@ impl VaultService {
             if !folders.iter().any(|f| f.id == p) {
                 return Err(CommandError::invalid());
             }
-            // Walk up from the new parent; meeting `id` would create a cycle.
+            // Walk up from the new parent; meeting `id` would create a cycle. A loop already
+            // in the data ends the walk as well.
             if let Some(me) = id {
+                let mut seen = std::collections::HashSet::new();
                 let mut cur = Some(p);
                 while let Some(c) = cur {
-                    if c == me {
+                    if c == me || !seen.insert(c) {
                         return Err(CommandError::invalid());
                     }
                     cur = folders.iter().find(|f| f.id == c).and_then(|f| f.parent);
@@ -526,7 +857,7 @@ impl VaultService {
                 me
             }
             None => {
-                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms() };
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None };
                 let new_id = f.id;
                 self.vault_mut()?.data.folders.push(f);
                 new_id
@@ -638,12 +969,16 @@ impl VaultService {
         })
     }
 
-    /// "Save font size for this session" from the tab menu (zoom made permanent).
+    /// "Save font size for this session" from the tab menu (zoom made permanent). In a team
+    /// vault it is the user's own value and wins over the editor's (shared) font size.
     pub fn session_set_font_size(&mut self, session_id: &str, size: u16) -> Res<()> {
         if !FONT_SIZE_RANGE.contains(&size) {
             return Err(CommandError::invalid());
         }
         let id = self.session(session_id)?.id;
+        if let Some(vault_id) = self.team_id()? {
+            return self.set_personal(vault_id, id, |p| p.font_size = Some(size));
+        }
         let before = self.snapshot()?;
         let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
         s.options.font_size = size;
@@ -651,9 +986,25 @@ impl VaultService {
         self.commit(before)
     }
 
-    /// The user confirmed the "unencrypted" warning for this session (spec 7).
+    /// The star in the tree. Personal in a team vault; otherwise saved in the vault as in 1.1
+    /// (which first asks for the team upgrade).
+    pub fn session_set_favorite(&mut self, session_id: &str, favorite: bool) -> Res<()> {
+        let id = self.session(session_id)?.id;
+        if let Some(vault_id) = self.team_id()? {
+            return self.set_personal(vault_id, id, |p| p.favorite = Some(favorite));
+        }
+        let before = self.snapshot()?;
+        self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap().favorite = favorite;
+        self.commit(before)
+    }
+
+    /// The user confirmed the "unencrypted" warning for this session (spec 7); personal in
+    /// a team vault.
     pub fn session_ack_insecure(&mut self, session_id: &str) -> Res<()> {
         let id = self.session(session_id)?.id;
+        if let Some(vault_id) = self.team_id()? {
+            return self.set_personal(vault_id, id, |p| p.insecure_ack = Some(true));
+        }
         let before = self.snapshot()?;
         let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
         s.options.insecure_ack = true;
@@ -807,6 +1158,7 @@ impl VaultService {
             algorithm: "x509".to_string(),
             fingerprint_sha256: fingerprint.to_string(),
             added_ms: now_ms(),
+            modified_by: None,
         });
         self.commit(before)
     }
@@ -843,10 +1195,17 @@ impl VaultService {
 
     // ----- session recording ---------------------------------------------------------------
 
-    /// The session's own recording folder, if it has one.
+    /// The session's own recording folder, if it has one that exists on this PC (in a
+    /// shared vault it may be a folder only a colleague has). `None` = the default folder.
     pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
         let s = self.session(session_id)?;
-        Ok(s.options.log_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from))
+        Ok(s.options
+            .log_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir()))
     }
 
     /// Stored secrets of a session (its own or its central entry's): masked in recordings.
@@ -900,6 +1259,8 @@ impl VaultService {
                     notes: c.notes.clone(),
                     has_password: !c.password.is_empty(),
                     used_by,
+                    modified_ms: c.modified_ms,
+                    modified_by: c.modified_by.clone(),
                 }
             })
             .collect();
@@ -920,6 +1281,14 @@ impl VaultService {
             None => None,
         };
         let data = &self.vault()?.data;
+        if let Some(c) = id.and_then(|i| data.credential(i)) {
+            form_up_to_date(
+                input.base_modified_ms,
+                input.overwrite,
+                Some((c.modified_ms, c.modified_by.clone())),
+                "credential.changed_elsewhere",
+            )?;
+        }
         if data.credentials.iter().any(|c| Some(c.id) != id && c.name.to_lowercase() == name.to_lowercase()) {
             return Err(CommandError::new("input.duplicate_name"));
         }
@@ -944,6 +1313,7 @@ impl VaultService {
             password,
             notes: input.notes.clone(),
             modified_ms: now_ms(),
+            modified_by: None,
         };
         let new_id = entry.id.to_string();
         let before = self.snapshot()?;
@@ -1067,7 +1437,7 @@ impl VaultService {
         if data.credentials.iter().any(|c| c.name.to_lowercase() == name.to_lowercase()) {
             return Err(CommandError::new("input.duplicate_name"));
         }
-        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms() };
+        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms(), modified_by: None };
         let cid = entry.id;
         let before = self.snapshot()?;
         let data = &mut self.vault_mut()?.data;
@@ -1103,6 +1473,7 @@ impl VaultService {
             algorithm: algorithm.to_string(),
             fingerprint_sha256: fingerprint.to_string(),
             added_ms: now_ms(),
+            modified_by: None,
         });
         self.commit(before)
     }
@@ -1151,6 +1522,8 @@ impl VaultService {
     pub fn settings_set(&mut self, mut settings: Settings) -> Res<()> {
         settings.recent_vaults = self.settings.recent_vaults.clone();
         settings.pending_recovery = self.settings.pending_recovery.clone();
+        // Personal session values are set through their own commands only.
+        settings.personal = self.settings.personal.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -1160,7 +1533,7 @@ impl VaultService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rm_vault::Protocol;
+    use rm_vault::{ChangeKind, Protocol, Side};
     use std::fs;
     use std::path::Path;
     use std::time::Duration;
@@ -1181,11 +1554,46 @@ mod tests {
         Fixture { _dir: dir, data_dir, vault_dir, svc }
     }
 
+    impl Fixture {
+        fn path(&self) -> PathBuf {
+            self.vault_dir.join("main.rmvault")
+        }
+    }
+
+    /// A vault as RAK 1.1 left it (no `vault_id`), opened by the service; the user declined
+    /// the team upgrade (as after "Nein"), so it saves like 1.1 until it is opened again.
     fn unlocked() -> Fixture {
         let mut f = fixture();
-        let p = f.vault_dir.join("main.rmvault");
-        f.svc.vault_create(&p, "master").unwrap();
+        UnlockedVault::create(&f.path(), "master", KdfParams::MIN).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        f.svc.upgrade_declined = true;
         f
+    }
+
+    /// A vault created by this version: a team vault (format version 3) from the start.
+    fn team() -> Fixture {
+        let mut f = fixture();
+        f.svc.vault_create(&f.path(), "master").unwrap();
+        f
+    }
+
+    /// `f`'s vault (made with `unlocked()`) opened again: the upgrade question comes back.
+    fn reopened(f: &mut Fixture) {
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+    }
+
+    /// A colleague's RAK (other PC: its own data folder) on the same vault file.
+    fn colleague(f: &Fixture) -> VaultService {
+        let mut svc = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
+        svc.vault_open(&f.path(), "master").unwrap();
+        svc
+    }
+
+    /// Format version in the file header (bytes 8..10).
+    fn format_version(p: &Path) -> u16 {
+        let b = fs::read(p).unwrap();
+        u16::from_le_bytes([b[8], b[9]])
     }
 
     fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionInput {
@@ -1201,7 +1609,23 @@ mod tests {
             notes: "my notes".into(),
             auth,
             options: SessionOptionsDto::default(),
+            base_modified_ms: None,
+            overwrite: false,
         }
+    }
+
+    /// `i` as a change of the existing session `id`.
+    fn edited(mut i: SessionInput, id: &str) -> SessionInput {
+        i.id = Some(id.into());
+        i
+    }
+
+    fn ssh(name: &str) -> SessionInput {
+        input(name, Protocol::Ssh, keep(AuthKind::None))
+    }
+
+    fn pick(id: &str, side: Side) -> PickDto {
+        PickDto { kind: RecordKind::Session, key: id.into(), side }
     }
 
     fn pw(p: &str) -> AuthInput {
@@ -1671,6 +2095,25 @@ mod tests {
     }
 
     #[test]
+    fn folder_save_with_a_cycle_in_the_data_does_not_hang() {
+        let mut f = team();
+        let a = parse_id(&f.svc.folder_save(None, None, "A".into()).unwrap()).unwrap();
+        let b = parse_id(&f.svc.folder_save(None, None, "B".into()).unwrap()).unwrap();
+        let c = f.svc.folder_save(None, None, "C".into()).unwrap();
+        // Data with a loop (as a merge of crossing moves could write it before the fix).
+        for (id, parent) in [(a, b), (b, a)] {
+            f.svc.vault_mut().unwrap().data.folders.iter_mut().find(|x| x.id == id).unwrap().parent = Some(parent);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = f.svc.folder_save(Some(c), Some(a.to_string()), "C".into());
+            let _ = tx.send(r.map_err(|e| e.code));
+        });
+        let r = rx.recv_timeout(Duration::from_secs(10)).expect("folder_save hangs on a loop");
+        assert_eq!(r.unwrap_err(), "input.invalid");
+    }
+
+    #[test]
     fn session_move_and_delete() {
         let mut f = unlocked();
         let folder = f.svc.folder_save(None, None, "F".into()).unwrap();
@@ -1764,7 +2207,7 @@ mod tests {
         let p = f.vault_dir.join("main.rmvault");
         // someone else writes the file
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -1844,7 +2287,7 @@ mod tests {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0 });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -1948,6 +2391,8 @@ mod tests {
             password: pw.map(String::from),
             notes: String::new(),
             allow_duplicate: false,
+            base_modified_ms: None,
+            overwrite: false,
         }
     }
 
@@ -2274,5 +2719,542 @@ mod tests {
             assert!(!file_contains(&file, canary.as_bytes()), "{file:?}");
             assert!(!file_contains(&file, &utf16), "{file:?}");
         }
+    }
+
+    // ----- shared vault (plan 9, task 4) ----------------------------------------------------
+
+    #[test]
+    fn first_save_of_an_old_vault_asks_for_the_team_upgrade() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create(&p, "master", KdfParams::MIN).unwrap(); // as RAK 1.1 left it
+        f.svc.vault_open(&p, "master").unwrap();
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(f.svc.session_save(edited(ssh("web"), &id)).unwrap_err().code, "vault.upgrade_question");
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "the change stays in memory");
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.sessions.is_empty(), "nothing written yet");
+        assert_eq!(format_version(&p), 1);
+
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 3);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_some());
+        assert_eq!(v.data.sessions[0].id.to_string(), id);
+        assert_eq!(v.data.sessions[0].modified_by, Some(writer_name()));
+        assert_eq!(v.data.last_writer.map(|w| w.who), Some(writer_name()));
+        // a team vault saves without asking
+        f.svc.session_save(ssh("db")).unwrap();
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
+    }
+
+    #[test]
+    fn declined_upgrade_saves_like_1_1_until_reopened() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create(&p, "master", KdfParams::MIN).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(false).unwrap();
+        assert_eq!(format_version(&p), 1);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_none());
+        assert_eq!(v.data.sessions.len(), 1);
+        // no question while it stays open, and no merging: a change elsewhere is the 1.1 conflict
+        f.svc.session_save(ssh("db")).unwrap();
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
+        let mut other = UnlockedVault::open(&p, "master").unwrap();
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.save().unwrap();
+        assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.conflict");
+        f.svc.vault_reload("master").unwrap();
+        f.svc.session_save(ssh("mail")).unwrap();
+        // opened again: asked again
+        f.svc.vault_lock();
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.session_save(ssh("dns")).unwrap_err().code, "vault.upgrade_question");
+    }
+
+    #[test]
+    fn stale_upgrade_answer_after_no_does_not_convert() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create(&p, "master", KdfParams::MIN).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
+        assert!(f.svc.vault_status().unsaved);
+        f.svc.vault_team_upgrade(false).unwrap(); // "Nein" in one window
+        assert!(!f.svc.vault_status().unsaved);
+        f.svc.vault_team_upgrade(true).unwrap(); // the other window's dialog still said "Ja"
+        assert_eq!(format_version(&p), 1);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_none());
+        assert_eq!(v.data.sessions.len(), 1);
+        // opened again, nothing asked yet: an answer does nothing either
+        f.svc.vault_lock();
+        f.svc.vault_open(&p, "master").unwrap();
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 1);
+        // asked, then answered: converted
+        assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 3);
+    }
+
+    fn stamp_of(f: &Fixture) -> FileStamp {
+        rm_vault::file_stamp(&f.path()).unwrap()
+    }
+
+    #[test]
+    fn apply_refresh_reports_the_writer() {
+        let mut f = team();
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        let out = f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap();
+        assert_eq!(out, RefreshOutcome::Updated { by: Some(writer_name()) });
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 1);
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
+    }
+
+    #[test]
+    fn refresh_with_damaged_file_keeps_the_old_state_quietly() {
+        let mut f = team();
+        f.svc.folder_save(None, None, "Alt".into()).unwrap();
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        let out = f.svc.apply_refresh(&bytes[..bytes.len() / 2], stamp_of(&f)).unwrap();
+        assert_eq!(out, RefreshOutcome::Unchanged);
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 1);
+    }
+
+    #[test]
+    fn no_watch_target_while_unsaved_or_locked() {
+        let mut f = team();
+        let (path, stamp) = f.svc.watch_target().unwrap();
+        assert_eq!(path, f.path());
+        assert_eq!(stamp, Some(stamp_of(&f)));
+
+        // an own change that cannot be saved stays in memory: nothing is taken over meanwhile
+        let mut b = colleague(&f);
+        b.folder_save(None, None, "Neu".into()).unwrap();
+        f.svc.vault_mut().unwrap().data.folders.push(Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "Mein".into(),
+            modified_ms: 0,
+            modified_by: None,
+        });
+        f.svc.unsaved = true;
+        assert!(f.svc.watch_target().is_none());
+        let bytes = fs::read(f.path()).unwrap();
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
+        assert_eq!(f.svc.vault().unwrap().data.folders.len(), 1);
+
+        f.svc.unsaved = false;
+        f.svc.vault_lock();
+        assert!(f.svc.watch_target().is_none());
+        assert_eq!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Unchanged);
+    }
+
+    #[test]
+    fn merge_conflict_is_listed_and_resolved() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f);
+        b.session_save(edited(ssh("von b"), &id)).unwrap();
+        assert_eq!(f.svc.session_save(edited(ssh("von a"), &id)).unwrap_err().code, "vault.merge_conflict");
+        let c = f.svc.vault_conflicts();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!((c[0].kind, c[0].key.as_str(), c[0].name.as_str()), (RecordKind::Session, id.as_str(), "von a"));
+        assert_eq!((c[0].mine, c[0].theirs), (ChangeKind::Modified, ChangeKind::Modified));
+        assert_eq!(c[0].theirs_by, Some(writer_name()));
+        let json = serde_json::to_value(&c[0]).unwrap();
+        assert_eq!(json["theirsBy"], serde_json::json!(writer_name()));
+
+        f.svc.vault_resolve(vec![pick(&id, Side::Mine)]).unwrap();
+        assert!(f.svc.vault_conflicts().is_empty());
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].name, "von a");
+        // the colleague's other change is not lost
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    fn busy_lock_reports_vault_busy() {
+        let mut f = team();
+        let lock = rm_vault::writelock::writing_path(&f.path());
+        fs::write(&lock, "kollege@pc2\n4242\n0\n").unwrap();
+        let err = f.svc.session_save(ssh("web")).unwrap_err(); // waits for the lock first
+        assert_eq!(err.code, "vault.busy");
+        assert_eq!(err.who.as_deref(), Some("kollege@pc2"));
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "kept in memory");
+        fs::remove_file(&lock).unwrap();
+        f.svc.vault_save().unwrap(); // "Erneut versuchen"
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 1);
+    }
+
+    #[test]
+    fn password_changed_elsewhere_then_reopen_saves() {
+        let mut f = team();
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        other.change_password("neu", KdfParams::MIN).unwrap();
+        drop(other);
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.password_changed");
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "kept in memory");
+        assert_eq!(f.svc.vault_reopen("master").unwrap_err().code, "vault.wrong_password");
+        f.svc.vault_reopen("neu").unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "neu").unwrap().data.sessions.len(), 1);
+        f.svc.session_save(ssh("db")).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "neu").unwrap().data.sessions.len(), 2);
+    }
+
+    #[test]
+    fn a_conflict_found_when_reopening_is_listed() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f);
+        b.session_save(edited(ssh("von b"), &id)).unwrap();
+        b.vault_change_password("master", "neu").unwrap();
+        assert_eq!(f.svc.session_save(edited(ssh("von a"), &id)).unwrap_err().code, "vault.password_changed");
+        assert_eq!(f.svc.vault_reopen("neu").unwrap_err().code, "vault.merge_conflict");
+        assert_eq!(f.svc.vault_conflicts().len(), 1);
+        f.svc.vault_resolve(vec![pick(&id, Side::Theirs)]).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "neu").unwrap().data.sessions[0].name, "von b");
+        assert_eq!(f.svc.tree().unwrap().sessions[0].name, "von b");
+    }
+
+    #[test]
+    fn favorite_after_upgrade_is_personal() {
+        let mut f = team();
+        let p = f.path();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let bytes = fs::read(&p).unwrap();
+        let fav = |svc: &VaultService| svc.tree().unwrap().sessions[0].favorite;
+        f.svc.session_set_favorite(&id, true).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), bytes, "the shared file is untouched");
+        assert!(fav(&f.svc));
+        assert!(f.svc.session_get(&id).unwrap().personal.favorite);
+        assert!(!fav(&colleague(&f)), "a colleague does not see it");
+        // the editor's tick is personal too
+        f.svc.session_save(edited(ssh("web"), &id)).unwrap();
+        assert!(!fav(&f.svc));
+        let mut tick = edited(ssh("web"), &id);
+        tick.favorite = true;
+        f.svc.session_save(tick).unwrap();
+        assert!(fav(&f.svc));
+        assert!(!UnlockedVault::open(&p, "master").unwrap().data.sessions[0].favorite);
+        assert!(!fav(&colleague(&f)));
+        // kept across a restart
+        f.svc.vault_lock();
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        next_run.vault_open(&p, "master").unwrap();
+        assert!(fav(&next_run));
+    }
+
+    #[test]
+    fn new_vault_is_a_team_vault_without_asking() {
+        let mut f = fixture();
+        f.svc.vault_create(&f.path(), "master").unwrap();
+        assert_eq!(format_version(&f.path()), 3, "team format from the start");
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.is_some());
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 1);
+        let bytes = fs::read(f.path()).unwrap();
+        f.svc.session_set_favorite(&id, true).unwrap();
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "personal at once");
+    }
+
+    #[test]
+    fn favorite_on_an_old_vault_asks_and_no_saves_it_in_the_vault() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.session_set_favorite(&id, true).unwrap_err().code, "vault.upgrade_question");
+        assert!(f.svc.tree().unwrap().sessions[0].favorite, "kept in memory");
+        f.svc.vault_team_upgrade(false).unwrap();
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].favorite, "as in 1.1");
+        assert!(f.svc.settings_get().personal.is_empty());
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_favorite_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        reopened(&mut f);
+        // the editor: renamed (shared) and ticked as favorite (personal)
+        let mut e = edited(ssh("web-neu"), &id);
+        e.favorite = true;
+        assert_eq!(f.svc.session_save(e).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        let s = UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.remove(0);
+        assert_eq!((s.name.as_str(), s.favorite), ("web-neu", false), "the rename is shared, the star is not");
+        assert!(f.svc.tree().unwrap().sessions[0].favorite);
+        assert!(!colleague(&f).tree().unwrap().sessions[0].favorite);
+        // and a star taken away before the question stays the user's own as well
+        let mut g = unlocked();
+        let mut starred = ssh("db");
+        starred.favorite = true;
+        let id = g.svc.session_save(starred).unwrap();
+        reopened(&mut g);
+        assert_eq!(g.svc.session_set_favorite(&id, false).unwrap_err().code, "vault.upgrade_question");
+        g.svc.vault_team_upgrade(true).unwrap();
+        assert!(UnlockedVault::open(&g.path(), "master").unwrap().data.sessions[0].favorite, "everyone's default");
+        assert!(!g.svc.tree().unwrap().sessions[0].favorite);
+        assert!(colleague(&g).tree().unwrap().sessions[0].favorite);
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_zoom_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.session_set_font_size(&id, 18).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        let default = SessionOptionsDto::default().font_size;
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.font_size, default);
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.personal.font_size, d.options.font_size), (Some(18), default));
+        assert_eq!(colleague(&f).session_get(&id).unwrap().personal.font_size, None);
+    }
+
+    #[test]
+    fn upgrade_yes_keeps_the_triggering_ack_personal() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.session_ack_insecure(&id).unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert!(!UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.insecure_ack);
+        assert!(f.svc.session_get(&id).unwrap().personal.insecure_ack);
+        assert!(!colleague(&f).session_get(&id).unwrap().personal.insecure_ack, "colleagues are still warned");
+    }
+
+    #[test]
+    fn second_yes_after_a_colleague_converted_keeps_the_personal_value() {
+        for busy_first in [false, true] {
+            let mut f = unlocked();
+            let id = f.svc.session_save(ssh("web")).unwrap();
+            reopened(&mut f);
+            // Rollout day: colleague A answers "Ja" first ...
+            let mut a = colleague(&f);
+            assert_eq!(a.vault_save().unwrap_err().code, "vault.upgrade_question");
+            a.vault_team_upgrade(true).unwrap();
+            let team_id = UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.unwrap();
+            // ... then this user stars the session and answers "Ja" as well.
+            assert_eq!(f.svc.session_set_favorite(&id, true).unwrap_err().code, "vault.upgrade_question");
+            let lock = rm_vault::writelock::writing_path(&f.path());
+            if busy_first {
+                fs::write(&lock, "kollege@pc2\n4242\n0\n").unwrap();
+                assert_eq!(f.svc.vault_team_upgrade(true).unwrap_err().code, "vault.busy");
+                fs::remove_file(&lock).unwrap();
+                f.svc.vault_save().unwrap(); // "Erneut versuchen"
+            } else {
+                f.svc.vault_team_upgrade(true).unwrap();
+            }
+
+            let v = UnlockedVault::open(&f.path(), "master").unwrap();
+            assert_eq!(v.data.vault_id, Some(team_id), "A's team vault stays");
+            assert!(!v.data.sessions[0].favorite, "the star is not written for everyone");
+            assert!(f.svc.tree().unwrap().sessions[0].favorite, "busy first: {busy_first}");
+            let settings = Settings::load(&f.data_dir);
+            let sid = parse_id(&id).unwrap();
+            assert_eq!(settings.personal_session(team_id, sid).and_then(|p| p.favorite), Some(true));
+            assert_eq!(settings.personal.len(), 1, "nothing left under an abandoned id");
+            assert!(!colleague(&f).tree().unwrap().sessions[0].favorite);
+        }
+    }
+
+    #[test]
+    fn host_key_trusted_while_connecting_to_an_old_vault_waits_for_the_question() {
+        use crate::hostkeys::HostKeyStatus;
+        let mut f = unlocked();
+        reopened(&mut f);
+        let err = f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:a").unwrap_err();
+        assert_eq!(err.code, "vault.upgrade_question");
+        assert_eq!(f.svc.known_host_check("web01", 22, "ssh-ed25519", "SHA256:a").unwrap(), HostKeyStatus::Trusted);
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.known_hosts.len(), 1);
+    }
+
+    #[test]
+    fn zoom_font_size_is_personal_editor_font_size_is_shared() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let default = SessionOptionsDto::default().font_size;
+        let bytes = fs::read(f.path()).unwrap();
+        f.svc.session_set_font_size(&id, 18).unwrap();
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "the shared file is untouched");
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.personal.font_size, d.options.font_size), (Some(18), default));
+        let mut e = edited(ssh("web"), &id);
+        e.options.font_size = 16;
+        f.svc.session_save(e).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.personal.font_size, d.options.font_size), (Some(18), 16), "the personal one wins");
+        let d = colleague(&f).session_get(&id).unwrap();
+        assert_eq!((d.personal.font_size, d.options.font_size), (None, 16), "the team setting reaches colleagues");
+        assert_eq!(f.svc.session_set_font_size(&id, 99).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn telnet_ack_is_personal() {
+        let mut f = team();
+        let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        f.svc.session_ack_insecure(&id).unwrap();
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "the shared file is untouched");
+        let d = f.svc.session_get(&id).unwrap();
+        assert!(d.personal.insecure_ack && !d.options.insecure_ack);
+        assert!(!colleague(&f).session_get(&id).unwrap().personal.insecure_ack);
+        // same target: kept; a new target: warned again
+        f.svc.session_save(edited(input("t", Protocol::Telnet, keep(AuthKind::Password)), &id)).unwrap();
+        assert!(f.svc.session_get(&id).unwrap().personal.insecure_ack);
+        let mut moved = edited(input("t", Protocol::Telnet, keep(AuthKind::Password)), &id);
+        moved.host = "other.example".into();
+        f.svc.session_save(moved).unwrap();
+        assert!(!f.svc.session_get(&id).unwrap().personal.insecure_ack);
+    }
+
+    #[test]
+    fn old_vault_favorite_is_the_default() {
+        let mut f = unlocked(); // saves like 1.1: the favorite goes into the vault
+        let mut i = ssh("web");
+        i.favorite = true;
+        let id = f.svc.session_save(i).unwrap();
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        let fav = |svc: &VaultService| svc.tree().unwrap().sessions[0].favorite;
+        assert!(fav(&f.svc));
+        let mut b = colleague(&f);
+        assert!(fav(&b), "the old value is everyone's default");
+        assert!(b.session_get(&id).unwrap().personal.favorite);
+        b.session_set_favorite(&id, false).unwrap();
+        assert!(!fav(&b));
+        assert!(fav(&f.svc), "a colleague's own value is theirs alone");
+    }
+
+    #[test]
+    fn editor_save_over_a_change_elsewhere_asks_first() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let shown = f.svc.session_get(&id).unwrap().modified_ms;
+        // an up-to-date form saves without asking
+        let mut current = edited(ssh("web"), &id);
+        current.base_modified_ms = Some(shown);
+        f.svc.session_save(current).unwrap();
+        let shown = f.svc.session_get(&id).unwrap().modified_ms; // the editor is opened again
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        other.set_writer("kollege@pc2".into());
+        other.data.sessions[0].name = "von kollege".into();
+        other.data.sessions[0].modified_ms = shown + 1000;
+        other.save().unwrap();
+        f.svc.folder_save(None, None, "F".into()).unwrap(); // any save takes the change over
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.summary.name.as_str(), d.modified_by.as_deref()), ("von kollege", Some("kollege@pc2")));
+
+        let mut mine = edited(ssh("von mir"), &id);
+        mine.base_modified_ms = Some(shown);
+        let err = f.svc.session_save(mine).unwrap_err();
+        assert_eq!(err.code, "session.changed_elsewhere");
+        assert_eq!(err.who.as_deref(), Some("kollege@pc2"));
+        assert_eq!(f.svc.session_get(&id).unwrap().summary.name, "von kollege", "nothing changed");
+        let mut mine = edited(ssh("von mir"), &id);
+        mine.base_modified_ms = Some(shown);
+        mine.overwrite = true;
+        f.svc.session_save(mine).unwrap();
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].name, "von mir");
+    }
+
+    #[test]
+    fn editor_save_of_a_session_deleted_elsewhere_asks_first() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let shown = f.svc.session_get(&id).unwrap().modified_ms;
+        colleague(&f).session_delete(&id).unwrap();
+        f.svc.folder_save(None, None, "F".into()).unwrap();
+        let mut mine = edited(ssh("web"), &id);
+        mine.base_modified_ms = Some(shown);
+        assert_eq!(f.svc.session_save(mine).unwrap_err().code, "session.changed_elsewhere");
+        assert!(f.svc.tree().unwrap().sessions.is_empty());
+    }
+
+    #[test]
+    fn credential_save_over_a_change_elsewhere_asks_first() {
+        let mut f = team();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("pw"))).unwrap());
+        let shown = f.svc.credentials_list().unwrap()[0].modified_ms;
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        other.set_writer("kollege@pc2".into());
+        other.data.credentials[0].username = "admin".into();
+        other.data.credentials[0].modified_ms = shown + 1000;
+        other.save().unwrap();
+        f.svc.folder_save(None, None, "F".into()).unwrap();
+        assert_eq!(f.svc.credentials_list().unwrap()[0].modified_by.as_deref(), Some("kollege@pc2"));
+
+        let mine = |overwrite: bool| {
+            let mut i = cred_input("A", "root", None);
+            i.id = Some(c.clone());
+            i.base_modified_ms = Some(shown);
+            i.overwrite = overwrite;
+            i
+        };
+        let err = f.svc.credential_save(mine(false)).unwrap_err();
+        assert_eq!((err.code.as_str(), err.who.as_deref()), ("credential.changed_elsewhere", Some("kollege@pc2")));
+        assert_eq!(f.svc.credentials_list().unwrap()[0].username, "admin", "nothing changed");
+        saved(f.svc.credential_save(mine(true)).unwrap());
+        assert_eq!(f.svc.credentials_list().unwrap()[0].username, "root");
+    }
+
+    #[test]
+    fn lock_with_pending_merge_conflict_keeps_a_recovery_copy() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        colleague(&f).session_save(edited(ssh("von b"), &id)).unwrap();
+        assert_eq!(f.svc.session_save(edited(ssh("von a"), &id)).unwrap_err().code, "vault.merge_conflict");
+        f.svc.vault_lock(); // e.g. auto-lock while the conflict dialog is open
+        let copy = recovery_files(&f).remove(0);
+        assert_eq!(UnlockedVault::open(&copy, "master").unwrap().data.sessions[0].name, "von a");
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].name, "von b");
+        assert!(f.svc.vault_conflicts().is_empty(), "forgotten with the vault");
+    }
+
+    #[test]
+    fn missing_log_dir_on_this_pc_falls_back_to_default() {
+        let mut f = team();
+        let elsewhere = f.vault_dir.join("nur-beim-kollegen");
+        let mut i = input("tel", Protocol::Telnet, pw("x"));
+        i.options.log_enabled = true;
+        i.options.log_dir = Some(elsewhere.to_string_lossy().into_owned());
+        let id = f.svc.session_save(i).unwrap();
+        assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "None = the default folder");
+        fs::create_dir(&elsewhere).unwrap();
+        assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(elsewhere));
+    }
+
+    #[test]
+    fn restored_records_are_reported() {
+        let mut f = team();
+        let folder = f.svc.folder_save(None, None, "Server".into()).unwrap();
+        colleague(&f).folder_delete(&folder).unwrap();
+        let mut s = ssh("web");
+        s.folder_id = Some(folder.clone()); // made before the deletion arrived here
+        f.svc.session_save(s).unwrap();
+        assert_eq!(f.svc.take_restored(), ["Server"]);
+        assert!(f.svc.take_restored().is_empty(), "reported once");
+        let v = UnlockedVault::open(&f.path(), "master").unwrap();
+        assert_eq!(v.data.folders.iter().map(|x| x.id.to_string()).collect::<Vec<_>>(), [folder]);
+    }
+
+    #[test]
+    fn settings_from_the_ui_keep_personal_values() {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_set_favorite(&id, true).unwrap();
+        let from_ui = Settings { personal: Default::default(), ..f.svc.settings_get() };
+        f.svc.settings_set(from_ui).unwrap();
+        assert!(f.svc.tree().unwrap().sessions[0].favorite);
+        assert_eq!(Settings::load(&f.data_dir).personal, f.svc.settings_get().personal);
     }
 }

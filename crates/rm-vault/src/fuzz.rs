@@ -24,12 +24,20 @@ pub fn payload(data: &[u8]) {
 }
 
 fn fixed_header() -> Header {
+    header_v(FORMAT_VERSION)
+}
+
+fn header_v(version: u16) -> Header {
     Header {
-        version: FORMAT_VERSION,
+        version,
         kdf: KdfParams::MIN,
         salt: [1; 32],
         revision: 3,
-        wraps: [Some(Wrap { nonce: [2; 24], wrapped: [3; 48] }), Some(Wrap { nonce: [5; 24], wrapped: [6; 48] })],
+        wraps: [
+            Some(Wrap { nonce: [2; 24], wrapped: [3; 48] }),
+            Some(Wrap { nonce: [5; 24], wrapped: [6; 48] }),
+            Some(Wrap { nonce: [8; 24], wrapped: [9; 48] }),
+        ],
     }
 }
 
@@ -46,7 +54,7 @@ fn seal(plain: &[u8]) -> Vec<u8> {
 
 fn sample() -> VaultData {
     let mut data = VaultData::default();
-    let folder = Folder { id: Uuid::from_u128(1), parent: None, name: "Kunden".into(), modified_ms: 1 };
+    let folder = Folder { id: Uuid::from_u128(1), parent: None, name: "Kunden".into(), modified_ms: 1, modified_by: None };
     data.sessions.push(Session {
         id: Uuid::from_u128(2),
         folder: Some(folder.id),
@@ -60,6 +68,7 @@ fn sample() -> VaultData {
         notes: "notes".into(),
         options: SessionOptions::default(),
         modified_ms: 1,
+        modified_by: None,
     });
     data.folders.push(folder);
     // a central credential and a session using it (format version 2)
@@ -70,6 +79,7 @@ fn sample() -> VaultData {
         password: Secret::new("pw2".into()),
         notes: String::new(),
         modified_ms: 1,
+        modified_by: None,
     };
     let mut via = data.sessions[0].clone();
     via.id = Uuid::from_u128(4);
@@ -79,12 +89,17 @@ fn sample() -> VaultData {
     data
 }
 
-/// Seeds: a complete valid file, and one with an unknown version.
+/// Seeds: valid files of version 2 and 3, and one with an unknown version.
 pub fn seeds_header() -> Vec<Vec<u8>> {
-    let file = format::encode(&fixed_header(), &DEK, &sample()).expect("encode");
+    let file = format::encode(&header_v(2), &DEK, &sample()).expect("encode");
+    let mut team = sample();
+    team.vault_id = Some(Uuid::from_u128(5));
+    team.last_writer = Some(Writer { who: "anna@PC1".into(), at_ms: 1 });
+    team.folders[0].modified_by = Some("anna@PC1".into());
+    let v3 = format::encode(&header_v(3), &DEK, &team).expect("encode");
     let mut newer = file.clone();
-    newer[8] = 2;
-    vec![file, newer]
+    newer[8] = 4;
+    vec![file, v3, newer]
 }
 
 /// Seeds: the plaintext payload of a valid vault, and of an empty one.
