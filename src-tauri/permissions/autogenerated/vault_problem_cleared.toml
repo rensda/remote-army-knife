@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-problem-cleared"
+description = "Enables the vault_problem_cleared command without any pre-configured scope."
+commands.allow = ["vault_problem_cleared"]
+
+[[permission]]
+identifier = "deny-vault-problem-cleared"
+description = "Denies the vault_problem_cleared command without any pre-configured scope."
+commands.deny = ["vault_problem_cleared"]

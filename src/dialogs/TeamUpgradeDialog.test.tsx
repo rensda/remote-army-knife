@@ -2,11 +2,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import TeamUpgradeDialog from "./TeamUpgradeDialog";
-import { emit } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useVault } from "../stores/vault";
 
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -14,6 +13,7 @@ vi.mock("../api", async (orig) => {
     ...real,
     api: {
       ...real.api,
+      vaultProblemCleared: vi.fn(async () => {}),
       vaultTeamUpgrade: vi.fn(async () => {}),
       vaultStatus: vi.fn(async () => ({ unlocked: true, path: "p", name: "n", recovery: null })),
       tree: vi.fn(async () => ({ folders: [], sessions: [] })),
@@ -36,7 +36,7 @@ test("accept_and_decline_call_team_upgrade", async () => {
   expect(api.vaultTeamUpgrade).toHaveBeenCalledWith(true);
   expect(useVault.getState().saveProblem).toBeNull();
   // the other windows close the same question
-  expect(emit).toHaveBeenCalledWith("vault-save-problem-cleared", expect.objectContaining({ from: expect.any(String) }));
+  expect(api.vaultProblemCleared).toHaveBeenCalledWith(expect.any(String));
   unmount();
 
   useVault.setState({ saveProblem: "upgrade" });
@@ -55,7 +55,7 @@ test("dismissing_the_upgrade_dialog_keeps_the_question_for_later", async () => {
   // not answered: the core keeps the change and asks again with the next save
   expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();
   expect(useVault.getState().saveProblem).toBeNull();
-  expect(emit).toHaveBeenCalledWith("vault-save-problem-cleared", expect.objectContaining({ from: expect.any(String) }));
+  expect(api.vaultProblemCleared).toHaveBeenCalledWith(expect.any(String));
 });
 
 test("escape_puts_the_question_off_too", async () => {

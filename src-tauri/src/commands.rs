@@ -275,6 +275,14 @@ pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String
     saving(&app, &state, |svc| svc.vault_reopen(&password))
 }
 
+/// A save problem was answered or put off in one window: tell every window, so the others
+/// close the dialog they show. A command instead of the UI emitting events itself, which
+/// would need the broad `core:event:allow-emit` permission.
+#[tauri::command]
+pub fn vault_problem_cleared(app: AppHandle, origin: String) {
+    let _ = app.emit("vault-save-problem-cleared", serde_json::json!({ "origin": origin }));
+}
+
 #[tauri::command(async)]
 pub fn vault_change_password(state: State<'_, AppState>, old: String, new: String) -> Res<()> {
     let (old, new) = (Zeroizing::new(old), Zeroizing::new(new));

@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "vault_resolve",
     "vault_team_upgrade",
     "vault_reopen",
+    "vault_problem_cleared",
     "tree",
     "session_get",
     "session_save",

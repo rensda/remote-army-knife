@@ -67,6 +67,7 @@ export const api = {
   vaultResolve: (picks: MergePick[]) => call<void>("vault_resolve", { picks }),
   vaultTeamUpgrade: (accept: boolean) => call<void>("vault_team_upgrade", { accept }),
   vaultReopen: (password: string) => call<void>("vault_reopen", { password }),
+  vaultProblemCleared: (origin: string) => call<void>("vault_problem_cleared", { origin }),
 
   tree: () => call<TreeDto>("tree"),
   sessionGet: (id: string) => call<SessionDetail>("session_get", { id }),

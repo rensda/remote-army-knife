@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { api, ApiError } from "../api";
 import type { Settings, TreeDto, VaultStatus } from "../types";
 
@@ -58,13 +58,13 @@ interface VaultStore {
 }
 
 /** A save problem was answered or put off in one window: the others close the dialog they
- *  show for the same waiting change. The UI sends it itself, to all windows. */
+ *  show for the same waiting change. The core sends it to all windows (`vault_problem_cleared`). */
 const PROBLEM_CLEARED = "vault-save-problem-cleared";
 /** Tells this window's own `PROBLEM_CLEARED` from the other windows'. */
 const WINDOW_ID = crypto.randomUUID();
 
 function tellOtherWindows() {
-  emit(PROBLEM_CLEARED, { from: WINDOW_ID }).catch(() => {});
+  api.vaultProblemCleared(WINDOW_ID).catch(() => {});
 }
 
 /** Error codes that open the save-problem dialog instead of a plain notice. */
@@ -198,8 +198,8 @@ export function listenForVaultEvents(): Promise<() => void> {
       if (names.length) useVault.setState({ restored: names });
     }),
     // Answered or put off in another window: close the same dialog here.
-    listen<{ from: string } | null>(PROBLEM_CLEARED, (e) => {
-      if (e.payload?.from === WINDOW_ID) return;
+    listen<{ origin: string } | null>(PROBLEM_CLEARED, (e) => {
+      if (e.payload?.origin === WINDOW_ID) return;
       useVault.setState({ saveProblem: null, problemWho: null });
       return useVault.getState().refresh().catch(() => {});
     }),

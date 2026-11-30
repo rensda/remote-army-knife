@@ -127,7 +127,7 @@ test("answer_in_one_window_closes_the_dialog_in_the_others", async () => {
   expect(await screen.findByText(/converted for team use/)).toBeInTheDocument();
   // "Nein" in the main window
   await act(async () => {
-    await listeners.get("vault-save-problem-cleared")?.({ payload: { from: "main-window" } });
+    await listeners.get("vault-save-problem-cleared")?.({ payload: { origin: "main-window" } });
   });
   expect(screen.queryByText(/converted for team use/)).not.toBeInTheDocument();
   expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();

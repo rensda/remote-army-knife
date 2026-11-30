@@ -6,7 +6,6 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:event:allow-emit",
     "core:app:allow-version",
     "core:window:allow-close",
     "core:window:allow-set-fullscreen",
@@ -27,6 +26,7 @@
     "allow-vault-resolve",
     "allow-vault-team-upgrade",
     "allow-vault-reopen",
+    "allow-vault-problem-cleared",
     "allow-tree",
     "allow-session-get",
     "allow-session-save",

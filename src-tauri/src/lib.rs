@@ -18,6 +18,8 @@ pub mod terminal_log;
 pub mod vault_watch;
 pub mod vnc;
 
+use std::path::PathBuf;
+
 use commands::AppState;
 use service::VaultService;
 use settings::AppPaths;
@@ -86,6 +88,50 @@ fn init_diagnostic_log() {
 fn scrub_environment() {
     // Called first in `run()`, before any other thread exists (edition 2021: safe).
     std::env::remove_var("SSLKEYLOGFILE");
+    let vars: Vec<(String, String)> = std::env::vars_os()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+    for name in webview2_vars_to_remove(&vars, &roots) {
+        std::env::remove_var(name);
+    }
+}
+
+fn path_parts(p: &str) -> Vec<String> {
+    p.split(['\\', '/']).filter(|c| !c.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// `WEBVIEW2_*` variables (any case) let a user-level setting redirect or reconfigure the
+/// WebView2 runtime that renders the vault. Returns the names to remove. A Fixed Version
+/// runtime (`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`) stays when its folder lies below an
+/// admin-protected root; paths are compared by components, ignoring case.
+pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[PathBuf]) -> Vec<String> {
+    let roots: Vec<Vec<String>> = protected_roots
+        .iter()
+        .map(|r| path_parts(&r.to_string_lossy()))
+        .filter(|r| !r.is_empty())
+        .collect();
+    vars.iter()
+        .filter(|(name, value)| {
+            let upper = name.to_uppercase();
+            if !upper.starts_with("WEBVIEW2_") {
+                return false;
+            }
+            if upper == "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER" {
+                let parts = path_parts(value);
+                let protected = roots
+                    .iter()
+                    .any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
+                return !protected;
+            }
+            true
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 pub fn run() {
@@ -116,6 +162,7 @@ pub fn run() {
             commands::vault_resolve,
             commands::vault_team_upgrade,
             commands::vault_reopen,
+            commands::vault_problem_cleared,
             commands::tree,
             commands::session_get,
             commands::session_save,
@@ -268,5 +315,44 @@ mod environment_tests {
         std::env::set_var("SSLKEYLOGFILE", "keys.log");
         super::scrub_environment();
         assert!(std::env::var_os("SSLKEYLOGFILE").is_none());
+    }
+
+    use std::path::PathBuf;
+
+    fn v(k: &str, val: &str) -> (String, String) {
+        (k.to_string(), val.to_string())
+    }
+
+    #[test]
+    fn webview2_variables_are_removed() {
+        let vars = vec![
+            v("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--x"),
+            v("webview2_user_data_folder", "C:\\d"),
+            v("WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "1"),
+            v("PATH", "C:\\bin"),
+        ];
+        let mut out = super::webview2_vars_to_remove(&vars, &[]);
+        out.sort();
+        assert_eq!(
+            out,
+            vec![
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS".to_string(),
+                "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE".to_string(),
+                "webview2_user_data_folder".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn fixed_runtime_under_program_files_is_kept() {
+        let roots = vec![PathBuf::from("C:\\Program Files")];
+        let kept = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\Program Files\\WV2")];
+        assert!(super::webview2_vars_to_remove(&kept, &roots).is_empty());
+        let lower = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "c:\\program files\\WV2")];
+        assert!(super::webview2_vars_to_remove(&lower, &roots).is_empty());
+        let user = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\Users\\x\\wv2")];
+        assert_eq!(super::webview2_vars_to_remove(&user, &roots).len(), 1);
+        let prefix = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\Program FilesX\\wv2")];
+        assert_eq!(super::webview2_vars_to_remove(&prefix, &roots).len(), 1);
     }
 }
