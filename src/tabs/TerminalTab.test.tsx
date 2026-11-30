@@ -1,5 +1,5 @@
 import { tabCommands } from "../stores/tabCommands";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
 import { api, ApiError } from "../api";
@@ -111,6 +111,7 @@ vi.mock("../api", async (orig) => {
       telnetInput: fn(),
       telnetSendPassword: fn(),
       sessionAckInsecure: fn(),
+      clipboardReadText: vi.fn(async () => ""),
     },
   };
 });
@@ -468,9 +469,11 @@ function keyDown(over: Partial<KeyboardEvent>) {
 
 async function clipboardTab(ua: string, clip: string) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
+  // The text comes from the core: WKWebView's readText() shows a "Paste" bubble on every call.
+  vi.mocked(api.clipboardReadText).mockReset().mockResolvedValue(clip);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
-    value: { readText: vi.fn(async () => clip), writeText: vi.fn(async () => {}) },
+    value: { readText: vi.fn(async () => "from-webview"), writeText: vi.fn(async () => {}) },
   });
   screenState.selection = "";
   screenState.pasted = [];
@@ -490,6 +493,14 @@ describe("clipboard keys", () => {
     // Not prevented, WKWebView would also run Edit > Paste: a second, unguarded paste.
     expect(r.prevented).toBe(true);
     await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  test("right_click_pastes_from_the_core_clipboard", async () => {
+    await clipboardTab(MAC_UA, "uptime");
+    fireEvent.contextMenu(document.querySelector(".terminal-host")!);
+    await waitFor(() => expect(screenState.pasted).toEqual(["uptime"]));
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
   });
 
   test("mac_cmd_c_with_selection_and_cmd_f_are_taken_from_the_native_menu", async () => {
