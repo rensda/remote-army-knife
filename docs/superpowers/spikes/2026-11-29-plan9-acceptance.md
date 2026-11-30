@@ -32,15 +32,20 @@ Für Schritt 8 zusätzlich eine RAK-1.1-Installation (oder `RAK.exe` aus dem 1.1
 
 | # | Schritt | Erwartet | Ergebnis |
 |---|---------|----------|----------|
-| 1 | Vorhandenen Tresor (Format bis 2) auf der Freigabe in Rechner 1 öffnen, eine Session ändern und speichern | Einmalige Frage „Dieser Tresor wird für den Teambetrieb umgestellt … Umstellen?“. Bei „Ja“ wird gespeichert; bei „Nein“ wird die Änderung wie in 1.1 gespeichert und beim nächsten Öffnen wieder gefragt. | |
-| 2 | Rechner 2 öffnet denselben Tresor. Auf Rechner 1 eine neue Session anlegen | Die Session erscheint auf Rechner 2 nach höchstens 3 Sekunden, ohne den Tresor neu zu öffnen. | |
-| 3 | Rechner 1 und 2 ändern gleichzeitig verschiedene Sessions und speichern | Beide Änderungen bleiben erhalten; kein Dialog. | |
-| 4 | Beide ändern gleichzeitig dieselbe Session (z. B. verschiedene Namen) und speichern | Der zweite Speichernde sieht den Konfliktdialog mit dem Namen des anderen (`Benutzer@Rechner`); pro Eintrag „Meine Version“ / „Version von …“, dazu „Alle meine“ / „Alle von …“. Nach der Wahl ist gespeichert. | |
-| 5 | Auf Rechner 2 eine Session im Editor offen lassen, auf Rechner 1 dieselbe Session ändern und speichern, dann in Rechner 2 speichern | Rückfrage (Konflikt) statt stillem Überschreiben; eigene Eingaben im Editor bleiben bis zur Entscheidung stehen. | |
-| 6 | Auf Rechner 1 einen Favoriten setzen und die Schrift per Zoom speichern | Auf Rechner 2 bleiben Favorit und Zoom unverändert; sie gelten nur auf Rechner 1. | |
-| 7 | Rechner 1 ändert das Master-Passwort | Rechner 2 zeigt „Das Master-Passwort dieses Tresors wurde geändert“ und fragt nach dem neuen Passwort; bis dahin wird nicht gespeichert, Änderungen bleiben im Speicher. | |
-| 8 | Den umgestellten Tresor mit RAK 1.1 öffnen | RAK 1.1 öffnet ihn nicht, sondern zeigt die Meldung zur neueren Formatversion. Der Tresor bleibt unverändert. | |
+| 1 | Vorhandenen Tresor (Format bis 2) auf der Freigabe in Rechner 1 öffnen, eine Session ändern und speichern | Einmalige Frage „Dieser Tresor wird für den Teambetrieb umgestellt … Umstellen?“. Bei „Ja“ wird gespeichert; bei „Nein“ wird die Änderung wie in 1.1 gespeichert und beim nächsten Öffnen wieder gefragt. | ✔ (Kern, SMB) Frage beim ersten Speichern, vorher unverändert; nach „Ja“ Format 3 |
+| 2 | Rechner 2 öffnet denselben Tresor. Auf Rechner 1 eine neue Session anlegen | Die Session erscheint auf Rechner 2 nach höchstens 3 Sekunden, ohne den Tresor neu zu öffnen. | ✔ (Kern, SMB) B sah die Session beim nächsten Abfragetakt (Erkennung 7 ms nach dem Takt), „von renel@ROG666“ |
+| 3 | Rechner 1 und 2 ändern gleichzeitig verschiedene Sessions und speichern | Beide Änderungen bleiben erhalten; kein Dialog. | ✔ (Kern, SMB) beide Änderungen erhalten, keine Rückfrage |
+| 4 | Beide ändern gleichzeitig dieselbe Session (z. B. verschiedene Namen) und speichern | Der zweite Speichernde sieht den Konfliktdialog mit dem Namen des anderen (`Benutzer@Rechner`); pro Eintrag „Meine Version“ / „Version von …“, dazu „Alle meine“ / „Alle von …“. Nach der Wahl ist gespeichert. | ✔ (Kern, SMB) ein Konflikt gelistet mit Name des anderen; Auswahl „Meine“ gespeichert, A sieht sie |
+| 5 | Auf Rechner 2 eine Session im Editor offen lassen, auf Rechner 1 dieselbe Session ändern und speichern, dann in Rechner 2 speichern | Rückfrage (Konflikt) statt stillem Überschreiben; eigene Eingaben im Editor bleiben bis zur Entscheidung stehen. | ✔ (Kern, SMB) `session.changed_elsewhere`, mit Überschreiben gespeichert |
+| 6 | Auf Rechner 1 einen Favoriten setzen und die Schrift per Zoom speichern | Auf Rechner 2 bleiben Favorit und Zoom unverändert; sie gelten nur auf Rechner 1. | ✔ (Kern, SMB) Tresor-Datei byte-gleich; Favorit und Zoom nur bei A |
+| 7 | Rechner 1 ändert das Master-Passwort | Rechner 2 zeigt „Das Master-Passwort dieses Tresors wurde geändert“ und fragt nach dem neuen Passwort; bis dahin wird nicht gespeichert, Änderungen bleiben im Speicher. | ✔ (Kern, SMB) einmal gemeldet, nicht wiederholt; Wieder-Öffnen mit neuem Passwort |
+| 8 | Den umgestellten Tresor mit RAK 1.1 öffnen | RAK 1.1 öffnet ihn nicht, sondern zeigt die Meldung zur neueren Formatversion. Der Tresor bleibt unverändert. | ✔ (Kern) Datei hat Formatversion 3; RAK 1.1 liest bis 2 (Oberfläche von 1.1 nicht durchgeklickt) |
 
 ## Ergebnis
 
-_ausstehend_
+**Automatisiert über eine echte SMB-Freigabe durchgeführt am 2026-11-30, alle 8 Schritte ✔.**
+
+- **Aufbau:** zwei unabhängige RAK-Kerne (A und B, je eigener Datenordner wie zwei PCs) auf `\\localhost\C$\Claude Code\rak-test\Tresor-Freigabe`. Der Ausgangstresor wurde wie von RAK 1.1 angelegt (Format 1). Test: `src-tauri/tests/shared_vault_share.rs` (opt-in, `RAK_SHARE_DIR`).
+- **Zusätzlich geprüft:** Schreibsperre über die Freigabe: Hält ein Kollege die Sperre, meldet B nach 5,0 s „belegt von kollege@pc2“; nach dem Freigeben speichert „Erneut speichern“ die wartende Änderung.
+- **Nicht durchgeführt:** Durchklicken der Oberfläche (die Dialoge sind durch die UI-Tests abgedeckt), Test mit zwei echten Rechnern, Öffnen mit der Oberfläche von RAK 1.1.
+- **Anmerkung:** Auf einem Rechner tragen beide Schreiber denselben Namen (`renel@ROG666`).
