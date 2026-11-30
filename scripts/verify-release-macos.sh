@@ -29,7 +29,7 @@ else
   listed=()
   while IFS= read -r line; do
     [ -z "${line// /}" ] && continue
-    if [[ ! "$line" =~ ^([0-9a-f]{64})\ \ (.+)$ ]]; then add "bad line in SHA256SUMS-macos.txt: $line"; continue; fi
+    if [[ ! "$line" =~ ^([0-9a-f]{64})\ \ ([^/]+)$ ]]; then add "bad line in SHA256SUMS-macos.txt: $line"; continue; fi
     listed+=("${BASH_REMATCH[2]}")
     name="${BASH_REMATCH[2]}"; want="${BASH_REMATCH[1]}"
     if [ -f "$dir/$name" ]; then

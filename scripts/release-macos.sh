@@ -25,8 +25,6 @@ fi
 
 version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
 out="$root/dist-release/$version-macos"
-rm -rf "$out"
-mkdir -p "$out"
 echo "RAK $version -> $out"
 
 echo "==> npm ci"
@@ -37,6 +35,8 @@ echo "==> tauri build (universal)"
 cargo tauri build --target universal-apple-darwin
 
 # --- DMG ---------------------------------------------------------------------
+rm -rf "$out"
+mkdir -p "$out"
 dmg_dir="$root/target/universal-apple-darwin/release/bundle/dmg"
 dmg="$(find "$dmg_dir" -maxdepth 1 -name "*_${version}_universal.dmg" | head -n 1)"
 [ -n "$dmg" ] || { echo "DMG for $version not built in $dmg_dir" >&2; exit 1; }
