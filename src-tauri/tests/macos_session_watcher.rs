@@ -23,13 +23,18 @@ fn main() {
 
     let (tx, rx) = mpsc::channel();
     platform::spawn_session_watcher(tx);
+    // An inactive NSApplication suspends distributed delivery; only observers registered with
+    // DeliverImmediately still get the lock while RAK is in the background. Simulate that:
+    // suspend the center and post without forcing immediate delivery.
+    let center = NSDistributedNotificationCenter::defaultCenter();
+    center.setSuspended(true);
     // SAFETY: no object and no user info; the name is a valid NSString.
     unsafe {
-        NSDistributedNotificationCenter::defaultCenter().postNotificationName_object_userInfo_deliverImmediately(
+        center.postNotificationName_object_userInfo_deliverImmediately(
             &NSString::from_str("com.apple.screenIsLocked"),
             None,
             None,
-            true,
+            false,
         );
     }
 
@@ -44,7 +49,8 @@ fn main() {
         }
         run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1));
     };
-    assert_eq!(event, Some(PlatformEvent::SessionLocked), "no SessionLocked within 5 s");
+    center.setSuspended(false);
+    assert_eq!(event, Some(PlatformEvent::SessionLocked), "no SessionLocked within 5 s while suspended");
     println!("test session_watcher_reports_screen_lock ... ok");
 }
 
