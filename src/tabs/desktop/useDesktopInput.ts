@@ -11,9 +11,9 @@ import { toRemote } from "./canvas";
  * In both modes: Ctrl+Alt+End = Ctrl+Alt+Del, F11 = fullscreen, Ctrl+Shift+F9 = overlay,
  * app shortcuts never fire while the desktop has the keyboard, losing focus releases all.
  * macOS: ⌘C/V/X/A/Z/F are Ctrl+C/V/X/A/Z/F, ⌘ alone (pressed and released) is the Windows
- * key, other ⌘ combinations stay local; ⌃⌥⌦ is Ctrl+Alt+Del. In characters mode ⌥ is like
- * AltGr (its characters go out as characters); Alt reaches the server only with a key that
- * types nothing (⌥Tab, ⌥F4).
+ * key, other ⌘ combinations stay local (the native menu still sees ⌘Q/⌘H/⌘M); ⌃⌥⌦ is
+ * Ctrl+Alt+Del. In characters mode ⌥ is like AltGr (its characters go out as characters);
+ * Alt reaches the server only with a key that types nothing (⌥Tab, ⌥F4).
  */
 export type DesktopInput =
   | { kind: "char"; ch: string; code: string; down: boolean }
@@ -96,7 +96,12 @@ export function useDesktopInput(o: Options) {
       if (down) o.onToggleFullscreen();
       return;
     }
-    e.preventDefault();
+    // macOS: ⌘ with a character key the server does not get (⌘Q, ⌘H, ⌥⌘H, ⌘M) keeps its
+    // default, so WKWebView hands it to the native menu. ⌘C/V/X/A/Z/F stay prevented (else
+    // the Edit menu copies/pastes locally too), as do ⌘ + keys that type nothing (⌘↓ scrolls).
+    const menuKey =
+      mac && e.metaKey && [...e.key].length === 1 && e.key !== " " && !MAC_CTRL_KEYS.has(e.key.toLowerCase());
+    if (!menuKey) e.preventDefault();
     if (!active) return;
     const altGr = e.getModifierState("AltGraph");
     // Ctrl+Alt+Del always goes to the local Windows; like mstsc, Ctrl+Alt+End stands in.
@@ -240,6 +245,8 @@ export function useDesktopInput(o: Options) {
     // One notch (120 units) per WHEEL_NOTCH_PX of scroll distance, so touchpads with many
     // small deltas scroll as far as a mouse wheel does.
     onWheel: (e: WheelEvent) => {
+      // ⌘+wheel: releasing ⌘ afterwards is not the Windows key.
+      metaPending.current = null;
       if (!active) return;
       const unit = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
       const acc = wheelAcc.current;

@@ -161,7 +161,8 @@ test("mac_cmd_alone_is_the_windows_key_on_release", () => {
 test("mac_other_cmd_combos_send_nothing", () => {
   const { sent, desk } = setup("characters", true, true);
   fireEvent.keyDown(desk, { ...META, metaKey: true });
-  expect(fireEvent.keyDown(desk, { code: "KeyR", key: "r", metaKey: true })).toBe(false);
+  // not prevented: the native menu gets its chance (⌘Q, ⌘H, …)
+  expect(fireEvent.keyDown(desk, { code: "KeyR", key: "r", metaKey: true })).toBe(true);
   fireEvent.keyUp(desk, { code: "KeyR", key: "r", metaKey: true });
   fireEvent.keyUp(desk, META);
   // a late keyup after ⌘ is gone stays swallowed too
@@ -170,6 +171,47 @@ test("mac_other_cmd_combos_send_nothing", () => {
   fireEvent.keyUp(desk, META);
   fireEvent.keyUp(desk, { code: "KeyT", key: "t" });
   expect(sent).toEqual([]);
+});
+
+test("mac_menu_shortcuts_reach_the_native_menu_but_no_app_shortcut", () => {
+  const { sent, desk } = setup("characters", true, true);
+  const onWindowKey = vi.fn();
+  window.addEventListener("keydown", onWindowKey);
+  for (const [code, key, altKey] of [
+    ["KeyQ", "q", false],
+    ["KeyH", "h", false],
+    ["KeyM", "m", false],
+    ["KeyH", "˙", true],
+  ] as const) {
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    // true = default not prevented: WKWebView hands the key to the menu (Quit, Hide, Minimize)
+    expect(fireEvent.keyDown(desk, { code, key, metaKey: true, altKey }), `${code} ${key}`).toBe(true);
+    fireEvent.keyUp(desk, META);
+  }
+  // ⌘C/V/X/A/Z/F stay prevented, or the native Edit menu would also copy/paste locally
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  expect(fireEvent.keyDown(desk, { code: "KeyV", key: "v", metaKey: true })).toBe(false);
+  // ⌘ with a key that types nothing stays prevented (WebKit would scroll on ⌘↓)
+  expect(fireEvent.keyDown(desk, { code: "ArrowDown", key: "ArrowDown", metaKey: true })).toBe(false);
+  fireEvent.keyUp(desk, META);
+  window.removeEventListener("keydown", onWindowKey);
+  expect(onWindowKey).not.toHaveBeenCalled();
+  expect(sent).toEqual(ctrlTap("KeyV", "v"));
+});
+
+test("mac_cmd_wheel_never_sends_the_windows_key", () => {
+  const { sent, desk } = setup("characters", true, true);
+  fireEvent.keyDown(desk, { ...META, metaKey: true });
+  fireEvent.wheel(desk, { deltaY: 100, deltaMode: 0, metaKey: true });
+  fireEvent.keyUp(desk, META);
+  expect(sent).toEqual([{ kind: "wheel", delta: -120, horizontal: false }]);
+  // also when the desktop takes no input (view-only): ⌘ stays local after a ⌘+wheel
+  cleanup();
+  const v = setup("characters", false, true);
+  fireEvent.keyDown(v.desk, { ...META, metaKey: true });
+  fireEvent.wheel(v.desk, { deltaY: 100, deltaMode: 0, metaKey: true });
+  fireEvent.keyUp(v.desk, META);
+  expect(v.sent).toEqual([]);
 });
 
 test("mac_cmd_shift_z_is_ctrl_shift_z", () => {
