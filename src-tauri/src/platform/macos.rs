@@ -4,8 +4,14 @@ use std::ptr::NonNull;
 use std::sync::mpsc::Sender;
 
 use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::NSObject;
+use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification};
-use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior,
+    NSOperationQueue, NSString,
+};
 
 use super::PlatformEvent;
 
@@ -24,15 +30,56 @@ pub fn event_for_notification(name: &str) -> Option<PlatformEvent> {
 }
 
 /// Observe screen lock, fast user switch and sleep, and report them on `tx`.
-/// The blocks run on the main queue; call this from the main thread (Tauri `setup`).
+/// Delivery happens on the main thread; call this from the main thread (Tauri `setup`).
 pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
-    let distributed = NSDistributedNotificationCenter::defaultCenter();
+    observe_screen_lock(tx.clone());
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
-    observe(&distributed, &NSString::from_str(SCREEN_IS_LOCKED), tx.clone());
     // SAFETY: the statics are NSString constants exported by AppKit, valid for the whole process.
     let (resign, sleep) = unsafe { (NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification) };
     observe(&workspace, resign, tx.clone());
     observe(&workspace, sleep, tx);
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; ScreenLockObserver does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[name = "RAKScreenLockObserver"]
+    #[ivars = Sender<PlatformEvent>]
+    struct ScreenLockObserver;
+
+    impl ScreenLockObserver {
+        #[unsafe(method(screenLocked:))]
+        fn screen_locked(&self, note: &NSNotification) {
+            if let Some(event) = event_for_notification(&note.name().to_string()) {
+                let _ = self.ivars().send(event);
+            }
+        }
+    }
+);
+
+/// The screen lock comes from the distributed center, which AppKit suspends while the app is
+/// inactive; the block API only offers the default "coalesce" behaviour, which would hold the
+/// lock until RAK is activated again (after the Mac is already unlocked). Hence a selector
+/// observer with `DeliverImmediately`.
+fn observe_screen_lock(tx: Sender<PlatformEvent>) {
+    let observer: Retained<ScreenLockObserver> = {
+        let this = ScreenLockObserver::alloc().set_ivars(tx);
+        // SAFETY: plain NSObject init on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    };
+    // SAFETY: `observer` implements `screenLocked:` taking one NSNotification; no sender filter.
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object_suspensionBehavior(
+            &observer,
+            sel!(screenLocked:),
+            Some(&NSString::from_str(SCREEN_IS_LOCKED)),
+            None,
+            NSNotificationSuspensionBehavior::DeliverImmediately,
+        );
+    }
+    // The center does not retain its observers: leak it so it (and its Sender) lives for the
+    // whole app and is never deallocated while still registered.
+    std::mem::forget(observer);
 }
 
 fn observe(center: &NSNotificationCenter, name: &NSString, tx: Sender<PlatformEvent>) {
