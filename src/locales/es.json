@@ -33,7 +33,8 @@
     },
     "session": {
       "not_found": "La sesión ya no existe.",
-      "changed_elsewhere": "La sesión se modificó en otro lugar mientras tanto."
+      "changed_elsewhere": "La sesión se modificó en otro lugar mientras tanto.",
+      "target_unconfirmed": "No conectado: el destino de esta sesión no se ha confirmado en este PC."
     },
     "folder": {
       "not_found": "La carpeta ya no existe."
@@ -373,7 +374,10 @@
     "text_changed": "La clave de {{host}}:{{port}} es distinta de la guardada. Es posible que alguien esté interceptando la conexión. Si el servidor se reinstaló, elimine la clave antigua en Herramientas → Hosts conocidos y vuelva a conectar.",
     "old": "Clave guardada",
     "new": "Clave presentada",
-    "open_known_hosts": "Abrir hosts conocidos…"
+    "open_known_hosts": "Abrir hosts conocidos…",
+    "changed_by": "Modificada en la bóveda por {{by}}.",
+    "changed_by_unknown": "Modificada en la bóveda (se desconoce quién, o la entrada fue eliminada).",
+    "trust_changed": "Confiar"
   },
   "credentials": {
     "title_password": "Contraseña",
@@ -578,5 +582,16 @@
     "sessions": "Sesiones: {{count}}",
     "unknown": "desconocido",
     "confirm": "Restaurar"
+  },
+  "targetConfirm": {
+    "title": "¿Enviar la contraseña guardada?",
+    "text": "Esta sesión fue creada o modificada por {{by}}: {{old}} → {{new}}. ¿Enviar la contraseña guardada a este destino?",
+    "text_new": "Esta sesión fue creada por {{by}}: {{new}}. ¿Enviar la contraseña guardada a este destino?",
+    "send": "Enviar y recordar",
+    "without": "Conectar sin la contraseña guardada",
+    "secret_own": "credenciales propias",
+    "secret_credential": "entrada «{{name}}»",
+    "secret_credential_unnamed": "entrada central",
+    "tunnel": "mediante el túnel «{{name}}»"
   }
 }

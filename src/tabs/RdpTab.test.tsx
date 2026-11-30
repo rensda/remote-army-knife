@@ -2,7 +2,7 @@ import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RdpTab from "./RdpTab";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
@@ -374,4 +374,20 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_the_windows_key", async () => {
     ua.mockRestore();
     focus.mockRestore();
   }
+});
+
+test("rdp: an unconfirmed target asks, and declining reconnects without the stored secret", async () => {
+  const target = {
+    by: "kollege@pc2",
+    old: null,
+    new: { host: "dc01", port: 3389, username: "admin", protocol: "rdp" as const, secretKind: "own" as const, secretName: null, tunnelName: null },
+    token: "tok-r",
+  };
+  vi.mocked(api.rdpConnect).mockRejectedValueOnce(new ApiError("session.target_unconfirmed", null, null, null, null, target));
+  open();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("created by kollege@pc2: admin@dc01:3389 (RDP, own credentials)");
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.rdpConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
 });

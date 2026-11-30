@@ -12,6 +12,7 @@ import { useTabs, type Tab } from "../stores/tabs";
 import { useTransfers } from "../stores/transfers";
 import { useVault } from "../stores/vault";
 import type { Entry, SshEvent, TransferEvent } from "../types";
+import { useTargetConfirm } from "./useTargetConfirm";
 import FileList from "./files/FileList";
 import { joinPath, parentPath } from "./files/path";
 import { isDirLike, sortEntries, type SortDir, type SortKey } from "./files/sort";
@@ -81,6 +82,10 @@ export default function FileTab({ tab }: { tab: Tab }) {
 
   const endedByUser = useRef(false);
 
+  /** M5: a stored secret never goes to an unconfirmed target without asking. */
+  const startRef = useRef<() => void>(() => {});
+  const confirm = useTargetConfirm(tab.sessionId, () => startRef.current());
+
   const connect = useCallback(() => {
     endedByUser.current = false;
     setFailure(null);
@@ -142,12 +147,15 @@ export default function FileTab({ tab }: { tab: Tab }) {
         quick: tab.target ? { host: tab.target.host, port: tab.target.port, user: tab.target.user ?? null } : null,
         events,
         transfers,
+        withoutStoredSecret: confirm.withoutStored.current || undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
+        confirm.handle(err);
       });
-  }, [tab.id, tab.sessionId, tab.target, update, list, t]);
+  }, [tab.id, tab.sessionId, tab.target, update, list, t, confirm.handle, confirm.withoutStored]);
+  startRef.current = connect;
 
   useEffect(() => {
     connect();
@@ -369,6 +377,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
         </div>
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {confirm.dialog}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {dialog?.kind === "mkdir" && path !== null && (
         <FolderDialog

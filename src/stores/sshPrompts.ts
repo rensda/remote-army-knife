@@ -16,6 +16,8 @@ export interface HostKeyChangedEvent {
   port: number;
   oldFingerprint: string;
   newFingerprint: string;
+  /** The vault trusts the new key, put there by this colleague (`?`: the entry was deleted). */
+  changedBy?: string | null;
 }
 
 export interface CredentialsEvent {
@@ -50,6 +52,8 @@ export interface RdpCertQuestionEvent {
   oldFingerprint: string | null;
   /** Issued for a different host name (possibly by a trusted authority). */
   nameMismatch: boolean;
+  /** The vault trusts this certificate, put there by this colleague (`?`: entry deleted). */
+  changedBy?: string | null;
 }
 
 export type PromptEvent =

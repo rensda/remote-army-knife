@@ -33,7 +33,8 @@
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
-      "changed_elsewhere": "Die Sitzung wurde inzwischen anderswo geändert."
+      "changed_elsewhere": "Die Sitzung wurde inzwischen anderswo geändert.",
+      "target_unconfirmed": "Nicht verbunden: Das Ziel dieser Session wurde auf diesem PC nicht bestätigt."
     },
     "folder": {
       "not_found": "Der Ordner existiert nicht mehr."
@@ -373,7 +374,10 @@
     "text_changed": "Der Schlüssel von {{host}}:{{port}} weicht vom gespeicherten ab. Möglicherweise wird die Verbindung abgefangen. Wurde der Server neu installiert, entferne den alten Schlüssel unter Extras → Bekannte Hosts und verbinde dich erneut.",
     "old": "Gespeicherter Schlüssel",
     "new": "Vorgelegter Schlüssel",
-    "open_known_hosts": "Bekannte Hosts öffnen…"
+    "open_known_hosts": "Bekannte Hosts öffnen…",
+    "changed_by": "Im Tresor geändert von {{by}}.",
+    "changed_by_unknown": "Im Tresor geändert (von wem, ist unbekannt, oder der Eintrag wurde gelöscht).",
+    "trust_changed": "Vertrauen"
   },
   "credentials": {
     "title_password": "Passwort",
@@ -578,5 +582,16 @@
     "sessions": "Sessions: {{count}}",
     "unknown": "unbekannt",
     "confirm": "Wiederherstellen"
+  },
+  "targetConfirm": {
+    "title": "Gespeichertes Passwort senden?",
+    "text": "Diese Session wurde von {{by}} angelegt oder geändert: {{old}} → {{new}}. Gespeichertes Passwort an dieses Ziel senden?",
+    "text_new": "Diese Session wurde von {{by}} angelegt: {{new}}. Gespeichertes Passwort an dieses Ziel senden?",
+    "send": "Senden und merken",
+    "without": "Ohne gespeichertes Passwort verbinden",
+    "secret_own": "eigene Zugangsdaten",
+    "secret_credential": "Eintrag „{{name}}“",
+    "secret_credential_unnamed": "zentraler Eintrag",
+    "tunnel": "über Tunnel „{{name}}“"
   }
 }

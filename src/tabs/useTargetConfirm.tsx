@@ -1,0 +1,51 @@
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { ApiError } from "../api";
+import TargetConfirmDialog from "../dialogs/TargetConfirmDialog";
+import type { TargetChange } from "../types";
+
+/**
+ * M5 for one tab. `handle(err)` takes the error of a connect (or of Telnet "Passwort senden")
+ * and returns true when it was `session.target_unconfirmed`: `dialog` then asks.
+ *
+ * - "Senden und merken": the connect is repeated (`reconnect`) or, for "Passwort senden", the
+ *   send (`retry`); the flag is dropped, the target is confirmed now.
+ * - "Ohne gespeichertes Passwort verbinden": `withoutStored` turns on and STAYS on for every
+ *   later connect of this tab (reconnect button, tab menu), until the user confirms the target.
+ * - "Abbrechen": nothing happens, the tab stays disconnected.
+ */
+export function useTargetConfirm(sessionId: string | null, reconnect: () => void) {
+  const [pending, setPending] = useState<{ change: TargetChange; retry?: () => void } | null>(null);
+  const withoutStored = useRef(false);
+  const reconnectRef = useRef(reconnect);
+  reconnectRef.current = reconnect;
+
+  const handle = useCallback((err: unknown, retry?: () => void): boolean => {
+    if (!(err instanceof ApiError) || !err.targetChange || !sessionId) return false;
+    setPending({ change: err.targetChange, retry });
+    return true;
+  }, [sessionId]);
+
+  let dialog: ReactNode = null;
+  if (pending && sessionId) {
+    const { retry } = pending;
+    dialog = (
+      <TargetConfirmDialog
+        key={pending.change.token}
+        sessionId={sessionId}
+        change={pending.change}
+        onConfirmed={() => {
+          withoutStored.current = false;
+          setPending(null);
+          (retry ?? reconnectRef.current)();
+        }}
+        onWithout={() => {
+          withoutStored.current = true;
+          setPending(null);
+          if (!retry) reconnectRef.current();
+        }}
+        onCancel={() => setPending(null)}
+      />
+    );
+  }
+  return { handle, dialog, withoutStored };
+}

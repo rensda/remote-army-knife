@@ -26,6 +26,8 @@ import type {
   Settings,
   TreeDto,
   VaultStatus,
+  TargetChange,
+  TargetDto,
 } from "./types";
 
 /** `vault.rolled_back`: the file's revision, the newest revision this PC saw, and whether the
@@ -46,6 +48,8 @@ export class ApiError extends Error {
     public readonly file: number | null = null,
     public readonly mark: number | null = null,
     public readonly otherKey: boolean | null = null,
+    /** `session.target_unconfirmed` only: who changed the session, the confirmed and the new target. */
+    public readonly targetChange: TargetChange | null = null,
   ) {
     super(code);
     this.name = "ApiError";
@@ -58,13 +62,27 @@ export class ApiError extends Error {
   }
 }
 
+function isTarget(v: unknown): v is TargetDto {
+  return typeof v === "object" && v !== null && typeof (v as { host?: unknown }).host === "string";
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
     const err =
       typeof e === "object" && e !== null
-        ? (e as { code?: unknown; who?: unknown; file?: unknown; mark?: unknown; otherKey?: unknown })
+        ? (e as {
+            code?: unknown;
+            who?: unknown;
+            file?: unknown;
+            mark?: unknown;
+            otherKey?: unknown;
+            by?: unknown;
+            old?: unknown;
+            new?: unknown;
+            token?: unknown;
+          })
         : {};
     const code = typeof err.code === "string" ? err.code : "unknown";
     throw new ApiError(
@@ -73,6 +91,14 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
       typeof err.file === "number" ? err.file : null,
       typeof err.mark === "number" ? err.mark : null,
       typeof err.otherKey === "boolean" ? err.otherKey : null,
+      code === "session.target_unconfirmed" && typeof err.token === "string" && isTarget(err.new)
+        ? {
+            by: typeof err.by === "string" ? err.by : "?",
+            old: isTarget(err.old) ? err.old : null,
+            new: err.new,
+            token: err.token,
+          }
+        : null,
     );
   }
 }
@@ -161,6 +187,8 @@ export const api = {
     rows: number;
     data: Channel<ArrayBuffer>;
     events: Channel<SshEvent>;
+    /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
+    withoutStoredSecret?: boolean;
   }) => call<void>("ssh_connect", { ...args }),
   sshInput: (tabId: string, data: string) => call<void>("ssh_input", { tabId, data }),
   sshResize: (tabId: string, cols: number, rows: number) => call<void>("ssh_resize", { tabId, cols, rows }),
@@ -176,6 +204,8 @@ export const api = {
     rows: number;
     data: Channel<ArrayBuffer>;
     events: Channel<SshEvent>;
+    /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
+    withoutStoredSecret?: boolean;
   }) => call<void>("telnet_connect", { ...args }),
   telnetInput: (tabId: string, data: string) => call<void>("telnet_input", { tabId, data }),
   telnetResize: (tabId: string, cols: number, rows: number) => call<void>("telnet_resize", { tabId, cols, rows }),
@@ -194,6 +224,8 @@ export const api = {
     dpr: number;
     frames: Channel<ArrayBuffer>;
     events: Channel<RdpEvent>;
+    /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
+    withoutStoredSecret?: boolean;
   }) => call<void>("rdp_connect", { ...args }),
   rdpInput: (tabId: string, event: RdpInput) => call<void>("rdp_input", { tabId, event }),
   rdpAck: (tabId: string, bytes: number) => call<void>("rdp_ack", { tabId, bytes }),
@@ -210,11 +242,22 @@ export const api = {
     frames: Channel<ArrayBuffer>;
     events: Channel<VncEvent>;
     tunnelEvents: Channel<SshEvent>;
+    /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
+    withoutStoredSecret?: boolean;
   }) => call<void>("vnc_connect", { ...args }),
   vncInput: (tabId: string, event: VncInput) => call<void>("vnc_input", { tabId, event }),
   vncAck: (tabId: string, bytes: number) => call<void>("vnc_ack", { tabId, bytes }),
   vncClipboardPoll: (tabId: string) => call<void>("vnc_clipboard_poll", { tabId }),
   vncClose: (tabId: string) => call<void>("vnc_close", { tabId }),
+  /**
+   * "Senden und merken" after `session.target_unconfirmed`: pass the error's `token`. The core
+   * asks natively; `false`: the user said no there, nothing was confirmed.
+   */
+  sessionConfirmTarget: (sessionId: string, token: string) =>
+    call<boolean>("session_confirm_target", { sessionId, token }),
+  /** SSH/SFTP: trust the key a colleague put in the vault (`changedBy`); the core asks natively. */
+  sessionTrustKey: (sessionId: string, fingerprint: string) =>
+    call<boolean>("session_trust_key", { sessionId, fingerprint }),
   sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
@@ -228,6 +271,8 @@ export const api = {
     quick: { host: string; port: number; user: string | null } | null;
     events: Channel<SshEvent>;
     transfers: Channel<TransferEvent>;
+    /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
+    withoutStoredSecret?: boolean;
   }) => call<void>("files_connect", { ...args }),
   filesList: (tabId: string, path: string) => call<Listing>("files_list", { tabId, path }),
   filesMkdir: (tabId: string, dir: string, name: string) => call<void>("files_mkdir", { tabId, dir, name }),

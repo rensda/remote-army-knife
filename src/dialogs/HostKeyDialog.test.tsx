@@ -7,7 +7,7 @@ import type { HostKeyChangedEvent, HostKeyQuestionEvent } from "../stores/sshPro
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
-  return { ...real, api: { ...real.api, promptAnswer: vi.fn(async () => true) } };
+  return { ...real, api: { ...real.api, promptAnswer: vi.fn(async () => true), sessionTrustKey: vi.fn(async () => true) } };
 });
 
 const question: HostKeyQuestionEvent = {
@@ -61,4 +61,45 @@ test("changed host key offers no way to connect", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Open known hosts…" }));
   expect(onOpen).toHaveBeenCalled();
   expect(api.promptAnswer).not.toHaveBeenCalled();
+});
+
+test("host_key_dialog_names_the_colleague", () => {
+  render(
+    <HostKeyDialog event={{ ...changed, changedBy: "kollege@pc2" }} onDone={() => {}} onOpenKnownHosts={() => {}} trustSessionId={null} />,
+  );
+  expect(screen.getByText("Changed in the vault by kollege@pc2.")).toBeInTheDocument();
+  // no session to trust for (e.g. the tunnel of a VNC tab): no "Trust"
+  expect(screen.queryByRole("button", { name: "Trust" })).not.toBeInTheDocument();
+});
+
+test("a deleted vault entry is worded as unknown", () => {
+  render(<HostKeyDialog event={{ ...changed, changedBy: "?" }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
+  expect(screen.getByText(/by whom is unknown, or the entry was deleted/)).toBeInTheDocument();
+});
+
+test("a plain changed key (server changed) has no colleague line and no Trust", () => {
+  render(<HostKeyDialog event={changed} onDone={() => {}} onOpenKnownHosts={() => {}} trustSessionId="s1" />);
+  expect(screen.queryByText(/Changed in the vault/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Trust" })).not.toBeInTheDocument();
+});
+
+test("Trust asks the core for the new fingerprint and reconnects only when it said yes", async () => {
+  const onDone = vi.fn();
+  const onTrusted = vi.fn();
+  vi.mocked(api.sessionTrustKey).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  render(
+    <HostKeyDialog
+      event={{ ...changed, changedBy: "kollege@pc2" }}
+      onDone={onDone}
+      onOpenKnownHosts={() => {}}
+      trustSessionId="s1"
+      onTrusted={onTrusted}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Trust" }));
+  expect(api.sessionTrustKey).toHaveBeenCalledWith("s1", "SHA256:new");
+  expect(onTrusted).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Trust" }));
+  await vi.waitFor(() => expect(onTrusted).toHaveBeenCalled());
+  expect(onDone).toHaveBeenCalled();
 });

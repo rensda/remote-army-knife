@@ -33,7 +33,8 @@
     },
     "session": {
       "not_found": "La session n’existe plus.",
-      "changed_elsewhere": "La session a été modifiée ailleurs entre-temps."
+      "changed_elsewhere": "La session a été modifiée ailleurs entre-temps.",
+      "target_unconfirmed": "Non connecté : la cible de cette session n’a pas été confirmée sur ce PC."
     },
     "folder": {
       "not_found": "Le dossier n’existe plus."
@@ -373,7 +374,10 @@
     "text_changed": "La clé de {{host}}:{{port}} diffère de celle enregistrée. Quelqu’un intercepte peut-être la connexion. Si le serveur a été réinstallé, supprimez l’ancienne clé dans Outils → Hôtes connus et reconnectez-vous.",
     "old": "Clé enregistrée",
     "new": "Clé présentée",
-    "open_known_hosts": "Ouvrir les hôtes connus…"
+    "open_known_hosts": "Ouvrir les hôtes connus…",
+    "changed_by": "Modifié dans le coffre par {{by}}.",
+    "changed_by_unknown": "Modifié dans le coffre (l’auteur est inconnu, ou l’entrée a été supprimée).",
+    "trust_changed": "Faire confiance"
   },
   "credentials": {
     "title_password": "Mot de passe",
@@ -578,5 +582,16 @@
     "sessions": "Sessions : {{count}}",
     "unknown": "inconnu",
     "confirm": "Restaurer"
+  },
+  "targetConfirm": {
+    "title": "Envoyer le mot de passe enregistré ?",
+    "text": "Cette session a été créée ou modifiée par {{by}} : {{old}} → {{new}}. Envoyer le mot de passe enregistré à cette cible ?",
+    "text_new": "Cette session a été créée par {{by}} : {{new}}. Envoyer le mot de passe enregistré à cette cible ?",
+    "send": "Envoyer et mémoriser",
+    "without": "Se connecter sans mot de passe enregistré",
+    "secret_own": "identifiants propres",
+    "secret_credential": "entrée « {{name}} »",
+    "secret_credential_unnamed": "entrée centrale",
+    "tunnel": "via le tunnel « {{name}} »"
   }
 }

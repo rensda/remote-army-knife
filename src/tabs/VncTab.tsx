@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
+import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { errorKey } from "../i18n";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -72,6 +73,10 @@ export default function VncTab({ tab }: { tab: Tab }) {
   }, [painter, tab.id, setDesktop]);
 
   const endedByUser = useRef(false);
+
+  /** M5: a stored secret never goes to an unconfirmed target without asking. */
+  const startRef = useRef<() => void>(() => {});
+  const confirm = useTargetConfirm(tab.sessionId, () => startRef.current());
 
   const connect = useCallback(() => {
     endedByUser.current = false;
@@ -151,12 +156,14 @@ export default function VncTab({ tab }: { tab: Tab }) {
         frames,
         events,
         tunnelEvents,
+        withoutStoredSecret: confirm.withoutStored.current || undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
+        confirm.handle(err);
       });
-  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw]);
+  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, confirm.handle, confirm.withoutStored]);
 
   /**
    * (Re)connect with the session's current settings: the user may have changed the tunnel,
@@ -186,6 +193,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
     }
     connect();
   }, [tab.id, tab.sessionId, connect, update]);
+
+  startRef.current = () => void start();
 
   useEffect(() => {
     if (started.current) return;
@@ -320,6 +329,7 @@ export default function VncTab({ tab }: { tab: Tab }) {
         </div>
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {confirm.dialog}
       {warning && <InsecureWarningDialog protocol="vnc" target={target} onConnect={confirmInsecure} onCancel={cancelInsecure} />}
     </div>
   );

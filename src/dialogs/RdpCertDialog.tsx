@@ -26,6 +26,9 @@ export default function RdpCertDialog({ event }: { event: RdpCertQuestionEvent }
       <p className={changed ? "warn-text" : undefined}>
         {t(changed ? "rdp.cert.text_changed" : "rdp.cert.text_unknown", { host: event.host, port: event.port })}
       </p>
+      {event.changedBy && (
+        <p className="warn-text">{event.changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: event.changedBy })}</p>
+      )}
       {event.nameMismatch && <p className="warn-text">{t("rdp.cert.name_mismatch", { host: event.host })}</p>}
       <dl className="fingerprints">
         {changed && (

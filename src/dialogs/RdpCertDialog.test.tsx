@@ -58,3 +58,8 @@ test("no_mismatch_text_for_an_unknown_issuer", () => {
   render(<RdpCertDialog event={unknown} />);
   expect(screen.getByRole("dialog")).not.toHaveTextContent("issued for a different name");
 });
+
+test("rdp certificate a colleague put in the vault names the colleague", () => {
+  render(<RdpCertDialog event={{ ...unknown, oldFingerprint: "SHA256:OLD", changedBy: "kollege@pc2" }} />);
+  expect(screen.getByText("Changed in the vault by kollege@pc2.")).toBeInTheDocument();
+});

@@ -1,0 +1,80 @@
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
+import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
+import { errorKey } from "../i18n";
+import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
+
+/** `admin@10.0.0.5:22 (SSH, Eintrag „Domain-Admin“, über Tunnel „Jump“)`: the core sends data, not words. */
+export function describeTarget(t: TFunction, d: TargetDto): string {
+  const where = `${d.username ? `${d.username}@` : ""}${d.host}:${d.port}`;
+  const parts: string[] = [];
+  if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
+  if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
+  else if (d.secretKind === "credential")
+    parts.push(d.secretName ? t("targetConfirm.secret_credential", { name: d.secretName }) : t("targetConfirm.secret_credential_unnamed"));
+  if (d.tunnelName) parts.push(t("targetConfirm.tunnel", { name: d.tunnelName }));
+  return parts.length ? `${where} (${parts.join(", ")})` : where;
+}
+
+interface Props {
+  sessionId: string;
+  change: TargetChange;
+  /** This PC confirmed the target (the core's own question was answered with yes). */
+  onConfirmed: () => void;
+  /** "Ohne gespeichertes Passwort verbinden". */
+  onWithout: () => void;
+  onCancel: () => void;
+}
+
+/**
+ * M5: a stored secret would go to a target this PC has not confirmed (a new session from a
+ * colleague, or one whose target changed). "Senden und merken" asks the core, which asks
+ * natively once more before it remembers anything.
+ */
+export default function TargetConfirmDialog({ sessionId, change: first, onConfirmed, onWithout, onCancel }: Props) {
+  const { t } = useTranslation();
+  const [change, setChange] = useState(first);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (await api.sessionConfirmTarget(sessionId, change.token)) onConfirmed();
+    } catch (e) {
+      // Changed again meanwhile: show the new target, never confirm it unseen.
+      if (e instanceof ApiError && e.targetChange) setChange(e.targetChange);
+      else setError(e instanceof ApiError ? e.code : "unknown");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const text = change.old
+    ? t("targetConfirm.text", { by: change.by, old: describeTarget(t, change.old), new: describeTarget(t, change.new) })
+    : t("targetConfirm.text_new", { by: change.by, new: describeTarget(t, change.new) });
+
+  return createPortal(
+    <Modal title={t("targetConfirm.title")} onClose={onCancel} width={560}>
+      <p className="warn-text">{text}</p>
+      {error && <p className="error-text">{t(errorKey(error))}</p>}
+      <div className="actions">
+        <button onClick={onCancel} autoFocus>
+          {t("common.cancel")}
+        </button>
+        <button onClick={onWithout} disabled={busy}>
+          {t("targetConfirm.without")}
+        </button>
+        <button className="primary" onClick={() => void send()} disabled={busy}>
+          {t("targetConfirm.send")}
+        </button>
+      </div>
+    </Modal>,
+    document.body,
+  );
+}

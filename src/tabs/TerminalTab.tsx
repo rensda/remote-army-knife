@@ -14,6 +14,7 @@ import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { keepsChange, useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
+import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
@@ -176,6 +177,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
+  /** M5: a stored secret never goes to an unconfirmed target without asking. */
+  const startRef = useRef<() => void>(() => {});
+  const confirm = useTargetConfirm(tab.sessionId, () => startRef.current());
+
   const connect = useCallback(() => {
     const tm = term.current;
     if (!tm) return;
@@ -241,12 +246,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         rows: tm.rows,
         data,
         events,
+        withoutStoredSecret: confirm.withoutStored.current || undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
+        confirm.handle(err);
       });
-  }, [tab.id, tab.sessionId, tab.target, update, t, backend]);
+  }, [tab.id, tab.sessionId, tab.target, update, t, backend, confirm.handle, confirm.withoutStored]);
 
   /** Connect, but for Telnet first ask (spec 7): once per stored session, always for quick connect. */
   const start = useCallback(() => {
@@ -256,6 +263,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     }
     connect();
   }, [isTelnet, tab.sessionId, connect]);
+  startRef.current = start;
 
   const confirmInsecure = () => {
     setWarning(false);
@@ -282,11 +290,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (userName) backend.input(tab.id, `${userName}\r`).catch(() => {});
     term.current?.focus();
   };
-  const sendPassword = () => {
+  const sendPassword = (): void => {
     setBannerError(null);
     api
       .telnetSendPassword(tab.id)
-      .catch((e) => setBannerError(e instanceof ApiError ? e.code : "unknown"))
+      .catch((e) => {
+        // The target is unconfirmed: ask; after "Senden und merken" send again.
+        if (!confirm.handle(e, sendPassword)) setBannerError(e instanceof ApiError ? e.code : "unknown");
+      })
       .finally(() => term.current?.focus());
   };
 
@@ -510,6 +521,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         </div>
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {confirm.dialog}
       {warning && (
         <InsecureWarningDialog
           target={detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 23}`}

@@ -251,6 +251,25 @@ export interface OpenResult {
 import type { PromptEvent } from "./stores/sshPrompts";
 
 /** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
+/** Where a session sends its stored secret (`session.target_unconfirmed`); the UI words it. */
+export interface TargetDto {
+  host: string;
+  port: number;
+  username: string | null;
+  protocol: Protocol | null;
+  secretKind: "own" | "credential" | "none";
+  secretName: string | null;
+  tunnelName: string | null;
+}
+
+/** Payload of `session.target_unconfirmed`. `old`: null for a session this PC never confirmed. */
+export interface TargetChange {
+  by: string;
+  old: TargetDto | null;
+  new: TargetDto;
+  token: string;
+}
+
 export type SshEvent =
   | { type: "connecting" }
   | PromptEvent
@@ -330,6 +349,8 @@ export type RdpEvent =
       oldFingerprint: string | null;
       /** Issued for a different host name (possibly by a trusted authority). */
       nameMismatch: boolean;
+      /** The vault trusts this certificate, put there by this colleague (`?`: entry deleted). */
+      changedBy?: string | null;
     }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }

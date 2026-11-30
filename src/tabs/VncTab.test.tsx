@@ -2,7 +2,7 @@ import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import VncTab from "./VncTab";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
@@ -284,4 +284,22 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_super", async () => {
     ua.mockRestore();
     focus.mockRestore();
   }
+});
+
+test("vnc: an unconfirmed target (also of the tunnel session) asks before connecting again", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  vi.mocked(api.vncConnect).mockRejectedValueOnce(
+    new ApiError("session.target_unconfirmed", null, null, null, null, {
+      by: "kollege@pc2",
+      old: null,
+      new: { host: "192.168.1.17", port: 5900, username: null, protocol: "vnc", secretKind: "own", secretName: null, tunnelName: "Jump" },
+      token: "tok-v",
+    }),
+  );
+  open();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("192.168.1.17:5900 (VNC, own credentials, via tunnel “Jump”)");
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.vncConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
 });

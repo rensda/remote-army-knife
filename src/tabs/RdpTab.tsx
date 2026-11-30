@@ -11,6 +11,7 @@ import type { RdpEvent, RdpInput } from "../types";
 import { FramePainter } from "./desktop/canvas";
 import { scancodeFor } from "./desktop/scancodes";
 import { useDesktopInput, type DesktopInput } from "./desktop/useDesktopInput";
+import { useTargetConfirm } from "./useTargetConfirm";
 import { useTabCommand } from "../stores/tabCommands";
 
 /** At most one resize request per this many ms (the server re-activates the session each time). */
@@ -70,6 +71,10 @@ export default function RdpTab({ tab }: { tab: Tab }) {
 
   const endedByUser = useRef(false);
 
+  /** M5: a stored secret never goes to an unconfirmed target without asking. */
+  const startRef = useRef<() => void>(() => {});
+  const confirm = useTargetConfirm(tab.sessionId, () => startRef.current());
+
   const connect = useCallback(() => {
     endedByUser.current = false;
     setFailure(null);
@@ -98,6 +103,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
             fingerprint: e.fingerprint,
             oldFingerprint: e.oldFingerprint,
             nameMismatch: e.nameMismatch,
+            changedBy: e.changedBy ?? undefined,
           });
           break;
         case "credentials":
@@ -180,12 +186,15 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         dpr: window.devicePixelRatio || 1,
         frames,
         events,
+        withoutStoredSecret: confirm.withoutStored.current || undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
         setFailure(err instanceof ApiError ? err.code : "unknown");
+        confirm.handle(err);
       });
-  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, setDesktop]);
+  }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, setDesktop, confirm.handle, confirm.withoutStored]);
+  startRef.current = connect;
 
   // Connect once; close the session when the tab goes away.
   useEffect(() => {
@@ -323,6 +332,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         </div>
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
+      {confirm.dialog}
     </div>
   );
 }

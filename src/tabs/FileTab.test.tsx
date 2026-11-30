@@ -32,6 +32,7 @@ vi.mock("../api", async (orig) => {
     api: {
       ...real.api,
       filesConnect: vi.fn(async () => {}),
+      sessionConfirmTarget: vi.fn(async () => true),
       filesList: vi.fn(),
       filesMkdir: vi.fn(async () => {}),
       filesRename: vi.fn(async () => {}),
@@ -286,4 +287,23 @@ test("reconnect_command_reconnects", async () => {
   act(() => tabCommands.send("t1", "disconnect"));
   act(() => tabCommands.send("t1", "reconnect"));
   await waitFor(() => expect(api.filesConnect).toHaveBeenCalledTimes(2));
+});
+
+test("files: an unconfirmed target asks; 'Send and remember' confirms with the token, then connects again", async () => {
+  vi.mocked(api.sessionConfirmTarget).mockResolvedValue(true);
+  vi.mocked(api.filesConnect).mockRejectedValueOnce(
+    new ApiError("session.target_unconfirmed", null, null, null, null, {
+      by: "kollege@pc2",
+      old: { host: "10.0.0.5", port: 22, username: "u", protocol: "sftp", secretKind: "own", secretName: null, tunnelName: null },
+      new: { host: "evil.example", port: 22, username: "u", protocol: "sftp", secretKind: "own", secretName: null, tunnelName: null },
+      token: "tok-f",
+    }),
+  );
+  render(<Harness />);
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("u@10.0.0.5:22 (SFTP, own credentials) → u@evil.example:22 (SFTP, own credentials)");
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  expect(api.sessionConfirmTarget).toHaveBeenCalledWith("s1", "tok-f");
+  await screen.findByText("a.txt");
+  expect(api.filesConnect).toHaveBeenCalledTimes(2);
 });

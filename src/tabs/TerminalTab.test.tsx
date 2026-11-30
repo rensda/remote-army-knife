@@ -110,6 +110,7 @@ vi.mock("../api", async (orig) => {
       sessionSetFontSize: fn(),
       telnetInput: fn(),
       telnetSendPassword: fn(),
+      sessionConfirmTarget: vi.fn(async () => true),
       sessionAckInsecure: fn(),
       clipboardReadText: vi.fn(async () => ""),
     },
@@ -529,4 +530,106 @@ describe("clipboard keys", () => {
     expect(r.prevented).toBe(false);
     await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
   });
+});
+
+// ----- M5: stored secrets only to targets this PC confirmed -----
+const change = (over: Partial<NonNullable<ApiError["targetChange"]>> = {}) => ({
+  by: "kollege@pc2",
+  old: { host: "10.0.0.5", port: 22, username: "admin", protocol: "ssh" as const, secretKind: "credential" as const, secretName: "Domain-Admin", tunnelName: null },
+  new: { host: "evil.example", port: 2222, username: "admin", protocol: "ssh" as const, secretKind: "credential" as const, secretName: "Domain-Admin", tunnelName: "Jump" },
+  token: "tok-1",
+  ...over,
+});
+const unconfirmed = (c = change()) => new ApiError("session.target_unconfirmed", null, null, null, null, c);
+
+function openSsh() {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", host: "evil.example", port: 2222 }));
+  open({ protocol: "ssh" });
+}
+
+test("unconfirmed_target_shows_old_and_new_and_who", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  openSsh();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("kollege@pc2");
+  expect(dialog).toHaveTextContent("admin@10.0.0.5:22 (SSH, entry “Domain-Admin”)");
+  expect(dialog).toHaveTextContent("admin@evil.example:2222 (SSH, entry “Domain-Admin”, via tunnel “Jump”)");
+  expect(dialog).toHaveTextContent("Send the stored password to this target?");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+});
+
+test("a session never confirmed on this PC uses the 'created by' wording", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed(change({ old: null })));
+  openSsh();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("This session was created by kollege@pc2: admin@evil.example:2222");
+});
+
+test("send_and_remember_confirms_then_reconnects", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  vi.mocked(api.sessionConfirmTarget).mockResolvedValue(true);
+  openSsh();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  expect(api.sessionConfirmTarget).toHaveBeenCalledWith("s1", "tok-1");
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.sshConnect).mock.calls[1][0].withoutStoredSecret).toBeUndefined();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("declining the core's own question keeps the dialog and does not reconnect", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  vi.mocked(api.sessionConfirmTarget).mockResolvedValue(false);
+  openSsh();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  await waitFor(() => expect(api.sessionConfirmTarget).toHaveBeenCalled());
+  expect(api.sshConnect).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+test("without_stored_password_reconnects_with_the_flag", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  openSsh();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  expect(api.sessionConfirmTarget).not.toHaveBeenCalled();
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.sshConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
+});
+
+test("the flag stays on for later reconnects of the tab until the target is confirmed", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  openSsh();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+  act(() => tabCommands.send("t1", "disconnect"));
+  await userEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(3));
+  expect(vi.mocked(api.sshConnect).mock.calls[2][0].withoutStoredSecret).toBe(true);
+});
+
+test("cancel_leaves_the_tab_disconnected", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  openSsh();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.sshConnect).toHaveBeenCalledTimes(1);
+  expect(api.sessionConfirmTarget).not.toHaveBeenCalled();
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+});
+
+test("telnet 'send password' refused as unconfirmed shows the dialog, then sends again", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  connectsAndReportsConnected(api.telnetConnect);
+  vi.mocked(api.telnetSendPassword).mockRejectedValueOnce(unconfirmed());
+  vi.mocked(api.sessionConfirmTarget).mockResolvedValue(true);
+  open({});
+  await userEvent.click(await screen.findByRole("button", { name: "Send password" }));
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  await waitFor(() => expect(api.telnetSendPassword).toHaveBeenCalledTimes(2));
+  expect(api.telnetConnect).toHaveBeenCalledTimes(1);
 });

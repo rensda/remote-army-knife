@@ -3,6 +3,7 @@ import HostKeyDialog from "../dialogs/HostKeyDialog";
 import RdpCertDialog from "../dialogs/RdpCertDialog";
 import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import { useSshPrompts } from "../stores/sshPrompts";
+import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
 
 interface Props {
@@ -37,6 +38,9 @@ export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts
             if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(tab.id);
           }}
           onOpenKnownHosts={onOpenKnownHosts ?? (() => {})}
+          // A key a colleague put in the vault can be trusted here for SSH and SFTP only.
+          trustSessionId={tab.protocol === "ssh" || tab.protocol === "sftp" ? tab.sessionId : null}
+          onTrusted={() => tabCommands.send(tab.id, "reconnect")}
         />
       );
     default:

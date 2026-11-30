@@ -33,7 +33,8 @@
     },
     "session": {
       "not_found": "La sessione non esiste più.",
-      "changed_elsewhere": "Nel frattempo la sessione è stata modificata altrove."
+      "changed_elsewhere": "Nel frattempo la sessione è stata modificata altrove.",
+      "target_unconfirmed": "Non connesso: la destinazione di questa sessione non è stata confermata su questo PC."
     },
     "folder": {
       "not_found": "La cartella non esiste più."
@@ -373,7 +374,10 @@
     "text_changed": "La chiave di {{host}}:{{port}} è diversa da quella salvata. Qualcuno potrebbe intercettare la connessione. Se il server è stato reinstallato, rimuovi la vecchia chiave in Strumenti → Host noti e riconnettiti.",
     "old": "Chiave salvata",
     "new": "Chiave presentata",
-    "open_known_hosts": "Apri host noti…"
+    "open_known_hosts": "Apri host noti…",
+    "changed_by": "Modificata nella cassaforte da {{by}}.",
+    "changed_by_unknown": "Modificata nella cassaforte (autore sconosciuto, oppure la voce è stata eliminata).",
+    "trust_changed": "Considera attendibile"
   },
   "credentials": {
     "title_password": "Password",
@@ -578,5 +582,16 @@
     "sessions": "Sessioni: {{count}}",
     "unknown": "sconosciuto",
     "confirm": "Ripristina"
+  },
+  "targetConfirm": {
+    "title": "Inviare la password salvata?",
+    "text": "Questa sessione è stata creata o modificata da {{by}}: {{old}} → {{new}}. Inviare la password salvata a questa destinazione?",
+    "text_new": "Questa sessione è stata creata da {{by}}: {{new}}. Inviare la password salvata a questa destinazione?",
+    "send": "Invia e ricorda",
+    "without": "Connetti senza la password salvata",
+    "secret_own": "credenziali proprie",
+    "secret_credential": "voce «{{name}}»",
+    "secret_credential_unnamed": "voce centrale",
+    "tunnel": "tramite il tunnel «{{name}}»"
   }
 }
