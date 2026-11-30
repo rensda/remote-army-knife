@@ -12,7 +12,7 @@ pub const AUTOCLEAR_AFTER: Duration = Duration::from_secs(30);
 static PENDING: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
 
 /// Put `text` on the clipboard and clear it after `after`. On Windows the entry is kept
-/// out of clipboard history and cloud clipboard sync.
+/// out of clipboard history and cloud clipboard sync; on macOS it is marked concealed.
 pub fn copy_with_autoclear(text: Zeroizing<String>, after: Duration) -> Result<(), arboard::Error> {
     let mut cb = arboard::Clipboard::new()?;
     set_private(&mut cb, &text)?;
@@ -54,7 +54,15 @@ fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::E
     cb.set().exclude_from_monitoring().text(text)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    use arboard::SetExtApple;
+    // Plain string plus the community `org.nspasteboard.ConcealedType` marker, so clipboard
+    // managers skip the entry.
+    cb.set().exclude_from_history().text(text)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn set_private(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
     cb.set_text(text)
 }
@@ -70,5 +78,38 @@ mod pending_tests {
         assert!(!is_pending_secret("etwas anderes"));
         set_pending_for_test(None);
         assert!(!is_pending_secret("Tresor-Geheimnis"));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::NSString;
+
+    /// Touches the real system clipboard (restores the previous text afterwards).
+    /// Run manually: `cargo test -p remote-manager clipboard -- --ignored`.
+    #[test]
+    #[ignore]
+    fn copied_password_is_marked_concealed_and_pasteable() {
+        let previous = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
+        copy_with_autoclear(Zeroizing::new("rak-test-secret".to_string()), Duration::from_secs(3600)).unwrap();
+
+        let pb = NSPasteboard::generalPasteboard();
+        let types: Vec<String> =
+            pb.types().map(|t| t.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+        let text = pb.stringForType(&NSString::from_str("public.utf8-plain-text")).map(|s| s.to_string());
+
+        // Restore before asserting so a failure does not leave the secret behind.
+        set_pending_for_test(None);
+        if let Ok(mut c) = arboard::Clipboard::new() {
+            let _ = match &previous {
+                Some(p) => c.set_text(p.as_str()),
+                None => c.clear(),
+            };
+        }
+
+        assert!(types.iter().any(|t| t == "org.nspasteboard.ConcealedType"), "types: {types:?}");
+        assert_eq!(text.as_deref(), Some("rak-test-secret"));
     }
 }
