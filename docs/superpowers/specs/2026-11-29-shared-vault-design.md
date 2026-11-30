@@ -98,7 +98,7 @@ RAK merkt sich als **Basis** den Inhalt, den es zuletzt gelesen oder geschrieben
 
 ### 4. Persönliches aus dem Tresor
 
-- Neu: `VaultData.vault_id` (Uuid), erzeugt bei der Umstellung auf Formatversion 3 (siehe 6). Vorher gelten persönliche Werte, die ein Nutzer setzt, nur für diese Sitzung im Speicher; sie werden mit der Umstellung lokal gesichert. Persönliche Werte liegen in den lokalen Einstellungen jedes Nutzers unter `vault_id` + Session-`id`:
+- Neu: `VaultData.vault_id` (Uuid), erzeugt bei der Umstellung auf Formatversion 3 (siehe 6). Vorher ist das Setzen eines persönlichen Werts ein Speichervorgang wie jeder andere und löst die Umstellungsfrage aus: Bei „Ja“ wird er mit der Umstellung lokal gesichert, bei „Nein“ wie in 1.1 im Tresor gespeichert. Einen eigenen Zwischenspeicher dafür gibt es nicht. Persönliche Werte liegen in den lokalen Einstellungen jedes Nutzers unter `vault_id` + Session-`id`:
   - Favorit,
   - gespeicherte Schriftgröße,
   - Telnet-Warnung bestätigt.

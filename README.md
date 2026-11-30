@@ -50,7 +50,7 @@ Every release provides:
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.1.0_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.2.0_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
@@ -60,6 +60,17 @@ if it is missing; the portable version shows a message with the download link.
 
 Vaults (`*.rmvault`) are files you choose; uninstalling RAK never deletes them. Settings of
 earlier builds named "RemoteManager" are taken over on first start.
+
+## Team vault on a network drive
+
+Several people can open the same vault from a shared folder (SMB share or mapped drive) and work at the same time.
+
+- Put the vault file on the share and open it in RAK as usual, each with the master password.
+- A change by a colleague appears after at most 3 seconds. Open tabs keep running.
+- Saves are merged per session, folder, credential and known host. If you both changed the same record, RAK shows a dialog and you choose whose version to keep.
+- Favorites, saved font sizes and the Telnet warning confirmation are personal: they stay in your local settings.
+- On the first save with RAK 1.2, RAK asks once to convert the vault for team use. Everyone in the team needs RAK 1.2 once the vault is converted; RAK 1.1 and older refuse to open it.
+- Next to the vault RAK keeps the `.bak` copy, a `.lock` file (which PC has it open) and, briefly while saving, a `.writing` file. None of them contains secrets.
 
 ## Security model in short
 

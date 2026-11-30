@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import ConflictDialog from "./ConflictDialog";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useVault } from "../stores/vault";
 
 vi.mock("../api", async (orig) => {
@@ -44,4 +44,25 @@ test("conflict: offers reload and can be closed", async () => {
   expect(screen.getByRole("button", { name: /Reload/ })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(useVault.getState().saveProblem).toBeNull();
+});
+
+test("busy: names who is saving and tries again", async () => {
+  useVault.setState({ saveProblem: "busy", problemWho: "b@pc2" });
+  const user = userEvent.setup();
+  render(<ConflictDialog />);
+  expect(screen.getByText(/The vault is being saved by b@pc2 right now/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /copy/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(api.vaultSave).toHaveBeenCalled();
+  expect(useVault.getState().saveProblem).toBeNull();
+});
+
+test("busy again after a retry keeps the dialog open", async () => {
+  vi.mocked(api.vaultSave).mockRejectedValueOnce(new ApiError("vault.busy", "c@pc3"));
+  useVault.setState({ saveProblem: "busy", problemWho: "b@pc2" });
+  const user = userEvent.setup();
+  render(<ConflictDialog />);
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/being saved by c@pc3/)).toBeInTheDocument();
+  expect(useVault.getState().saveProblem).toBe("busy");
 });

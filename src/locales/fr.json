@@ -22,10 +22,15 @@
       "backup_not_rotated": "Le mot de passe maître a été changé, mais l’ancien fichier de sauvegarde (.bak) est utilisé et n’a pas pu être remplacé. Il s’ouvre encore avec l’ancien mot de passe ; supprimez-le dès qu’il est libre.",
       "io": "Impossible de lire ou d’écrire le fichier. Vérifiez qu’il n’est pas en lecture seule ou utilisé.",
       "serialization": "Le contenu du coffre n’a pas pu être lu.",
-      "locked": "Le coffre est verrouillé."
+      "locked": "Le coffre est verrouillé.",
+      "upgrade_question": "Le coffre doit être converti pour le travail en équipe avant que cette modification puisse être enregistrée.",
+      "merge_conflict": "Quelqu’un d’autre a modifié les mêmes éléments. Choisissez la version à conserver.",
+      "busy": "Le coffre est en cours d’enregistrement sur un autre ordinateur. Réessayez dans un instant.",
+      "password_changed": "Le mot de passe maître de ce coffre a été modifié. Saisissez le nouveau pour enregistrer."
     },
     "session": {
-      "not_found": "La session n’existe plus."
+      "not_found": "La session n’existe plus.",
+      "changed_elsewhere": "La session a été modifiée ailleurs entre-temps."
     },
     "folder": {
       "not_found": "Le dossier n’existe plus."
@@ -101,6 +106,9 @@
     "log": {
       "write_failed": "L'enregistrement n'a pas pu être écrit et a été arrêté (disque plein ou dossier non accessible en écriture ?).",
       "start_failed": "L'enregistrement n'a pas pu démarrer : le dossier n'est pas accessible en écriture."
+    },
+    "credential": {
+      "changed_elsewhere": "L’identifiant a été modifié ailleurs entre-temps."
     }
   },
   "welcome": {
@@ -142,7 +150,9 @@
     "password": "Mot de passe maître",
     "missing_title": "Fichier du coffre introuvable",
     "missing_text": "Le fichier du coffre est introuvable, par exemple parce que la clé USB a été retirée. Vos modifications sont conservées. Rebranchez le lecteur et réessayez, ou enregistrez-les comme copie.",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "busy_title": "Enregistrement du coffre en cours",
+    "busy_text": "Le coffre est en cours d’enregistrement par {{who}}. Votre modification est conservée ; réessayez dans un instant."
   },
   "menu": {
     "file": "Fichier",
@@ -202,7 +212,12 @@
     "scaled": "mis à l'échelle",
     "vnc": "VNC · {{target}}",
     "vnc_tunnel": "via le tunnel SSH {{name}}",
-    "view_only": "Affichage seul"
+    "view_only": "Affichage seul",
+    "refreshed": "Coffre actualisé (par {{who}}, {{time}})",
+    "refreshed_unknown": "Coffre actualisé ({{time}})",
+    "restored": "Restauré car encore utilisé : {{names}}",
+    "pending": "Une modification n’est pas encore enregistrée.",
+    "save_again": "Enregistrer à nouveau"
   },
   "settings": {
     "title": "Paramètres",
@@ -313,7 +328,8 @@
     "old": "Mot de passe maître actuel",
     "new": "Nouveau mot de passe maître",
     "repeat": "Répéter le nouveau mot de passe maître",
-    "done": "Le mot de passe maître a été changé."
+    "done": "Le mot de passe maître a été changé.",
+    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant."
   },
   "export": {
     "done": "Copie de sauvegarde enregistrée."
@@ -498,5 +514,34 @@
   },
   "detached": {
     "locked": "Le coffre est verrouillé. Déverrouillez-le dans la fenêtre principale."
+  },
+  "team": {
+    "upgrade_title": "Coffre d’équipe",
+    "upgrade_text": "Ce coffre va être converti pour le travail en équipe. Ensuite, seuls RAK 1.2 et les versions plus récentes pourront l’ouvrir. Convertir ?",
+    "upgrade_hint": "Travail en équipe : les modifications simultanées sont fusionnées, les favoris restent personnels. Non : cette modification est enregistrée dans l’ancien format, et la question sera reposée à la prochaine ouverture du coffre.",
+    "merge_title": "Modifié en même temps",
+    "merge_text": "Ces éléments ont été modifiés en même temps par vous et par quelqu’un d’autre. Choisissez la version à conserver.",
+    "merge_again": "Quelqu’un a enregistré à nouveau entre-temps. Veuillez choisir à nouveau.",
+    "kind_Folder": "Dossier",
+    "kind_Session": "Session",
+    "kind_Credential": "Identifiant",
+    "kind_KnownHost": "Hôte connu",
+    "conflict_modified": "Modifié des deux côtés",
+    "conflict_deleted_theirs": "Supprimé ailleurs, modifié par vous",
+    "conflict_deleted_mine": "Supprimé par vous, modifié ailleurs",
+    "mine": "Ma version",
+    "theirs": "Version de {{who}}",
+    "theirs_unknown": "Autre version",
+    "all_mine": "Toutes les miennes",
+    "all_theirs": "Toutes celles de {{who}}",
+    "all_theirs_unknown": "Toutes les autres",
+    "save_choice": "Enregistrer le choix",
+    "password_title": "Mot de passe maître modifié",
+    "password_text": "Le mot de passe maître de ce coffre a été modifié sur un autre ordinateur. Saisissez le nouveau mot de passe pour continuer. D’ici là, rien n’est enregistré ; vos modifications sont conservées.",
+    "password_new": "Nouveau mot de passe maître",
+    "password_continue": "Continuer",
+    "changed_elsewhere": "{{who}} a modifié cet élément entre-temps. Enregistrer votre version ?",
+    "changed_elsewhere_unknown": "Cet élément a été modifié ailleurs entre-temps. Enregistrer votre version ?",
+    "upgrade_later": "Décider plus tard"
   }
 }

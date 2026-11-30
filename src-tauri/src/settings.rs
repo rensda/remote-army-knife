@@ -1,9 +1,11 @@
 //! Non-secret application settings and where they live (portable vs. installed).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rm_vault::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::platform::Os;
@@ -120,6 +122,24 @@ pub struct Settings {
     /// A recovery copy (unsaved changes kept by a lock) the user has not opened or
     /// dismissed yet; shown on the unlock screen, also after a restart.
     pub pending_recovery: Option<PathBuf>,
+    /// This user's own values for sessions of team vaults: `vault_id` → session `id` →
+    /// values. They never go into the shared file.
+    pub personal: HashMap<String, HashMap<String, PersonalSession>>,
+}
+
+/// What a user sets for a session of a team vault for themselves; `None` = the vault's
+/// value applies. Nothing secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersonalSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+    /// Zoom saved from the tab menu; the editor's font size stays a team setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u16>,
+    /// The Telnet warning was confirmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insecure_ack: Option<bool>,
 }
 
 impl Default for Settings {
@@ -130,6 +150,7 @@ impl Default for Settings {
             autolock_minutes: Some(15),
             copy_on_select: true,
             pending_recovery: None,
+            personal: HashMap::new(),
         }
     }
 }
@@ -167,6 +188,33 @@ impl Settings {
         self.recent_vaults.retain(|x| *x != p);
         self.recent_vaults.insert(0, p);
         self.recent_vaults.truncate(MAX_RECENT);
+    }
+
+    /// The own values for session `session` of the team vault `vault`, if any are set.
+    pub fn personal_session(&self, vault: Uuid, session: Uuid) -> Option<&PersonalSession> {
+        self.personal.get(&vault.to_string())?.get(&session.to_string())
+    }
+
+    pub fn personal_session_mut(&mut self, vault: Uuid, session: Uuid) -> &mut PersonalSession {
+        self.personal.entry(vault.to_string()).or_default().entry(session.to_string()).or_default()
+    }
+
+    /// The own values kept for the team vault `from` now belong to `to` (a save merged with
+    /// a colleague's conversion and took over its `vault_id`). Values set under `from` win.
+    /// Returns whether anything moved.
+    pub fn move_personal(&mut self, from: Uuid, to: Uuid) -> bool {
+        if from == to {
+            return false;
+        }
+        let Some(moved) = self.personal.remove(&from.to_string()) else { return false };
+        let target = self.personal.entry(to.to_string()).or_default();
+        for (session, p) in moved {
+            let t = target.entry(session).or_default();
+            t.favorite = p.favorite.or(t.favorite);
+            t.font_size = p.font_size.or(t.font_size);
+            t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
+        }
+        true
     }
 }
 
@@ -311,7 +359,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
-        assert_eq!(conf["version"], "1.1.0");
+        assert_eq!(conf["version"], "1.2.0");
         assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 
@@ -363,6 +411,21 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "pendingRecovery", "recentVaults"]);
+        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "pendingRecovery", "personal", "recentVaults"]);
+    }
+
+    #[test]
+    fn personal_values_are_stored_per_vault_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = Settings::default();
+        assert_eq!(s.personal_session(vault, session), None);
+        s.personal_session_mut(vault, session).font_size = Some(18);
+        s.save(dir.path()).unwrap();
+        let json = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(json.contains("\"fontSize\": 18") && !json.contains("favorite"), "{json}");
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.personal_session(vault, session).and_then(|p| p.font_size), Some(18));
+        assert_eq!(loaded.personal_session(Uuid::new_v4(), session), None, "another vault");
     }
 }

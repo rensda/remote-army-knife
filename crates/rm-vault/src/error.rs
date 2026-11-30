@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::merge::MergeConflict;
+
 /// Errors of the vault. `Display` never contains secrets or vault contents.
 #[derive(Debug)]
 pub enum VaultError {
@@ -20,6 +22,13 @@ pub enum VaultError {
     /// The password was changed, but the old `.bak` could neither be re-encrypted nor
     /// removed, so it may still open with the old password.
     BackupNotRotated,
+    /// Team vault: someone else saved meanwhile and changed these records differently.
+    /// Nothing was written; save again with a pick per record.
+    MergeConflict(Vec<MergeConflict>),
+    /// Another writer holds the write lock (`<vault>.writing`): `Benutzer@Rechner`.
+    Busy { holder: String },
+    /// The file now uses another data key: a colleague changed the master password.
+    PasswordChanged,
     Io(std::io::Error),
     Serialization,
 }
@@ -36,6 +45,9 @@ impl VaultError {
             VaultError::Conflict => "vault.conflict",
             VaultError::Missing => "vault.missing",
             VaultError::BackupNotRotated => "vault.backup_not_rotated",
+            VaultError::MergeConflict(_) => "vault.merge_conflict",
+            VaultError::Busy { .. } => "vault.busy",
+            VaultError::PasswordChanged => "vault.password_changed",
             VaultError::Io(_) => "vault.io",
             VaultError::Serialization => "vault.serialization",
         }

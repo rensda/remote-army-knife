@@ -15,6 +15,7 @@ pub mod settings;
 pub mod ssh;
 pub mod telnet;
 pub mod terminal_log;
+pub mod vault_watch;
 pub mod vnc;
 
 use commands::AppState;
@@ -111,6 +112,10 @@ pub fn run() {
             commands::vault_save_as_copy,
             commands::vault_reload,
             commands::vault_save,
+            commands::vault_conflicts,
+            commands::vault_resolve,
+            commands::vault_team_upgrade,
+            commands::vault_reopen,
             commands::tree,
             commands::session_get,
             commands::session_save,
@@ -124,6 +129,7 @@ pub fn run() {
             commands::open_tab_window,
             commands::window_tab_spec,
             commands::session_set_font_size,
+            commands::session_set_favorite,
             commands::terminal_log_start,
             commands::terminal_log_write,
             commands::terminal_log_stop,
@@ -188,6 +194,7 @@ pub fn run() {
                 .data_directory(paths.webview_dir.clone())
                 .build()?;
             autolock::spawn(app.handle().clone());
+            vault_watch::spawn(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| match event {
