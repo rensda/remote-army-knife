@@ -347,8 +347,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         return false;
       }
       const s = terminalShortcut(e);
-      // On macOS no ⌘ combo ever reaches the server.
+      // On macOS no ⌘ combo ever reaches the server. Other ⌘ combos keep their default so the
+      // native menu still gets ⌘Q/⌘H/⌘M.
       if (isMac() && e.metaKey && s === null) return false;
+      // macOS: xterm does not prevent the default, so WKWebView would also run the native
+      // Edit > Copy/Paste; its paste event goes to the server raw (no sanitizing, no confirm).
+      if (s !== null && isMac()) e.preventDefault();
       if (s === "copy") {
         if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
         return false;
