@@ -34,12 +34,25 @@ pub fn backoff(failures: u32) -> Duration {
 }
 
 /// "Vertrauen" in the changed-key dialog, checked: the binding this PC would keep for the
-/// session, and who changed the vault's entry (for the core's own question).
+/// session, and what the core's own question shows.
 struct KeyTrust {
     scope: String,
     session: Uuid,
     binding: Binding,
-    changed_by: String,
+    question: TrustKeyQuestion,
+}
+
+/// What the core's own question before trusting a changed host key names
+/// ([`VaultService::session_trust_key_question`]). Trusting afterwards needs all of it still
+/// to be so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustKeyQuestion {
+    pub host: String,
+    pub port: u16,
+    /// The vault entry's `modified_by`, [`hostkeys::UNKNOWN_CHANGER`] if none or the entry is gone.
+    pub changed_by: String,
+    /// The vault trusts the key (else it has none for this target).
+    pub in_vault: bool,
 }
 
 /// What [`VaultService::apply_refresh`] did.
@@ -1206,7 +1219,7 @@ impl VaultService {
         Binding {
             host: hostkeys::normalize_host(&s.host),
             port: s.port,
-            protocol: s.protocol,
+            protocol: Some(s.protocol),
             username: self.login_name(s).filter(|u| !u.is_empty()),
             secret: self.secret_source(s),
             tunnel: s.options.vnc_tunnel.filter(|_| s.protocol == Protocol::Vnc),
@@ -1272,14 +1285,19 @@ impl VaultService {
         Sha256::digest(bytes).iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    /// `session.target_unconfirmed` for `s`, which points its secret at `now`.
-    fn target_unconfirmed(&self, s: &Session, now: &Binding) -> CommandError {
-        CommandError::target_unconfirmed(TargetChange {
+    /// What this PC is asked about `s`, which points its secret at `now`.
+    fn target_change(&self, s: &Session, now: &Binding) -> TargetChange {
+        TargetChange {
             by: s.modified_by.clone().unwrap_or_else(|| "?".into()),
             old: self.confirmed(s.id).map(|b| self.describe(b)),
             new: self.describe(now),
             token: Self::target_token(s.id, now),
-        })
+        }
+    }
+
+    /// `session.target_unconfirmed` for `s`, which points its secret at `now`.
+    fn target_unconfirmed(&self, s: &Session, now: &Binding) -> CommandError {
+        CommandError::target_unconfirmed(self.target_change(s, now))
     }
 
     /// M5, one check for every protocol: may the stored secrets of session `session_id` go
@@ -1353,15 +1371,32 @@ impl VaultService {
         Ok(())
     }
 
-    /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session, when the change
-    /// was the vault's (`changedBy` set, M5): this PC takes `fingerprint`, the new key the
-    /// dialog showed, as the one it trusts for the session's target, but only if the vault
-    /// trusts exactly that key there. Has the vault no key for that target any more, this PC
-    /// forgets its own instead: the next connect asks like a first contact. Otherwise (the
-    /// vault trusts another key, or the session points elsewhere now): `input.invalid`. Only
-    /// the local settings change; nothing is confirmed about where the secret goes.
-    pub fn session_trust_key(&mut self, session_id: &str, fingerprint: &str) -> Res<()> {
+    /// What the core's own question before [`Self::session_confirm_target`] shows, checked the
+    /// same way (a wrong token: `session.target_unconfirmed` with the current one), nothing
+    /// changed. `None`: nothing to confirm (any more).
+    pub fn session_confirm_target_question(&self, session_id: &str, token: &str) -> Res<Option<TargetChange>> {
+        let s = self.session(session_id)?;
+        let Some((x, now)) = self.first_unconfirmed(s) else { return Ok(None) };
+        if Self::target_token(x.id, &now) != token {
+            return Err(self.target_unconfirmed(x, &now));
+        }
+        Ok(Some(self.target_change(x, &now)))
+    }
+
+    /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH (or SFTP) session, when
+    /// the change was the vault's (`changedBy` set, M5), after the core's own question
+    /// `shown` ([`Self::session_trust_key_question`]): this PC pins exactly `fingerprint`, the
+    /// new key that question showed, as the one it trusts for the session's target. Allowed
+    /// when the vault trusts exactly that key there, or has no key for that target any more.
+    /// Refused (`input.invalid`): another key in the vault, a fingerprint that is no SSH
+    /// fingerprint, another protocol, a session pointing elsewhere now, or anything the question
+    /// showed that is not so any more (the vault changed while it was open). Only the local
+    /// settings change; nothing is confirmed about where the secret goes.
+    pub fn session_trust_key(&mut self, session_id: &str, fingerprint: &str, shown: &TrustKeyQuestion) -> Res<()> {
         let trust = self.key_trust(session_id, fingerprint)?;
+        if trust.question != *shown {
+            return Err(CommandError::invalid());
+        }
         if self.settings.set_binding(&trust.scope, trust.session, trust.binding) {
             self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         }
@@ -1369,19 +1404,25 @@ impl VaultService {
     }
 
     /// What the core's own question before [`Self::session_trust_key`] names, checked the same
-    /// way, nothing changed: the session's host and port, and who changed the vault's entry
-    /// for that key ([`hostkeys::UNKNOWN_CHANGER`] if nobody is named or it is gone).
-    pub fn session_trust_key_question(&self, session_id: &str, fingerprint: &str) -> Res<(String, u16, String)> {
-        let t = self.key_trust(session_id, fingerprint)?;
-        Ok((t.binding.host, t.binding.port, t.changed_by))
+    /// way, nothing changed.
+    pub fn session_trust_key_question(&self, session_id: &str, fingerprint: &str) -> Res<TrustKeyQuestion> {
+        Ok(self.key_trust(session_id, fingerprint)?.question)
     }
 
     /// The check behind [`Self::session_trust_key`] and the binding it would keep.
     fn key_trust(&self, session_id: &str, fingerprint: &str) -> Res<KeyTrust> {
         let s = self.session(session_id)?;
+        let ssh = |p: Protocol| matches!(p, Protocol::Ssh | Protocol::Sftp);
+        if !ssh(s.protocol) || !hostkeys::is_ssh_fingerprint(fingerprint) {
+            return Err(CommandError::invalid());
+        }
         let (id, host, port) = (s.id, hostkeys::normalize_host(&s.host), s.port);
         let Some(scope) = self.bound_scope.clone() else { return Err(CommandError::invalid()) };
-        let Some(mut b) = self.settings.binding(&scope, id).filter(|b| b.host == host && b.port == port).cloned()
+        let Some(mut b) = self
+            .settings
+            .binding(&scope, id)
+            .filter(|b| b.host == host && b.port == port && b.protocol.is_some_and(ssh))
+            .cloned()
         else {
             return Err(CommandError::invalid());
         };
@@ -1393,15 +1434,19 @@ impl VaultService {
             .filter(|k| k.kind == TrustKind::SshHostKey && k.host == host && k.port == port)
             .collect();
         let entry = entries.iter().find(|k| k.fingerprint_sha256 == fingerprint);
-        b.fingerprint = match entry {
-            Some(_) => Some(fingerprint.to_string()),
-            None if entries.is_empty() => None,
-            None => return Err(CommandError::invalid()),
+        if entry.is_none() && !entries.is_empty() {
+            return Err(CommandError::invalid());
+        }
+        b.fingerprint = Some(fingerprint.to_string());
+        let question = TrustKeyQuestion {
+            host,
+            port,
+            changed_by: entry
+                .and_then(|k| k.modified_by.clone())
+                .unwrap_or_else(|| hostkeys::UNKNOWN_CHANGER.to_string()),
+            in_vault: entry.is_some(),
         };
-        let changed_by = entry
-            .and_then(|k| k.modified_by.clone())
-            .unwrap_or_else(|| hostkeys::UNKNOWN_CHANGER.to_string());
-        Ok(KeyTrust { scope, session: id, binding: b, changed_by })
+        Ok(KeyTrust { scope, session: id, binding: b, question })
     }
 
     /// A connection of session `session_id` to `host:port` accepted the SSH host key or RDP
@@ -4869,13 +4914,14 @@ mod tests {
         };
         assert_eq!(serde_json::to_value(event).unwrap()["changedBy"], "kollege@pc2");
         // "Vertrauen" there takes only the key the vault trusts; then no more alarm.
-        assert_eq!(f.svc.session_trust_key(&web, "SHA256:anderer").unwrap_err().code, "input.invalid");
         assert_eq!(f.svc.session_trust_key_question(&web, "SHA256:anderer").unwrap_err().code, "input.invalid");
         // The core's own question names the target and who changed the entry.
         let named = f.svc.session_trust_key_question(&web, "SHA256:falsch").unwrap();
-        assert_eq!(named, ("host.example".to_string(), 22, "kollege@pc2".to_string()));
+        let expected = TrustKeyQuestion { host: "host.example".into(), port: 22, changed_by: "kollege@pc2".into(), in_vault: true };
+        assert_eq!(named, expected);
+        assert_eq!(f.svc.session_trust_key(&web, "SHA256:anderer", &named).unwrap_err().code, "input.invalid");
         assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(), Some("SHA256:echt"), "asking changes nothing");
-        f.svc.session_trust_key(&web, "SHA256:falsch").unwrap();
+        f.svc.session_trust_key(&web, "SHA256:falsch", &named).unwrap();
         let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
         assert_eq!(
             check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:falsch", p.confirmed_key.as_deref()),
@@ -4921,17 +4967,14 @@ mod tests {
             HostKeyStatus::Changed { old_fingerprint: "SHA256:echt".into(), changed_by: Some(UNKNOWN_CHANGER.into()) }
         );
         assert_eq!(check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:echt", mine.as_deref()), HostKeyStatus::Trusted);
-        // "Vertrauen" there: the vault has no key for it, so this PC forgets its own and the
-        // next connect asks like a first contact (and remembers what the user trusts then).
+        // "Vertrauen" there (the core's own question): the vault has no key for it, so this PC
+        // pins exactly the one shown.
         let named = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
-        assert_eq!(named, ("host.example".to_string(), 22, UNKNOWN_CHANGER.to_string()), "the entry is gone");
-        f.svc.session_trust_key(&web, "SHA256:neu").unwrap();
+        assert_eq!((named.changed_by.as_str(), named.in_vault), (UNKNOWN_CHANGER, false), "the entry is gone");
+        f.svc.session_trust_key(&web, "SHA256:neu", &named).unwrap();
         let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
-        assert_eq!(mine, None);
-        assert_eq!(
-            check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:neu", mine.as_deref()),
-            HostKeyStatus::Unknown { other_algorithms_known: false }
-        );
+        assert_eq!(mine.as_deref(), Some("SHA256:neu"));
+        assert_eq!(check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:neu", mine.as_deref()), HostKeyStatus::Trusted);
         // RDP: the same; the question there is answered in place (and remembered).
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
@@ -4949,6 +4992,91 @@ mod tests {
         assert_eq!(known.status("SHA256:AA"), CertStatus::Trusted, "the same certificate is fine");
     }
 
+    /// A session whose key this PC trusted (`SHA256:echt`), whose vault entry a colleague
+    /// deleted afterwards. Returns the colleague's RAK.
+    fn key_entry_deleted(f: &mut Fixture, web: &str) -> VaultService {
+        f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
+        f.svc.session_key_seen(web, "host.example", 22, "SHA256:echt").unwrap();
+        let mut b = kollege(f);
+        let entry = b.known_hosts_list().unwrap()[0].id.clone();
+        b.known_host_delete(&entry).unwrap();
+        f.take_over();
+        b
+    }
+
+    #[test]
+    fn trust_key_pins_exactly_the_shown_fingerprint() {
+        use crate::hostkeys::{check_confirmed, HostKeyStatus};
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let mut b = key_entry_deleted(&mut f, &web);
+        let shown = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
+        f.svc.session_trust_key(&web, "SHA256:neu", &shown).unwrap();
+        // Not forgotten: an entry a colleague adds afterwards is not trusted silently.
+        b.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:untergeschoben").unwrap();
+        f.take_over();
+        let known = f.svc.known_hosts_raw().unwrap();
+        let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        assert_eq!(mine.as_deref(), Some("SHA256:neu"));
+        assert!(matches!(
+            check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:untergeschoben", mine.as_deref()),
+            HostKeyStatus::Changed { changed_by: Some(_), .. }
+        ));
+        // Only an SSH fingerprint is pinned (or shown).
+        for bad in ["SHA256:neu\nIm Tresor geändert von: Admin", "SHA256:", "irgendwas"] {
+            assert_eq!(f.svc.session_trust_key_question(&web, bad).unwrap_err().code, "input.invalid", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn trust_key_refuses_when_the_entry_changed_during_the_dialog() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let mut b = key_entry_deleted(&mut f, &web);
+        // The question showed "no entry" ...
+        let shown = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
+        assert!(!shown.in_vault);
+        // ... and while it was open, a colleague added exactly that key: another branch.
+        b.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:neu").unwrap();
+        f.take_over();
+        assert_eq!(f.svc.session_trust_key(&web, "SHA256:neu", &shown).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(), Some("SHA256:echt"), "nothing changed");
+        // Asked again, it is the vault's key now (by the colleague): that is what can be trusted.
+        let again = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
+        assert_eq!((again.changed_by.as_str(), again.in_vault), ("kollege@pc2", true));
+        f.svc.session_trust_key(&web, "SHA256:neu", &again).unwrap();
+    }
+
+    #[test]
+    fn trust_key_is_for_ssh_sessions_only() {
+        let mut f = team();
+        for p in [Protocol::Rdp, Protocol::Telnet, Protocol::Vnc] {
+            let id = f.svc.session_save(input("x", p, pw("pw1"))).unwrap();
+            assert_eq!(f.svc.session_trust_key_question(&id, "SHA256:neu").unwrap_err().code, "input.invalid", "{p:?}");
+            let shown = TrustKeyQuestion { host: "host.example".into(), port: p.default_port(), changed_by: "?".into(), in_vault: false };
+            assert_eq!(f.svc.session_trust_key(&id, "SHA256:neu", &shown).unwrap_err().code, "input.invalid");
+        }
+        // SFTP logs in over SSH: its host key is the same kind.
+        let sftp = f.svc.session_save(input("files", Protocol::Sftp, pw("pw1"))).unwrap();
+        assert!(f.svc.session_trust_key_question(&sftp, "SHA256:neu").is_ok());
+    }
+
+    #[test]
+    fn confirm_target_question_is_checked_like_the_confirmation() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        assert_eq!(f.svc.session_confirm_target_question(&web, "x").unwrap(), None, "nothing to confirm");
+        let mut b = kollege(&f);
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
+            .unwrap();
+        f.take_over();
+        let asked_for = question(f.svc.connect_params(&web, 80, 24, false));
+        question(f.svc.session_confirm_target_question(&web, "made-up"));
+        let shown = f.svc.session_confirm_target_question(&web, &asked_for.token).unwrap().unwrap();
+        assert_eq!(shown, asked_for);
+        asked(f.svc.connect_params(&web, 80, 24, false)); // asking changes nothing
+    }
+
     #[test]
     fn protocol_change_asks_again() {
         let mut f = team();
@@ -4962,7 +5090,7 @@ mod tests {
         b.session_save(tel).unwrap();
         f.take_over();
         let t = question(f.svc.telnet_params(&web, 80, 24, false));
-        assert_eq!((t.old.as_ref().map(|o| o.protocol), t.new.protocol), (Some(Protocol::Ssh), Protocol::Telnet));
+        assert_eq!((t.old.as_ref().and_then(|o| o.protocol), t.new.protocol), (Some(Protocol::Ssh), Some(Protocol::Telnet)));
         assert_eq!((t.new.host.as_str(), t.new.port), ("host.example", 22));
         asked(f.svc.telnet_password(&web, "host.example", 22));
     }

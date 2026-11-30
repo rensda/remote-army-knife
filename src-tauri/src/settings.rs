@@ -6,7 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use rm_vault::{Floor, Protocol, Uuid};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 const SETTINGS_FILE: &str = "settings.json";
 const PORTABLE_FLAG: &str = "portable.flag";
@@ -99,14 +101,49 @@ pub struct Settings {
     /// This user's own values for sessions of team vaults: `vault_id` → session `id` →
     /// values. They never go into the shared file. A vault without `vault_id` keeps only
     /// its confirmed targets here, under `"|{canonical path}"` ([`binding_scope`]).
+    #[serde(deserialize_with = "lenient_personal")]
     pub personal: HashMap<String, HashMap<String, PersonalSession>>,
     /// High-water marks: the newest state this PC saw of each vault file, by
     /// [`mark_key`]. A file below it was put back and is not taken over. Owned by the core.
+    #[serde(deserialize_with = "lenient_map")]
     pub marks: HashMap<String, MarkDto>,
     /// The vault files whose sessions this PC took over as confirmed (M5), by [`mark_key`]:
     /// the baseline made on the first open with 1.3. A vault known here by its `vault_id`,
     /// or another one at a known path, is never taken over again. Owned by the core.
+    #[serde(deserialize_with = "lenient_strings")]
     pub binding_baseline: HashSet<String>,
+}
+
+// A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
+// own: the whole file falling back to defaults would lose every mark, baseline and binding.
+
+/// The entries of a JSON object that read as `V`; the others are left out.
+fn entries<V: DeserializeOwned>(v: Value) -> HashMap<String, V> {
+    match v {
+        Value::Object(m) => m.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?))).collect(),
+        _ => HashMap::new(),
+    }
+}
+
+fn lenient_map<'de, D: Deserializer<'de>, V: DeserializeOwned>(d: D) -> Result<HashMap<String, V>, D::Error> {
+    Ok(entries(Value::deserialize(d)?))
+}
+
+fn lenient_personal<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, HashMap<String, PersonalSession>>, D::Error> {
+    let scopes: HashMap<String, Value> = entries(Value::deserialize(d)?);
+    Ok(scopes.into_iter().map(|(scope, sessions)| (scope, entries(sessions))).filter(|(_, m)| !m.is_empty()).collect())
+}
+
+fn lenient_strings<'de, D: Deserializer<'de>>(d: D) -> Result<HashSet<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => items.into_iter().filter_map(|i| i.as_str().map(String::from)).collect(),
+        _ => HashSet::new(),
+    })
+}
+
+/// A binding that does not read (any more) is no binding: that session asks once.
+fn lenient_binding<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Binding>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 /// The newest state of a vault file seen on this PC (see [`rm_vault::Floor`]). Nothing
@@ -205,7 +242,9 @@ pub struct Binding {
     pub host: String,
     pub port: u16,
     /// Another protocol on the same host and port is another target (e.g. SSH to Telnet).
-    pub protocol: Protocol,
+    /// `None` (a binding written before it was recorded) matches nothing: that session asks once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<Protocol>,
     /// The user name it logs in with: a central entry's own, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
@@ -219,8 +258,10 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// The same target and source of the secret; the fingerprint does not count.
+    /// The same target and source of the secret; the fingerprint does not count. A binding
+    /// without a protocol (written before it was recorded) is the same as none.
     pub fn same_target(&self, other: &Binding) -> bool {
+        self.protocol.is_some() &&
         (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
             == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
     }
@@ -240,7 +281,7 @@ pub struct PersonalSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insecure_ack: Option<bool>,
     /// The target this PC confirmed for the session's stored secret (M5).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_binding")]
     pub binding: Option<Binding>,
 }
 
@@ -611,7 +652,7 @@ mod tests {
         Binding {
             host: host.into(),
             port: 22,
-            protocol: Protocol::Ssh,
+            protocol: Some(Protocol::Ssh),
             username: Some("admin".into()),
             secret: SecretSource::Credential(Uuid::from_u128(7)),
             tunnel: None,
@@ -646,8 +687,52 @@ mod tests {
         let mut fp_only = binding("web02");
         fp_only.fingerprint = None;
         assert!(fp_only.same_target(&binding("web02")) && !binding("web01").same_target(&binding("web02")));
-        let telnet = Binding { protocol: Protocol::Telnet, ..binding("web02") };
+        let telnet = Binding { protocol: Some(Protocol::Telnet), ..binding("web02") };
         assert!(!telnet.same_target(&binding("web02")), "another protocol is another target");
+    }
+
+    #[test]
+    fn a_broken_binding_entry_does_not_reset_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, good, broken, old, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let key = "ab".repeat(32);
+        let json = serde_json::json!({
+            "language": "de",
+            "marks": {
+                r"|c:\team.rmvault": { "revision": 7, "key": key },
+                r"|c:\kaputt.rmvault": { "revision": "sieben", "key": key },
+            },
+            "bindingBaseline": [format!("{vault}|c:\\team.rmvault"), 42],
+            "personal": {
+                vault.to_string(): {
+                    good.to_string(): { "favorite": true, "binding": { "host": "web01", "port": 22, "protocol": "ssh", "secret": "own" } },
+                    // a binding that does not read: dropped, the favorite stays
+                    broken.to_string(): { "favorite": true, "binding": { "host": "web02", "port": "zweiundzwanzig", "secret": "own" } },
+                    // as 7dc5c40 wrote it, without a protocol
+                    old.to_string(): { "binding": { "host": "web03", "port": 22, "secret": "own" } },
+                    gone.to_string(): "kein Objekt",
+                },
+                "kaputt": 5,
+            },
+        });
+        fs::write(dir.path().join("settings.json"), serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let s = Settings::load(dir.path());
+        assert_eq!(s.language.as_deref(), Some("de"), "not reset to defaults");
+        assert_eq!(s.mark_for_path(r"c:\team.rmvault").map(|f| f.revision), Some(7));
+        assert_eq!(s.marks.len(), 1, "only the broken mark is gone");
+        assert!(s.has_binding_baseline(Some(vault), r"c:\team.rmvault"));
+        let scope = vault.to_string();
+        assert_eq!(s.binding(&scope, good).map(|b| b.host.as_str()), Some("web01"));
+        assert_eq!(s.binding(&scope, broken), None);
+        assert_eq!(s.personal_session(vault, broken).and_then(|p| p.favorite), Some(true));
+        assert!(s.personal_session(vault, gone).is_none());
+        assert!(!s.personal.contains_key("kaputt"));
+        // Without a protocol it reads, and matches nothing: that session asks once.
+        let old = s.binding(&scope, old).unwrap();
+        assert_eq!(old.protocol, None);
+        let now = Binding { protocol: Some(Protocol::Ssh), ..old.clone() };
+        assert!(!old.same_target(&now) && !now.same_target(old) && !old.same_target(old));
     }
 
     #[test]

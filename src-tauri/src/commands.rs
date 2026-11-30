@@ -106,8 +106,29 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
+/// Room for a name (user, host, entry, session) in a native dialog: colleague-writable text.
+pub const DIALOG_NAME_MAX: usize = 64;
+
+/// Text from outside the core (the vault, a file name) for the core's own native dialogs:
+/// control characters (line breaks included) and the Unicode marks that reorder or hide
+/// text (bidi controls, zero-width characters) are left out, so nobody can make a question
+/// read differently than it is; longer than `max` characters it ends with "…". Used by every
+/// native dialog text.
+pub fn dialog_text(s: &str, max: usize) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let clean: Vec<char> = s.chars().filter(|c| !hidden(*c)).collect();
+    if clean.len() <= max {
+        return clean.into_iter().collect();
+    }
+    clean[..max.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
+}
+
 /// Text of the question before an older file replaces the team's state (German, English, file).
 pub fn accept_older_question(file: u64, mark: u64, path: &str) -> String {
+    let path = dialog_text(path, usize::MAX);
     format!(
         "Diese Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision {file} statt {mark}). Übernehmen ersetzt \
          den Stand für das ganze Team.\n\nThis vault file is older than the last known state (revision {file} instead of \
@@ -135,7 +156,7 @@ pub fn utc_text(ms: i64) -> String {
 /// Text of the question before a backup replaces the vault's content for the team.
 pub fn restore_question(info: &BackupInfo) -> String {
     let when = info.saved_at_ms.map_or_else(|| "?".to_string(), utc_text);
-    let by = info.by.as_deref().unwrap_or("?");
+    let by = dialog_text(info.by.as_deref().unwrap_or("?"), DIALOG_NAME_MAX);
     let rev = info.revision;
     format!(
         "Die Sicherung (Revision {rev}, gespeichert {when} von {by}) ersetzt den Inhalt des Tresors für das ganze \
@@ -612,7 +633,7 @@ pub fn forget_mark_question(path: &Path) -> String {
         "RAK vergisst den bekannten Stand dieser Tresor-Datei auf diesem PC. Tun Sie das nur, wenn Sie sicher sind, \
          dass die Datei rechtmäßig ersetzt wurde.\n\nRAK forgets the known state of this vault file on this PC. Only do \
          this if you are sure the file was replaced legitimately.\n\n{}",
-        path.display()
+        dialog_text(&path.display().to_string(), usize::MAX)
     )
 }
 
@@ -1579,18 +1600,87 @@ pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: Stri
     saving(&app, &state, |svc| svc.session_ack_insecure(&id))
 }
 
+/// A target in the core's own question (M5), German (`de`) or English: `user@host:port
+/// (protocol, source of the secret, tunnel)`. Every name passes [`dialog_text`].
+fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
+    let name = |s: &str| dialog_text(s, DIALOG_NAME_MAX);
+    let host = name(&t.host);
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    let address = match &t.username {
+        Some(u) => format!("{}@{host}:{}", name(u), t.port),
+        None => format!("{host}:{}", t.port),
+    };
+    let protocol = match t.protocol {
+        Some(rm_vault::Protocol::Ssh) => "SSH",
+        Some(rm_vault::Protocol::Sftp) => "SFTP",
+        Some(rm_vault::Protocol::Telnet) => "Telnet",
+        Some(rm_vault::Protocol::Rdp) => "RDP",
+        Some(rm_vault::Protocol::Vnc) => "VNC",
+        None => "?",
+    };
+    let entry = || name(t.secret_name.as_deref().unwrap_or("?"));
+    let secret = match (t.secret_kind, de) {
+        (crate::dto::SecretKind::Credential, true) => format!("Eintrag „{}“", entry()),
+        (crate::dto::SecretKind::Credential, false) => format!("entry \"{}\"", entry()),
+        (crate::dto::SecretKind::Own, true) => "eigenes Passwort/Schlüssel".into(),
+        (crate::dto::SecretKind::Own, false) => "own password/key".into(),
+        (crate::dto::SecretKind::None, true) => "ohne gespeichertes Passwort".into(),
+        (crate::dto::SecretKind::None, false) => "no stored password".into(),
+    };
+    let mut parts = vec![protocol.to_string(), secret];
+    if let Some(tunnel) = &t.tunnel_name {
+        parts.push(format!("{} {}", if de { "über" } else { "via" }, name(tunnel)));
+    }
+    format!("{address} ({})", parts.join(", "))
+}
+
+/// Text of the core's own question before a stored secret goes to a target this PC has not
+/// confirmed (German, English): where it went before, where it would go now, who changed it.
+pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
+    let by = dialog_text(&change.by, DIALOG_NAME_MAX);
+    let (old_de, old_en) = match &change.old {
+        Some(old) => (target_text(old, true), target_text(old, false)),
+        None => ("noch nie verbunden".to_string(), "never connected".to_string()),
+    };
+    let (new_de, new_en) = (target_text(&change.new, true), target_text(&change.new, false));
+    format!(
+        "Gespeichertes Passwort an ein neues Ziel senden?\nBisher: {old_de}\nJetzt: {new_de}\nGeändert von: {by}\n\n\
+         Send the stored password to a new target?\nBefore: {old_en}\nNow: {new_en}\nChanged by: {by}"
+    )
+}
+
 /// "Senden und merken" after `session.target_unconfirmed` (M5): this PC confirms the target
 /// it was asked about (the session's own, or its VNC tunnel's), then the tab connects again.
-/// `token`: the one the error carried; a session changed again meanwhile is reported again
-/// (`session.target_unconfirmed`, new token) instead. Only the local settings change.
-#[tauri::command(async)]
-pub fn session_confirm_target(state: State<'_, AppState>, session_id: String, token: String) -> Res<()> {
-    state.svc().session_confirm_target(&session_id, &token)
+/// This is what lets a stored secret go to a new host, so the core asks in a native dialog
+/// of its own first: a script in the UI that read the token from the error cannot do it
+/// alone. `token`: the one the error carried; a session changed again meanwhile (also while
+/// the dialog was open) is reported again (`session.target_unconfirmed`, new token).
+/// `false`: the user said no, nothing changed; `true`: confirmed (or nothing to confirm any
+/// more). Only the local settings change.
+#[tauri::command]
+pub async fn session_confirm_target(app: AppHandle, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
+    // Checked before asking; the lock is not held while the dialog is open.
+    let question = state.svc().session_confirm_target_question(&session_id, &token)?;
+    let Some(change) = question else { return Ok(true) };
+    if !native_confirm(&app, confirm_target_question(&change), "Senden", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    // The token again, under the lock: the session may have changed while the dialog was open.
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AppState>().svc().session_confirm_target(&session_id, &token)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
 }
 
 /// Text of the core's own question before this PC trusts a host key the vault changed (German,
 /// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
+/// Host and author pass [`dialog_text`]; the fingerprint was checked to be one.
 pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: &str) -> String {
+    let (host, changed_by) = (dialog_text(host, DIALOG_NAME_MAX), dialog_text(changed_by, DIALOG_NAME_MAX));
+    let fingerprint = dialog_text(fingerprint, DIALOG_NAME_MAX + 7);
     format!(
         "Der Host-Schlüssel von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: {fingerprint}\n\
          Im Tresor geändert von: {changed_by}\n\nNur vertrauen, wenn Sie den Schlüssel geprüft haben (z. B. beim \
@@ -1603,19 +1693,22 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
 /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
 /// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Trusting a key
 /// a colleague planted is exactly what M5 guards against, so the core asks in a native dialog
-/// of its own first (a script in the UI alone cannot confirm it). `false`: the user said no,
-/// nothing changed; `true`: trusted, the tab connects again. Only the local settings change.
+/// of its own first (a script in the UI alone cannot confirm it); exactly the fingerprint it
+/// showed is pinned. `false`: the user said no, nothing changed; `true`: trusted, the tab
+/// connects again. Refused (`input.invalid`) if anything the dialog showed is not so any
+/// more when the user answers. Only the local settings change.
 #[tauri::command]
 pub async fn session_trust_key(app: AppHandle, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
     // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
-    let (host, port, changed_by) = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
-    if !native_confirm(&app, trust_key_question(&host, port, &fingerprint, &changed_by), "Vertrauen", "Abbrechen").await {
+    let shown = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
+    let text = trust_key_question(&shown.host, shown.port, &fingerprint, &shown.changed_by);
+    if !native_confirm(&app, text, "Vertrauen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
     // Checked again under the lock: the vault may have changed while the dialog was open.
     tauri::async_runtime::spawn_blocking(move || {
-        handle.state::<AppState>().svc().session_trust_key(&session_id, &fingerprint)
+        handle.state::<AppState>().svc().session_trust_key(&session_id, &fingerprint, &shown)
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
@@ -1906,6 +1999,76 @@ mod path_tests {
         assert!(!entries.iter().any(|s| s.starts_with("dialog:")), "the UI gets no dialog permission");
         assert!(entries.contains(&"allow-vault-pick-existing"));
         assert!(entries.contains(&"allow-vault-pick-new"));
+    }
+
+    fn target(host: &str, user: Option<&str>, protocol: rm_vault::Protocol, kind: crate::dto::SecretKind, name: Option<&str>) -> crate::dto::TargetDto {
+        crate::dto::TargetDto {
+            host: host.into(),
+            port: protocol.default_port(),
+            username: user.map(String::from),
+            protocol: Some(protocol),
+            secret_kind: kind,
+            secret_name: name.map(String::from),
+            tunnel_name: None,
+        }
+    }
+
+    #[test]
+    fn confirm_target_question_shows_old_new_and_author() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        let change = TargetChange {
+            by: "kollege@pc2".into(),
+            old: Some(target("10.0.0.5", Some("admin"), Protocol::Ssh, SecretKind::Own, None)),
+            new: target("evil.example", Some("CORP\\admin"), Protocol::Ssh, SecretKind::Credential, Some("Domain-Admin")),
+            token: "t".into(),
+        };
+        assert_eq!(
+            confirm_target_question(&change),
+            "Gespeichertes Passwort an ein neues Ziel senden?\nBisher: admin@10.0.0.5:22 (SSH, eigenes Passwort/Schlüssel)\n\
+             Jetzt: CORP\\admin@evil.example:22 (SSH, Eintrag „Domain-Admin“)\nGeändert von: kollege@pc2\n\nSend the stored \
+             password to a new target?\nBefore: admin@10.0.0.5:22 (SSH, own password/key)\nNow: CORP\\admin@evil.example:22 \
+             (SSH, entry \"Domain-Admin\")\nChanged by: kollege@pc2"
+        );
+        // A new session, a VNC tunnel, an IPv6 host, a protocol not recorded yet.
+        let mut vnc = target("fe80::1", None, Protocol::Vnc, SecretKind::Credential, None);
+        vnc.tunnel_name = Some("Sprung".into());
+        let fresh = TargetChange { by: "?".into(), old: None, new: vnc, token: "t".into() };
+        let q = confirm_target_question(&fresh);
+        assert!(q.contains("Bisher: noch nie verbunden\nJetzt: [fe80::1]:5900 (VNC, Eintrag „?“, über Sprung)"), "{q}");
+        assert!(q.contains("Before: never connected\nNow: [fe80::1]:5900 (VNC, entry \"?\", via Sprung)"), "{q}");
+        let mut old = target("h", None, Protocol::Ssh, SecretKind::None, None);
+        old.protocol = None;
+        let q = confirm_target_question(&TargetChange { old: Some(old), ..fresh });
+        assert!(q.contains("Bisher: h:22 (?, ohne gespeichertes Passwort)") && q.contains("Before: h:22 (?, no stored password)"), "{q}");
+    }
+
+    #[test]
+    fn native_dialog_texts_strip_control_characters() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        // The helper: line breaks, tabs, bidi and zero-width marks go; long names are capped.
+        assert_eq!(dialog_text("a\nb\r\tc\u{202E}d\u{2066}e\u{200B}f\u{FEFF}g\u{7}", DIALOG_NAME_MAX), "abcdefg");
+        let long = dialog_text(&"x".repeat(200), DIALOG_NAME_MAX);
+        assert_eq!((long.chars().count(), long.ends_with('…')), (DIALOG_NAME_MAX, true));
+        assert_eq!(dialog_text("Ünïcödé ok", DIALOG_NAME_MAX), "Ünïcödé ok");
+
+        // Every native question: colleague-writable text cannot add lines or turn text around.
+        let forged = "kollege\n\nSie können gefahrlos bestätigen.\u{202E}";
+        let mut evil = target("evil.example\nJetzt: intern", Some(forged), Protocol::Ssh, SecretKind::Credential, Some(forged));
+        evil.tunnel_name = Some(forged.into());
+        let questions = [
+            confirm_target_question(&TargetChange { by: forged.into(), old: None, new: evil, token: "t".into() }),
+            trust_key_question("evil.example\nNeu: SHA256:echt", 22, "SHA256:neu", forged),
+            restore_question(&BackupInfo { revision: 3, saved_at_ms: None, by: Some(forged.into()), sessions: 1 }),
+            accept_older_question(1, 2, "C:\\v\\a\u{202E}tluav.rmvault"),
+            forget_mark_question(Path::new("C:\\v\\a\nNeue Zeile.rmvault")),
+        ];
+        for q in &questions {
+            assert!(!q.contains('\u{202E}') && !q.contains("\nSie können") && !q.contains("\nJetzt: intern"), "{q}");
+            assert!(!q.contains("\nNeu: SHA256:echt") && !q.contains("\nNeue Zeile"), "{q}");
+        }
+        assert!(questions[0].contains("Geändert von: kollegeSie können gefahrlos bestätigen."), "{}", questions[0]);
     }
 
     #[test]

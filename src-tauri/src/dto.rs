@@ -437,7 +437,8 @@ pub struct TargetDto {
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
-    pub protocol: Protocol,
+    /// `None`: a binding recorded before the protocol was.
+    pub protocol: Option<Protocol>,
     pub secret_kind: SecretKind,
     /// The central entry's name (`secret_kind` `credential`), if it still exists.
     pub secret_name: Option<String>,

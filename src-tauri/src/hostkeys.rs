@@ -35,6 +35,15 @@ pub fn check(known: &[KnownHost], host: &str, port: u16, algorithm: &str, finger
     check_confirmed(known, host, port, algorithm, fingerprint, None)
 }
 
+/// Is `s` shaped like [`fingerprint`]'s output: `SHA256:` and base64 (no spaces, no
+/// control characters)? Fingerprints from the vault or the UI are checked before a dialog
+/// shows them or this PC pins one.
+pub fn is_ssh_fingerprint(s: &str) -> bool {
+    s.strip_prefix("SHA256:").is_some_and(|b| {
+        (1..=64).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+    })
+}
+
 /// `changed_by` when the vault's entry for a target is gone, or names nobody.
 pub const UNKNOWN_CHANGER: &str = "?";
 
@@ -179,6 +188,15 @@ mod tests {
     #[test]
     fn ssh_entries_do_not_count_for_rdp() {
         assert_eq!(check_cert(&[known("dc", 3389, "x509", "SHA256:AA")], "dc", 3389, "SHA256:AA"), CertStatus::Unknown);
+    }
+
+    #[test]
+    fn ssh_fingerprint_shape() {
+        let key = russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap();
+        assert!(is_ssh_fingerprint(&fingerprint(&key)));
+        for bad in ["", "SHA256:", "MD5:aa", "SHA256:ab cd", "SHA256:ab\ncd", "SHA256:\u{202E}ab", "sha256:ab", &format!("SHA256:{}", "a".repeat(65))] {
+            assert!(!is_ssh_fingerprint(bad), "{bad:?}");
+        }
     }
 
     #[test]
