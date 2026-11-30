@@ -38,7 +38,8 @@
     },
     "input": {
       "invalid": "Bitte die Eingaben prüfen.",
-      "duplicate_name": "Dieser Name ist schon vergeben."
+      "duplicate_name": "Dieser Name ist schon vergeben.",
+      "path_not_chosen": "Diese Datei wurde nicht über den Dialog gewählt."
     },
     "clipboard": {
       "unavailable": "Die Zwischenablage ist nicht verfügbar."

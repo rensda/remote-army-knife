@@ -78,13 +78,21 @@ pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
 /// one of the recent vaults, or the pending recovery copy. Every other purpose: only the path
 /// chosen for exactly that purpose. Paths compare as the marks do (case, `\\?\`, trailing dot).
 pub fn path_allowed(state: &AppState, purpose: &str, path: &Path, settings: &Settings, recovery: Option<&Path>) -> bool {
-    let want = crate::settings::canonical_path(path);
-    let same = |p: &Path| crate::settings::canonical_path(p) == want;
-    let picked = state.picked.lock().unwrap_or_else(|e| e.into_inner());
-    if picked.get(purpose).is_some_and(|p| same(p)) {
+    // Never file I/O under the lock: copy the pick, release, then compare.
+    let picked = state.picked.lock().unwrap_or_else(|e| e.into_inner()).get(purpose).cloned();
+    let mut candidates: Vec<&Path> = picked.as_deref().into_iter().collect();
+    if purpose == "open" {
+        candidates.extend(settings.recent_vaults.iter().map(PathBuf::as_path));
+        candidates.extend(recovery);
+    }
+    let raw = |p: &Path| p.to_string_lossy().to_lowercase();
+    let given = raw(path);
+    // The normal case: the UI sends the exact string. No disk access (a share may be slow).
+    if candidates.iter().any(|p| raw(p) == given) {
         return true;
     }
-    purpose == "open" && (settings.recent_vaults.iter().any(|p| same(p)) || recovery.is_some_and(same))
+    let want = crate::settings::canonical_path(path);
+    candidates.iter().any(|p| crate::settings::canonical_path(p) == want)
 }
 
 /// `path` without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), as a person knows it; the
@@ -133,6 +141,29 @@ pub fn restore_question(info: &BackupInfo) -> String {
         "Die Sicherung (Revision {rev}, gespeichert {when} von {by}) ersetzt den Inhalt des Tresors für das ganze \
          Team.\n\nThe backup (revision {rev}, saved {when} by {by}) replaces the vault's content for the whole team."
     )
+}
+
+/// The file name the save dialog proposes: a plain file name or `connections.rmvault`. The UI
+/// only suggests a name; a path (UNC share, drive, directories, `..`) must never get through.
+pub fn suggested_file_name(name: &str) -> String {
+    const FALLBACK: &str = "connections.rmvault";
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| matches!(c, '\\' | '/' | ':') || c.is_control());
+    if plain {
+        name.to_string()
+    } else {
+        FALLBACK.to_string()
+    }
+}
+
+/// Apply the kept backup if it is still the one the user confirmed (runs under the service lock).
+pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, expected: u64) -> Res<()> {
+    state.check_restore_revision(expected)?;
+    let r = svc.vault_restore_confirm();
+    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    r
 }
 
 /// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
@@ -336,8 +367,8 @@ pub fn master_password_ok(pw: &str) -> bool {
 
 #[tauri::command(async)]
 pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
-    state.check_path("create", &path)?;
     let password = Zeroizing::new(password);
+    state.check_path("create", &path)?;
     if !master_password_ok(&password) {
         return Err(CommandError::new("vault.password_too_short"));
     }
@@ -351,8 +382,8 @@ pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, p
 
 #[tauri::command(async)]
 pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
-    state.check_path("open", &path)?;
     let password = Zeroizing::new(password);
+    state.check_path("open", &path)?;
     let r = state.open_vault(&path, &password);
     state.touch();
     if r.is_ok() {
@@ -375,6 +406,7 @@ pub async fn vault_open_accept_older(
     password: String,
     expected_revision: u64,
 ) -> Res<Option<OpenResult>> {
+    let password = Zeroizing::new(password);
     state.check_path("open", &path)?;
     // No mark: there is nothing to take over.
     let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
@@ -383,7 +415,6 @@ pub async fn vault_open_accept_older(
     if !native_confirm(&app, question, "Übernehmen", "Abbrechen").await {
         return Ok(None);
     }
-    let password = Zeroizing::new(password);
     let handle = app.clone();
     // Argon2 and the back-off sleep: off the async workers.
     let r = tauri::async_runtime::spawn_blocking(move || {
@@ -495,7 +526,9 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
         let _ = tx.send(r);
     });
     let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
-    let info = state.svc().vault_restore_pick(&backup, &password)?;
+    // The service lock stays held until the info is kept next to the content it describes.
+    let mut svc = state.svc();
+    let info = svc.vault_restore_pick(&backup, &password)?;
     *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
     Ok(Some(info))
 }
@@ -516,9 +549,8 @@ pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, e
     // Saving can wait for the write lock: off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        let r = saving(&handle, &state, |svc| svc.vault_restore_confirm());
-        *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        r
+        // Under the service lock: a pick made while the dialog was open is not applied.
+        saving(&handle, &state, |svc| restore_if_confirmed(&state, svc, expected_revision))
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
@@ -561,7 +593,7 @@ pub async fn vault_pick_new(
 ) -> Res<Option<String>> {
     let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file().add_filter("RAK vault", &["rmvault"]).set_file_name(default_name);
+    let mut dialog = app.dialog().file().add_filter("RAK vault", &["rmvault"]).set_file_name(suggested_file_name(&default_name));
     if let Some(w) = main_window(&app) {
         dialog = dialog.set_parent(&w);
     }
@@ -1810,5 +1842,49 @@ mod path_tests {
         assert_eq!(display_path(Path::new(r"\\?\C:\v\a.rmvault")), r"C:\v\a.rmvault");
         assert_eq!(display_path(Path::new(r"\\?\UNC\srv\team\a.rmvault")), r"\\srv\team\a.rmvault");
         assert_eq!(display_path(Path::new(r"Z:\nowhere\A.rmvault")), r"Z:\nowhere\A.rmvault");
+    }
+
+    #[test]
+    fn default_name_cannot_carry_a_path() {
+        for bad in [
+            r"\\attacker\share\x.rmvault",
+            r"C:\Users\x\x.rmvault",
+            r"sub\x.rmvault",
+            "sub/x.rmvault",
+            "..",
+            r"..\x.rmvault",
+            "C:x.rmvault",
+            "",
+            "a\u{0}b.rmvault",
+            "x.rmvault:stream",
+        ] {
+            assert_eq!(suggested_file_name(bad), "connections.rmvault", "{bad:?}");
+        }
+        assert_eq!(suggested_file_name("connections-copy.rmvault"), "connections-copy.rmvault");
+        assert_eq!(suggested_file_name("Firma-backup.rmvault"), "Firma-backup.rmvault");
+    }
+
+    #[test]
+    fn recent_path_matches_without_touching_the_disk() {
+        let (_d, state) = state();
+        let unc = r"\\unreachable-host.invalid\team\Main.rmvault";
+        let s = settings(&[unc], None);
+        let t = std::time::Instant::now();
+        assert!(path_allowed(&state, "open", Path::new(unc), &s, None));
+        assert!(path_allowed(&state, "open", Path::new(&unc.to_uppercase()), &s, None));
+        assert!(t.elapsed() < std::time::Duration::from_millis(500), "exact string: no canonicalize");
+    }
+
+    #[test]
+    fn restore_applies_only_the_confirmed_revision() {
+        let (d, state) = state();
+        let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
+        *state.picked_backup.lock().unwrap() = Some(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
+        // The user confirmed revision 5, but another pick (7) replaced it meanwhile.
+        assert_eq!(restore_if_confirmed(&state, &mut svc, 5).unwrap_err().code, "input.invalid");
+        assert!(state.picked_backup.lock().unwrap().is_some(), "the newer pick stays");
+        // The confirmed one goes on to the service (locked here: its own error, the pick is used up).
+        assert_eq!(restore_if_confirmed(&state, &mut svc, 7).unwrap_err().code, "vault.locked");
+        assert!(state.picked_backup.lock().unwrap().is_none());
     }
 }

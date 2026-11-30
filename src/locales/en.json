@@ -38,7 +38,8 @@
     },
     "input": {
       "invalid": "Please check your input.",
-      "duplicate_name": "This name is already used."
+      "duplicate_name": "This name is already used.",
+      "path_not_chosen": "This file was not chosen in the dialog."
     },
     "clipboard": {
       "unavailable": "The clipboard is not available."

@@ -38,7 +38,8 @@
     },
     "input": {
       "invalid": "Veuillez vérifier votre saisie.",
-      "duplicate_name": "Ce nom est déjà utilisé."
+      "duplicate_name": "Ce nom est déjà utilisé.",
+      "path_not_chosen": "Ce fichier n'a pas été choisi dans la boîte de dialogue."
     },
     "clipboard": {
       "unavailable": "Le presse-papiers n’est pas disponible."

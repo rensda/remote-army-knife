@@ -38,7 +38,8 @@
     },
     "input": {
       "invalid": "Controlla i dati inseriti.",
-      "duplicate_name": "Questo nome è già in uso."
+      "duplicate_name": "Questo nome è già in uso.",
+      "path_not_chosen": "Questo file non è stato scelto nella finestra di dialogo."
     },
     "clipboard": {
       "unavailable": "Gli appunti non sono disponibili."
