@@ -81,6 +81,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# Carbon text input sources (keyboard layout id → RDP KLID).
+core-foundation = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1.92"

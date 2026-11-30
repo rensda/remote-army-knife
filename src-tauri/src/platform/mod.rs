@@ -76,7 +76,9 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
 pub fn keyboard_layout() -> u32 {
     #[cfg(windows)]
     return windows::keyboard_layout_name().and_then(|s| parse_klid(&s)).unwrap_or(0);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return macos::current_input_source_id().map(|s| klid_for_input_source(&s)).unwrap_or(0);
+    #[cfg(not(any(windows, target_os = "macos")))]
     0
 }
 
@@ -87,6 +89,27 @@ pub fn parse_klid(s: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(s, 16).ok()
+}
+
+/// macOS input source id (e.g. "com.apple.keylayout.German") → Windows KLID. Variants such as
+/// `German-DIN-2137` or `Spanish-ISO` map to their base language; layouts without a
+/// counterpart (Dvorak, other scripts, input methods) give 0 (the server's default).
+pub fn klid_for_input_source(id: &str) -> u32 {
+    let Some(name) = id.strip_prefix("com.apple.keylayout.") else {
+        return 0;
+    };
+    match name {
+        "German" | "German-DIN-2137" => 0x0407,
+        "Swiss German" => 0x0807,
+        "Austrian" => 0x0C07,
+        "US" | "ABC" | "USInternational-PC" => 0x0409,
+        "British" | "British-PC" => 0x0809,
+        "French" | "French-PC" => 0x040C,
+        "Swiss French" => 0x100C,
+        "Spanish" | "Spanish-ISO" => 0x040A,
+        "Italian" | "Italian-Pro" => 0x0410,
+        _ => 0,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -117,6 +140,52 @@ mod layout_tests {
         assert_eq!(parse_klid("0000040C\0"), Some(0x040C));
         assert_eq!(parse_klid("xyz"), None);
         assert_eq!(parse_klid(""), None);
+    }
+
+    #[test]
+    fn input_sources_map_to_klids() {
+        let p = "com.apple.keylayout.";
+        let cases: &[(&str, u32)] = &[
+            ("German", 0x0407),
+            ("Swiss German", 0x0807),
+            ("Austrian", 0x0C07),
+            ("US", 0x0409),
+            ("ABC", 0x0409),
+            ("British", 0x0809),
+            ("French", 0x040C),
+            ("Swiss French", 0x100C),
+            ("Spanish", 0x040A),
+            ("Italian", 0x0410),
+            ("Dvorak", 0),
+            ("Russian", 0),
+        ];
+        for (name, klid) in cases {
+            assert_eq!(klid_for_input_source(&format!("{p}{name}")), *klid, "{name}");
+        }
+        assert_eq!(klid_for_input_source(""), 0);
+    }
+
+    #[test]
+    fn input_source_variants_map_to_the_base_language() {
+        let p = "com.apple.keylayout.";
+        assert_eq!(klid_for_input_source(&format!("{p}German-DIN-2137")), 0x0407);
+        assert_eq!(klid_for_input_source(&format!("{p}Spanish-ISO")), 0x040A);
+        assert_eq!(klid_for_input_source(&format!("{p}Italian-Pro")), 0x0410);
+        assert_eq!(klid_for_input_source(&format!("{p}French-PC")), 0x040C);
+        assert_eq!(klid_for_input_source(&format!("{p}British-PC")), 0x0809);
+        assert_eq!(klid_for_input_source(&format!("{p}USInternational-PC")), 0x0409);
+    }
+
+    #[test]
+    fn foreign_prefixes_map_to_zero() {
+        assert_eq!(klid_for_input_source("com.apple.inputmethod.Kotoeri.RomajiTyping"), 0);
+        assert_eq!(klid_for_input_source("German"), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keyboard_layout_does_not_crash_on_macos() {
+        let _ = keyboard_layout();
     }
 
     #[cfg(windows)]

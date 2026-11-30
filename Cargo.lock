@@ -4656,6 +4656,7 @@ dependencies = [
  "arboard",
  "async-trait",
  "block2",
+ "core-foundation",
  "des",
  "encoding_rs",
  "flate2",
