@@ -107,7 +107,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 # Needs the main thread (the observers run on the main queue), so no libtest harness.
-# Ignored unless started with `-- --ignored`; see the file header.
+# Runs only with `-- --ignored` and RAK_TEST_FAKE_SCREEN_LOCK=1; see the file header.
 [[test]]
 name = "macos_session_watcher"
 harness = false

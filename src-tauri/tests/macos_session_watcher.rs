@@ -1,9 +1,10 @@
 //! macOS: the session watcher really delivers a screen-lock notification (plan 9, task 3).
 //! The observers run on the main queue, which only the main thread's run loop drains, and
 //! libtest runs tests on worker threads; hence `harness = false` and a plain `main`.
-//! Opt-in, because it posts `com.apple.screenIsLocked` to every app of this user session
-//! (other apps listening for it, e.g. password managers, may lock too):
-//!   cargo test --release --test macos_session_watcher -- --ignored
+//! Opt-in twice (`--ignored` and the env var), because it posts `com.apple.screenIsLocked`
+//! to every app of this user session (other apps listening for it, e.g. password managers,
+//! may lock too); a plain `cargo test -- --ignored` only prints a skip notice:
+//!   RAK_TEST_FAKE_SCREEN_LOCK=1 cargo test --release --test macos_session_watcher -- --ignored
 //! The real check (⌃⌘Q with an unlocked vault) stays manual.
 
 #[cfg(target_os = "macos")]
@@ -16,6 +17,13 @@ fn main() {
 
     if !std::env::args().any(|a| a == "--ignored") {
         println!("test session_watcher_reports_screen_lock ... ignored (run with -- --ignored)");
+        return;
+    }
+    if std::env::var("RAK_TEST_FAKE_SCREEN_LOCK").as_deref() != Ok("1") {
+        println!(
+            "test session_watcher_reports_screen_lock ... skipped: it tells every app the screen \
+             locked; set RAK_TEST_FAKE_SCREEN_LOCK=1 to run it"
+        );
         return;
     }
     // SAFETY: pthread_main_np only reads thread state.
