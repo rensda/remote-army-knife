@@ -69,6 +69,10 @@ pub struct VaultService {
     restored: Vec<String>,
     /// The open vault file's [`canonical_path`], the path part of its high-water mark.
     mark_path: Option<String>,
+    /// The content of the backup picked for "Aus Sicherung wiederherstellen" (opened and
+    /// checked), until the user confirms or cancels, picks again, or the vault is locked.
+    /// Dropping it wipes its secrets.
+    picked_backup: Option<VaultData>,
 }
 
 /// User name of the logged-in OS user (like OpenSSH when no user is given).
@@ -280,6 +284,7 @@ impl VaultService {
             conflicts: Vec::new(),
             restored: Vec::new(),
             mark_path: None,
+            picked_backup: None,
         }
     }
 
@@ -515,16 +520,18 @@ impl VaultService {
     /// password is tried; see [`Self::vault_open_accept_older`]. Without a mark (first
     /// contact) nothing is checked and the mark is created.
     pub fn vault_open(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
-        self.open_checked(path, password, false)
+        self.open_checked(path, password, None)
     }
 
     /// The user chose to take over a file below the mark (`vault.rolled_back` with
-    /// `otherKey: false`): it is opened and at once written back above the mark (current key,
-    /// revision mark + 1), so the other PCs take it as the newest state. A file with another
-    /// key (an earlier master password) is refused all the same. Should the write-back
-    /// fail, the vault is not left open.
-    pub fn vault_open_accept_older(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
-        let opened = self.open_checked(path, password, true)?;
+    /// `otherKey: false`) at revision `expected_revision`, the `file` they confirmed: it is
+    /// opened and at once written back above the mark (current key, revision mark + 1), so
+    /// the other PCs take it as the newest state. A file below the mark at another revision
+    /// (put there since) or with another key (an earlier master password) is refused with
+    /// `vault.rolled_back` and its values now. Should the write-back fail, the vault is not
+    /// left open.
+    pub fn vault_open_accept_older(&mut self, path: &Path, password: &str, expected_revision: u64) -> Res<OpenResult> {
+        let opened = self.open_checked(path, password, Some(expected_revision))?;
         if let Err((e, _)) = self.write_with(|v| v.write_back()) {
             self.unsaved = false; // the file's own state: nothing to keep in a recovery copy
             self.vault_lock();
@@ -533,12 +540,12 @@ impl VaultService {
         Ok(OpenResult { status: self.vault_status(), ..opened })
     }
 
-    fn open_checked(&mut self, path: &Path, password: &str, accept_older: bool) -> Res<OpenResult> {
+    fn open_checked(&mut self, path: &Path, password: &str, accept_revision: Option<u64>) -> Res<OpenResult> {
         self.vault_lock();
         std::thread::sleep(backoff(self.failed_attempts));
         let canonical = canonical_path(path);
         let mark = self.settings.mark_for_path(&canonical);
-        let v = match UnlockedVault::open_above(path, password, mark, accept_older) {
+        let v = match UnlockedVault::open_above(path, password, mark, accept_revision) {
             Ok(v) => v,
             // Told from the header: no password was tried.
             Err(e @ VaultError::RolledBack { .. }) => return Err(e.into()),
@@ -598,6 +605,7 @@ impl VaultService {
         self.conflicts.clear();
         self.restored.clear();
         self.mark_path = None;
+        self.picked_backup = None;
         if let Some(v) = self.vault.take() {
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -620,7 +628,7 @@ impl VaultService {
         let v = self.vault()?;
         let (path, floor) = (v.path().to_path_buf(), v.floor());
         // The old password is checked against the file; one below the mark is not even tried.
-        if let Err(e) = UnlockedVault::open_above(&path, old, Some(floor), false) {
+        if let Err(e) = UnlockedVault::open_above(&path, old, Some(floor), None) {
             return Err(self.vault_error(e));
         }
         let kdf = self.kdf();
@@ -657,7 +665,7 @@ impl VaultService {
     pub fn vault_reload(&mut self, password: &str) -> Res<()> {
         let v = self.vault()?;
         let (path, floor) = (v.path().to_path_buf(), v.floor());
-        let fresh = match UnlockedVault::open_above(&path, password, Some(floor), false) {
+        let fresh = match UnlockedVault::open_above(&path, password, Some(floor), None) {
             Ok(fresh) => fresh,
             Err(e) => return Err(self.vault_error(e)),
         };
@@ -677,21 +685,52 @@ impl VaultService {
         self.write_with(|v| v.write_back()).map_err(|(e, _)| e)
     }
 
-    /// "Aus Sicherung wiederherstellen": the content of the backup file at `backup` (opened
-    /// with its own `password`) replaces sessions, folders, credentials and known hosts; the
-    /// vault keeps its `vault_id` and key. A backup of another vault (another `vault_id`) is
-    /// refused with `vault.backup_foreign`; one without `vault_id` (before the team upgrade)
-    /// is taken. Written under the write lock with the current key and revision
-    /// max(mark, file) + 1, so neither an old revision nor an old password reaches the share
-    /// and every PC takes it as the newest state.
-    pub fn vault_restore_from(&mut self, backup: &Path, password: &str) -> Res<()> {
+    /// "Aus Sicherung wiederherstellen", step 1: open the backup file at `backup` with its own
+    /// `password` and keep its content until [`Self::vault_restore_confirm`]; nothing changes
+    /// yet. Returns what the user confirms: revision, time, last writer, number of sessions.
+    /// A backup of another vault (another `vault_id`) is `vault.backup_foreign`; one without
+    /// `vault_id` (before the team upgrade) is taken. A previous pick is dropped first, also
+    /// when this one fails.
+    pub fn vault_restore_pick(&mut self, backup: &Path, password: &str) -> Res<BackupInfo> {
+        self.picked_backup = None;
         let own_id = self.team_id()?;
         let mut b = UnlockedVault::open(backup, password)?;
         if b.data.vault_id.is_some_and(|id| Some(id) != own_id) {
             return Err(CommandError::new("vault.backup_foreign"));
         }
         let content = std::mem::take(&mut b.data);
-        drop(b);
+        let mtime_ms = std::fs::metadata(backup)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let info = BackupInfo {
+            revision: b.floor().revision,
+            saved_at_ms: content.last_writer.as_ref().map(|w| w.at_ms).or(mtime_ms),
+            by: content.last_writer.as_ref().map(|w| w.who.clone()),
+            sessions: content.sessions.len(),
+        };
+        self.picked_backup = Some(content);
+        Ok(info)
+    }
+
+    /// The user does not restore the picked backup: its content is dropped (and wiped).
+    pub fn vault_restore_cancel(&mut self) {
+        self.picked_backup = None;
+    }
+
+    /// "Aus Sicherung wiederherstellen", step 2, after the user confirmed what
+    /// [`Self::vault_restore_pick`] showed: its content replaces sessions, folders,
+    /// credentials and known hosts; the vault keeps its `vault_id` and key. Written under the
+    /// write lock with the current key and revision max(mark, file) + 1, so neither an old
+    /// revision nor an old password reaches the share and every PC takes it as the newest
+    /// state. Without a pick: `input.invalid`.
+    pub fn vault_restore_confirm(&mut self) -> Res<()> {
+        let own_id = self.team_id()?;
+        let content = self.picked_backup.take().ok_or_else(CommandError::invalid)?;
+        if content.vault_id.is_some_and(|id| Some(id) != own_id) {
+            return Err(CommandError::new("vault.backup_foreign"));
+        }
         let before = self.snapshot()?;
         self.vault_mut()?.replace_content(content);
         self.write_with(|v| v.write_back()).map_err(|(e, kept)| {
@@ -700,6 +739,20 @@ impl VaultService {
             }
             e
         })
+    }
+
+    /// This PC forgets every high-water mark of the vault file at `path` (under any
+    /// `vault_id`): the next open is a first contact again, the password is tried and a new
+    /// mark is made. The way back when the file there was replaced on purpose by one with
+    /// another key (e.g. restored from a NAS backup older than the last password change).
+    pub fn vault_forget_mark(&mut self, path: &Path) -> Res<()> {
+        let canonical = canonical_path(path);
+        if self.mark_path.as_deref() == Some(canonical.as_str()) {
+            // The open vault would raise it again at once.
+            return Err(CommandError::invalid());
+        }
+        self.settings.forget_marks_of_path(&canonical);
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
@@ -3449,6 +3502,109 @@ mod tests {
         n
     }
 
+    /// "Aus Sicherung wiederherstellen" with the user's confirmation.
+    fn restore(svc: &mut VaultService, backup: &Path, password: &str) -> Res<()> {
+        svc.vault_restore_pick(backup, password)?;
+        svc.vault_restore_confirm()
+    }
+
+    #[test]
+    fn restore_pick_returns_info_and_changes_nothing() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.session_save(ssh("mail")).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+
+        let info = f.svc.vault_restore_pick(&backup, "master").unwrap();
+
+        assert_eq!((info.revision, info.sessions, info.by.clone()), (revision(&backup), 2, Some(writer_name())));
+        let written = UnlockedVault::open(&backup, "master").unwrap().data.last_writer.unwrap().at_ms;
+        assert_eq!(info.saved_at_ms, Some(written));
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["savedAtMs"].as_i64(), Some(written));
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "nothing written");
+        assert_eq!(names(&f.svc), ["db", "mail", "web"], "nothing replaced");
+        assert!(!f.svc.vault_status().unsaved);
+        // Without a last writer (written by RAK 1.1): the file's time instead.
+        let legacy = f.vault_dir.join("alt.rmvault");
+        UnlockedVault::create(&legacy, "master", KdfParams::MIN).unwrap();
+        let info = f.svc.vault_restore_pick(&legacy, "master").unwrap();
+        assert_eq!((info.by, info.sessions), (None, 0));
+        let mtime = fs::metadata(&legacy).unwrap().modified().unwrap();
+        let ms = mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        assert_eq!(info.saved_at_ms, Some(ms));
+        // A wrong password or another vault's backup: an error, and no pick is kept.
+        assert_eq!(f.svc.vault_restore_pick(&backup, "falsch").unwrap_err().code, "vault.wrong_password");
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+        let other = f.vault_dir.join("anderer.rmvault");
+        let foreign = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_with(&other, "master", KdfParams::MIN, foreign).unwrap();
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        assert_eq!(f.svc.vault_restore_pick(&other, "master").unwrap_err().code, "vault.backup_foreign");
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid", "a new pick drops the old one");
+        assert_eq!(fs::read(f.path()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn restore_confirm_applies_the_picked_backup() {
+        let mut f = team();
+        f.svc.session_save(ssh("aus-sicherung")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.session_save(ssh("danach")).unwrap();
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        fs::remove_file(&backup).unwrap(); // what was picked is applied, not what is there now
+        let before = revision(&f.path());
+
+        f.svc.vault_restore_confirm().unwrap();
+
+        assert_eq!(names(&f.svc), ["aus-sicherung"]);
+        assert_eq!(revision(&f.path()), before + 1);
+        let v = UnlockedVault::open(&f.path(), "master").unwrap();
+        assert_eq!(v.data.sessions.len(), 1);
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid", "applied once");
+        // Cancelled: nothing to confirm any more.
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        f.svc.vault_restore_cancel();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn restore_confirm_without_pick_is_refused() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+        assert_eq!(fs::read(f.path()).unwrap(), bytes);
+        assert_eq!(names(&f.svc), ["web"]);
+        f.svc.vault_lock();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "vault.locked");
+        let backup = f.vault_dir.join("main.rmvault");
+        assert_eq!(f.svc.vault_restore_pick(&backup, "master").unwrap_err().code, "vault.locked");
+    }
+
+    #[test]
+    fn lock_drops_the_picked_backup() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+        assert_eq!(names(&f.svc), ["db", "web"]);
+        // Opening another vault drops it as well.
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        f.svc.vault_open(&backup, "master").unwrap();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+    }
+
     #[test]
     fn open_refuses_an_older_file_with_the_same_key() {
         let mut f = team();
@@ -3489,7 +3645,7 @@ mod tests {
         for pw in ["master", "neu-und-lang", "falsch"] {
             let err = f.svc.vault_open(&f.path(), pw).unwrap_err();
             assert_eq!((err.code.as_str(), err.other_key), ("vault.rolled_back", Some(true)), "{pw}");
-            let err = f.svc.vault_open_accept_older(&f.path(), pw).unwrap_err();
+            let err = f.svc.vault_open_accept_older(&f.path(), pw, revision(&f.path())).unwrap_err();
             assert_eq!((err.code.as_str(), err.other_key), ("vault.rolled_back", Some(true)), "never taken over: {pw}");
         }
         assert_eq!(f.svc.failed_attempts(), 0, "the password was not tried");
@@ -3506,9 +3662,10 @@ mod tests {
         let mark = revision(&f.path());
         f.svc.vault_lock();
         fs::write(f.path(), &older).unwrap();
-        assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+        let err = f.svc.vault_open(&f.path(), "master").unwrap_err();
+        assert_eq!(err.code, "vault.rolled_back");
 
-        let r = f.svc.vault_open_accept_older(&f.path(), "master").unwrap();
+        let r = f.svc.vault_open_accept_older(&f.path(), "master", err.file.unwrap()).unwrap();
 
         assert!(r.status.unlocked && !r.status.unsaved);
         assert_eq!(revision(&f.path()), mark + 1);
@@ -3522,8 +3679,66 @@ mod tests {
         f.svc.vault_open(&f.path(), "master").unwrap();
         // Nothing older on disk: opened and written like a normal save.
         f.svc.vault_lock();
-        f.svc.vault_open_accept_older(&f.path(), "master").unwrap();
+        f.svc.vault_open_accept_older(&f.path(), "master", mark + 1).unwrap();
         assert_eq!(revision(&f.path()), mark + 2);
+    }
+
+    #[test]
+    fn accept_older_refuses_a_different_file_than_confirmed() {
+        let mut f = team();
+        let oldest = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = revision(&f.path());
+        f.svc.vault_lock();
+        fs::write(f.path(), &oldest).unwrap();
+        let confirmed = f.svc.vault_open(&f.path(), "master").unwrap_err().file.unwrap();
+        // Between the confirmation and the call, another older file is put there.
+        fs::write(f.path(), &older).unwrap();
+
+        let err = f.svc.vault_open_accept_older(&f.path(), "master", confirmed).unwrap_err();
+
+        assert_eq!(err.code, "vault.rolled_back");
+        assert_eq!((err.file, err.mark, err.other_key), (Some(confirmed + 1), Some(mark), Some(false)), "the values now");
+        assert!(!f.svc.vault_status().unlocked);
+        assert_eq!(fs::read(f.path()).unwrap(), older, "nothing written");
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(mark));
+        // Confirmed with what is there now: taken over and written back.
+        f.svc.vault_open_accept_older(&f.path(), "master", confirmed + 1).unwrap();
+        assert_eq!(names(&f.svc), ["web"]);
+        assert_eq!(revision(&f.path()), mark + 1);
+    }
+
+    #[test]
+    fn forget_mark_lets_an_other_key_file_open() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.vault_change_password("master", "neu-und-lang").unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        f.svc.vault_lock();
+        // IT restores the only copy from a NAS backup taken before the password change.
+        fs::write(f.path(), &older).unwrap();
+        assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().other_key, Some(true));
+        let copy = f.vault_dir.join("kopie.rmvault");
+        fs::copy(f.path(), &copy).unwrap();
+        f.svc.vault_open(&copy, "master").unwrap(); // a mark of its own
+        f.svc.vault_lock();
+
+        let plain = f.path().to_string_lossy().into_owned();
+        let spelled = if cfg!(windows) { plain.to_uppercase() } else { plain };
+        f.svc.vault_forget_mark(Path::new(&spelled)).unwrap();
+
+        assert_eq!(mark_of(&f.svc, &f.path()), None);
+        assert!(mark_of(&f.svc, &copy).is_some(), "other files keep their marks");
+        assert_eq!(Settings::load(&f.data_dir).mark_for_path(&crate::settings::canonical_path(&f.path())), None);
+        // First contact: the password is tried, and the new mark is the file's.
+        assert_eq!(f.svc.vault_open(&f.path(), "neu-und-lang").unwrap_err().code, "vault.wrong_password");
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(names(&f.svc), ["web"]);
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(revision(&f.path())));
+        f.svc.session_save(ssh("mail")).unwrap();
     }
 
     #[test]
@@ -3573,10 +3788,10 @@ mod tests {
         b.vault_open(&f.path(), "neu-und-lang").unwrap();
         f.svc.session_save(ssh("danach")).unwrap();
         let before = revision(&f.path());
-        assert_eq!(f.svc.vault_restore_from(&backup, "falsch").unwrap_err().code, "vault.wrong_password");
+        assert_eq!(restore(&mut f.svc, &backup, "falsch").unwrap_err().code, "vault.wrong_password");
         assert_eq!(revision(&f.path()), before, "a wrong backup password changes nothing");
 
-        f.svc.vault_restore_from(&backup, "master").unwrap();
+        restore(&mut f.svc, &backup, "master").unwrap();
 
         assert_eq!(revision(&f.path()), before + 1);
         assert_eq!(mark_of(&f.svc, &f.path()), Some(before + 1));
@@ -3601,7 +3816,7 @@ mod tests {
         let mark = revision(&f.path());
         fs::write(f.path(), &older).unwrap();
 
-        f.svc.vault_restore_from(&backup, "master").unwrap();
+        restore(&mut f.svc, &backup, "master").unwrap();
 
         assert_eq!(revision(&f.path()), mark + 1);
         assert_eq!(names(&f.svc), ["web"]);
@@ -3619,7 +3834,7 @@ mod tests {
         let foreign = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         UnlockedVault::create_with(&other, "master", KdfParams::MIN, foreign).unwrap();
 
-        assert_eq!(f.svc.vault_restore_from(&other, "master").unwrap_err().code, "vault.backup_foreign");
+        assert_eq!(restore(&mut f.svc, &other, "master").unwrap_err().code, "vault.backup_foreign");
 
         assert_eq!(fs::read(f.path()).unwrap(), bytes, "nothing written");
         assert_eq!(names(&f.svc), ["web"], "nothing replaced");
@@ -3627,12 +3842,12 @@ mod tests {
         // A backup from before the team upgrade (no vault_id) is taken.
         let legacy = f.vault_dir.join("alt.rmvault");
         UnlockedVault::create(&legacy, "master", KdfParams::MIN).unwrap();
-        f.svc.vault_restore_from(&legacy, "master").unwrap();
+        restore(&mut f.svc, &legacy, "master").unwrap();
         assert!(names(&f.svc).is_empty());
         assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id, f.svc.team_id().unwrap());
         // Locked: nothing to restore into.
         f.svc.vault_lock();
-        assert_eq!(f.svc.vault_restore_from(&legacy, "master").unwrap_err().code, "vault.locked");
+        assert_eq!(restore(&mut f.svc, &legacy, "master").unwrap_err().code, "vault.locked");
     }
 
     #[test]
@@ -3677,7 +3892,7 @@ mod tests {
         b.session_save(ssh("dns")).unwrap();
         fine(poll(&mut f.svc, &p));
         // A colleague restores a backup made with an earlier password.
-        b.vault_restore_from(&backup, "master").unwrap();
+        restore(&mut b, &backup, "master").unwrap();
         fine(poll(&mut f.svc, &p));
         assert!(names(&f.svc).is_empty(), "the backup's state");
         f.svc.session_save(ssh("nach-restore")).unwrap();

@@ -113,9 +113,9 @@ impl AppState {
     }
 
     /// [`Self::open_vault`] for a file below the high-water mark the user chose to take over.
-    pub fn open_vault_accept_older(&self, path: &Path, password: &str) -> Res<OpenResult> {
+    pub fn open_vault_accept_older(&self, path: &Path, password: &str, expected_revision: u64) -> Res<OpenResult> {
         self.forget_vault_secrets();
-        self.svc().vault_open_accept_older(path, password)
+        self.svc().vault_open_accept_older(path, password, expected_revision)
     }
 
     pub fn create_vault(&self, path: &Path, password: &str) -> Res<VaultStatus> {
@@ -243,10 +243,18 @@ pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, pas
 
 /// After `vault.rolled_back` with `otherKey: false` and the user's second confirmation: open
 /// the older file anyway and write it back at once above the high-water mark.
+/// `expected_revision`: the `file` revision the user confirmed; any other file there now is
+/// refused with `vault.rolled_back` and its values.
 #[tauri::command(async)]
-pub fn vault_open_accept_older(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
+pub fn vault_open_accept_older(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: PathBuf,
+    password: String,
+    expected_revision: u64,
+) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
-    let r = state.open_vault_accept_older(&path, &password);
+    let r = state.open_vault_accept_older(&path, &password, expected_revision);
     state.touch();
     if r.is_ok() {
         let _ = app.emit("vault-unlocked", ());
@@ -319,14 +327,18 @@ pub fn vault_write_back(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     saving(&app, &state, |svc| svc.vault_write_back())
 }
 
-/// "Aus Sicherung wiederherstellen…" (unlocked vault only): the core lets the user pick the
-/// backup file in its own dialog (`*.rmvault`, `*.bak`); `password` is that backup's master
-/// password. `false`: the dialog was cancelled, nothing changed.
+/// "Aus Sicherung wiederherstellen…", step 1 (unlocked vault only): the core lets the user
+/// pick the backup file in its own dialog (`*.rmvault`, `*.bak`) and opens it with
+/// `password`, that backup's master password. Nothing changes yet: the UI shows the
+/// returned revision, time, writer and session count and asks; `vault_restore_confirm`
+/// applies it, `vault_restore_cancel` drops it. `None`: the dialog was cancelled.
 #[tauri::command]
-pub async fn vault_restore_backup(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<bool> {
+pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<Option<BackupInfo>> {
     let password = Zeroizing::new(password);
     let start = {
-        let status = state.svc().vault_status();
+        let mut svc = state.svc();
+        svc.vault_restore_cancel(); // a new pick drops the previous one, even if cancelled
+        let status = svc.vault_status();
         if !status.unlocked {
             return Err(CommandError::locked());
         }
@@ -343,9 +355,27 @@ pub async fn vault_restore_backup(app: AppHandle, state: State<'_, AppState>, pa
     dialog.pick_file(move |r| {
         let _ = tx.send(r);
     });
-    let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(false) };
-    saving(&app, &state, |svc| svc.vault_restore_from(&backup, &password))?;
-    Ok(true)
+    let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    state.svc().vault_restore_pick(&backup, &password).map(Some)
+}
+
+/// "Aus Sicherung wiederherstellen…", step 2: the user confirmed the picked backup.
+#[tauri::command(async)]
+pub fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_restore_confirm())
+}
+
+/// The user did not confirm the picked backup: it is dropped.
+#[tauri::command(async)]
+pub fn vault_restore_cancel(state: State<'_, AppState>) {
+    state.svc().vault_restore_cancel();
+}
+
+/// This PC forgets its high-water marks of the vault file at `path`: the next open is a
+/// first contact (e.g. after the only copy was restored from a backup with an earlier key).
+#[tauri::command(async)]
+pub fn vault_forget_mark(state: State<'_, AppState>, path: String) -> Res<()> {
+    state.svc().vault_forget_mark(Path::new(&path))
 }
 
 /// A save problem was answered or put off in one window: tell every window, so the others

@@ -280,20 +280,21 @@ impl UnlockedVault {
     }
 
     pub fn open(path: &Path, password: &str) -> Result<UnlockedVault, VaultError> {
-        Self::open_above(path, password, None, false)
+        Self::open_above(path, password, None, None)
     }
 
     /// [`Self::open`] on a PC that saw this file before: `floor` is the newest state it saw
     /// there (`None`: first contact, nothing is checked). A file below it is
     /// [`VaultError::RolledBack`], told from the header alone before any key derivation, so
-    /// an earlier master password is not even tried. `accept_older`: the user chose to take
-    /// over an older file that uses the floor's key (then [`Self::write_back`] puts it above
-    /// the floor); one with another key is refused all the same. The vault keeps `floor`.
+    /// an earlier master password is not even tried. `accept_revision`: the user confirmed
+    /// taking over the older file at exactly this revision (then [`Self::write_back`] puts
+    /// it above the floor); a file below the floor at any other revision, or with another
+    /// key, is refused all the same, with its own values. The vault keeps `floor`.
     pub fn open_above(
         path: &Path,
         password: &str,
         floor: Option<Floor>,
-        accept_older: bool,
+        accept_revision: Option<u64>,
     ) -> Result<UnlockedVault, VaultError> {
         remove_stale_tmp_files(path);
         // Stamp first: should the file change while we read, the next poll reads it again.
@@ -301,7 +302,8 @@ impl UnlockedVault {
         let bytes = fs::read(path)?;
         if let Some(f) = floor {
             let theirs = peek(&bytes)?;
-            if f.refuses(&theirs) && !(accept_older && theirs.key == f.key) {
+            let confirmed = accept_revision == Some(theirs.revision) && theirs.key == f.key;
+            if f.refuses(&theirs) && !confirmed {
                 return Err(f.rolled_back(&theirs));
             }
         }
@@ -487,8 +489,10 @@ impl UnlockedVault {
         if floor.refuses(&theirs) {
             // Every writer takes the larger revision plus one under the write lock, so these
             // bytes were either read before our own last write finished (the file has moved
-            // on since: no news), or the file was put back to an older state.
-            if file_stamp(&self.path).ok() != Some(stamp) {
+            // on since: no news, the next poll sees it), or the file was put back to an
+            // older state. Only the content tells: the stamp may not change within one
+            // tick of a share's clock.
+            if fs::read(&self.path).ok().as_deref() != Some(bytes) {
                 return Ok(Refreshed::Unchanged);
             }
             return Err(floor.rolled_back(&theirs));

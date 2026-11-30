@@ -364,6 +364,19 @@ pub struct OpenResult {
     pub lock_holder: Option<LockHolderDto>,
 }
 
+/// A backup picked for "Aus Sicherung wiederherstellen", shown before the user confirms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub revision: u64,
+    /// When it was written: its last writer's time, else the file's modification time
+    /// (milliseconds since the Unix epoch).
+    pub saved_at_ms: Option<i64>,
+    /// Its last writer (`Benutzer@Rechner`), if known.
+    pub by: Option<String>,
+    pub sessions: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownHostDto {

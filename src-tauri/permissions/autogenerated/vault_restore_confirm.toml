@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-restore-confirm"
+description = "Enables the vault_restore_confirm command without any pre-configured scope."
+commands.allow = ["vault_restore_confirm"]
+
+[[permission]]
+identifier = "deny-vault-restore-confirm"
+description = "Denies the vault_restore_confirm command without any pre-configured scope."
+commands.deny = ["vault_restore_confirm"]

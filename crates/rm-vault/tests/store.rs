@@ -875,9 +875,53 @@ fn same_revision_other_key_is_a_rollback() {
     assert_ne!(theirs.key, floor.key);
     assert!(floor.refuses(&theirs));
     assert!(!floor.refuses(&floor));
-    let r = UnlockedVault::open_above(&p, "neu", Some(floor), true);
+    let r = UnlockedVault::open_above(&p, "neu", Some(floor), Some(theirs.revision));
     assert!(matches!(r, Err(VaultError::RolledBack { other_key: true, .. })), "never with another key");
-    assert!(UnlockedVault::open_above(&p, "neu", None, false).is_ok(), "first contact: nothing is checked");
+    assert!(UnlockedVault::open_above(&p, "neu", None, None).is_ok(), "first contact: nothing is checked");
+}
+
+#[test]
+fn stale_bytes_no_longer_on_disk_are_not_a_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let older = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).name = "saved".into();
+    a.save().unwrap();
+    // A poll read the older file, then our save landed in the same mtime tick (a share with
+    // a coarse clock): its stamp is that of the file now on disk.
+    let now = file_stamp(&p).unwrap();
+    assert_eq!(a.refresh_from(&older, now).unwrap(), Refreshed::Unchanged);
+    assert_eq!(find(&a.data, s1).name, "saved");
+
+    // Still on disk as read: a rollback.
+    fs::write(&p, &older).unwrap();
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(a.refresh_from(&bytes, stamp), Err(VaultError::RolledBack { .. })));
+}
+
+#[test]
+fn accept_older_opens_exactly_the_confirmed_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let oldest = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).name = "one".into();
+    a.save().unwrap();
+    let older = fs::read(&p).unwrap();
+    find_mut(&mut a, s1).name = "two".into();
+    a.save().unwrap();
+    let floor = a.floor();
+    fs::write(&p, &oldest).unwrap();
+    let confirmed = peek(&oldest).unwrap().revision;
+    // Swapped for another older file after the user confirmed: refused with its values.
+    fs::write(&p, &older).unwrap();
+    match UnlockedVault::open_above(&p, "pw", Some(floor), Some(confirmed)) {
+        Err(VaultError::RolledBack { file, mark, other_key: false }) => assert_eq!((file, mark), (confirmed + 1, floor.revision)),
+        other => panic!("{other:?}"),
+    }
+    let v = UnlockedVault::open_above(&p, "pw", Some(floor), Some(confirmed + 1)).unwrap();
+    assert_eq!(find(&v.data, s1).name, "one");
 }
 
 #[test]
@@ -946,8 +990,8 @@ fn write_back_puts_own_state_above_the_mark() {
     // An older file opened on purpose (same key) is written back above the floor.
     fs::write(&p, &older).unwrap();
     let floor = a.floor();
-    assert!(matches!(UnlockedVault::open_above(&p, "pw", Some(floor), false), Err(VaultError::RolledBack { .. })));
-    let mut c = UnlockedVault::open_above(&p, "pw", Some(floor), true).unwrap();
+    assert!(matches!(UnlockedVault::open_above(&p, "pw", Some(floor), None), Err(VaultError::RolledBack { .. })));
+    let mut c = UnlockedVault::open_above(&p, "pw", Some(floor), Some(peek(&older).unwrap().revision)).unwrap();
     assert_eq!(c.floor(), floor, "the floor it was opened with");
     assert_eq!(find(&c.data, s1).name, "s1");
     c.write_back().unwrap();

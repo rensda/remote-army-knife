@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-forget-mark"
+description = "Enables the vault_forget_mark command without any pre-configured scope."
+commands.allow = ["vault_forget_mark"]
+
+[[permission]]
+identifier = "deny-vault-forget-mark"
+description = "Denies the vault_forget_mark command without any pre-configured scope."
+commands.deny = ["vault_forget_mark"]
