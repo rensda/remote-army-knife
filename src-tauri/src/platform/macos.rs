@@ -1,4 +1,57 @@
-//! macOS: operating-system calls through libc.
+//! macOS: operating-system calls through libc and the Objective-C runtime (objc2).
+
+use std::ptr::NonNull;
+use std::sync::mpsc::Sender;
+
+use block2::RcBlock;
+use objc2_app_kit::{NSWorkspace, NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification};
+use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+
+use super::PlatformEvent;
+
+/// Posted to the distributed notification center when the screen locks (⌃⌘Q, lock from menu).
+const SCREEN_IS_LOCKED: &str = "com.apple.screenIsLocked";
+
+/// Which notification locks the vault. The NSWorkspace names are the string values of
+/// `NSWorkspaceSessionDidResignActiveNotification` (fast user switch) and
+/// `NSWorkspaceWillSleepNotification`.
+pub fn event_for_notification(name: &str) -> Option<PlatformEvent> {
+    match name {
+        SCREEN_IS_LOCKED | "NSWorkspaceSessionDidResignActiveNotification" => Some(PlatformEvent::SessionLocked),
+        "NSWorkspaceWillSleepNotification" => Some(PlatformEvent::Suspending),
+        _ => None,
+    }
+}
+
+/// Observe screen lock, fast user switch and sleep, and report them on `tx`.
+/// The blocks run on the main queue; call this from the main thread (Tauri `setup`).
+pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
+    let distributed = NSDistributedNotificationCenter::defaultCenter();
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    observe(&distributed, &NSString::from_str(SCREEN_IS_LOCKED), tx.clone());
+    // SAFETY: the statics are NSString constants exported by AppKit, valid for the whole process.
+    let (resign, sleep) = unsafe { (NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification) };
+    observe(&workspace, resign, tx.clone());
+    observe(&workspace, sleep, tx);
+}
+
+fn observe(center: &NSNotificationCenter, name: &NSString, tx: Sender<PlatformEvent>) {
+    let block = RcBlock::new(move |note: NonNull<NSNotification>| {
+        // SAFETY: the notification center passes a valid notification for the duration of the call.
+        let name = unsafe { note.as_ref() }.name().to_string();
+        if let Some(event) = event_for_notification(&name) {
+            let _ = tx.send(event);
+        }
+    });
+    // SAFETY: no sender object filter; the main queue is always valid; the block only
+    // captures a `Sender`, which is `Send`, so running it on the main thread is fine.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&NSOperationQueue::mainQueue()), &block)
+    };
+    // The observer must live for the whole app: dropping the token would let the center
+    // forget the block and the vault would no longer lock on these events.
+    std::mem::forget(token);
+}
 
 /// Local wall-clock time from `localtime_r`, so the user's time zone and DST apply.
 pub fn local_time() -> crate::terminal_log::LocalTime {
@@ -19,5 +72,26 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
         hour: tm.tm_hour as u8,
         minute: tm.tm_min as u8,
         second: tm.tm_sec as u8,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notifications_map_to_platform_events() {
+        assert_eq!(event_for_notification("com.apple.screenIsLocked"), Some(PlatformEvent::SessionLocked));
+        assert_eq!(event_for_notification("NSWorkspaceSessionDidResignActiveNotification"), Some(PlatformEvent::SessionLocked));
+        assert_eq!(event_for_notification("NSWorkspaceWillSleepNotification"), Some(PlatformEvent::Suspending));
+        assert_eq!(event_for_notification("com.apple.screenIsUnlocked"), None);
+    }
+
+    #[test]
+    fn appkit_names_match_the_mapped_strings() {
+        // SAFETY: AppKit NSString constants, valid for the whole process.
+        let (resign, sleep) = unsafe { (NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification) };
+        assert_eq!(event_for_notification(&resign.to_string()), Some(PlatformEvent::SessionLocked));
+        assert_eq!(event_for_notification(&sleep.to_string()), Some(PlatformEvent::Suspending));
     }
 }

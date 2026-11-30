@@ -4655,6 +4655,7 @@ version = "1.1.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "block2",
  "des",
  "encoding_rs",
  "flate2",
@@ -4671,6 +4672,9 @@ dependencies = [
  "ironrdp-tls",
  "ironrdp-tokio",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rcgen",
  "rm-vault",
  "russh",
