@@ -64,7 +64,9 @@ pub fn require_webview2() {
 pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     #[cfg(windows)]
     windows::spawn_session_watcher(tx);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::spawn_session_watcher(tx);
+    #[cfg(not(any(windows, target_os = "macos")))]
     drop(tx);
 }
 
