@@ -351,6 +351,8 @@ const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.
 
 test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_the_windows_key", async () => {
   const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+  // "⌘ alone" goes out after a short delay, if the app still has the focus
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   try {
     await connected();
     fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
@@ -358,6 +360,7 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_the_windows_key", async () => {
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
     fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
+    await waitFor(() => expect(vi.mocked(api.rdpInput).mock.calls).toHaveLength(6));
     const calls = vi.mocked(api.rdpInput).mock.calls.map((c) => c[1]);
     expect(calls).toEqual([
       { type: "key", scancode: 0x1d, down: true },
@@ -369,5 +372,6 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_the_windows_key", async () => {
     ]);
   } finally {
     ua.mockRestore();
+    focus.mockRestore();
   }
 });

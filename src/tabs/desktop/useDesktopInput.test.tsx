@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useDesktopInput, type DesktopInput, type InputMode } from "./useDesktopInput";
+import { META_ALONE_DELAY_MS, useDesktopInput, type DesktopInput, type InputMode } from "./useDesktopInput";
 
 function Harness({ send, mode = "characters", active = true, mac }: { send: (e: DesktopInput) => void; mode?: InputMode; active?: boolean; mac?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
@@ -147,15 +147,58 @@ test("mac_cmd_shortcut_survives_the_missing_keyup_while_cmd_is_held", () => {
   expect(sent).toEqual(ctrlTap("KeyV", "v"));
 });
 
-test("mac_cmd_alone_is_the_windows_key_on_release", () => {
-  const { sent, desk } = setup("characters", true, true);
-  fireEvent.keyDown(desk, { ...META, metaKey: true });
-  expect(sent).toEqual([]);
-  fireEvent.keyUp(desk, META);
-  expect(sent).toEqual([
-    { kind: "key", code: "MetaLeft", key: "Meta", down: true },
-    { kind: "key", code: "MetaLeft", key: "Meta", down: false },
-  ]);
+const WIN_TAP: DesktopInput[] = [
+  { kind: "key", code: "MetaLeft", key: "Meta", down: true },
+  { kind: "key", code: "MetaLeft", key: "Meta", down: false },
+];
+
+describe("mac cmd alone", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  test("mac_cmd_alone_is_the_windows_key_shortly_after_release", () => {
+    const { sent, desk } = setup("characters", true, true);
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    fireEvent.keyUp(desk, META);
+    expect(sent).toEqual([]);
+    vi.advanceTimersByTime(META_ALONE_DELAY_MS);
+    expect(sent).toEqual(WIN_TAP);
+  });
+
+  test("mac_cmd_tab_away_never_sends_the_windows_key", () => {
+    // ⌘Tab: macOS keeps the Tab; RAK sees ⌘ down and up, then the window loses focus.
+    const { sent, desk } = setup("characters", true, true);
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    fireEvent.keyUp(desk, META);
+    fireEvent.blur(window);
+    vi.advanceTimersByTime(META_ALONE_DELAY_MS);
+    expect(sent.filter((e) => e.kind === "key")).toEqual([]);
+  });
+
+  test("mac_cmd_alone_is_dropped_when_the_app_is_no_longer_focused", () => {
+    const { sent, desk } = setup("characters", true, true);
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    fireEvent.keyUp(desk, META);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    vi.advanceTimersByTime(META_ALONE_DELAY_MS);
+    expect(sent).toEqual([]);
+  });
+
+  test("mac_next_key_right_after_cmd_alone_comes_after_the_windows_key", () => {
+    const { sent, desk } = setup("characters", true, true);
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    fireEvent.keyUp(desk, META);
+    fireEvent.keyDown(desk, { code: "KeyN", key: "n" });
+    expect(sent).toEqual([...WIN_TAP, { kind: "char", ch: "n", code: "KeyN", down: true }]);
+    vi.advanceTimersByTime(META_ALONE_DELAY_MS);
+    expect(sent).toHaveLength(3);
+  });
 });
 
 test("mac_other_cmd_combos_send_nothing", () => {
@@ -250,17 +293,6 @@ test("mac_hidden_window_clears_a_pending_cmd", () => {
   vis.mockRestore();
   fireEvent.keyUp(desk, META);
   expect(sent).toEqual([{ kind: "releaseAll" }]);
-});
-
-test("mac_cmd_tab_away_and_back_never_sends_the_windows_key", () => {
-  // ⌘Tab: the app loses focus with ⌘ held (WKWebView: only the window blurs, not the element);
-  // coming back, the ⌘ keyup arrives without a keydown.
-  const { sent, desk } = setup("characters", true, true);
-  fireEvent.keyDown(desk, { ...META, metaKey: true });
-  fireEvent.blur(window);
-  fireEvent.focus(window);
-  fireEvent.keyUp(desk, META);
-  expect(sent.filter((e) => e.kind === "key")).toEqual([]);
 });
 
 test("mac_option_characters_go_out_as_characters_without_alt", () => {
