@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 – unreleased
+## 1.3.0 – 2026-11-30
 
 Security hardening (plan 10). Existing vaults of every format still open; there is no new file format.
 
