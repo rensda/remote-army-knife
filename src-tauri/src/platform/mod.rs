@@ -32,6 +32,8 @@ impl Os {
 
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod webview2;
 
 /// The user's documents folder (Windows: Known Folder "Documents").
@@ -46,7 +48,9 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
 pub fn local_time() -> crate::terminal_log::LocalTime {
     #[cfg(windows)]
     return windows::local_time();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return macos::local_time();
+    #[cfg(not(any(windows, target_os = "macos")))]
     crate::terminal_log::LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
 }
 
@@ -81,6 +85,23 @@ pub fn parse_klid(s: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(s, 16).ok()
+}
+
+#[cfg(target_os = "macos")]
+#[cfg(test)]
+mod local_time_tests {
+    use super::*;
+
+    #[test]
+    fn local_time_is_the_current_wall_clock() {
+        let t = local_time();
+        assert!(t.year >= 2026, "year was {}", t.year);
+        assert!((1..=12).contains(&t.month), "month was {}", t.month);
+        assert!((1..=31).contains(&t.day), "day was {}", t.day);
+        assert!(t.hour < 24, "hour was {}", t.hour);
+        assert!(t.minute < 60, "minute was {}", t.minute);
+        assert!(t.second < 61, "second was {}", t.second);
+    }
 }
 
 #[cfg(test)]

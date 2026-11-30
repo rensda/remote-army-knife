@@ -67,6 +67,9 @@ windows-sys = { version = "0.61", features = [
 webview2-com = "0.39.1"
 windows-core = "0.62"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 async-trait = "0.1.92"
 rm-vault = { path = "../crates/rm-vault" }
