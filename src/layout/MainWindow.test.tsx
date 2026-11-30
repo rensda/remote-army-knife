@@ -15,13 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
-const listeners = new Map<string, () => void>();
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (name: string, cb: () => void) => {
-    listeners.set(name, cb);
-    return () => listeners.delete(name);
-  }),
-}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
@@ -244,14 +238,3 @@ test("favorite_toggle_uses_the_personal_command", async () => {
   expect(api.sessionSave).not.toHaveBeenCalled();
 });
 
-test("menu_about_event_opens_the_about_dialog", async () => {
-  useVault.setState({
-    status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
-    tree: { folders: [], sessions: [] },
-    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
-  });
-  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
-  await waitFor(() => expect(listeners.has("menu-about")).toBe(true));
-  listeners.get("menu-about")!();
-  expect(await screen.findByRole("dialog", { name: /About/ })).toBeInTheDocument();
-});

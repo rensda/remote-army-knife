@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { installActivityTracking } from "./api";
 import ConflictDialog from "./components/ConflictDialog";
+import { AboutDialog } from "./dialogs/SimpleDialogs";
 import LockHolderNotice from "./components/LockHolderNotice";
 import MainWindow from "./layout/MainWindow";
 import CreateVault from "./screens/CreateVault";
@@ -17,6 +19,7 @@ export default function App() {
   const hasTabs = useTabs((s) => s.tabs.length > 0);
   const [screen, setScreen] = useState<Screen>({ kind: "auto" });
   const [lockHolder, setLockHolder] = useState<LockHolder | null>(null);
+  const [about, setAbout] = useState(false);
 
   useEffect(() => {
     refresh().catch(() => {});
@@ -28,6 +31,12 @@ export default function App() {
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
   }, [refresh, loadSettings]);
+
+  // "About RAK" in the native Mac menu: on every screen (Welcome, Unlock, locked too).
+  useEffect(() => {
+    const un = listen("menu-about", () => setAbout(true)).catch(() => () => {});
+    return () => void un.then((f) => f());
+  }, []);
 
   const afterUnlock = async (holder: LockHolder | null) => {
     setLockHolder(holder);
@@ -92,6 +101,7 @@ export default function App() {
       {main}
       {lockScreen}
       {!locked && <ConflictDialog />}
+      {about && <AboutDialog onClose={() => setAbout(false)} />}
     </>
   );
 }
