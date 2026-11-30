@@ -2212,6 +2212,40 @@ mod tests {
         assert!(t.folders.is_empty());
     }
 
+    #[cfg(unix)]
+    struct DirPerm(PathBuf);
+    #[cfg(unix)]
+    impl Drop for DirPerm {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    // Unix-Gegenstueck: Speichern scheitert, weil das Vault-Verzeichnis nicht beschreibbar ist (0o555).
+    #[cfg(unix)]
+    #[test]
+    fn failed_save_rolls_back_so_retry_does_not_duplicate_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = unlocked();
+        let _guard = DirPerm(f.vault_dir.clone());
+        fs::set_permissions(&f.vault_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(f.vault_dir.join("probe"), b"x").is_ok() {
+            eprintln!("skipping: directory permissions are not enforced (running as root?)");
+            return;
+        }
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.io");
+        assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
+        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        assert_eq!(folder_err.code, "vault.io");
+        fs::set_permissions(&f.vault_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        let t = f.svc.tree().unwrap();
+        assert_eq!(t.sessions.len(), 1);
+        assert!(t.folders.is_empty());
+    }
+
     #[test]
     fn create_with_client_id_is_idempotent() {
         let mut f = unlocked();

@@ -30,7 +30,6 @@ fn vault_path(dir: &Path) -> PathBuf {
     dir.join("test.rmvault")
 }
 
-#[cfg(windows)]
 fn files_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -152,6 +151,42 @@ fn save_failure_keeps_original() {
     #[allow(clippy::permissions_set_readonly_false)]
     perm.set_readonly(false);
     fs::set_permissions(&p, perm).unwrap();
+    assert!(matches!(res, Err(VaultError::Io(_))), "{res:?}");
+    assert_eq!(fs::read(&p).unwrap(), original);
+    assert!(!files_in(dir.path()).iter().any(|f| f.contains(".tmp-")), "{:?}", files_in(dir.path()));
+}
+
+/// Stellt die Schreibrechte eines Verzeichnisses auch bei fehlgeschlagener Assertion wieder her.
+#[cfg(unix)]
+struct DirPerm(PathBuf);
+#[cfg(unix)]
+impl Drop for DirPerm {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+// Unix-Gegenstueck: Das Speichern scheitert, weil das Verzeichnis nicht beschreibbar ist (0o555).
+#[cfg(unix)]
+#[test]
+fn save_failure_keeps_original_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let original = fs::read(&p).unwrap();
+    let _guard = DirPerm(dir.path().to_path_buf());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(dir.path().join("probe"), b"x").is_ok() {
+        eprintln!("skipping: directory permissions are not enforced (running as root?)");
+        return;
+    }
+
+    v.data.sessions.push(session("a"));
+    let res = v.save();
+
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(res, Err(VaultError::Io(_))), "{res:?}");
     assert_eq!(fs::read(&p).unwrap(), original);
     assert!(!files_in(dir.path()).iter().any(|f| f.contains(".tmp-")), "{:?}", files_in(dir.path()));

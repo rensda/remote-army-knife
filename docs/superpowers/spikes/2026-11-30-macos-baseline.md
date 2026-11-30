@@ -16,7 +16,7 @@ Beide testen das Windows-Verhalten des Read-only-Attributs: Dort verhindert es d
 - `crates/rm-vault/tests/store.rs`: `save_failure_keeps_original` (samt Hilfsfunktion `files_in`)
 - `src-tauri/src/service.rs`: `failed_save_rolls_back_so_retry_does_not_duplicate` (samt Hilfsfunktion `set_readonly`)
 
-Hinweis für spätere Tasks: Das Fehlerpfad-Verhalten "Speichern scheitert, Original bleibt erhalten" ist auf macOS damit nicht abgedeckt. Ein Unix-Äquivalent (Verzeichnis nicht beschreibbar machen) wäre möglich.
+Unix-Gegenstücke (`*_unix`, Verzeichnis 0o555 mit Drop-Guard) decken dasselbe Verhalten auf macOS ab; sie überspringen sich zur Laufzeit, wenn die Rechte nicht greifen (z. B. root). Stand danach: 469 bestanden, 0 fehlgeschlagen.
 
 ## Offene Fehlschläge
 
