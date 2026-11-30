@@ -291,7 +291,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   };
 
   const doPaste = useCallback(async () => {
-    const text = sanitizePaste(await navigator.clipboard.readText().catch(() => ""));
+    // From the core: WKWebView's readText() needs a click on a "Paste" bubble every time.
+    const text = sanitizePaste(await api.clipboardReadText().catch(() => ""));
     if (!text) return;
     if (needsPasteConfirm(text)) setPasteText(text);
     else term.current?.paste(text);

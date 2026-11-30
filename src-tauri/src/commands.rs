@@ -500,6 +500,15 @@ pub fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -
         .map_err(|_| CommandError::new("clipboard.unavailable"))
 }
 
+/// Text for pasting into a terminal. Read here and not with `navigator.clipboard.readText()`:
+/// WKWebView (macOS) answers that with a "Paste" bubble the user must click on every paste.
+/// Empty when the clipboard holds no text.
+#[tauri::command(async)]
+pub fn clipboard_read_text() -> String {
+    use crate::desktop::clipboard::{LocalClipboard, SystemClipboard};
+    SystemClipboard.get_text().unwrap_or_default()
+}
+
 #[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> Settings {
     state.svc().settings_get()

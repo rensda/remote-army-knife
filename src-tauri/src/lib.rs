@@ -127,6 +127,7 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::clipboard_read_text,
             commands::open_tab_window,
             commands::window_tab_spec,
             commands::session_set_font_size,
