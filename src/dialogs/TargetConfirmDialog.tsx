@@ -4,12 +4,15 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { dialogText } from "../lib/dialogText";
+import { dialogText, hostText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
-/** `admin@10.0.0.5:22 (SSH, Eintrag „Domain-Admin“, über Tunnel „Jump“)`: the core sends data, not words. */
+/**
+ * `admin@10.0.0.5:22 (SSH, Eintrag „Domain-Admin“, über Tunnel „Jump“)`: the core sends data, not
+ * words. The host is shown in full (its end tells where the password goes), other names capped.
+ */
 export function describeTarget(t: TFunction, d: TargetDto): string {
-  const where = `${d.username ? `${dialogText(d.username)}@` : ""}${dialogText(d.host)}:${d.port}`;
+  const where = `${d.username ? `${dialogText(d.username)}@` : ""}${hostText(d.host)}:${d.port}`;
   const parts: string[] = [];
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));

@@ -204,16 +204,32 @@ impl MarkDto {
 }
 
 /// How a vault file is named in the marks: `std::fs::canonicalize` (or the path as given if
-/// that fails), without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), in lower case. The same
-/// file written differently (case, `\\?\`, a trailing dot, a short name) gets the same name.
+/// that fails), without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), on Windows in lower
+/// case. The same file written differently (case on Windows, `\\?\`, a trailing dot, a short
+/// name) gets the same name.
 pub fn canonical_path(path: &Path) -> String {
     let s = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+    canonical_text(&s, cfg!(windows))
+}
+
+/// [`canonical_path`] of the resolved path `s`, for Windows (`windows`) or another system.
+pub fn canonical_text(s: &str, windows: bool) -> String {
     let s = match (s.strip_prefix(r"\\?\UNC\"), s.strip_prefix(r"\\?\")) {
         (Some(unc), _) => format!(r"\\{unc}"),
         (None, Some(local)) => local.to_string(),
-        (None, None) => s,
+        (None, None) => s.to_string(),
     };
-    s.to_lowercase()
+    fold_path_case(&s, windows)
+}
+
+/// `s` as file names compare: Windows ignores case; elsewhere (macOS can be case-sensitive,
+/// Linux is) `A` and `a` may be two files, so the case stays.
+pub fn fold_path_case(s: &str, windows: bool) -> String {
+    if windows {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Key of a mark: `"{vault_id}|{canonical path}"`, `"|{canonical path}"` without a
@@ -423,6 +439,11 @@ impl Settings {
     /// The target this PC confirmed for `session` under `scope` ([`binding_scope`]).
     pub fn binding(&self, scope: &str, session: Uuid) -> Option<&Binding> {
         self.personal.get(scope)?.get(&session.to_string())?.binding.as_ref()
+    }
+
+    /// Does this PC hold any confirmed target under `scope` ([`binding_scope`])?
+    pub fn has_bindings(&self, scope: &str) -> bool {
+        self.personal.get(scope).is_some_and(|m| m.values().any(|p| p.binding.is_some()))
     }
 
     /// Confirm `b` for `session` under `scope`. Returns whether anything changed.
@@ -783,6 +804,17 @@ mod tests {
         assert_eq!(old.protocol, None);
         let now = Binding { protocol: Some(Protocol::Ssh), ..old.clone() };
         assert!(!old.same_target(&now) && !now.same_target(old) && !old.same_target(old));
+    }
+
+    #[test]
+    fn canonical_path_folds_case_on_windows_only() {
+        // Windows: one file, however it is written.
+        assert_eq!(canonical_text(r"\\?\C:\Team\A.rmvault", true), r"c:\team\a.rmvault");
+        assert_eq!(canonical_text(r"\\?\UNC\Srv\Team\A.rmvault", true), r"\\srv\team\a.rmvault");
+        assert_eq!(canonical_text(r"Z:\Team\A.rmvault", true), canonical_text(r"z:\team\a.rmvault", true));
+        // A case-sensitive file system (macOS can be one): `A` and `a` are two files, two marks.
+        assert_eq!(canonical_text("/Volumes/Team/A.rmvault", false), "/Volumes/Team/A.rmvault");
+        assert_ne!(canonical_text("/Volumes/Team/A.rmvault", false), canonical_text("/Volumes/Team/a.rmvault", false));
     }
 
     #[test]

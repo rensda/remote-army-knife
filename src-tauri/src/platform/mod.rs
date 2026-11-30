@@ -44,8 +44,8 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents"))
 }
 
-/// Roots only an administrator can write to (Windows: Known Folders Program Files,
-/// Program Files (x86) and Windows; never read from environment variables).
+/// Roots only an administrator can write to (Windows: Known Folders Program Files and
+/// Program Files (x86); never read from environment variables).
 pub fn protected_roots() -> Vec<std::path::PathBuf> {
     #[cfg(windows)]
     return windows::protected_roots();

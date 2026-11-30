@@ -236,12 +236,11 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Admin-protected roots, from Known Folders: a per-user `ProgramFiles` variable cannot move them.
+/// Program Files and Program Files (x86) only: below the Windows folder users may write
+/// (`Temp`, `Tasks`, …), and Fixed Version runtimes are installed under Program Files.
 pub fn protected_roots() -> Vec<std::path::PathBuf> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows};
-    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86, &FOLDERID_Windows]
-        .into_iter()
-        .filter_map(known_folder)
-        .collect()
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(known_folder).collect()
 }
 
 #[cfg(test)]
@@ -258,5 +257,17 @@ mod root_tests {
         }
         assert!(!roots.is_empty());
         assert!(!roots.iter().any(|r| r == &tmp));
+    }
+
+    #[test]
+    fn protected_roots_are_program_files_only() {
+        use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows};
+        let roots = super::protected_roots();
+        // `C:\Windows\Temp`, `C:\Windows\Tasks` and others are writable by users.
+        let windows = super::known_folder(&FOLDERID_Windows).unwrap();
+        assert!(!roots.iter().any(|r| r.starts_with(&windows)), "{roots:?}");
+        let program_files: Vec<_> =
+            [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(super::known_folder).collect();
+        assert_eq!(roots, program_files);
     }
 }

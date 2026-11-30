@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
+import { dialogText } from "../lib/dialogText";
 import { useVault } from "../stores/vault";
 import type { BackupInfo } from "../types";
 
@@ -82,7 +83,7 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
         <ul>
           <li>{t("restore.revision", { revision: info.revision })}</li>
           <li>{t("restore.saved", { time: when })}</li>
-          <li>{t("restore.by", { by: info.by ?? t("restore.unknown") })}</li>
+          <li>{t("restore.by", { by: info.by == null ? t("restore.unknown") : dialogText(info.by) })}</li>
           <li>{t("restore.sessions", { count: info.sessions })}</li>
         </ul>
         {error && <p className="error-text">{t(errorKey(error))}</p>}

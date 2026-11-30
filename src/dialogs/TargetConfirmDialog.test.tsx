@@ -56,3 +56,22 @@ test("a target changed again meanwhile shows the new one and is not confirmed un
   expect(api.sessionConfirmTarget).toHaveBeenLastCalledWith("s1", "t2");
   await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
 });
+
+test("long_hosts_are_shown_in_full_in_the_target_question", () => {
+  // The part that tells where the password goes is at the end: a host is never cut.
+  const host = "fileserver01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ new: dto({ host: `${host}\u2028\u202E` }), by: "k".repeat(200) })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const text = screen.getByRole("dialog").textContent ?? "";
+  expect(text).toContain(`admin@${host}:22 (SSH`);
+  expect(text).not.toMatch(/[\u2028\u202E]/);
+  // Up to the longest DNS name; other colleague text keeps the shorter cap.
+  expect(text).not.toContain("k".repeat(64));
+});

@@ -63,3 +63,11 @@ test("rdp certificate a colleague put in the vault names the colleague", () => {
   render(<RdpCertDialog event={{ ...unknown, oldFingerprint: "SHA256:OLD", changedBy: "kollege@pc2" }} />);
   expect(screen.getByText("Changed in the vault by kollege@pc2.")).toBeInTheDocument();
 });
+
+test("host_is_shown_in_full_without_hidden_characters", () => {
+  const host = "dc01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
+  render(<RdpCertDialog event={{ ...unknown, host: `${host}\u2028\u202E`, oldFingerprint: "SHA256:OLD", nameMismatch: true }} />);
+  const text = screen.getByRole("dialog").textContent ?? "";
+  expect(text).toContain(`${host}:3389`);
+  expect(text).not.toMatch(/[\u2028\u202E]/);
+});

@@ -20,6 +20,7 @@ RAK soll gegen die Angriffe, die die Prüfung vom 2026-11-30 gefunden hat, stand
 - Lieferkette (CI, Attestation, Dependabot, `SECURITY.md`, Update-Hinweis) → Plan 11.
 - Code Signing (zurückgestellt).
 - Eigene Passwörter oder Rechte pro Teammitglied.
+- Schutz gegen ein Skript in der Oberfläche, das ein gespeichertes Passwort selbst anzeigt oder kopiert, eine Session selbst bearbeitet (eine eigene Zieländerung gilt als bestätigt), nach einem Rückfall den eigenen Stand zurückschreibt oder ein geändertes RDP-Zertifikat annimmt. Native Bestätigungen des Kerns gibt es für fünf Schritte: Stand vergessen, älteren Stand übernehmen, Wiederherstellung, Host-Schlüssel vertrauen, Ziel bestätigen (siehe Sicherheitsbericht, „Umsetzung in 1.3“).
 - Schutz gegen einen Angreifer, der schon Code als derselbe Windows-Benutzer ausführt. Er kann den Prozessspeicher lesen; H3 und M4 sind Verteidigung in der Tiefe, keine Garantie.
 - Session-Log-Ordner aus dem Editor (bleibt ein geprüfter absoluter Pfad; Inhalte sind maskiert).
 
@@ -53,7 +54,7 @@ RAK soll gegen die Angriffe, die die Prüfung vom 2026-11-30 gefunden hat, stand
   - „Später entscheiden“. Der Tresor bleibt im Speicher wie er war; Speichern ist bis dahin gesperrt, die Statuszeile zeigt es.
 - **Beim Öffnen** (kein Stand im Speicher):
   - Gleicher Schlüssel, ältere Revision: Hinweis wie oben, Knöpfe „Abbrechen“ und „Trotzdem öffnen und diesen Stand übernehmen“. Die zweite Option braucht eine zweite Bestätigung. Danach schreibt RAK die Datei sofort mit Revision = Marke + 1 zurück, damit andere 1.3-PCs sie annehmen.
-  - Anderer Schlüssel (älteres Master-Passwort): kein Öffnen. Text: „Diese Datei verwendet ein früheres Master-Passwort. Sie wird aus Sicherheitsgründen nicht geöffnet. Stellen Sie den aktuellen Tresor wieder her oder nutzen Sie ‚Aus Sicherung wiederherstellen‘ in einem entsperrten Tresor.“ So wird ein altes, vielleicht bekannt gewordenes Passwort nie wieder gültig (Reviewer-Frage 3).
+  - Anderer Schlüssel (älteres Master-Passwort): kein Öffnen. Text: „Diese Datei verwendet ein früheres Master-Passwort. Sie wird aus Sicherheitsgründen nicht geöffnet. Stellen Sie den aktuellen Tresor wieder her oder nutzen Sie ‚Aus Sicherung wiederherstellen‘ in einem entsperrten Tresor.“ So wird ein altes, vielleicht bekannt gewordenes Passwort nicht wieder gültig (Reviewer-Frage 3). Einziger Ausweg ist bewusst (Entscheidung im Review von Task 3): „Gemerkten Stand dieser Datei vergessen“ (`vault_forget_mark`), mit Warnung in der Oberfläche und nativer Bestätigung des Kerns. Danach gilt das Öffnen dieser Datei als erster Kontakt.
 - **Bewusst eine Sicherung zurückspielen** (Reviewer-Frage 5): neuer Befehl „Datei → Aus Sicherung wiederherstellen…“, nur bei entsperrtem Tresor.
   - Der Kern wählt die Sicherungsdatei per Dialog, fragt deren Passwort ab und zeigt Datum und Revision.
   - Nach Bestätigung ersetzt der Inhalt der Sicherung den Inhalt des Tresors (Sessions, Ordner, Einträge, bekannte Hosts; `vault_id` bleibt die des Tresors).
@@ -73,7 +74,7 @@ RAK soll gegen die Angriffe, die die Prüfung vom 2026-11-30 gefunden hat, stand
 ### H3 – WebView2-Umgebung
 
 - `run()` entfernt beim Start alle Umgebungsvariablen, deren Name mit `WEBVIEW2_` beginnt (Groß-/Kleinschreibung egal), wie heute schon `SSLKEYLOGFILE`. Das geschieht, bevor ein Fenster oder Thread entsteht.
-- **Ausnahme (Reviewer-Frage 6, Entscheidung des Bauenden):** `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` bleibt nur, wenn der Pfad in `%ProgramFiles%`, `%ProgramFiles(x86)%` oder `%SystemRoot%` liegt. Diese Ordner sind nur für Administratoren beschreibbar. Damit funktionieren verwaltete Fixed-Version-Installationen (`platform/webview2.rs`) weiter, ein Ordner unter Benutzerrechten wird aber nie geladen.
+- **Ausnahme (Reviewer-Frage 6, Entscheidung des Bauenden):** `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` bleibt nur, wenn der Pfad unter Program Files oder Program Files (x86) liegt (Known Folders, nicht aus Umgebungsvariablen). Diese Ordner sind nur für Administratoren beschreibbar. Der Windows-Ordner zählt nicht (Entscheidung im Abschluss-Review): Unterordner wie `Temp` und `Tasks` sind für Benutzer beschreibbar. Damit funktionieren verwaltete Fixed-Version-Installationen (`platform/webview2.rs`) weiter, ein Ordner unter Benutzerrechten wird aber nie geladen.
 - Ein Test prüft das über eine reine Funktion `fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[PathBuf]) -> Vec<String>`.
 
 ### M4 – Pfade nur aus dem Kern
@@ -102,11 +103,12 @@ RAK soll gegen die Angriffe, die die Prüfung vom 2026-11-30 gefunden hat, stand
   - Herkunft des Geheimnisses: eigenes Geheimnis der Session oder ID des Anmelde-Eintrags (Reviewer-Frage 4).
   - Bei SSH und RDP der Fingerabdruck, dem bei der letzten eigenen Verbindung vertraut wurde.
 - **Automatisch bestätigt:**
-  - **Erster Start von 1.3 mit diesem Tresor:** Alle bestehenden Sessions werden mit ihrer aktuellen Bindung als bestätigt übernommen (Ausgangsstand, keine Flut von Rückfragen).
-  - Speichert **dieser PC** eine Session (Editor, Duplizieren, Zusammenführen von Anmeldedaten), wird ihre neue Bindung bestätigt.
+  - **Erster Start von 1.3 mit diesem Tresor:** Alle bestehenden Sessions werden mit ihrer aktuellen Bindung als bestätigt übernommen (Ausgangsstand, keine Flut von Rückfragen). Hält dieser PC für den Tresor schon bestätigte Bindungen (nur der Vermerk der Übernahme ging verloren), ist das kein erster Start: Sessions ohne Bindung fragen.
+  - Speichert **dieser PC** eine Session im Editor, wird ihre neue Bindung bestätigt, wenn dieser PC die Session neu anlegt, ihre bisherige Bindung hier schon bestätigt war oder die Speicherung selbst das Ziel ändert. Eine Speicherung, die das unbestätigte Ziel eines Kollegen unverändert lässt (etwa nur die Notizen ändert), bestätigt nichts; die nächste Verbindung fragt. Duplizieren und Zusammenführen von Anmeldedaten bestätigen nur, was schon bestätigt war.
   - Die Bestätigung im Rückfrage-Dialog.
 - **Prüfung vor jeder Verbindung mit gespeichertem Geheimnis** (SSH, SFTP, Telnet, RDP, VNC sowie „Passwort senden“ bei Telnet). Weicht die aktuelle Bindung von der bestätigten ab oder ist die Session unbestätigt (z. B. neu von einem Kollegen), kommt `session.target_unconfirmed` mit `{ by, old, new }` (`old` leer bei neuen Sessions).
   - Text: „Diese Session wurde von {{by}} angelegt oder geändert: {{old}} → {{new}}. Gespeichertes Passwort an dieses Ziel senden?“
+  - Hostnamen stehen in dieser Rückfrage, in der nativen Bestätigung und in den Dialogen zu Host-Schlüssel und RDP-Zertifikat ungekürzt (bis 253 Zeichen, die DNS-Grenze), denn ihr Ende sagt, wohin das Passwort geht. Andere Namen werden nach 64 Zeichen gekürzt. Unsichtbare und umbrechende Zeichen (Unicode Cc, Cf, Zl, Zp) fallen überall weg.
   - Knöpfe:
     - „Senden und merken“ → `session_confirm_target(session_id)`, danach erneut verbinden.
     - „Ohne gespeichertes Passwort verbinden“ → die Verbindung fragt selbst.

@@ -124,21 +124,6 @@ fn concurrent_edit_is_detected() {
 }
 
 #[test]
-fn reload_picks_up_other_writers_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = vault_path(dir.path());
-    UnlockedVault::create(&p, "pw", kdf()).unwrap();
-    let mut a = UnlockedVault::open(&p, "pw").unwrap();
-    let b = UnlockedVault::open(&p, "pw").unwrap();
-    a.data.sessions.push(session("from-a"));
-    a.save().unwrap();
-    let mut b = b.reload("pw").unwrap();
-    assert_eq!(b.data.sessions.len(), 1);
-    b.data.sessions.push(session("from-b"));
-    b.save().unwrap();
-}
-
-#[test]
 fn change_password_rotates_main_and_bak() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());

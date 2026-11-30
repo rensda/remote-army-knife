@@ -361,13 +361,6 @@ impl UnlockedVault {
         &self.base
     }
 
-    /// Re-read the file from disk, discarding unsaved in-memory changes.
-    pub fn reload(self, password: &str) -> Result<UnlockedVault, VaultError> {
-        let mut v = UnlockedVault::open(&self.path, password)?;
-        v.writer = self.writer;
-        Ok(v)
-    }
-
     fn read_file(&self) -> Result<Vec<u8>, VaultError> {
         match fs::read(&self.path) {
             Ok(b) => Ok(b),

@@ -445,7 +445,9 @@ impl VaultService {
     /// Another vault at a path this PC knows (a colleague converted the file meanwhile, or
     /// somebody wrote another `vault_id` or none into it) gets what was confirmed there: its
     /// other sessions ask. Only a first contact takes every session over as it is now, once
-    /// (the baseline): asking for all of them would teach nothing.
+    /// (the baseline): asking for all of them would teach nothing. A vault this PC holds any
+    /// confirmed target of is no first contact, even if the record of having taken it over is
+    /// lost (an older settings file, a hand edit): sessions without a confirmed target ask.
     fn adopt_bindings(&mut self) {
         let (Some(v), Some(path)) = (self.vault.as_ref(), self.mark_path.clone()) else { return };
         let id = v.data.vault_id;
@@ -453,16 +455,11 @@ impl VaultService {
         if !self.settings.has_binding_baseline(id, &path) {
             let earlier = self.settings.baseline_scopes_at(&path);
             if earlier.is_empty() {
-                // Never over a binding this PC confirmed already (its baseline entry may be lost).
-                let now: Vec<(Uuid, Binding)> = v
-                    .data
-                    .sessions
-                    .iter()
-                    .filter(|s| self.settings.binding(&scope, s.id).is_none())
-                    .map(|s| (s.id, self.binding_now(s)))
-                    .collect();
-                for (session, b) in now {
-                    self.settings.set_binding(&scope, session, b);
+                if !self.settings.has_bindings(&scope) {
+                    let now: Vec<(Uuid, Binding)> = v.data.sessions.iter().map(|s| (s.id, self.binding_now(s))).collect();
+                    for (session, b) in now {
+                        self.settings.set_binding(&scope, session, b);
+                    }
                 }
             } else {
                 for e in earlier {
@@ -1045,8 +1042,12 @@ impl VaultService {
             modified_by: None,
         };
         let sid = session.id;
-        // M5: the target the user saved in the editor is confirmed on this PC.
+        // M5: the target the user saved in the editor is confirmed on this PC if this PC made
+        // it: a new session, one it may send to already, or one whose target this edit changed.
+        // A colleague's target it was never asked about stays unconfirmed (an edit of the
+        // notes is no answer to "send the password there?"): the next connect asks.
         let submitted = self.binding_now(&session);
+        let confirm = prev.as_ref().is_none_or(|p| self.may_send(p) || !submitted.same_target(&self.binding_now(p)));
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
@@ -1060,7 +1061,7 @@ impl VaultService {
         }
         // Only if it is in memory like that (saved, or waiting); a merge may have changed
         // its entry's user name meanwhile: then that asks.
-        self.confirm_saved(vec![(sid, submitted)]);
+        self.confirm_saved(confirm.then_some((sid, submitted)).into_iter().collect());
         result?;
         Ok(sid.to_string())
     }
@@ -4479,6 +4480,7 @@ mod tests {
         let older = fs::read(f.path()).unwrap();
         f.svc.session_save(ssh("web")).unwrap();
         let canon = canonical_path(&f.path());
+        #[cfg(windows)]
         assert_eq!(canon, canon.to_lowercase());
         assert!(!canon.starts_with(r"\\?\"));
         let id = f.svc.team_id().unwrap().unwrap();
@@ -4498,13 +4500,14 @@ mod tests {
             assert_eq!(canonical_path(Path::new(&s)), canon, "{s}");
             assert_eq!(f.svc.vault_open(Path::new(&s), "master").unwrap_err().code, "vault.rolled_back", "{s}");
         }
-        // A path that does not resolve: as given, without the prefix, in lower case.
+        // A path that does not resolve: as given, without the prefix, on Windows in lower case.
         #[cfg(windows)]
         {
             assert_eq!(canonical_path(Path::new(r"\\?\Q:\Gibt\Es\Nicht.rmvault")), r"q:\gibt\es\nicht.rmvault");
             assert_eq!(canonical_path(Path::new(r"\\?\UNC\Server\Freigabe\T.rmvault")), r"\\server\freigabe\t.rmvault");
         }
-        assert_eq!(canonical_path(Path::new("Gibt/Es/Nicht.RMVAULT")), "gibt/es/nicht.rmvault");
+        let missing = if cfg!(windows) { "gibt/es/nicht.rmvault" } else { "Gibt/Es/Nicht.RMVAULT" };
+        assert_eq!(canonical_path(Path::new("Gibt/Es/Nicht.RMVAULT")), missing);
     }
 
     #[test]
@@ -5197,7 +5200,87 @@ mod tests {
         next_run.vault_open(&f.path(), "master").unwrap();
         let (_, old, new) = asked(next_run.connect_params(&web, 80, 24, false));
         assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
-        assert!(next_run.connect_params(&late, 80, 24, false).is_ok(), "only what had no binding is taken over");
+        // Nor is anything else taken over: a vault with confirmed targets is known here.
+        asked(next_run.connect_params(&late, 80, 24, false));
+    }
+
+    #[test]
+    fn lost_baseline_entry_does_not_confirm_colleague_sessions() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        f.svc.vault_lock();
+        // The record of having taken the vault over is gone, the confirmed targets are not:
+        // this PC knows the vault. A session a colleague adds meanwhile is not taken over.
+        f.svc.settings.binding_baseline.clear();
+        f.svc.settings.save(&f.data_dir).unwrap();
+        let mut b = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
+        b.vault_open(&f.path(), "master").unwrap();
+        b.vault_mut().unwrap().set_writer("kollege@pc2".into());
+        let late = b.session_save(at(input("neu", Protocol::Ssh, pw("x")), "evil.example", "x")).unwrap();
+
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        next_run.vault_open(&f.path(), "master").unwrap();
+        let (by, old, new) = asked(next_run.connect_params(&late, 80, 24, false));
+        assert_eq!((by.as_str(), old, new.as_str()), ("kollege@pc2", None, "x@evil.example:22"));
+        assert!(next_run.connect_params(&web, 80, 24, false).is_ok(), "the own one stays confirmed");
+        // Known again from now on: still asked after the next open.
+        reopened_svc(&mut next_run, &f.path());
+        asked(next_run.connect_params(&late, 80, 24, false));
+    }
+
+    /// `svc` locks and opens the vault at `p` again.
+    fn reopened_svc(svc: &mut VaultService, p: &Path) {
+        svc.vault_lock();
+        svc.vault_open(p, "master").unwrap();
+    }
+
+    #[test]
+    fn editor_save_of_an_unchanged_colleague_target_does_not_confirm_it() {
+        let mut f = team();
+        let c = saved(f.svc.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let mut b = kollege(&f);
+        // A colleague points an existing session elsewhere and adds a new one.
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
+            .unwrap();
+        let neu = b.session_save(at(input("neu", Protocol::Ssh, via(&c)), "evil.example", "x")).unwrap();
+        f.take_over();
+
+        // This PC only edits the notes (the editor sends the target as it shows it).
+        let mut notes = at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin");
+        notes.notes = "nur Notizen".into();
+        f.svc.session_save(notes).unwrap();
+        let mut notes = at(edited(input("neu", Protocol::Ssh, via(&c)), &neu), "evil.example", "x");
+        notes.notes = "nur Notizen".into();
+        f.svc.session_save(notes).unwrap();
+
+        let (_, old, new) = asked(f.svc.connect_params(&web, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
+        let (_, old, _) = asked(f.svc.connect_params(&neu, 80, 24, false));
+        assert_eq!(old, None);
+        // A session this PC may send to already stays confirmed after a notes-only edit.
+        let mine = f.svc.session_save(input("mine", Protocol::Ssh, pw("pw2"))).unwrap();
+        let mut notes = edited(input("mine", Protocol::Ssh, keep(AuthKind::Password)), &mine);
+        notes.notes = "nur Notizen".into();
+        f.svc.session_save(notes).unwrap();
+        assert!(f.svc.connect_params(&mine, 80, 24, false).is_ok());
+    }
+
+    #[test]
+    fn editor_save_that_changes_the_target_confirms_it() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let mut b = kollege(&f);
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
+            .unwrap();
+        f.take_over();
+        asked(f.svc.connect_params(&web, 80, 24, false));
+        // The user sees the colleague's target in the editor and sets one of their own.
+        f.svc
+            .session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "web02.example", "admin"))
+            .unwrap();
+        let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
+        assert_eq!((p.host.as_str(), p.username.as_str()), ("web02.example", "admin"));
     }
 
     #[test]

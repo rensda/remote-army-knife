@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import Modal from "../components/Modal";
-import { dialogText } from "../lib/dialogText";
+import { dialogText, hostText } from "../lib/dialogText";
 import { useSshPrompts, type RdpCertQuestionEvent } from "../stores/sshPrompts";
 
 /**
@@ -25,12 +25,12 @@ export default function RdpCertDialog({ event }: { event: RdpCertQuestionEvent }
       width={600}
     >
       <p className={changed ? "warn-text" : undefined}>
-        {t(changed ? "rdp.cert.text_changed" : "rdp.cert.text_unknown", { host: event.host, port: event.port })}
+        {t(changed ? "rdp.cert.text_changed" : "rdp.cert.text_unknown", { host: hostText(event.host), port: event.port })}
       </p>
       {event.changedBy && (
         <p className="warn-text">{event.changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: dialogText(event.changedBy) })}</p>
       )}
-      {event.nameMismatch && <p className="warn-text">{t("rdp.cert.name_mismatch", { host: event.host })}</p>}
+      {event.nameMismatch && <p className="warn-text">{t("rdp.cert.name_mismatch", { host: hostText(event.host) })}</p>}
       <dl className="fingerprints">
         {changed && (
           <>

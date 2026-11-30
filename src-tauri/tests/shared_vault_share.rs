@@ -1,4 +1,4 @@
-//! Plan 9 acceptance, run against a real network share (opt-in):
+//! Plan 9 and plan 10 acceptance, run against a real network share (opt-in):
 //!
 //! ```text
 //! $env:RAK_SHARE_DIR = "\\localhost\C$\Claude Code\rak-test\Tresor-Freigabe"
@@ -13,15 +13,14 @@
 //! ```
 //!
 //! Two independent RAK cores ("A" and "B", each with its own data folder, like two PCs)
-//! share one vault on the SMB path and go through the 8 steps of
-//! `docs/superpowers/spikes/2026-11-29-plan9-acceptance.md`. The dialogs themselves are
-//! covered by the UI tests; this proves the core over a real share (write lock, rename,
-//! change detection by size and modification time).
-//!
-//! Plan 10 adds three steps (`docs/superpowers/spikes/2026-11-30-plan10-acceptance.md`): a
-//! rollback over the share with write-back, a restore from a backup, and the target question
-//! after a colleague changed a session's host. The vault and its side files are removed at
-//! the end.
+//! share one vault on the SMB path and go through 11 steps: steps 1 to 8 of
+//! `docs/superpowers/spikes/2026-11-29-plan9-acceptance.md` and steps 9 to 11 of plan 10
+//! (`docs/superpowers/spikes/2026-11-30-plan10-acceptance.md`): a rollback over the share
+//! that both clients refuse (9a) and a write-back repairs (9), a restore from a backup (10),
+//! and the target question after a colleague changed a session's host (11). The dialogs
+//! themselves are covered by the UI tests; this proves the core over a real share (write
+//! lock, rename, change detection by size and modification time). The vault and its side
+//! files are removed at the end.
 
 use std::path::PathBuf;
 use std::sync::Mutex;

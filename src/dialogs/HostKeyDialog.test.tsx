@@ -103,3 +103,18 @@ test("Trust asks the core for the new fingerprint and reconnects only when it sa
   await vi.waitFor(() => expect(onTrusted).toHaveBeenCalled());
   expect(onDone).toHaveBeenCalled();
 });
+
+test("host_is_shown_in_full_without_hidden_characters", () => {
+  const host = "fileserver01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
+  const { unmount } = render(
+    <HostKeyDialog event={{ ...changed, host: `${host}\u2028\u202E`, changedBy: "kollege@pc2" }} onDone={() => {}} onOpenKnownHosts={() => {}} />,
+  );
+  let text = screen.getByRole("dialog").textContent ?? "";
+  expect(text).toContain(`${host}:22`);
+  expect(text).not.toMatch(/[\u2028\u202E]/);
+  unmount();
+  render(<HostKeyDialog event={{ ...question, host: `${host}\u2029` }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
+  text = screen.getByRole("dialog").textContent ?? "";
+  expect(text).toContain(`${host}:22`);
+  expect(text).not.toContain("\u2029");
+});

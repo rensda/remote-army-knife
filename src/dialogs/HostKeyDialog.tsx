@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { dialogText } from "../lib/dialogText";
+import { dialogText, hostText } from "../lib/dialogText";
 import { useSshPrompts, type HostKeyChangedEvent, type HostKeyQuestionEvent } from "../stores/sshPrompts";
 
 interface Props {
@@ -44,7 +44,7 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
     };
     return (
       <Modal title={t("hostkey.title_changed")} onClose={onDone} width={560}>
-        <p className="error-text">{t("hostkey.text_changed", { host: event.host, port: event.port })}</p>
+        <p className="error-text">{t("hostkey.text_changed", { host: hostText(event.host), port: event.port })}</p>
         {changedBy && (
           <p className="warn-text">{changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: dialogText(changedBy) })}</p>
         )}
@@ -85,7 +85,7 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
 
   return (
     <Modal title={t("hostkey.title_unknown")} onClose={() => answer(false)} width={560}>
-      <p>{t("hostkey.text_unknown", { host: event.host, port: event.port })}</p>
+      <p>{t("hostkey.text_unknown", { host: hostText(event.host), port: event.port })}</p>
       {event.otherAlgorithmsKnown && <p className="warn-text">{t("hostkey.other_known")}</p>}
       <dl className="fingerprints">
         <dt>{t("hostkey.algorithm")}</dt>

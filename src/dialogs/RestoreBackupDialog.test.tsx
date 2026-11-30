@@ -128,3 +128,15 @@ test("cancel_is_disabled_while_confirming", async () => {
   await act(async () => done(false));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
 });
+
+test("the_backup_writer_is_shown_without_hidden_characters", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.vaultRestorePick).mockResolvedValue({ revision: 5, savedAtMs: null, by: "anna\u2028\u202E@pc1" + "x".repeat(100), sessions: 1 });
+  vi.mocked(api.vaultRestoreCancel).mockResolvedValue();
+  render(<RestoreBackupDialog onClose={vi.fn()} />);
+  await user.type(screen.getByLabelText("Master password of the backup"), "pw");
+  await user.click(screen.getByRole("button", { name: "Choose backup file…" }));
+  const by = await screen.findByText(/^By: anna@pc1/);
+  expect(by.textContent).not.toMatch(/[\u2028\u202E]/);
+  expect(by.textContent).toContain("…");
+});

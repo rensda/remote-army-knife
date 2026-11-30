@@ -64,9 +64,20 @@ pub struct AppState {
     /// The vault file path last chosen in the core's own dialog, per purpose (`"open"`,
     /// `"create"`, `"export"`, `"copy"`). Path-taking commands accept nothing the UI names itself.
     pub picked: Mutex<std::collections::HashMap<&'static str, PathBuf>>,
-    /// What `vault_restore_pick` returned for the backup the service keeps: `vault_restore_confirm`
-    /// must name the same revision.
-    pub picked_backup: Mutex<Option<BackupInfo>>,
+    /// The backup the service keeps since `vault_restore_pick`: `vault_restore_confirm` must
+    /// name its revision, and applies only exactly this pick.
+    pub picked_backup: Mutex<Option<BackupPick>>,
+    /// Numbers the backup picks of this run ([`BackupPick::serial`]).
+    pub backup_picks: std::sync::atomic::AtomicU64,
+}
+
+/// A backup picked for "Aus Sicherung wiederherstellen": what `vault_restore_pick` returned,
+/// and a number no other pick of this run has. A pick made while the native question showed
+/// this one is another pick, even with the same revision, time, writer and sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupPick {
+    pub serial: u64,
+    pub info: BackupInfo,
 }
 
 /// The purposes `vault_pick_new` serves; `"open"` has its own command.
@@ -76,7 +87,8 @@ pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
 
 /// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
 /// one of the recent vaults, or the pending recovery copy. Every other purpose: only the path
-/// chosen for exactly that purpose. Paths compare as the marks do (case, `\\?\`, trailing dot).
+/// chosen for exactly that purpose. Paths compare as the marks do (case on Windows, `\\?\`,
+/// trailing dot).
 pub fn path_allowed(state: &AppState, purpose: &str, path: &Path, settings: &Settings, recovery: Option<&Path>) -> bool {
     // Never file I/O under the lock: copy the pick, release, then compare.
     let picked = state.picked.lock().unwrap_or_else(|e| e.into_inner()).get(purpose).cloned();
@@ -85,7 +97,7 @@ pub fn path_allowed(state: &AppState, purpose: &str, path: &Path, settings: &Set
         candidates.extend(settings.recent_vaults.iter().map(PathBuf::as_path));
         candidates.extend(recovery);
     }
-    let raw = |p: &Path| p.to_string_lossy().to_lowercase();
+    let raw = |p: &Path| crate::settings::fold_path_case(&p.to_string_lossy(), cfg!(windows));
     let given = raw(path);
     // The normal case: the UI sends the exact string. No disk access (a share may be slow).
     if candidates.iter().any(|p| raw(p) == given) {
@@ -106,24 +118,59 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
-/// Room for a name (user, host, entry, session) in a native dialog: colleague-writable text.
+/// Room for a name (user, entry, session, author) in a native dialog: colleague-writable text.
 pub const DIALOG_NAME_MAX: usize = 64;
 
+/// Room for a host name in a native dialog: the longest DNS name. A host is never cut
+/// shorter, because its end tells where a password goes (`corp.example.com.attacker.tld`).
+pub const DIALOG_HOST_MAX: usize = 253;
+
+/// Characters that hide, reorder or break text without being seen: control characters (Cc,
+/// line breaks included), format characters (Cf: bidi controls, zero-width characters, the
+/// soft hyphen, the Mongolian vowel separator, tag characters, …) and the line and paragraph
+/// separators (Zl, Zp; Cocoa breaks lines at them). Cf as of Unicode 17, whole blocks where
+/// they hold unassigned code points (U+2065, U+E0000–U+E007F).
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Text from outside the core (the vault, a file name) for the core's own native dialogs:
-/// control characters (line breaks included) and the Unicode marks that reorder or hide
-/// text (bidi controls, zero-width characters) are left out, so nobody can make a question
-/// read differently than it is; longer than `max` characters it ends with "…". Used by every
+/// the [hidden characters](hidden_char) are left out, so nobody can make a question read
+/// differently than it is; longer than `max` characters it ends with "…". Used by every
 /// native dialog text.
 pub fn dialog_text(s: &str, max: usize) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-    };
-    let clean: Vec<char> = s.chars().filter(|c| !hidden(*c)).collect();
+    let clean: Vec<char> = s.chars().filter(|c| !hidden_char(*c)).collect();
     if clean.len() <= max {
         return clean.into_iter().collect();
     }
     clean[..max.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
+}
+
+/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`].
+pub fn dialog_host(s: &str) -> String {
+    dialog_text(s, DIALOG_HOST_MAX)
 }
 
 /// Text of the question before an older file replaces the team's state (German, English, file).
@@ -179,11 +226,14 @@ pub fn suggested_file_name(name: &str) -> String {
     }
 }
 
-/// Apply the kept backup if it is still the one the user confirmed (runs under the service lock).
-pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, expected: u64) -> Res<()> {
-    state.check_restore_revision(expected)?;
+/// Apply the kept backup if it is still exactly the pick the user confirmed in the native
+/// question (`shown`), not just one with the same revision. Runs under the service lock.
+pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &BackupPick) -> Res<()> {
+    if state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(shown) {
+        return Err(CommandError::invalid());
+    }
     let r = svc.vault_restore_confirm();
-    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    state.drop_backup_pick();
     r
 }
 
@@ -222,22 +272,36 @@ impl AppState {
         }
     }
 
-    /// The revision the user confirms must be the one of the backup the core keeps.
-    pub fn check_restore_revision(&self, expected: u64) -> Res<()> {
+    /// The revision the user confirms must be the one of the backup the core keeps: that pick.
+    pub fn check_restore_revision(&self, expected: u64) -> Res<BackupPick> {
         match &*self.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(info) if info.revision == expected => Ok(()),
+            Some(pick) if pick.info.revision == expected => Ok(pick.clone()),
             _ => Err(CommandError::invalid()),
         }
+    }
+
+    /// Keep `info` for the backup the service holds now, as a new pick (replacing any other).
+    pub fn keep_backup_pick(&self, info: BackupInfo) -> BackupPick {
+        let serial = self.backup_picks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let pick = BackupPick { serial, info };
+        *self.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = Some(pick.clone());
+        pick
+    }
+
+    pub fn drop_backup_pick(&self) {
+        *self.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
 impl AppState {
     /// Everything that must not outlive an unlocked vault besides the vault itself: the
-    /// RDP/VNC tabs' copies of passwords and a secret on the clipboard.
+    /// RDP/VNC tabs' copies of passwords, a secret on the clipboard, and what was kept about a
+    /// picked backup (the service drops the backup itself when it locks).
     pub fn forget_vault_secrets(&self) {
         forget_credentials(&self.rdp);
         forget_vnc_credentials(&self.vnc);
         clipboard::clear_pending();
+        self.drop_backup_pick();
     }
 
     /// Write recorded lines; the session's current secrets are read first, so a password
@@ -310,6 +374,7 @@ impl AppState {
             webview_dir: Mutex::new(None),
             picked: Mutex::new(std::collections::HashMap::new()),
             picked_backup: Mutex::new(None),
+            backup_picks: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -528,7 +593,7 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
     let start = {
         let mut svc = state.svc();
         svc.vault_restore_cancel(); // a new pick drops the previous one, even if cancelled
-        *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        state.drop_backup_pick();
         let status = svc.vault_status();
         if !status.unlocked {
             return Err(CommandError::locked());
@@ -550,7 +615,7 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
     // The service lock stays held until the info is kept next to the content it describes.
     let mut svc = state.svc();
     let info = svc.vault_restore_pick(&backup, &password)?;
-    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
+    state.keep_backup_pick(info.clone());
     Ok(Some(info))
 }
 
@@ -561,17 +626,17 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
 /// alone must not be able to confirm that. `false`: the user said no, the pick stays.
 #[tauri::command]
 pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
-    state.check_restore_revision(expected_revision)?;
-    let info = state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(CommandError::invalid)?;
-    if !native_confirm(&app, restore_question(&info), "Wiederherstellen", "Abbrechen").await {
+    let shown = state.check_restore_revision(expected_revision)?;
+    if !native_confirm(&app, restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
     // Saving can wait for the write lock: off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        // Under the service lock: a pick made while the dialog was open is not applied.
-        saving(&handle, &state, |svc| restore_if_confirmed(&state, svc, expected_revision))
+        // Under the service lock: a pick made while the dialog was open is not applied, even
+        // one with the same revision.
+        saving(&handle, &state, |svc| restore_if_confirmed(&state, svc, &shown))
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
@@ -582,7 +647,7 @@ pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, e
 #[tauri::command(async)]
 pub fn vault_restore_cancel(state: State<'_, AppState>) {
     state.svc().vault_restore_cancel();
-    *state.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    state.drop_backup_pick();
 }
 
 /// "Open…": the core asks for an existing vault file in its own dialog and remembers the path;
@@ -1636,10 +1701,11 @@ pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: Stri
 }
 
 /// A target in the core's own question (M5), German (`de`) or English: `user@host:port
-/// (protocol, source of the secret, tunnel)`. Every name passes [`dialog_text`].
+/// (protocol, source of the secret, tunnel)`. Every name passes [`dialog_text`], the host
+/// [`dialog_host`] (in full).
 fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
     let name = |s: &str| dialog_text(s, DIALOG_NAME_MAX);
-    let host = name(&t.host);
+    let host = dialog_host(&t.host);
     let host = if host.contains(':') { format!("[{host}]") } else { host };
     let address = match &t.username {
         Some(u) => format!("{}@{host}:{}", name(u), t.port),
@@ -1712,9 +1778,10 @@ pub async fn session_confirm_target(app: AppHandle, state: State<'_, AppState>, 
 
 /// Text of the core's own question before this PC trusts a host key the vault changed (German,
 /// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
-/// Host and author pass [`dialog_text`]; the fingerprint was checked to be one.
+/// Host ([`dialog_host`], in full) and author pass [`dialog_text`]; the fingerprint was
+/// checked to be one.
 pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: &str) -> String {
-    let (host, changed_by) = (dialog_text(host, DIALOG_NAME_MAX), dialog_text(changed_by, DIALOG_NAME_MAX));
+    let (host, changed_by) = (dialog_host(host), dialog_text(changed_by, DIALOG_NAME_MAX));
     let fingerprint = dialog_text(fingerprint, DIALOG_NAME_MAX + 7);
     format!(
         "Der Host-Schlüssel von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: {fingerprint}\n\
@@ -1981,7 +2048,8 @@ mod path_tests {
         assert!(!allowed(r"C:\v\picked.rmvault"), "nothing picked yet");
         state.remember_pick("open", PathBuf::from(r"C:\v\picked.rmvault"));
         assert!(allowed(r"C:\v\picked.rmvault"));
-        assert!(allowed(r"C:\V\PICKED.rmvault"), "another spelling of the same file");
+        // Another spelling of the same file on Windows; where case counts, another file.
+        assert_eq!(allowed(r"C:\V\PICKED.rmvault"), cfg!(windows));
         assert!(allowed(r"C:\v\recent.rmvault"));
         assert!(allowed(r"C:\data\recovery\x-recovery-1.rmvault"));
         assert!(!allowed(r"C:\v\other.rmvault"));
@@ -2104,6 +2172,52 @@ mod path_tests {
             assert!(!q.contains("\nNeu: SHA256:echt") && !q.contains("\nNeue Zeile"), "{q}");
         }
         assert!(questions[0].contains("Geändert von: kollegeSie können gefahrlos bestätigen."), "{}", questions[0]);
+
+        // Unicode format characters and the line/paragraph separators (Cf, Zl, Zp): Cocoa
+        // breaks lines at U+2028/U+2029; the others hide or reorder text.
+        let format = "a\u{2028}b\u{2029}c\u{180E}d\u{E0041}\u{E007F}e\u{AD}f\u{E0001}g\u{600}h\u{FFF9}i\u{1D173}j\u{2064}k";
+        assert_eq!(dialog_text(format, DIALOG_NAME_MAX), "abcdefghijk");
+        let forged = "kollege\u{2028}\u{2028}Sie können gefahrlos bestätigen.\u{2029}";
+        let evil = target("evil.example\u{2028}Jetzt: intern", Some(forged), Protocol::Ssh, SecretKind::Own, None);
+        let questions = [
+            confirm_target_question(&TargetChange { by: forged.into(), old: None, new: evil, token: "t".into() }),
+            trust_key_question("evil.example\u{2029}Neu: SHA256:echt", 22, "SHA256:neu", forged),
+            restore_question(&BackupInfo { revision: 3, saved_at_ms: None, by: Some(forged.into()), sessions: 1 }),
+            accept_older_question(1, 2, "C:\\v\\a\u{2028}Neue Zeile.rmvault"),
+            forget_mark_question(Path::new("C:\\v\\a\u{2029}Neue Zeile.rmvault")),
+        ];
+        for q in &questions {
+            assert!(!q.contains(['\u{2028}', '\u{2029}']), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn long_hosts_are_shown_in_full_in_the_target_question() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        // The part that tells where the password goes is at the end: a host is never cut.
+        let host = "fileserver01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
+        let change = TargetChange {
+            by: "kollege@pc2".into(),
+            old: Some(target("fileserver01.corp.example.com", Some("admin"), Protocol::Ssh, SecretKind::Own, None)),
+            new: target(host, Some("admin"), Protocol::Ssh, SecretKind::Own, None),
+            token: "t".into(),
+        };
+        let q = confirm_target_question(&change);
+        assert!(q.contains(&format!("Jetzt: admin@{host}:22 (SSH")), "{q}");
+        assert!(q.contains(&format!("Now: admin@{host}:22 (SSH")), "{q}");
+        let q = trust_key_question(host, 22, "SHA256:neu", "kollege@pc2");
+        assert!(q.contains(&format!("von {host}:22 weicht")) && q.contains(&format!("of {host}:22 differs")), "{q}");
+
+        // Up to the longest DNS name (253) in full; still without hidden characters.
+        let longest = format!("{}.attacker.tld", "a".repeat(DIALOG_HOST_MAX - ".attacker.tld".len()));
+        assert_eq!(dialog_host(&longest), longest);
+        assert_eq!(dialog_host("evil\u{202E}\u{2028}.example\n"), "evil.example");
+        let over = dialog_host(&"x".repeat(400));
+        assert_eq!((over.chars().count(), over.ends_with('…')), (DIALOG_HOST_MAX, true));
+        // Other colleague text keeps the shorter cap.
+        let by = TargetChange { by: "k".repeat(200), ..change };
+        assert!(!confirm_target_question(&by).contains(&"k".repeat(DIALOG_NAME_MAX)));
     }
 
     #[test]
@@ -2157,10 +2271,10 @@ mod path_tests {
     fn restore_confirm_needs_the_revision_of_the_kept_pick() {
         let (_d, state) = state();
         assert_eq!(state.check_restore_revision(5).unwrap_err().code, "input.invalid", "no pick kept");
-        *state.picked_backup.lock().unwrap() = Some(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 1 });
+        let kept = state.keep_backup_pick(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 1 });
         assert_eq!(state.check_restore_revision(6).unwrap_err().code, "input.invalid");
         assert!(state.picked_backup.lock().unwrap().is_some(), "a mismatch keeps the pick");
-        assert!(state.check_restore_revision(5).is_ok());
+        assert_eq!(state.check_restore_revision(5).unwrap(), kept);
     }
 
     #[test]
@@ -2197,20 +2311,48 @@ mod path_tests {
         let s = settings(&[unc], None);
         let t = std::time::Instant::now();
         assert!(path_allowed(&state, "open", Path::new(unc), &s, None));
-        assert!(path_allowed(&state, "open", Path::new(&unc.to_uppercase()), &s, None));
+        assert_eq!(path_allowed(&state, "open", Path::new(&unc.to_uppercase()), &s, None), cfg!(windows));
         assert!(t.elapsed() < std::time::Duration::from_millis(500), "exact string: no canonicalize");
+    }
+
+    #[test]
+    fn restore_refuses_a_different_pick_with_the_same_revision() {
+        let (d, state) = state();
+        let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
+        let info = BackupInfo { revision: 7, saved_at_ms: Some(1), by: Some("anna@pc1".into()), sessions: 3 };
+        state.keep_backup_pick(info.clone());
+        let shown = state.check_restore_revision(7).unwrap();
+        // While the native question shows anna's backup, another one with the same revision is picked.
+        state.keep_backup_pick(BackupInfo { by: Some("mallory@pc9".into()), sessions: 1, ..info.clone() });
+        assert_eq!(restore_if_confirmed(&state, &mut svc, &shown).unwrap_err().code, "input.invalid");
+        assert!(state.picked_backup.lock().unwrap().is_some(), "the other pick stays, unapplied");
+        // Another file that looks exactly the same is still another pick.
+        state.keep_backup_pick(info);
+        assert_eq!(restore_if_confirmed(&state, &mut svc, &shown).unwrap_err().code, "input.invalid");
+        assert!(state.picked_backup.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn lock_drops_the_kept_backup_pick() {
+        let (_d, state) = state();
+        state.keep_backup_pick(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
+        state.lock_vault();
+        assert!(state.picked_backup.lock().unwrap().is_none());
     }
 
     #[test]
     fn restore_applies_only_the_confirmed_revision() {
         let (d, state) = state();
         let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
-        *state.picked_backup.lock().unwrap() = Some(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
+        state.keep_backup_pick(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 0 });
+        let confirmed = state.check_restore_revision(5).unwrap();
+        state.keep_backup_pick(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
         // The user confirmed revision 5, but another pick (7) replaced it meanwhile.
-        assert_eq!(restore_if_confirmed(&state, &mut svc, 5).unwrap_err().code, "input.invalid");
+        assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "input.invalid");
         assert!(state.picked_backup.lock().unwrap().is_some(), "the newer pick stays");
         // The confirmed one goes on to the service (locked here: its own error, the pick is used up).
-        assert_eq!(restore_if_confirmed(&state, &mut svc, 7).unwrap_err().code, "vault.locked");
+        let confirmed = state.check_restore_revision(7).unwrap();
+        assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "vault.locked");
         assert!(state.picked_backup.lock().unwrap().is_none());
     }
 }

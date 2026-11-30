@@ -663,13 +663,18 @@ test("target_dialog_of_a_hidden_tab_stays_in_its_pane", async () => {
 });
 
 test("colleague_text_is_neutralised_in_the_dialog", async () => {
-  const evil = "evil\u202Eexe\u200B.example" + "x".repeat(100);
-  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed(change({ by: "bo\u202Eb", new: { ...change().new, host: evil } })));
+  // Bidi and zero-width marks, line/paragraph separators (Cocoa breaks lines there), the
+  // Mongolian vowel separator, tag characters, a soft hyphen: none of them reaches the dialog.
+  const hidden = "\u202E\u200B\u2028\u2029\u180E\u{E0041}\u{E007F}\u00AD";
+  const evil = `evil${hidden}exe.example` + "x".repeat(100);
+  const by = `bo${hidden}b` + "y".repeat(100);
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed(change({ by, new: { ...change().new, host: evil } })));
   openSsh();
   const dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).not.toMatch(/[\u202E\u200B]/);
+  expect(dialog.textContent).not.toMatch(/[\u202E\u200B\u2028\u2029\u180E\u00AD\u{E0041}\u{E007F}]/u);
   expect(dialog).toHaveTextContent("created or changed by bob");
-  expect(dialog.textContent).toContain("evilexe.example");
+  // A host is shown in full (its end says where the password goes); other names are capped.
+  expect(dialog.textContent).toContain("evilexe.example" + "x".repeat(100));
   expect(dialog.textContent).toContain("…");
-  expect(dialog.textContent).not.toContain("x".repeat(80));
+  expect(dialog.textContent).not.toContain("y".repeat(80));
 });
