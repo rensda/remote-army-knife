@@ -318,11 +318,13 @@ fn lockfile_write_read_remove() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
     assert_eq!(lockfile::read(&p), None);
-    lockfile::write(&p).unwrap();
+    lockfile::write(&p, "PC-01").unwrap();
     let h = lockfile::read(&p).unwrap();
     assert_eq!(h.pid, std::process::id());
-    assert!(!h.host.is_empty());
-    lockfile::remove(&p);
+    assert_eq!(h.host, "PC-01");
+    lockfile::remove(&p, "PC-02");
+    assert!(lockfile::read(&p).is_some(), "another computer's lock stays");
+    lockfile::remove(&p, "PC-01");
     assert_eq!(lockfile::read(&p), None);
 }
 

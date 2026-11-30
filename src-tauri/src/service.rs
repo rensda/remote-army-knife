@@ -71,12 +71,20 @@ fn os_user() -> String {
 }
 
 /// `Benutzer@Rechner` for `modified_by`, `last_writer` and the write lock; `"?"` if the
-/// Windows logon or computer name is unknown.
+/// logon or computer name is unknown.
 fn writer_name() -> String {
-    match (std::env::var("USERNAME"), std::env::var("COMPUTERNAME")) {
-        (Ok(user), Ok(pc)) if !user.is_empty() && !pc.is_empty() => format!("{user}@{pc}"),
+    match (crate::platform::user_name(), crate::platform::computer_name()) {
+        (Some(user), Some(pc)) => format!("{user}@{pc}"),
         _ => "?".into(),
     }
+}
+
+/// Computer named in the advisory `.lock` file: as in [`writer_name`], else `HOSTNAME`,
+/// else `unknown`.
+fn lock_host() -> String {
+    crate::platform::computer_name()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// Errors after which a change stays in memory: it is saved by a retry, resolved, or kept
@@ -458,7 +466,7 @@ impl VaultService {
         // A team vault from the start: nobody with an older RAK has used it yet.
         let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
-        let _ = lockfile::write(v.path());
+        let _ = lockfile::write(v.path(), &lock_host());
         self.install(v);
         self.failed_attempts = 0;
         self.remember(path);
@@ -478,7 +486,7 @@ impl VaultService {
         self.failed_attempts = 0;
         let lock_holder =
             lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
-        let _ = lockfile::write(path);
+        let _ = lockfile::write(path, &lock_host());
         self.install(v);
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
@@ -537,7 +545,7 @@ impl VaultService {
                     let _ = self.settings.save(&self.data_dir);
                 }
             }
-            lockfile::remove(v.path());
+            lockfile::remove(v.path(), &lock_host());
         }
     }
 
@@ -2157,6 +2165,19 @@ mod tests {
         f.svc.vault_open(&b, "other").unwrap();
         assert!(lockfile::read(&a).is_none());
         assert_eq!(f.svc.vault_status().path.as_deref(), Some(b.to_string_lossy().as_ref()));
+    }
+
+    /// A colleague sees who wrote (`Benutzer@Rechner`) and who has the vault open, on
+    /// Windows and macOS alike, never `?` / `unknown`.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn writer_and_lock_holder_name_this_user_and_computer() {
+        let w = writer_name();
+        let (user, pc) = w.split_once('@').unwrap_or_else(|| panic!("no user@computer: {w:?}"));
+        assert!(!user.is_empty() && !pc.is_empty() && !w.contains('\n'), "{w:?}");
+        let f = unlocked();
+        let h = lockfile::read(&f.vault_dir.join("main.rmvault")).unwrap();
+        assert_eq!(h.host, pc, "the lock file names the same computer");
     }
 
     #[test]

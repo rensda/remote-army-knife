@@ -44,6 +44,29 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents"))
 }
 
+/// The logged-in user (Windows: `USERNAME`; macOS: `USER`, else the account database).
+/// `None` if unknown.
+pub fn user_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::user_name_from(std::env::var("USER").ok());
+    #[cfg(not(target_os = "macos"))]
+    non_empty(std::env::var("USERNAME").ok())
+}
+
+/// This computer's name as people know it (Windows: `COMPUTERNAME`; macOS: the computer
+/// name from the Sharing settings, else the host name without domain). `None` if unknown.
+pub fn computer_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::computer_name();
+    #[cfg(not(target_os = "macos"))]
+    non_empty(std::env::var("COMPUTERNAME").ok())
+}
+
+/// `s` trimmed, if anything is left.
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Local wall-clock time.
 pub fn local_time() -> crate::terminal_log::LocalTime {
     #[cfg(windows)]
