@@ -6,7 +6,7 @@ import { api, ApiError } from "../api";
 import { useVault } from "../stores/vault";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "1.2.0") }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "1.2.1") }));
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {

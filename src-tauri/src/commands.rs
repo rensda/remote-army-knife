@@ -500,6 +500,15 @@ pub fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -
         .map_err(|_| CommandError::new("clipboard.unavailable"))
 }
 
+/// Text for pasting into a terminal. Read here and not with `navigator.clipboard.readText()`:
+/// WKWebView (macOS) answers that with a "Paste" bubble the user must click on every paste.
+/// Empty when the clipboard holds no text.
+#[tauri::command(async)]
+pub fn clipboard_read_text() -> String {
+    use crate::desktop::clipboard::{LocalClipboard, SystemClipboard};
+    SystemClipboard.get_text().unwrap_or_default()
+}
+
 #[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> Settings {
     state.svc().settings_get()
@@ -508,6 +517,19 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 #[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> Res<()> {
     state.svc().settings_set(settings)
+}
+
+/// Rebuilds the native macOS menu in the UI language (the UI decides the language,
+/// including "follow the OS"). No-op on other systems.
+#[tauri::command(async)]
+pub fn set_menu_language(app: AppHandle, lang: String) {
+    // Cosmetic: a failing menu rebuild leaves the previous menu in place.
+    #[cfg(target_os = "macos")]
+    if let Ok(menu) = crate::mac_menu::build(&app, &lang) {
+        let _ = app.set_menu(menu);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, lang);
 }
 
 // ----- SSH ------------------------------------------------------------------------------
@@ -847,7 +869,20 @@ pub fn rdp_connect(
             (None, None) => return Err(CommandError::invalid()),
         }
     };
-    params.keyboard_layout = crate::platform::keyboard_layout();
+    // macOS text input sources (TIS) must be queried on the main thread.
+    #[cfg(target_os = "macos")]
+    {
+        let (layout_tx, layout_rx) = std::sync::mpsc::channel();
+        let _ = app.run_on_main_thread(move || {
+            let _ = layout_tx.send(crate::platform::keyboard_layout());
+        });
+        params.keyboard_layout = layout_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(0);
+    }
+    // Windows: GetKeyboardLayoutNameW answers for the calling thread, as before the port.
+    #[cfg(not(target_os = "macos"))]
+    {
+        params.keyboard_layout = crate::platform::keyboard_layout();
+    }
     // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
     // goes with the attempt because starting it closes the tab's old entry.
     let carried = state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default();

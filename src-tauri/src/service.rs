@@ -71,12 +71,25 @@ fn os_user() -> String {
 }
 
 /// `Benutzer@Rechner` for `modified_by`, `last_writer` and the write lock; `"?"` if the
-/// Windows logon or computer name is unknown.
+/// logon or computer name is unknown.
 fn writer_name() -> String {
-    match (std::env::var("USERNAME"), std::env::var("COMPUTERNAME")) {
-        (Ok(user), Ok(pc)) if !user.is_empty() && !pc.is_empty() => format!("{user}@{pc}"),
+    match (crate::platform::user_name(), crate::platform::computer_name()) {
+        (Some(user), Some(pc)) => format!("{user}@{pc}"),
         _ => "?".into(),
     }
+}
+
+/// Computer named in the advisory `.lock` file: as in [`writer_name`], else `HOSTNAME`,
+/// else `unknown`. Looked up once, so removing the lock checks the name it was written with.
+fn lock_host() -> &'static str {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| lock_host_from(crate::platform::computer_name(), std::env::var("HOSTNAME").ok()))
+}
+
+fn lock_host_from(computer: Option<String>, hostname: Option<String>) -> String {
+    computer
+        .or_else(|| crate::platform::non_empty(hostname))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// Errors after which a change stays in memory: it is saved by a retry, resolved, or kept
@@ -458,7 +471,7 @@ impl VaultService {
         // A team vault from the start: nobody with an older RAK has used it yet.
         let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
-        let _ = lockfile::write(v.path());
+        let _ = lockfile::write(v.path(), lock_host());
         self.install(v);
         self.failed_attempts = 0;
         self.remember(path);
@@ -478,7 +491,7 @@ impl VaultService {
         self.failed_attempts = 0;
         let lock_holder =
             lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
-        let _ = lockfile::write(path);
+        let _ = lockfile::write(path, lock_host());
         self.install(v);
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
@@ -537,7 +550,7 @@ impl VaultService {
                     let _ = self.settings.save(&self.data_dir);
                 }
             }
-            lockfile::remove(v.path());
+            lockfile::remove(v.path(), lock_host());
         }
     }
 
@@ -2159,6 +2172,38 @@ mod tests {
         assert_eq!(f.svc.vault_status().path.as_deref(), Some(b.to_string_lossy().as_ref()));
     }
 
+    /// A colleague sees who wrote (`Benutzer@Rechner`) and who has the vault open, on
+    /// Windows and macOS alike, never `?` / `unknown`.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn writer_and_lock_holder_name_this_user_and_computer() {
+        let w = writer_name();
+        let (user, pc) = w.split_once('@').unwrap_or_else(|| panic!("no user@computer: {w:?}"));
+        assert!(!user.is_empty() && !pc.is_empty() && !w.contains('\n'), "{w:?}");
+        let f = unlocked();
+        let h = lockfile::read(&f.vault_dir.join("main.rmvault")).unwrap();
+        assert_eq!(h.host, pc, "the lock file names the same computer");
+    }
+
+    #[test]
+    fn lock_host_falls_back_to_a_non_empty_hostname() {
+        assert_eq!(lock_host_from(Some("MAC01".into()), Some("other".into())), "MAC01");
+        assert_eq!(lock_host_from(None, Some(" mac02 \n".into())), "mac02");
+        assert_eq!(lock_host_from(None, Some("  ".into())), "unknown");
+        assert_eq!(lock_host_from(None, None), "unknown");
+    }
+
+    #[test]
+    fn lock_host_is_the_same_for_write_and_remove() {
+        // remove() only deletes a lock naming this host: both must see the same name.
+        assert!(std::ptr::eq(lock_host(), lock_host()));
+        let f = unlocked();
+        let vault = f.vault_dir.join("main.rmvault");
+        assert_eq!(lockfile::read(&vault).unwrap().host, lock_host());
+        lockfile::remove(&vault, lock_host());
+        assert!(lockfile::read(&vault).is_none());
+    }
+
     #[test]
     fn open_reports_foreign_lock_holder() {
         let mut f = unlocked();
@@ -2630,6 +2675,7 @@ mod tests {
         assert!(matches!(&t.auth, Auth::Password { password } if password.expose() == "tunnel-pw"));
     }
 
+    #[cfg(windows)]
     fn set_readonly(p: &Path, ro: bool) {
         let mut perm = fs::metadata(p).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -2637,6 +2683,8 @@ mod tests {
         fs::set_permissions(p, perm).unwrap();
     }
 
+    // Windows-Semantik: Read-only-Attribut blockiert dort das Ersetzen per Rename; unter Unix nicht.
+    #[cfg(windows)]
     #[test]
     fn failed_save_rolls_back_so_retry_does_not_duplicate() {
         let mut f = unlocked();
@@ -2648,6 +2696,40 @@ mod tests {
         let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
         assert_eq!(folder_err.code, "vault.io");
         set_readonly(&p, false);
+        f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        let t = f.svc.tree().unwrap();
+        assert_eq!(t.sessions.len(), 1);
+        assert!(t.folders.is_empty());
+    }
+
+    #[cfg(unix)]
+    struct DirPerm(PathBuf);
+    #[cfg(unix)]
+    impl Drop for DirPerm {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    // Unix-Gegenstueck: Speichern scheitert, weil das Vault-Verzeichnis nicht beschreibbar ist (0o555).
+    #[cfg(unix)]
+    #[test]
+    fn failed_save_rolls_back_so_retry_does_not_duplicate_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = unlocked();
+        let _guard = DirPerm(f.vault_dir.clone());
+        fs::set_permissions(&f.vault_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(f.vault_dir.join("probe"), b"x").is_ok() {
+            eprintln!("skipping: directory permissions are not enforced (running as root?)");
+            return;
+        }
+        let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
+        assert_eq!(err.code, "vault.io");
+        assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
+        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        assert_eq!(folder_err.code, "vault.io");
+        fs::set_permissions(&f.vault_dir, fs::Permissions::from_mode(0o755)).unwrap();
         f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
         let t = f.svc.tree().unwrap();
         assert_eq!(t.sessions.len(), 1);

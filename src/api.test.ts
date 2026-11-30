@@ -13,3 +13,10 @@ test("activity tracking sees keys even when an inner element stops propagation",
   stop();
   expect(ping).toHaveBeenCalledTimes(1);
 });
+
+test("setMenuLanguage calls the set_menu_language command", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { api } = await import("./api");
+  await api.setMenuLanguage("de");
+  expect(invoke).toHaveBeenLastCalledWith("set_menu_language", { lang: "de" });
+});

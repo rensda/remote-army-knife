@@ -4,7 +4,7 @@ A free, open-source connection manager for **SSH, Telnet, SCP/SFTP, RDP and VNC*
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one
 encrypted vault file** protected by a master password, so you can carry it anywhere.
 
-- Windows (MSI installer or portable ZIP); the architecture is ready for macOS/Linux
+- Windows (MSI installer or portable ZIP) and macOS (universal DMG, Apple silicon and Intel); the architecture is ready for Linux
 - UI languages: English, Deutsch, Français, Español, Italiano
 - No telemetry, no account, no cloud
 
@@ -15,7 +15,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
   - Logs in with a password, keyboard-interactive, OpenSSH or PuTTY keys, or the SSH agent.
   - Offers legacy algorithms only when you enable them per session.
 - **SFTP file transfer**, with SCP as a fallback
-  - Browse, upload by drag & drop from Explorer, download, rename and delete.
+  - Browse, upload by drag & drop from Explorer/Finder, download, rename and delete.
   - Shows progress and asks what to do on conflicts.
 - **Telnet**: always marked as unencrypted. A stored password is sent only when you ask for it.
 - **RDP** (IronRDP)
@@ -26,16 +26,17 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 - **Vault**
   - Encryption: Argon2id with XChaCha20-Poly1305.
   - Writes are atomic and keep a `.bak` copy.
-  - Locks automatically when idle, on Win+L and on sleep.
+  - Locks automatically when idle, on Win+L / screen lock (⌃⌘Q) on macOS, and on sleep.
   - "Copy password" clears the clipboard after 30 s and stays out of clipboard history.
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
 - **Session recording (SSH, Telnet):** readable text files named after host and time, stored passwords masked.
-- **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs.
+- **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs (⌘ on macOS).
+- **macOS:** Mac shortcuts with ⌘ (⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab switch tab; in the terminal ⌘C/⌘V/⌘F, while Ctrl+C still goes to the server), Mac-style ⌘ in RDP/VNC (⌘C/V/X/A/Z/F act as Ctrl+…, ⌘ alone opens the Start menu), and a native app menu.
 
 ## Install
 
-**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11, x64).
+**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11, x64; macOS 11 or newer, universal).
 
 Every release provides:
 
@@ -43,14 +44,17 @@ Every release provides:
 |------|------------|
 | `RAK_<version>_x64_<language>.msi` | Installer (en-US, de-DE, fr-FR, es-ES, it-IT). Settings in `%APPDATA%\RAK`. |
 | `RAK_<version>_x64_portable.zip` | Unzip anywhere (also a USB stick). Everything stays in `.\data` next to `RAK.exe`. |
-| `SHA256SUMS.txt` | Checksums of all files. |
+| `RAK_<version>_universal.dmg` | macOS disk image (Apple silicon and Intel). Settings in `~/Library/Application Support/RAK`. |
+| `SHA256SUMS.txt` | Checksums of the Windows files. |
+| `SHA256SUMS-macos.txt` | Checksums of the macOS files. |
 | `sbom-rust.cdx.json`, `sbom-npm.cdx.json` | Software bill of materials (CycloneDX). |
+| `sbom-rust-macos.cdx.json` | Software bill of materials of the macOS build. |
 
 **RAK is not code-signed.** Windows SmartScreen will warn about an unknown publisher on the first
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.2.0_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.2.1_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
@@ -61,16 +65,38 @@ if it is missing; the portable version shows a message with the download link.
 Vaults (`*.rmvault`) are files you choose; uninstalling RAK never deletes them. Settings of
 earlier builds named "RemoteManager" are taken over on first start.
 
+### macOS: first start
+
+The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an Apple Developer ID.**
+Check the download against `SHA256SUMS-macos.txt` first:
+
+```sh
+shasum -a 256 RAK_1.2.1_universal.dmg
+```
+
+Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
+first start macOS refuses to open it. Either right-click Remote Army Knife → Open → Open, or go to
+System Settings → Privacy & Security and click "Open Anyway" next to the message about Remote Army
+Knife. This is needed once per version.
+
+To update, quit RAK first (⌘Q). While RAK is running from Applications, Finder silently refuses the
+drop: the icon springs back and nothing is copied.
+
+macOS also asks once for access to the Documents folder (session recordings go to
+`~/Documents/RAK/Logs`) and to network volumes (a team vault under `/Volumes/…`). Allow both if you use
+them. With ad-hoc signing macOS does not recognize a new version as the same app, so after an
+update it may ask again.
+
 ## Team vault on a network drive
 
-Several people can open the same vault from a shared folder (SMB share or mapped drive) and work at the same time.
+Several people can open the same vault from a shared folder (SMB share or mapped drive; on macOS an SMB share mounted under `/Volumes/…`, for example with Finder → Connect to Server) and work at the same time.
 
 - Put the vault file on the share and open it in RAK as usual, each with the master password.
 - A change by a colleague appears after at most 3 seconds. Open tabs keep running.
 - Saves are merged per session, folder, credential and known host. If you both changed the same record, RAK shows a dialog and you choose whose version to keep.
 - Favorites, saved font sizes and the Telnet warning confirmation are personal: they stay in your local settings.
 - On the first save with RAK 1.2, RAK asks once to convert the vault for team use. Everyone in the team needs RAK 1.2 once the vault is converted; RAK 1.1 and older refuse to open it.
-- Next to the vault RAK keeps the `.bak` copy, a `.lock` file (which PC has it open) and, briefly while saving, a `.writing` file. None of them contains secrets.
+- Next to the vault RAK keeps the `.bak` copy, a `.lock` file (which PC or Mac has it open) and, briefly while saving, a `.writing` file. None of them contains secrets.
 
 ## Security model in short
 
@@ -86,7 +112,7 @@ Several people can open the same vault from a shared folder (SMB share or mapped
 
 ## Building
 
-Requirements: Rust (stable, MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
+Windows requirements: Rust (stable, MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
 
 ```powershell
 cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
@@ -99,6 +125,20 @@ npm install
 npm run dev       # run the app
 npm run check     # all tests, smoke fuzzing, licences, advisories, clippy, type check
 npm run release   # MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
+```
+
+### macOS
+
+Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust (stable) with both targets,
+Node.js ≥ 22, and the same cargo tools as above:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
+npm install
+npm run dev           # run the app
+npm run check         # all tests, licences, advisories, clippy, type check
+npm run release:mac   # universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).

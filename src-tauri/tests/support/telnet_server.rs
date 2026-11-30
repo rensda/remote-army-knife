@@ -191,7 +191,14 @@ async fn serve(mut sock: TcpStream, opts: TelnetOpts, shared: Arc<TelnetShared>)
                 }
             }
             Some(b"bye") => {
+                // Close only our sending side (FIN), then read until the client closes.
+                // Dropping the socket with unread client bytes (late negotiation replies)
+                // would send an RST, which the client rightly reports as "connection reset".
                 let _ = sock.shutdown().await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {}
+                })
+                .await;
                 return;
             }
             _ => {}

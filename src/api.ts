@@ -80,6 +80,8 @@ export const api = {
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
+  /** Clipboard text for pasting into a terminal (no WebView paste prompt on macOS). */
+  clipboardReadText: () => call<string>("clipboard_read_text"),
   sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
   /** The star in the tree; personal in a team vault. */
   sessionSetFavorite: (sessionId: string, favorite: boolean) =>
@@ -193,6 +195,7 @@ export const api = {
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),
+  setMenuLanguage: (lang: string) => call<void>("set_menu_language", { lang }),
   activityPing: () => call<void>("activity_ping"),
   autolockRemaining: () => call<number | null>("autolock_remaining"),
 };

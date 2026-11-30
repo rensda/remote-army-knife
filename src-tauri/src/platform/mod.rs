@@ -10,8 +10,30 @@ pub enum PlatformEvent {
     Suspending,
 }
 
+/// The operating system family the app runs on; paths and shortcuts branch on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    MacOs,
+    Other,
+}
+
+impl Os {
+    pub fn current() -> Os {
+        if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else {
+            Os::Other
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod webview2;
 
 /// The user's documents folder (Windows: Known Folder "Documents").
@@ -22,11 +44,36 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents"))
 }
 
+/// The logged-in user (Windows: `USERNAME`; macOS: `USER`, else the account database).
+/// `None` if unknown.
+pub fn user_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::user_name_from(std::env::var("USER").ok());
+    #[cfg(not(target_os = "macos"))]
+    non_empty(std::env::var("USERNAME").ok())
+}
+
+/// This computer's name as people know it (Windows: `COMPUTERNAME`; macOS: the computer
+/// name from the Sharing settings, else the host name without domain). `None` if unknown.
+pub fn computer_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::computer_name();
+    #[cfg(not(target_os = "macos"))]
+    non_empty(std::env::var("COMPUTERNAME").ok())
+}
+
+/// `s` trimmed, if anything is left.
+pub(crate) fn non_empty(s: Option<String>) -> Option<String> {
+    s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Local wall-clock time.
 pub fn local_time() -> crate::terminal_log::LocalTime {
     #[cfg(windows)]
     return windows::local_time();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return macos::local_time();
+    #[cfg(not(any(windows, target_os = "macos")))]
     crate::terminal_log::LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
 }
 
@@ -40,7 +87,9 @@ pub fn require_webview2() {
 pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     #[cfg(windows)]
     windows::spawn_session_watcher(tx);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::spawn_session_watcher(tx);
+    #[cfg(not(any(windows, target_os = "macos")))]
     drop(tx);
 }
 
@@ -50,7 +99,9 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
 pub fn keyboard_layout() -> u32 {
     #[cfg(windows)]
     return windows::keyboard_layout_name().and_then(|s| parse_klid(&s)).unwrap_or(0);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return macos::current_input_source_id().map(|s| klid_for_input_source(&s)).unwrap_or(0);
+    #[cfg(not(any(windows, target_os = "macos")))]
     0
 }
 
@@ -61,6 +112,44 @@ pub fn parse_klid(s: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(s, 16).ok()
+}
+
+/// macOS input source id (e.g. "com.apple.keylayout.German") → Windows KLID. Variants such as
+/// `German-DIN-2137` or `Spanish-ISO` map to their base language; layouts without a
+/// counterpart (Dvorak, other scripts, input methods) give 0 (the server's default).
+pub fn klid_for_input_source(id: &str) -> u32 {
+    let Some(name) = id.strip_prefix("com.apple.keylayout.") else {
+        return 0;
+    };
+    match name {
+        "German" | "German-DIN-2137" => 0x0407,
+        "SwissGerman" => 0x0807,
+        "Austrian" => 0x0C07,
+        "US" | "ABC" | "USInternational-PC" => 0x0409,
+        "British" | "British-PC" => 0x0809,
+        "French" | "French-PC" => 0x040C,
+        "SwissFrench" => 0x100C,
+        "Spanish" | "Spanish-ISO" => 0x040A,
+        "Italian" | "Italian-Pro" => 0x0410,
+        _ => 0,
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[cfg(test)]
+mod local_time_tests {
+    use super::*;
+
+    #[test]
+    fn local_time_is_the_current_wall_clock() {
+        let t = local_time();
+        assert!(t.year >= 2026, "year was {}", t.year);
+        assert!((1..=12).contains(&t.month), "month was {}", t.month);
+        assert!((1..=31).contains(&t.day), "day was {}", t.day);
+        assert!(t.hour < 24, "hour was {}", t.hour);
+        assert!(t.minute < 60, "minute was {}", t.minute);
+        assert!(t.second < 61, "second was {}", t.second);
+    }
 }
 
 #[cfg(test)]
@@ -74,6 +163,55 @@ mod layout_tests {
         assert_eq!(parse_klid("0000040C\0"), Some(0x040C));
         assert_eq!(parse_klid("xyz"), None);
         assert_eq!(parse_klid(""), None);
+    }
+
+    #[test]
+    fn input_sources_map_to_klids() {
+        let p = "com.apple.keylayout.";
+        let cases: &[(&str, u32)] = &[
+            ("German", 0x0407),
+            ("SwissGerman", 0x0807),
+            ("Austrian", 0x0C07),
+            ("US", 0x0409),
+            ("ABC", 0x0409),
+            ("British", 0x0809),
+            ("French", 0x040C),
+            ("SwissFrench", 0x100C),
+            ("Spanish", 0x040A),
+            ("Italian", 0x0410),
+            ("Dvorak", 0),
+            ("Russian", 0),
+        ];
+        for (name, klid) in cases {
+            assert_eq!(klid_for_input_source(&format!("{p}{name}")), *klid, "{name}");
+        }
+        assert_eq!(klid_for_input_source(""), 0);
+    }
+
+    #[test]
+    fn input_source_variants_map_to_the_base_language() {
+        let p = "com.apple.keylayout.";
+        assert_eq!(klid_for_input_source(&format!("{p}German-DIN-2137")), 0x0407);
+        assert_eq!(klid_for_input_source(&format!("{p}Spanish-ISO")), 0x040A);
+        assert_eq!(klid_for_input_source(&format!("{p}Italian-Pro")), 0x0410);
+        assert_eq!(klid_for_input_source(&format!("{p}French-PC")), 0x040C);
+        assert_eq!(klid_for_input_source(&format!("{p}British-PC")), 0x0809);
+        assert_eq!(klid_for_input_source(&format!("{p}USInternational-PC")), 0x0409);
+    }
+
+    #[test]
+    fn foreign_prefixes_map_to_zero() {
+        assert_eq!(klid_for_input_source("com.apple.inputmethod.Kotoeri.RomajiTyping"), 0);
+        assert_eq!(klid_for_input_source("German"), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keyboard_layout_does_not_crash_on_macos() {
+        // Off the main thread here; the app itself calls it on the main thread.
+        let id = macos::current_input_source_id();
+        assert!(id.as_deref().is_some_and(|s| !s.is_empty()), "input source id was {id:?}");
+        let _ = keyboard_layout();
     }
 
     #[cfg(windows)]

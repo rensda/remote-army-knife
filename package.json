@@ -1,7 +1,7 @@
 {
   "name": "remote-manager",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
@@ -11,8 +11,9 @@
     "build": "cargo tauri build",
     "test": "vitest run",
     "check": "cargo clippy --workspace --all-targets --features remote-manager/fuzzing -- -D warnings && cargo test --workspace --release && cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke && cargo deny check && cargo audit --deny warnings && npm audit --omit=dev --audit-level=moderate && vitest run && tsc --noEmit && npm run test:scripts",
-    "test:scripts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-verify-release.ps1",
+    "test:scripts": "node scripts/test-scripts.mjs",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
+    "release:mac": "bash scripts/release-macos.sh",
     "translations": "node scripts/translations-table.mjs"
   },
   "dependencies": {

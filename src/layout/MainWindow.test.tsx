@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
@@ -180,6 +181,43 @@ test("session_set_to_its_own_window_can_still_connect_here", async () => {
   expect(useTabs.getState().tabs).toHaveLength(1);
 });
 
+describe("mac shortcuts", () => {
+  const key = (init: KeyboardEventInit) => fireEvent.keyDown(window, init);
+  beforeEach(() => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test("command_l_locks_but_ctrl_l_does_nothing", () => {
+    withTabs(1);
+    const lock = vi.fn();
+    useVault.setState({ lock });
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "l", ctrlKey: true });
+    expect(lock).not.toHaveBeenCalled();
+    key({ key: "l", metaKey: true });
+    expect(lock).toHaveBeenCalledTimes(1);
+  });
+
+  test("command_w_closes_the_tab_ctrl_w_does_not", () => {
+    withTabs(2);
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "w", ctrlKey: true });
+    expect(useTabs.getState().tabs).toHaveLength(2);
+    key({ key: "w", metaKey: true });
+    expect(useTabs.getState().tabs).toHaveLength(1);
+  });
+
+  test("ctrl_tab_switches_tabs", () => {
+    withTabs(3);
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    key({ key: "Tab", ctrlKey: true });
+    expect(useTabs.getState().activeId).toBe("t1");
+    key({ key: "Tab", ctrlKey: true, shiftKey: true });
+    expect(useTabs.getState().activeId).toBe("t0");
+  });
+});
+
 test("favorite_toggle_uses_the_personal_command", async () => {
   useVault.setState({
     status: { unlocked: true, path: "v", name: "v", recovery: null },
@@ -198,4 +236,52 @@ test("favorite_toggle_uses_the_personal_command", async () => {
   await waitFor(() => expect(api.sessionSetFavorite).toHaveBeenCalledWith("s1", true));
   expect(api.sessionGet).not.toHaveBeenCalled();
   expect(api.sessionSave).not.toHaveBeenCalled();
+});
+
+
+// The tree's context menu acts on the row that was right-clicked, not on the row selected before.
+function twoOfEach() {
+  useVault.setState({
+    status: { unlocked: true, path: "v", name: "v", recovery: null },
+    tree: {
+      folders: [
+        { id: "f1", parentId: null, name: "Eins" },
+        { id: "f2", parentId: null, name: "Zwei" },
+      ],
+      sessions: [
+        { id: "s1", folderId: null, name: "Alpha", protocol: "ssh", host: "a", port: 22, username: "u", favorite: false, authKind: "password" },
+        { id: "s2", folderId: null, name: "Bravo", protocol: "ssh", host: "b", port: 22, username: "u", favorite: false, authKind: "password" },
+      ],
+    },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+}
+
+test("context_menu_delete_names_the_right_clicked_session", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText("Alpha"));
+  fireEvent.contextMenu(screen.getByText("Bravo"));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  expect(await screen.findByText("Delete session “Bravo”?")).toBeInTheDocument();
+  expect(screen.queryByText("Delete session “Alpha”?")).not.toBeInTheDocument();
+});
+
+test("context_menu_rename_uses_the_right_clicked_folder", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText(/Eins/));
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+  expect(await screen.findByDisplayValue("Zwei")).toBeInTheDocument();
+  expect(screen.queryByDisplayValue("Eins")).not.toBeInTheDocument();
+});
+
+test("context_menu_delete_names_the_right_clicked_folder", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText(/Eins/));
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+  expect(await screen.findByText(/Zwei/, { selector: "p" })).toBeInTheDocument();
+  expect(screen.queryByText(/Eins/, { selector: "p" })).not.toBeInTheDocument();
 });

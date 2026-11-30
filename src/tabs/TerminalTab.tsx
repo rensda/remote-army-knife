@@ -19,6 +19,7 @@ import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
+import { isMac, primaryMod } from "../lib/platform";
 import { activateLink } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
@@ -290,7 +291,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   };
 
   const doPaste = useCallback(async () => {
-    const text = sanitizePaste(await navigator.clipboard.readText().catch(() => ""));
+    // From the core: WKWebView's readText() needs a click on a "Paste" bubble every time.
+    const text = sanitizePaste(await api.clipboardReadText().catch(() => ""));
     if (!text) return;
     if (needsPasteConfirm(text)) setPasteText(text);
     else term.current?.paste(text);
@@ -316,7 +318,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     const sa = new SearchAddon();
     tm.loadAddon(fa);
     tm.loadAddon(sa);
-    // Links only with Ctrl+click and only http(s) — never file: or custom schemes.
+    // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
     tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {}))));
     tm.open(host.current);
     fa.fit();
@@ -331,9 +333,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       backend.resize(tab.id, cols, rows).catch(() => {});
     });
     fontSize.current = baseFontSize.current;
-    // Ctrl+wheel zooms the terminal, not the whole window (WebView default).
+    // Ctrl+wheel (⌘+wheel on macOS) zooms the terminal, not the whole window (WebView default).
     tm.attachCustomWheelEventHandler((e) => {
-      if (!e.ctrlKey) return true;
+      if (!primaryMod(e)) return true;
       e.preventDefault();
       if (e.deltaY !== 0) zoomRef.current(e.deltaY < 0 ? 1 : -1);
       return false;
@@ -346,6 +348,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         return false;
       }
       const s = terminalShortcut(e);
+      // On macOS no ⌘ combo ever reaches the server. Other ⌘ combos keep their default so the
+      // native menu still gets ⌘Q/⌘H/⌘M.
+      if (isMac() && e.metaKey && s === null) return false;
+      // macOS: xterm does not prevent the default, so WKWebView would also run the native
+      // Edit > Copy/Paste; its paste event goes to the server raw (no sanitizing, no confirm).
+      if (s !== null && isMac()) e.preventDefault();
       if (s === "copy") {
         if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
         return false;
