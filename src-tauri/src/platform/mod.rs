@@ -100,12 +100,12 @@ pub fn klid_for_input_source(id: &str) -> u32 {
     };
     match name {
         "German" | "German-DIN-2137" => 0x0407,
-        "Swiss German" => 0x0807,
+        "SwissGerman" => 0x0807,
         "Austrian" => 0x0C07,
         "US" | "ABC" | "USInternational-PC" => 0x0409,
         "British" | "British-PC" => 0x0809,
         "French" | "French-PC" => 0x040C,
-        "Swiss French" => 0x100C,
+        "SwissFrench" => 0x100C,
         "Spanish" | "Spanish-ISO" => 0x040A,
         "Italian" | "Italian-Pro" => 0x0410,
         _ => 0,
@@ -147,13 +147,13 @@ mod layout_tests {
         let p = "com.apple.keylayout.";
         let cases: &[(&str, u32)] = &[
             ("German", 0x0407),
-            ("Swiss German", 0x0807),
+            ("SwissGerman", 0x0807),
             ("Austrian", 0x0C07),
             ("US", 0x0409),
             ("ABC", 0x0409),
             ("British", 0x0809),
             ("French", 0x040C),
-            ("Swiss French", 0x100C),
+            ("SwissFrench", 0x100C),
             ("Spanish", 0x040A),
             ("Italian", 0x0410),
             ("Dvorak", 0),
@@ -185,6 +185,9 @@ mod layout_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn keyboard_layout_does_not_crash_on_macos() {
+        // Off the main thread here; the app itself calls it on the main thread.
+        let id = macos::current_input_source_id();
+        assert!(id.as_deref().is_some_and(|s| !s.is_empty()), "input source id was {id:?}");
         let _ = keyboard_layout();
     }
 
