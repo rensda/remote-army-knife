@@ -2185,6 +2185,7 @@ mod tests {
         assert!(matches!(&t.auth, Auth::Password { password } if password.expose() == "tunnel-pw"));
     }
 
+    #[cfg(windows)]
     fn set_readonly(p: &Path, ro: bool) {
         let mut perm = fs::metadata(p).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -2192,6 +2193,8 @@ mod tests {
         fs::set_permissions(p, perm).unwrap();
     }
 
+    // Windows-Semantik: Read-only-Attribut blockiert dort das Ersetzen per Rename; unter Unix nicht.
+    #[cfg(windows)]
     #[test]
     fn failed_save_rolls_back_so_retry_does_not_duplicate() {
         let mut f = unlocked();

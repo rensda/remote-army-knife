@@ -30,6 +30,7 @@ fn vault_path(dir: &Path) -> PathBuf {
     dir.join("test.rmvault")
 }
 
+#[cfg(windows)]
 fn files_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -133,6 +134,8 @@ fn change_password_rotates_main_and_bak() {
     assert_eq!(UnlockedVault::open(&p, "neu").unwrap().data.sessions.len(), 2);
 }
 
+// Windows-Semantik: das Read-only-Attribut verhindert dort das Ersetzen per Rename; unter Unix zaehlt nur das Verzeichnis-Schreibrecht.
+#[cfg(windows)]
 #[test]
 fn save_failure_keeps_original() {
     let dir = tempfile::tempdir().unwrap();
