@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::clipboard;
 use crate::dto::*;
@@ -371,11 +371,39 @@ pub fn vault_restore_cancel(state: State<'_, AppState>) {
     state.svc().vault_restore_cancel();
 }
 
+/// Text of the core's own question before a mark is forgotten. The UI language is not known
+/// in the core: German and English, then the file.
+pub fn forget_mark_question(path: &Path) -> String {
+    format!(
+        "RAK vergisst den bekannten Stand dieser Tresor-Datei auf diesem PC. Tun Sie das nur, wenn Sie sicher sind, \
+         dass die Datei rechtmäßig ersetzt wurde.\n\nRAK forgets the known state of this vault file on this PC. Only do \
+         this if you are sure the file was replaced legitimately.\n\n{}",
+        path.display()
+    )
+}
+
 /// This PC forgets its high-water marks of the vault file at `path`: the next open is a
 /// first contact (e.g. after the only copy was restored from a backup with an earlier key).
+/// The core asks first in a native dialog of its own, so a script in the UI alone can never
+/// forget a mark. `false`: the user said no, nothing changed. `async`: the blocking dialog
+/// never runs on the main thread.
 #[tauri::command(async)]
-pub fn vault_forget_mark(state: State<'_, AppState>, path: String) -> Res<()> {
-    state.svc().vault_forget_mark(Path::new(&path))
+pub fn vault_forget_mark(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<bool> {
+    let path = PathBuf::from(path);
+    let mut dialog = app
+        .dialog()
+        .message(forget_mark_question(&path))
+        .title("RAK")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Vergessen".into(), "Abbrechen".into()));
+    if let Some(w) = main_window(&app) {
+        dialog = dialog.parent(&w);
+    }
+    if !dialog.blocking_show() {
+        return Ok(false);
+    }
+    state.svc().vault_forget_mark(&path)?;
+    Ok(true)
 }
 
 /// A save problem was answered or put off in one window: tell every window, so the others
@@ -1388,6 +1416,15 @@ mod lock_tests {
         for code in ["vault.locked", "vault.io", "input.invalid", "vault.conflict", "vault.missing"] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), None, "{code}: today's behaviour");
         }
+    }
+
+    #[test]
+    fn forget_mark_question_names_the_file_in_both_languages() {
+        let p = Path::new(r"\\server\team\RAK.rmvault");
+        let q = forget_mark_question(p);
+        assert!(q.starts_with("RAK vergisst den bekannten Stand dieser Tresor-Datei auf diesem PC."), "{q}");
+        assert!(q.contains("rechtmäßig ersetzt wurde.\n\nRAK forgets the known state of this vault file on this PC."), "{q}");
+        assert!(q.ends_with(&format!("replaced legitimately.\n\n{}", p.display())), "{q}");
     }
 
     #[test]
