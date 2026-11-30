@@ -1,29 +1,49 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
+import MergeConflictDialog from "../dialogs/MergeConflictDialog";
+import PasswordChangedDialog from "../dialogs/PasswordChangedDialog";
+import TeamUpgradeDialog from "../dialogs/TeamUpgradeDialog";
 import { errorKey } from "../i18n";
 import { pickNewVaultLocation } from "../lib/vaultFiles";
-import { useVault } from "../stores/vault";
+import { useVault, type SaveProblem } from "../stores/vault";
 import Modal from "./Modal";
 
-/**
- * Shown when a save could not reach the file: changed elsewhere (`conflict`) or gone,
- * e.g. USB stick unplugged (`missing`). Unsaved changes stay in memory meanwhile.
- */
+/** The save-problem dialog: the one that fits why the last save is still waiting. */
 export default function ConflictDialog() {
+  const saveProblem = useVault((s) => s.saveProblem);
+  switch (saveProblem) {
+    case null:
+      return null;
+    case "merge":
+      return <MergeConflictDialog />;
+    case "upgrade":
+      return <TeamUpgradeDialog />;
+    case "password":
+      return <PasswordChangedDialog />;
+    default:
+      return <FileProblemDialog problem={saveProblem} />;
+  }
+}
+
+/**
+ * The file could not be written: changed elsewhere by an older version (`conflict`), gone,
+ * e.g. USB stick unplugged (`missing`), or a colleague is writing it right now (`busy`).
+ * Unsaved changes stay in memory meanwhile.
+ */
+function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "password" | null> }) {
   const { t } = useTranslation();
-  const { saveProblem, setSaveProblem, refresh } = useVault();
+  const { problemWho, dismissProblem, answer } = useVault();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  if (!saveProblem) return null;
-
+  /** Without an answer (the change waits; the status bar offers to save it), or after reload. */
   const close = () => {
     setPassword("");
     setError(null);
     setCopied(false);
-    setSaveProblem(null);
+    dismissProblem();
   };
 
   const run = async (fn: () => Promise<void>) => {
@@ -39,14 +59,12 @@ export default function ConflictDialog() {
     run(async () => {
       await api.vaultReload(password);
       close();
-      await refresh();
     });
 
+  // Saves the change waiting in memory again; still busy → this dialog names the new holder.
   const retry = () =>
     run(async () => {
-      await api.vaultSave();
-      close();
-      await refresh();
+      await answer(() => api.vaultSave());
     });
 
   const saveCopy = () =>
@@ -57,7 +75,22 @@ export default function ConflictDialog() {
       setCopied(true);
     });
 
-  const missing = saveProblem === "missing";
+  if (problem === "busy") {
+    return (
+      <Modal title={t("conflict.busy_title")} onClose={close}>
+        <p>{t("conflict.busy_text", { who: problemWho ?? "?" })}</p>
+        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="actions">
+          <button onClick={close}>{t("common.close")}</button>
+          <button className="primary" onClick={retry} autoFocus>
+            {t("conflict.retry")}
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  const missing = problem === "missing";
 
   return (
     <Modal title={missing ? t("conflict.missing_title") : t("conflict.title")} onClose={close}>

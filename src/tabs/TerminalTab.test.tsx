@@ -131,6 +131,9 @@ const detail = (over: Partial<SessionDetail> = {}): SessionDetail => ({
   hasPassword: true,
   hasPrivateKey: false,
   hasPassphrase: false,
+  modifiedMs: 1000,
+  modifiedBy: null,
+  personal: { favorite: false, fontSize: null, insecureAck: false },
   ...over,
 });
 
@@ -360,6 +363,15 @@ test("save_font_size_command_stores_it_in_the_session", async () => {
   });
   act(() => tabCommands.send("t1", "saveFontSize"));
   await waitFor(() => expect(api.sessionSetFontSize).toHaveBeenCalledWith("s1", 15));
+  // saving keeps the connection: no new terminal, no reconnect
+  await act(async () => {});
+  expect(api.sshConnect).toHaveBeenCalledTimes(1);
+  // Ctrl+0 now goes back to the saved size
+  act(() => {
+    wheel(true, -100);
+    screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+  });
+  expect(screenState.term!.options.fontSize).toBe(15);
 });
 
 test("cancelling_the_folder_choice_starts_nothing", async () => {
@@ -370,4 +382,55 @@ test("cancelling_the_folder_choice_starts_nothing", async () => {
   await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
   expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("personal_font_size_wins", async () => {
+  screenState.wheel = null;
+  screenState.key = null;
+  screenState.term = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(
+    detail({
+      protocol: "ssh",
+      port: 22,
+      options: { ...DEFAULT_OPTIONS, fontSize: 14 },
+      personal: { favorite: false, fontSize: 18, insecureAck: false },
+    }),
+  );
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.key).not.toBeNull());
+  expect(screenState.term!.options.fontSize).toBe(18);
+  act(() => {
+    wheel(true, -100);
+  });
+  expect(screenState.term!.options.fontSize).toBe(19);
+  // Ctrl+0: back to the personal size, not the session default
+  act(() => {
+    screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+  });
+  expect(screenState.term!.options.fontSize).toBe(18);
+});
+
+test("personal_telnet_acknowledgement_skips_the_warning", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ personal: { favorite: false, fontSize: null, insecureAck: true } }));
+  open({});
+  await waitFor(() => expect(api.telnetConnect).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("reconnect_after_session_deleted_elsewhere_shows_not_found", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  // a colleague deletes the session; the background refresh drops it from the tree
+  act(() => useVault.setState({ tree: { folders: [], sessions: [] } }));
+  expect(useTabs.getState().tabs[0].state).toBe("connected");
+  expect(api.sshClose).not.toHaveBeenCalled();
+  act(() => tabCommands.send("t1", "disconnect"));
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(new ApiError("session.not_found"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  expect(await screen.findByText("The session no longer exists.")).toBeInTheDocument();
+  expect(useTabs.getState().tabs).toHaveLength(1);
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
 });

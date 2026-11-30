@@ -170,7 +170,7 @@ export default function VncTab({ tab }: { tab: Tab }) {
         const d = await api.sessionGet(tab.sessionId);
         setDetail(d);
         o = d.options;
-        acknowledged.current = d.options.insecureAck === true;
+        acknowledged.current = d.personal.insecureAck || d.options.insecureAck === true;
       } catch {
         // keep the defaults; the core reports a real problem when connecting
       }
@@ -205,7 +205,12 @@ export default function VncTab({ tab }: { tab: Tab }) {
     setWarning(false);
     if (tab.sessionId) {
       acknowledged.current = true;
-      api.sessionAckInsecure(tab.sessionId).catch(() => {});
+      // may ask the team-upgrade question (save-problem dialog)
+      const id = tab.sessionId;
+      useVault
+        .getState()
+        .mutate(() => api.sessionAckInsecure(id))
+        .catch(() => {});
     }
     connect();
   };

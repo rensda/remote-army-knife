@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-team-upgrade"
+description = "Enables the vault_team_upgrade command without any pre-configured scope."
+commands.allow = ["vault_team_upgrade"]
+
+[[permission]]
+identifier = "deny-vault-team-upgrade"
+description = "Denies the vault_team_upgrade command without any pre-configured scope."
+commands.deny = ["vault_team_upgrade"]

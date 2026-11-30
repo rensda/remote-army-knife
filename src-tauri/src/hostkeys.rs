@@ -84,6 +84,7 @@ mod tests {
             algorithm: alg.into(),
             fingerprint_sha256: fp.into(),
             added_ms: 0,
+            modified_by: None,
         }
     }
 

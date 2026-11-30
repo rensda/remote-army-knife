@@ -16,6 +16,9 @@ const detail: SessionDetail = {
   hasPrivateKey: false,
   hasPassphrase: false,
   options: DEFAULT_OPTIONS,
+  modifiedMs: 1000,
+  modifiedBy: null,
+  personal: { favorite: true, fontSize: null, insecureAck: false },
 };
 
 test("protocol change updates port only if port was still the old default", () => {

@@ -1,14 +1,49 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import { errorKey } from "../i18n";
 import { useTabs } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 
 const POLL_MS = 30_000;
+/** How long a note about the shared vault stays in the status line. */
+const VAULT_NOTE_MS = 10_000;
+
+/** `value` for 10 s after it was set; every event sets a new object. */
+function useBriefly<T>(value: T | null): T | null {
+  const [expired, setExpired] = useState<T | null>(null);
+  useEffect(() => {
+    if (value === null) return;
+    const id = window.setTimeout(() => setExpired(value), VAULT_NOTE_MS);
+    return () => window.clearTimeout(id);
+  }, [value]);
+  return value !== expired ? value : null;
+}
 
 export default function StatusBar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { status } = useVault();
+  const refreshed = useBriefly(useVault((s) => s.lastRefresh));
+  const restored = useBriefly(useVault((s) => s.restored));
+  // A change waits in the core with its dialog closed: until saved, offer to save it again.
+  const problemOpen = useVault((s) => s.saveProblem !== null);
+  const answer = useVault((s) => s.answer);
+  const [savingAgain, setSavingAgain] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const waiting = status.unsaved === true && !problemOpen;
+  const saveAgain = async () => {
+    if (savingAgain) return;
+    setSavingAgain(true);
+    setSaveError(null);
+    try {
+      // still waiting (busy, conflict, upgrade question …): its dialog opens again
+      await answer(() => api.vaultSave());
+    } catch (e) {
+      setSaveError(e instanceof ApiError ? e.code : "unknown");
+    } finally {
+      setSavingAgain(false);
+    }
+  };
   const activeTab = useTabs((s) => s.tabs.find((x) => x.id === s.activeId));
   const [remaining, setRemaining] = useState<number | null>(null);
 
@@ -95,10 +130,28 @@ export default function StatusBar() {
     left = parts.join(" · ");
   }
 
+  let refreshLine: string | null = null;
+  if (refreshed) {
+    const time = new Date(refreshed.at).toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
+    refreshLine = refreshed.by
+      ? t("status.refreshed", { who: refreshed.by, time })
+      : t("status.refreshed_unknown", { time });
+  }
+
   return (
     <footer className="statusbar">
       <span>{left}</span>
       {warn && <span className="warn-text">{warn}</span>}
+      {refreshLine && <span role="status">{refreshLine}</span>}
+      {restored && <span role="status">{t("status.restored", { names: restored.join(", ") })}</span>}
+      {waiting && (
+        <>
+          <span className="warn-text">{saveError ? t(errorKey(saveError)) : t("status.pending")}</span>
+          <button className="statusbar-action" onClick={saveAgain} disabled={savingAgain}>
+            {t("status.save_again")}
+          </button>
+        </>
+      )}
       <span className="spacer" />
       <span>{t("status.vault", { name: status.name ?? "" })}</span>
       <span>
