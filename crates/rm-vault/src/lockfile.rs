@@ -21,12 +21,6 @@ pub fn lock_path(vault: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn host_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "unknown".into())
-}
-
 pub fn read(vault: &Path) -> Option<LockHolder> {
     let text = fs::read_to_string(lock_path(vault)).ok()?;
     let mut lines = text.lines();
@@ -38,13 +32,15 @@ pub fn read(vault: &Path) -> Option<LockHolder> {
     Some(LockHolder { host, pid })
 }
 
-pub fn write(vault: &Path) -> io::Result<()> {
-    fs::write(lock_path(vault), format!("{}\n{}\n", host_name(), std::process::id()))
+/// Name `host` (this computer, from the app's platform layer) and this process as holder.
+pub fn write(vault: &Path, host: &str) -> io::Result<()> {
+    fs::write(lock_path(vault), format!("{}\n{}\n", host, std::process::id()))
 }
 
-/// Remove the lock file if it is ours. Errors are ignored: a stale lock is harmless.
-pub fn remove(vault: &Path) {
-    if read(vault).is_some_and(|h| h.pid == std::process::id() && h.host == host_name()) {
+/// Remove the lock file if it is ours (`host`, this process). Errors are ignored: a stale
+/// lock is harmless.
+pub fn remove(vault: &Path, host: &str) {
+    if read(vault).is_some_and(|h| h.pid == std::process::id() && h.host == host) {
         let _ = fs::remove_file(lock_path(vault));
     }
 }

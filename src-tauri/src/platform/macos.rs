@@ -153,9 +153,75 @@ pub fn current_input_source_id() -> Option<String> {
     }
 }
 
+#[link(name = "SystemConfiguration", kind = "framework")]
+unsafe extern "C" {
+    fn SCDynamicStoreCopyComputerName(store: *const c_void, encoding: *mut u32) -> CFStringRef;
+}
+
+/// The computer name from System Settings → General → Sharing (e.g. "MacBook Air René"),
+/// what colleagues see in the Finder; else the host name without its domain.
+pub fn computer_name() -> Option<String> {
+    // SAFETY: a NULL store asks a temporary session; NULL encoding is allowed. The result is
+    // a +1 CFString (Create rule) or NULL.
+    let name = unsafe {
+        let s = SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut());
+        (!s.is_null()).then(|| CFString::wrap_under_create_rule(s).to_string())
+    };
+    super::non_empty(name).or_else(short_host_name)
+}
+
+/// `gethostname` up to the first dot ("Mac.example.local" → "Mac").
+fn short_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is writable for its whole length.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let full = String::from_utf8_lossy(&buf[..end]);
+    super::non_empty(full.split('.').next().map(str::to_string))
+}
+
+/// The login name: `env` (the `USER` variable) if set, else the account of this process.
+pub fn user_name_from(env: Option<String>) -> Option<String> {
+    super::non_empty(env).or_else(account_name)
+}
+
+/// Login name of the current uid from the account database (`getpwuid_r`).
+fn account_name() -> Option<String> {
+    // SAFETY: `pwd` and `buf` live for the whole call; on success `pw_name` points into `buf`
+    // and is copied before `buf` goes away.
+    unsafe {
+        let mut pwd: libc::passwd = std::mem::zeroed();
+        let mut buf = vec![0 as libc::c_char; 4096];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result);
+        if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
+            return None;
+        }
+        super::non_empty(std::ffi::CStr::from_ptr(pwd.pw_name).to_str().ok().map(str::to_string))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_name_is_known() {
+        let n = computer_name();
+        assert!(n.as_deref().is_some_and(|n| !n.is_empty() && !n.contains('\n')), "{n:?}");
+        let h = short_host_name();
+        assert!(h.as_deref().is_some_and(|h| !h.is_empty() && !h.contains('.')), "{h:?}");
+    }
+
+    #[test]
+    fn user_name_falls_back_to_the_account() {
+        let account = account_name().expect("the test process has an account");
+        assert_eq!(user_name_from(None).as_deref(), Some(account.as_str()));
+        assert_eq!(user_name_from(Some("  ".into())).as_deref(), Some(account.as_str()));
+        assert_eq!(user_name_from(Some("jdoe".into())).as_deref(), Some("jdoe"));
+    }
 
     #[test]
     fn notifications_map_to_platform_events() {
