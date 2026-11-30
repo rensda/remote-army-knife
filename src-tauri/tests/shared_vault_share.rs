@@ -17,6 +17,11 @@
 //! `docs/superpowers/spikes/2026-11-29-plan9-acceptance.md`. The dialogs themselves are
 //! covered by the UI tests; this proves the core over a real share (write lock, rename,
 //! change detection by size and modification time).
+//!
+//! Plan 10 adds three steps (`docs/superpowers/spikes/2026-11-30-plan10-acceptance.md`): a
+//! rollback over the share with write-back, a restore from a backup, and the target question
+//! after a colleague changed a session's host. The vault and its side files are removed at
+//! the end.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -212,6 +217,77 @@ fn acceptance_on_a_network_share() {
     assert_eq!(names(&b.lock().unwrap()), names(&a.lock().unwrap()));
     println!("7 ok: password change reported once, reopen with the new password");
 
+    // 9. Plan 10 (H1): the file is put back to its previous state (here: `.bak` copied over
+    // it, as a restored NAS snapshot would). Both clients refuse it; "Meinen Stand
+    // zurückschreiben" repairs it and the other client then takes the file.
+    a.lock().unwrap().session_save(input("rueck-1", "rueck-1")).unwrap();
+    a.lock().unwrap().session_save(input("rueck-2", "rueck-2")).unwrap();
+    let (event, _) = poll(&b, &mut pw_b, Duration::from_secs(10));
+    assert!(matches!(event, Some(Event::Refreshed { .. })), "B saw the newest state (its mark): {event:?}");
+    let _ = poll(&a, &mut pw_a, Duration::from_secs(10));
+    let newest = names(&a.lock().unwrap());
+    assert_eq!(names(&b.lock().unwrap()), newest);
+    std::fs::copy(rm_vault::store::bak_path(&vault), &vault).unwrap();
+    let (event, _) = poll(&a, &mut pw_a, Duration::from_secs(10));
+    let Some(Event::RolledBack { file, mark }) = event else { panic!("A reports the rollback on refresh: {event:?}") };
+    assert!(file < mark, "file {file} below mark {mark}");
+    let err = a.lock().unwrap().session_save(input("nicht-speichern", "x")).unwrap_err();
+    assert_eq!(err.code, "vault.rolled_back", "A is refused on save too");
+    b.lock().unwrap().vault_lock();
+    let err = b.lock().unwrap().vault_open(&vault, MASTER_NEW).unwrap_err();
+    assert_eq!((err.code.as_str(), err.other_key), ("vault.rolled_back", Some(false)), "B reports it on open");
+    println!("9a ok: both clients refuse the old file (file {file}, mark {mark})");
+    a.lock().unwrap().vault_write_back().unwrap();
+    pw_b = None;
+    b.lock().unwrap().vault_open(&vault, MASTER_NEW).unwrap();
+    assert!(!a.lock().unwrap().vault_status().unsaved);
+    assert!(names(&a.lock().unwrap()).contains(&"nicht-speichern".to_string()), "A's state is written back");
+    assert_eq!(names(&b.lock().unwrap()), names(&a.lock().unwrap()), "B accepts the written-back file");
+    println!("9 ok: write-back repaired the file, B opens it");
+
+    // 10. Restore from a backup (service level: the pick and the confirmation are the two
+    // steps behind the native dialogs). The other client takes it as the newest state.
+    let backup = local.path().join("sicherung.rmvault");
+    a.lock().unwrap().vault_export(&backup).unwrap();
+    let kept = names(&a.lock().unwrap());
+    a.lock().unwrap().session_save(input("nach-sicherung", "nach-sicherung")).unwrap();
+    let info = a.lock().unwrap().vault_restore_pick(&backup, MASTER_NEW).unwrap();
+    assert_eq!(info.sessions, kept.len());
+    assert!(names(&a.lock().unwrap()).contains(&"nach-sicherung".to_string()), "nothing changed by the pick");
+    let before = revision(&vault);
+    a.lock().unwrap().vault_restore_confirm().unwrap();
+    assert_eq!(names(&a.lock().unwrap()), kept);
+    assert!(revision(&vault) > before, "written above the older revision");
+    let (event, _) = poll(&b, &mut pw_b, Duration::from_secs(10));
+    assert!(matches!(event, Some(Event::Refreshed { .. })), "B takes the restore, no rollback: {event:?}");
+    assert_eq!(names(&b.lock().unwrap()), kept);
+    println!("10 ok: restored from the backup, B follows");
+
+    // 11. Plan 10 (M5): B changes the host of a session with a stored password. A's connect
+    // is asked about the new target; after A confirmed it, it is not asked again.
+    let with_pw = |svc: &VaultService, id: Option<&str>, host: &str| {
+        let mut i = id.map(|id| edit(svc, id, "ziel")).unwrap_or_else(|| input("ziel", host));
+        i.host = host.into();
+        i.auth = AuthInput { kind: AuthKind::Password, password: id.is_none().then(|| "geheim-1".into()), private_key: None, passphrase: None, credential_id: None };
+        i
+    };
+    let first = with_pw(&a.lock().unwrap(), None, "ziel-alt.example");
+    let ziel = a.lock().unwrap().session_save(first).unwrap();
+    assert!(a.lock().unwrap().connect_params(&ziel, 80, 24, false).is_ok(), "A's own save confirmed the target");
+    let _ = poll(&b, &mut pw_b, Duration::from_secs(10));
+    let changed = with_pw(&b.lock().unwrap(), Some(&ziel), "ziel-neu.example");
+    b.lock().unwrap().session_save(changed).unwrap();
+    let _ = poll(&a, &mut pw_a, Duration::from_secs(10));
+    let err = a.lock().unwrap().connect_params(&ziel, 80, 24, false).unwrap_err();
+    assert_eq!(err.code, "session.target_unconfirmed");
+    let asked = err.target.expect("by, old, new, token");
+    assert_eq!(asked.old.as_ref().map(|t| t.host.as_str()), Some("ziel-alt.example"));
+    assert_eq!(asked.new.host, "ziel-neu.example");
+    println!("11a ok: target question by {:?}: {:?} -> {}", asked.by, asked.old.map(|t| t.host), asked.new.host);
+    a.lock().unwrap().session_confirm_target(&ziel, &asked.token).unwrap();
+    assert!(a.lock().unwrap().connect_params(&ziel, 80, 24, false).is_ok(), "confirmed: not asked again");
+    println!("11 ok: confirmed target is not asked again");
+
     // 8. RAK 1.1 knows formats up to 2 and refuses this file.
     assert_eq!(version(&vault), 3);
     println!("8 ok: file format 3 (RAK 1.1 reads up to 2)");
@@ -228,4 +304,9 @@ fn acceptance_on_a_network_share() {
         .filter(|n| n.starts_with(&run))
         .collect();
     assert!(leftovers.is_empty(), "nothing left on the share: {leftovers:?}");
+}
+
+/// The revision in the file's header.
+fn revision(path: &std::path::Path) -> u64 {
+    rm_vault::peek(&std::fs::read(path).unwrap()).unwrap().revision
 }
