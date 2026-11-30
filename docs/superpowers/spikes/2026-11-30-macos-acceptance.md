@@ -1,6 +1,6 @@
 # Abnahme macOS-Version RAK 1.2.0
 
-**Plan:** macOS-Port, Task 11 · **Branch:** `feature/macos` · **Artefakte:** `dist-release/1.2.0/` (`npm run release:mac`)
+**Plan:** macOS-Port, Task 11 · **Branch:** `feature/macos` · **Artefakte:** `dist-release/1.2.0-macos/` (`npm run release:mac`)
 
 Alle Ergebnisfelder sind für den Auftraggeber am Mac (bzw. am Windows-Rechner) auszufüllen.
 
@@ -8,7 +8,7 @@ Alle Ergebnisfelder sind für den Auftraggeber am Mac (bzw. am Windows-Rechner) 
 
 | Prüfung | Ergebnis |
 |---------|----------|
-| `npm run check` (Mac) | siehe Bericht Task 11 |
+| `npm run check` (Mac) | ✔ grün am 2026-11-30 (Exit 0; Rust 574 bestanden, 0 fehlgeschlagen; Vitest 395/395) |
 
 ## Abnahme am Mac
 
