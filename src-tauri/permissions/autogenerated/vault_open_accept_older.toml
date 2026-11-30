@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-open-accept-older"
+description = "Enables the vault_open_accept_older command without any pre-configured scope."
+commands.allow = ["vault_open_accept_older"]
+
+[[permission]]
+identifier = "deny-vault-open-accept-older"
+description = "Denies the vault_open_accept_older command without any pre-configured scope."
+commands.deny = ["vault_open_accept_older"]

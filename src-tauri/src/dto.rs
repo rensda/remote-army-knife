@@ -379,20 +379,30 @@ pub struct KnownHostDto {
 
 /// Error returned to the UI: a stable code that the UI translates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommandError {
     pub code: String,
     /// `Benutzer@Rechner` the message names: who holds the write lock (`vault.busy`) or
     /// changed the record (`*.changed_elsewhere`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
+    /// `vault.rolled_back`: the file's revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<u64>,
+    /// `vault.rolled_back`: the newest revision this PC saw (its high-water mark).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<u64>,
+    /// `vault.rolled_back`: the file uses another key (an earlier master password).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_key: Option<bool>,
 }
 
 impl CommandError {
     pub fn new(code: &str) -> Self {
-        CommandError { code: code.to_string(), who: None }
+        Self::with_who(code, None)
     }
     pub fn with_who(code: &str, who: Option<String>) -> Self {
-        CommandError { code: code.to_string(), who }
+        CommandError { code: code.to_string(), who, file: None, mark: None, other_key: None }
     }
     pub fn locked() -> Self {
         Self::new("vault.locked")
@@ -412,6 +422,12 @@ impl From<&VaultError> for CommandError {
     fn from(e: &VaultError) -> Self {
         match e {
             VaultError::Busy { holder } => CommandError::with_who(e.code(), Some(holder.clone())),
+            VaultError::RolledBack { file, mark, other_key } => CommandError {
+                file: Some(*file),
+                mark: Some(*mark),
+                other_key: Some(*other_key),
+                ..CommandError::new(e.code())
+            },
             _ => CommandError::new(e.code()),
         }
     }

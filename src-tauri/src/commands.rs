@@ -112,6 +112,12 @@ impl AppState {
         self.svc().vault_open(path, password)
     }
 
+    /// [`Self::open_vault`] for a file below the high-water mark the user chose to take over.
+    pub fn open_vault_accept_older(&self, path: &Path, password: &str) -> Res<OpenResult> {
+        self.forget_vault_secrets();
+        self.svc().vault_open_accept_older(path, password)
+    }
+
     pub fn create_vault(&self, path: &Path, password: &str) -> Res<VaultStatus> {
         self.forget_vault_secrets();
         self.svc().vault_create(path, password)
@@ -169,22 +175,30 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
 }
 
 /// Errors after which a change waits in memory for the user's decision (upgrade question,
-/// write lock busy, merge conflict, master password changed): code and `who`.
+/// write lock busy, merge conflict, master password changed, file put back below the
+/// high-water mark): code and `who`.
 pub fn kept_change_problem(e: &CommandError) -> Option<(String, Option<String>)> {
-    const WAITING: [&str; 4] = ["vault.upgrade_question", "vault.busy", "vault.merge_conflict", "vault.password_changed"];
+    const WAITING: [&str; 5] =
+        ["vault.upgrade_question", "vault.busy", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"];
     WAITING.contains(&e.code.as_str()).then(|| (e.code.clone(), e.who.clone()))
+}
+
+/// Payload of `vault-save-problem`: `code`, `who`, and for `vault.rolled_back` the
+/// revisions `file` and `mark` the message names.
+pub fn problem_payload(e: &CommandError) -> serde_json::Value {
+    serde_json::json!({ "code": e.code, "who": e.who, "file": e.file, "mark": e.mark })
 }
 
 /// A save a connection makes on its own (trusted host key or certificate, password saved
 /// after login): no UI call waits for its result. A change that waits for the user's
-/// decision is announced to every window as `vault-save-problem { code, who }`, so the
-/// dialog appears and it is not left in memory until a lock writes a recovery copy.
+/// decision is announced to every window as `vault-save-problem { code, who, file, mark }`,
+/// so the dialog appears and it is not left in memory until a lock writes a recovery copy.
 /// Other failures (vault locked meanwhile) are ignored as before.
 pub fn save_in_background(app: &AppHandle, call: impl FnOnce(&mut VaultService) -> Res<()>) {
     let state = app.state::<AppState>();
     if let Err(e) = saving(app, &state, call) {
-        if let Some((code, who)) = kept_change_problem(&e) {
-            let _ = app.emit("vault-save-problem", serde_json::json!({ "code": code, "who": who }));
+        if kept_change_problem(&e).is_some() {
+            let _ = app.emit("vault-save-problem", problem_payload(&e));
         }
     }
 }
@@ -220,6 +234,19 @@ pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, p
 pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
     let r = state.open_vault(&path, &password);
+    state.touch();
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
+    r
+}
+
+/// After `vault.rolled_back` with `otherKey: false` and the user's second confirmation: open
+/// the older file anyway and write it back at once above the high-water mark.
+#[tauri::command(async)]
+pub fn vault_open_accept_older(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
+    let password = Zeroizing::new(password);
+    let r = state.open_vault_accept_older(&path, &password);
     state.touch();
     if r.is_ok() {
         let _ = app.emit("vault-unlocked", ());
@@ -284,6 +311,41 @@ pub fn vault_team_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bo
 pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
     let password = Zeroizing::new(password);
     saving(&app, &state, |svc| svc.vault_reopen(&password))
+}
+
+/// "Meinen Stand zurückschreiben" (after `vault.rolled_back` while the vault is open).
+#[tauri::command(async)]
+pub fn vault_write_back(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_write_back())
+}
+
+/// "Aus Sicherung wiederherstellen…" (unlocked vault only): the core lets the user pick the
+/// backup file in its own dialog (`*.rmvault`, `*.bak`); `password` is that backup's master
+/// password. `false`: the dialog was cancelled, nothing changed.
+#[tauri::command]
+pub async fn vault_restore_backup(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<bool> {
+    let password = Zeroizing::new(password);
+    let start = {
+        let status = state.svc().vault_status();
+        if !status.unlocked {
+            return Err(CommandError::locked());
+        }
+        status.path.map(PathBuf::from).and_then(|p| p.parent().map(Path::to_path_buf))
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().add_filter("RAK", &["rmvault", "bak"]);
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(w) = main_window(&app) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_file(move |r| {
+        let _ = tx.send(r);
+    });
+    let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(false) };
+    saving(&app, &state, |svc| svc.vault_restore_from(&backup, &password))?;
+    Ok(true)
 }
 
 /// A save problem was answered or put off in one window: tell every window, so the others
@@ -1281,9 +1343,16 @@ mod lock_tests {
 
     #[test]
     fn saves_while_connecting_report_the_problems_the_user_must_decide() {
-        for code in ["vault.upgrade_question", "vault.merge_conflict", "vault.password_changed"] {
+        for code in ["vault.upgrade_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
         }
+        let rolled_back = CommandError::from(rm_vault::VaultError::RolledBack { file: 4, mark: 7, other_key: false });
+        assert_eq!(
+            problem_payload(&rolled_back),
+            serde_json::json!({ "code": "vault.rolled_back", "who": null, "file": 4, "mark": 7 })
+        );
+        let busy_payload = problem_payload(&CommandError::with_who("vault.busy", Some("kollege@pc2".into())));
+        assert_eq!(busy_payload, serde_json::json!({ "code": "vault.busy", "who": "kollege@pc2", "file": null, "mark": null }));
         let busy = CommandError::with_who("vault.busy", Some("kollege@pc2".into()));
         assert_eq!(kept_change_problem(&busy), Some(("vault.busy".into(), Some("kollege@pc2".into()))));
         for code in ["vault.locked", "vault.io", "input.invalid", "vault.conflict", "vault.missing"] {

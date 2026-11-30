@@ -794,6 +794,222 @@ fn stamp_follows_own_reads_and_writes() {
     assert_ne!(b.stamp(), Some(file_stamp(&p).unwrap()), "B sees that the file changed");
 }
 
+// ----- high-water mark: a file put back to an older state (plan 10, H1) ----------------
+
+fn known_host(host: &str) -> KnownHost {
+    KnownHost {
+        id: Uuid::new_v4(),
+        host: host.into(),
+        port: 22,
+        kind: TrustKind::SshHostKey,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "SHA256:x".into(),
+        added_ms: 1,
+        modified_by: None,
+    }
+}
+
+#[test]
+fn older_file_is_refused_on_refresh_save_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let older = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut b, s1).name = "from-b".into();
+    b.save().unwrap();
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(a.refresh_from(&bytes, stamp).unwrap(), Refreshed::Updated { .. }));
+    let mark = revision_of(&p);
+    assert_eq!(a.floor().revision, mark);
+
+    // B puts the older copy back over the file.
+    fs::write(&p, &older).unwrap();
+    let file = revision_of(&p);
+    assert!(file < mark);
+    let (bytes, stamp) = probe(&p);
+    match a.refresh_from(&bytes, stamp) {
+        Err(VaultError::RolledBack { file: f, mark: m, other_key: false }) => assert_eq!((f, m), (file, mark)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(find(&a.data, s1).name, "from-b", "nothing taken over");
+
+    find_mut(&mut a, s2).name = "from-a".into();
+    assert!(matches!(a.save(), Err(VaultError::RolledBack { other_key: false, .. })));
+    assert_eq!(fs::read(&p).unwrap(), older, "nothing written");
+    assert!(!writelock::writing_path(&p).exists(), "the write lock is released");
+    assert!(matches!(a.reopen("pw"), Err(VaultError::RolledBack { other_key: false, .. })));
+    assert_eq!(fs::read(&p).unwrap(), older, "nothing written");
+    assert_eq!(find(&a.data, s2).name, "from-a", "the own change stays in memory");
+    assert_eq!(a.floor().revision, mark, "the floor stays");
+    assert_eq!(VaultError::RolledBack { file, mark, other_key: false }.code(), "vault.rolled_back");
+}
+
+#[test]
+fn same_revision_other_key_is_a_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    // A copy gets another master password: it ends at the revision A's next save writes.
+    let copy = dir.path().join("copy.rmvault");
+    fs::copy(&p, &copy).unwrap();
+    UnlockedVault::open(&copy, "pw").unwrap().change_password("neu", kdf()).unwrap();
+    find_mut(&mut a, s1).name = "x".into();
+    a.save().unwrap();
+    assert_eq!(revision_of(&copy), revision_of(&p));
+    let mark = revision_of(&p);
+    fs::copy(&copy, &p).unwrap();
+
+    let (bytes, stamp) = probe(&p);
+    match a.refresh_from(&bytes, stamp) {
+        Err(VaultError::RolledBack { file, mark: m, other_key: true }) => assert_eq!((file, m), (mark, mark)),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(a.save(), Err(VaultError::RolledBack { other_key: true, .. })));
+    assert!(matches!(a.reopen("neu"), Err(VaultError::RolledBack { other_key: true, .. })), "not even tried");
+
+    // From the header alone, without any key: what the open-time check uses.
+    let floor = a.floor();
+    let theirs = peek(&fs::read(&p).unwrap()).unwrap();
+    assert_eq!(theirs.revision, mark);
+    assert_ne!(theirs.key, floor.key);
+    assert!(floor.refuses(&theirs));
+    assert!(!floor.refuses(&floor));
+    let r = UnlockedVault::open_above(&p, "neu", Some(floor), true);
+    assert!(matches!(r, Err(VaultError::RolledBack { other_key: true, .. })), "never with another key");
+    assert!(UnlockedVault::open_above(&p, "neu", None, false).is_ok(), "first contact: nothing is checked");
+}
+
+#[test]
+fn a_floor_from_before_counts_until_the_vault_is_above_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let own = a.floor();
+    assert_eq!(own, peek(&fs::read(&p).unwrap()).unwrap(), "without a floor: the state read");
+    let seen = Floor { revision: own.revision + 5, ..own };
+    a.set_floor(Some(seen));
+    assert_eq!(a.floor(), seen);
+    find_mut(&mut a, s1).name = "x".into();
+    let before = fs::read(&p).unwrap();
+    match a.save() {
+        Err(VaultError::RolledBack { file, mark, other_key: false }) => assert_eq!((file, mark), (own.revision, seen.revision)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(&p).unwrap(), before);
+    a.write_back().unwrap();
+    assert_eq!(revision_of(&p), seen.revision + 1);
+    assert_eq!(a.floor().revision, seen.revision + 1, "its own state is above the old floor now");
+    a.set_floor(None);
+    assert_eq!(a.floor().revision, seen.revision + 1);
+}
+
+#[test]
+fn key_fingerprint_covers_salt_and_kdf_parameters() {
+    let a = key_fingerprint(&[1; 32], &KdfParams::MIN);
+    assert_eq!(a, key_fingerprint(&[1; 32], &KdfParams::MIN));
+    assert_ne!(a, key_fingerprint(&[2; 32], &KdfParams::MIN));
+    assert_ne!(a, key_fingerprint(&[1; 32], &KdfParams { t_cost: 4, ..KdfParams::MIN }));
+}
+
+#[test]
+fn write_back_puts_own_state_above_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let older = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "saved".into();
+    a.save().unwrap();
+    let mark = a.floor().revision;
+    let (bytes, stamp) = probe(&p);
+    b.refresh_from(&bytes, stamp).unwrap();
+    let bak = fs::read(rm_vault::store::bak_path(&p)).unwrap();
+
+    fs::write(&p, &older).unwrap();
+    find_mut(&mut a, s2).name = "pending".into();
+    assert!(matches!(a.save(), Err(VaultError::RolledBack { .. })));
+    a.write_back().unwrap();
+
+    assert_eq!(revision_of(&p), mark + 1);
+    assert_eq!(a.floor().revision, mark + 1);
+    let d = on_disk(&p, "pw");
+    assert_eq!((find(&d, s1).name.as_str(), find(&d, s2).name.as_str()), ("saved", "pending"));
+    assert_eq!(find(&d, s2).modified_by.as_deref(), Some("a@pc1"));
+    assert_eq!(fs::read(rm_vault::store::bak_path(&p)).unwrap(), bak, "the older file does not become the .bak");
+    assert!(!writelock::writing_path(&p).exists());
+    // A colleague takes it over as the newest state.
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Updated { .. }));
+    assert_eq!(find(&b.data, s2).name, "pending");
+
+    // An older file opened on purpose (same key) is written back above the floor.
+    fs::write(&p, &older).unwrap();
+    let floor = a.floor();
+    assert!(matches!(UnlockedVault::open_above(&p, "pw", Some(floor), false), Err(VaultError::RolledBack { .. })));
+    let mut c = UnlockedVault::open_above(&p, "pw", Some(floor), true).unwrap();
+    assert_eq!(c.floor(), floor, "the floor it was opened with");
+    assert_eq!(find(&c.data, s1).name, "s1");
+    c.write_back().unwrap();
+    assert_eq!(revision_of(&p), mark + 2);
+    assert_eq!(find(&on_disk(&p, "pw"), s1).name, "s1", "the older state is the newest now");
+}
+
+#[test]
+fn write_back_after_a_colleague_wrote_back_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let older = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "saved".into();
+    a.save().unwrap();
+    let (bytes, stamp) = probe(&p);
+    b.refresh_from(&bytes, stamp).unwrap();
+    fs::write(&p, &older).unwrap();
+    // Both see the rollback with a change of their own; B writes back first.
+    find_mut(&mut a, s1).name = "from-a".into();
+    find_mut(&mut b, s2).name = "from-b".into();
+    b.write_back().unwrap();
+    let after_b = revision_of(&p);
+
+    a.write_back().unwrap();
+
+    assert_eq!(revision_of(&p), after_b + 1);
+    let d = on_disk(&p, "pw");
+    assert_eq!((find(&d, s1).name.as_str(), find(&d, s2).name.as_str()), ("from-a", "from-b"), "B's state is not lost");
+}
+
+#[test]
+fn replace_content_keeps_the_vault_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, _, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let id = a.data.vault_id;
+    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None };
+    let backup = VaultData {
+        vault_id: Some(Uuid::new_v4()),
+        folders: vec![folder],
+        sessions: vec![session("from-backup")],
+        credentials: vec![credential("c", "geheim")],
+        known_hosts: vec![known_host("web01")],
+        ..VaultData::default()
+    };
+
+    a.replace_content(backup);
+
+    assert_eq!(a.data.vault_id, id);
+    let names: Vec<&str> = a.data.sessions.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["from-backup"]);
+    assert_eq!((a.data.folders.len(), a.data.credentials.len(), a.data.known_hosts.len()), (1, 1, 1));
+    a.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert_eq!(d.vault_id, id);
+    assert_eq!(d.sessions[0].name, "from-backup");
+    assert_eq!(d.known_hosts[0].host, "web01");
+    assert_eq!(version_byte(&p), 3);
+}
+
 #[test]
 fn recovery_copy_shares_key_across_version_switches() {
     let dir = tempfile::tempdir().unwrap();

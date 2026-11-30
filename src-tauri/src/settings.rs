@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rm_vault::Uuid;
+use rm_vault::{Floor, Uuid};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -99,6 +99,67 @@ pub struct Settings {
     /// This user's own values for sessions of team vaults: `vault_id` → session `id` →
     /// values. They never go into the shared file.
     pub personal: HashMap<String, HashMap<String, PersonalSession>>,
+    /// High-water marks: the newest state this PC saw of each vault file, by
+    /// [`mark_key`]. A file below it was put back and is not taken over. Owned by the core.
+    pub marks: HashMap<String, MarkDto>,
+}
+
+/// The newest state of a vault file seen on this PC (see [`rm_vault::Floor`]). Nothing
+/// secret: a revision and a fingerprint of the data key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkDto {
+    pub revision: u64,
+    /// [`rm_vault::key_fingerprint`], hex.
+    pub key: String,
+}
+
+impl From<Floor> for MarkDto {
+    fn from(f: Floor) -> Self {
+        MarkDto { revision: f.revision, key: f.key.iter().map(|b| format!("{b:02x}")).collect() }
+    }
+}
+
+impl MarkDto {
+    /// `None` if the key is not 64 hex digits (a hand-edited file).
+    pub fn floor(&self) -> Option<Floor> {
+        let hex = self.key.as_bytes();
+        if hex.len() != 64 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        for (i, pair) in hex.chunks(2).enumerate() {
+            key[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Floor { revision: self.revision, key })
+    }
+}
+
+/// How a vault file is named in the marks: `std::fs::canonicalize` (or the path as given if
+/// that fails), without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), in lower case. The same
+/// file written differently (case, `\\?\`, a trailing dot, a short name) gets the same name.
+pub fn canonical_path(path: &Path) -> String {
+    let s = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+    let s = match (s.strip_prefix(r"\\?\UNC\"), s.strip_prefix(r"\\?\")) {
+        (Some(unc), _) => format!(r"\\{unc}"),
+        (None, Some(local)) => local.to_string(),
+        (None, None) => s,
+    };
+    s.to_lowercase()
+}
+
+/// Key of a mark: `"{vault_id}|{canonical path}"`, `"|{canonical path}"` without a
+/// `vault_id`. Copies, exports and recovery copies lie elsewhere: marks of their own.
+pub fn mark_key(vault_id: Option<Uuid>, canonical: &str) -> String {
+    match vault_id {
+        Some(id) => format!("{id}|{canonical}"),
+        None => format!("|{canonical}"),
+    }
+}
+
+/// The canonical path part of a mark key.
+fn path_of(key: &str) -> &str {
+    key.split_once('|').map_or(key, |(_, p)| p)
 }
 
 /// What a user sets for a session of a team vault for themselves; `None` = the vault's
@@ -125,6 +186,7 @@ impl Default for Settings {
             copy_on_select: true,
             pending_recovery: None,
             personal: HashMap::new(),
+            marks: HashMap::new(),
         }
     }
 }
@@ -171,6 +233,37 @@ impl Settings {
 
     pub fn personal_session_mut(&mut self, vault: Uuid, session: Uuid) -> &mut PersonalSession {
         self.personal.entry(vault.to_string()).or_default().entry(session.to_string()).or_default()
+    }
+
+    /// The mark of the vault file at `canonical` ([`canonical_path`]). Looked up before the
+    /// file is decrypted, so before its `vault_id` is known: the highest one kept for that
+    /// path under any `vault_id`.
+    pub fn mark_for_path(&self, canonical: &str) -> Option<Floor> {
+        self.marks
+            .iter()
+            .filter(|(k, _)| path_of(k) == canonical)
+            .filter_map(|(_, m)| m.floor())
+            .max_by_key(|f| f.revision)
+    }
+
+    /// Raise the mark `key` ([`mark_key`]) to `floor`. A mark only rises: a lower or equal
+    /// revision changes nothing. Marks of the same file under another `vault_id` that are
+    /// not above it any more go (the vault became a team vault, or took over a colleague's
+    /// `vault_id`). Returns whether anything changed.
+    pub fn raise_mark(&mut self, key: String, floor: Floor) -> bool {
+        let higher = self.marks.get(&key).and_then(MarkDto::floor).is_none_or(|m| floor.revision > m.revision);
+        if !higher {
+            return false;
+        }
+        let path = path_of(&key).to_string();
+        self.marks.retain(|k, m| *k == key || path_of(k) != path || m.revision > floor.revision);
+        self.marks.insert(key, MarkDto::from(floor));
+        true
+    }
+
+    /// A new vault was created at `canonical`: the marks of what lay there before go.
+    pub fn forget_marks_of_path(&mut self, canonical: &str) {
+        self.marks.retain(|k, _| path_of(k) != canonical);
     }
 
     /// The own values kept for the team vault `from` now belong to `to` (a save merged with
@@ -361,7 +454,35 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "pendingRecovery", "personal", "recentVaults"]);
+        assert_eq!(keys, ["autolockMinutes", "copyOnSelect", "language", "marks", "pendingRecovery", "personal", "recentVaults"]);
+    }
+
+    fn floor(revision: u64, key: u8) -> Floor {
+        Floor { revision, key: [key; 32] }
+    }
+
+    #[test]
+    fn marks_only_rise_and_are_found_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = Settings::default();
+        assert_eq!(s.mark_for_path(r"\\server\team\a.rmvault"), None);
+        assert!(s.raise_mark(mark_key(None, r"\\server\team\a.rmvault"), floor(3, 1)));
+        assert!(s.raise_mark(mark_key(Some(id), r"\\server\team\a.rmvault"), floor(5, 1)));
+        assert!(!s.raise_mark(mark_key(Some(id), r"\\server\team\a.rmvault"), floor(4, 2)), "never lowered");
+        assert!(!s.raise_mark(mark_key(Some(id), r"\\server\team\a.rmvault"), floor(5, 2)), "nor changed at the same revision");
+        assert!(s.raise_mark(mark_key(Some(other), r"\\server\team\b.rmvault"), floor(9, 3)));
+        assert_eq!(s.mark_for_path(r"\\server\team\a.rmvault"), Some(floor(5, 1)));
+        assert_eq!(s.marks.len(), 2, "the lower mark of the same file under its old vault_id is gone: {:?}", s.marks);
+        s.save(dir.path()).unwrap();
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.mark_for_path(r"\\server\team\b.rmvault"), Some(floor(9, 3)));
+        let json = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(json.contains(&"03".repeat(32)), "{json}");
+        // A new vault created at a path: the marks of what was there before are dropped.
+        s.forget_marks_of_path(r"\\server\team\a.rmvault");
+        assert_eq!(s.mark_for_path(r"\\server\team\a.rmvault"), None);
+        assert!(s.mark_for_path(r"\\server\team\b.rmvault").is_some());
     }
 
     #[test]

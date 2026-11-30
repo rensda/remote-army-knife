@@ -29,6 +29,11 @@ pub enum VaultError {
     Busy { holder: String },
     /// The file now uses another data key: a colleague changed the master password.
     PasswordChanged,
+    /// The file is older than the newest state this PC saw of it (its high-water mark):
+    /// put back, by mistake or on purpose. `file` is its revision, `mark` the one seen;
+    /// `other_key`: it uses another data key (an earlier master password). Nothing was read
+    /// from it or written.
+    RolledBack { file: u64, mark: u64, other_key: bool },
     Io(std::io::Error),
     Serialization,
 }
@@ -48,6 +53,7 @@ impl VaultError {
             VaultError::MergeConflict(_) => "vault.merge_conflict",
             VaultError::Busy { .. } => "vault.busy",
             VaultError::PasswordChanged => "vault.password_changed",
+            VaultError::RolledBack { .. } => "vault.rolled_back",
             VaultError::Io(_) => "vault.io",
             VaultError::Serialization => "vault.serialization",
         }

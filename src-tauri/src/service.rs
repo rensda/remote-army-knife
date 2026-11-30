@@ -7,7 +7,7 @@ use std::time::Duration;
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
-    FileStamp, Refreshed, UnlockedVault, Uuid, VaultData, VaultError,
+    FileStamp, Refreshed, SaveOutcome, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
 use crate::dto::*;
@@ -16,7 +16,7 @@ use crate::rdp::RdpParams;
 use crate::vnc::VncParams;
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
-use crate::settings::{PersonalSession, Settings};
+use crate::settings::{canonical_path, mark_key, PersonalSession, Settings};
 use rm_vault::SessionOptions;
 use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
@@ -41,6 +41,10 @@ pub enum RefreshOutcome {
     Updated { by: Option<String> },
     /// The file uses another master password: the user has to enter the new one.
     PasswordChanged,
+    /// The file was put back below this PC's high-water mark (`file` < `mark`, or the same
+    /// revision with another key). Nothing taken over; the newer state in memory counts as
+    /// unsaved until it is written back.
+    RolledBack { file: u64, mark: u64 },
 }
 
 pub struct VaultService {
@@ -63,6 +67,8 @@ pub struct VaultService {
     /// Deleted records that saves brought back because something still uses them (names),
     /// until [`Self::take_restored`].
     restored: Vec<String>,
+    /// The open vault file's [`canonical_path`], the path part of its high-water mark.
+    mark_path: Option<String>,
 }
 
 /// User name of the logged-in OS user (like OpenSSH when no user is given).
@@ -89,6 +95,7 @@ fn keeps_change(e: &VaultError) -> bool {
             | VaultError::MergeConflict(_)
             | VaultError::Busy { .. }
             | VaultError::PasswordChanged
+            | VaultError::RolledBack { .. }
     )
 }
 
@@ -272,6 +279,7 @@ impl VaultService {
             upgrade_pending: false,
             conflicts: Vec::new(),
             restored: Vec::new(),
+            mark_path: None,
         }
     }
 
@@ -304,13 +312,26 @@ impl VaultService {
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
         self.upgrade_pending = false;
+        self.write_with(|v| v.save_with(picks))
+    }
+
+    /// Run a write of the vault file (`write`: a save, a write-back) and keep the service in
+    /// step: saved (restored records, no conflicts, the mark raised), or the error with
+    /// `kept` as in [`Self::persist`].
+    fn write_with(
+        &mut self,
+        write: impl FnOnce(&mut UnlockedVault) -> Result<SaveOutcome, VaultError>,
+    ) -> Result<(), (CommandError, bool)> {
+        let Some(v) = self.vault.as_mut() else { return Err((CommandError::locked(), false)) };
         let id_before = v.data.vault_id;
-        match v.save_with(picks) {
+        let result = write(v);
+        match result {
             Ok(outcome) => {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.conflicts.clear();
                 self.follow_vault_id(id_before);
+                self.raise_mark();
                 Ok(())
             }
             Err(e) => {
@@ -323,6 +344,25 @@ impl VaultService {
                 Err((error, kept))
             }
         }
+    }
+
+    /// Raise this PC's high-water mark of the open vault file to the state the vault last
+    /// read or wrote ([`UnlockedVault::floor`]: checked against the mark, or written by us).
+    /// It only rises; the settings are written when it does.
+    fn raise_mark(&mut self) {
+        let (Some(v), Some(path)) = (self.vault.as_ref(), self.mark_path.as_deref()) else { return };
+        if self.settings.raise_mark(mark_key(v.data.vault_id, path), v.floor()) {
+            let _ = self.settings.save(&self.data_dir);
+        }
+    }
+
+    /// `e` for the UI. A file below the mark leaves the newer state in memory: like an
+    /// unsaved change, it is kept (and in a recovery copy on lock) until written back.
+    fn vault_error(&mut self, e: VaultError) -> CommandError {
+        if matches!(e, VaultError::RolledBack { .. }) && self.vault.is_some() {
+            self.unsaved = true;
+        }
+        CommandError::from(e)
     }
 
     /// A merge took over a colleague's `vault_id` (they converted the vault first, rollout
@@ -461,25 +501,59 @@ impl VaultService {
         let _ = lockfile::write(v.path());
         self.install(v);
         self.failed_attempts = 0;
+        // A new file: the marks of whatever lay at this path before do not apply to it.
+        let canonical = canonical_path(path);
+        self.settings.forget_marks_of_path(&canonical);
+        self.mark_path = Some(canonical);
+        self.raise_mark();
         self.remember(path);
         Ok(self.vault_status())
     }
 
+    /// Open the vault file at `path`. Is it below this PC's high-water mark for that file,
+    /// `vault.rolled_back` (`file`, `mark`, `otherKey`) is told from its header before the
+    /// password is tried; see [`Self::vault_open_accept_older`]. Without a mark (first
+    /// contact) nothing is checked and the mark is created.
     pub fn vault_open(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
+        self.open_checked(path, password, false)
+    }
+
+    /// The user chose to take over a file below the mark (`vault.rolled_back` with
+    /// `otherKey: false`): it is opened and at once written back above the mark (current key,
+    /// revision mark + 1), so the other PCs take it as the newest state. A file with another
+    /// key (an earlier master password) is refused all the same. Should the write-back
+    /// fail, the vault is not left open.
+    pub fn vault_open_accept_older(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
+        let opened = self.open_checked(path, password, true)?;
+        if let Err((e, _)) = self.write_with(|v| v.write_back()) {
+            self.unsaved = false; // the file's own state: nothing to keep in a recovery copy
+            self.vault_lock();
+            return Err(e);
+        }
+        Ok(OpenResult { status: self.vault_status(), ..opened })
+    }
+
+    fn open_checked(&mut self, path: &Path, password: &str, accept_older: bool) -> Res<OpenResult> {
         self.vault_lock();
         std::thread::sleep(backoff(self.failed_attempts));
-        let v = match UnlockedVault::open(path, password) {
+        let canonical = canonical_path(path);
+        let mark = self.settings.mark_for_path(&canonical);
+        let v = match UnlockedVault::open_above(path, password, mark, accept_older) {
             Ok(v) => v,
+            // Told from the header: no password was tried.
+            Err(e @ VaultError::RolledBack { .. }) => return Err(e.into()),
             Err(e) => {
                 self.failed_attempts = self.failed_attempts.saturating_add(1);
                 return Err(e.into());
             }
         };
         self.failed_attempts = 0;
+        self.mark_path = Some(canonical);
         let lock_holder =
             lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
         let _ = lockfile::write(path);
         self.install(v);
+        self.raise_mark();
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
         }
@@ -523,6 +597,7 @@ impl VaultService {
         self.upgrade_pending = false;
         self.conflicts.clear();
         self.restored.clear();
+        self.mark_path = None;
         if let Some(v) = self.vault.take() {
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -542,15 +617,24 @@ impl VaultService {
     }
 
     pub fn vault_change_password(&mut self, old: &str, new: &str) -> Res<()> {
-        let path = self.vault()?.path().to_path_buf();
-        UnlockedVault::open(&path, old)?;
+        let v = self.vault()?;
+        let (path, floor) = (v.path().to_path_buf(), v.floor());
+        // The old password is checked against the file; one below the mark is not even tried.
+        if let Err(e) = UnlockedVault::open_above(&path, old, Some(floor), false) {
+            return Err(self.vault_error(e));
+        }
         let kdf = self.kdf();
         // Recovery copies of this vault use its current key: after the change the old
         // password must open none of them either.
         let copies: Vec<PathBuf> = std::fs::read_dir(self.recovery_dir())
             .map(|d| d.flatten().map(|e| e.path()).filter(|p| self.vault().is_ok_and(|v| v.shares_key_with(p))).collect())
             .unwrap_or_default();
-        self.vault_mut()?.change_password(new, kdf)?;
+        let changed = self.vault_mut()?.change_password(new, kdf);
+        // Also after `vault.backup_not_rotated`: the file uses the new key already.
+        self.raise_mark();
+        if let Err(e) = changed {
+            return Err(self.vault_error(e));
+        }
         for c in copies {
             if UnlockedVault::rekey_file(&c, old, new, kdf).is_err() {
                 // Better lose the copy than keep the old password working.
@@ -568,15 +652,54 @@ impl VaultService {
         self.vault()?.save_as_copy(dest).map_err(Into::into)
     }
 
-    /// Discard unsaved changes and re-read the file (after a conflict).
+    /// Discard unsaved changes and re-read the file (after a conflict). A file below the mark
+    /// is not taken: `vault.rolled_back`, the state in memory stays.
     pub fn vault_reload(&mut self, password: &str) -> Res<()> {
-        let path = self.vault()?.path().to_path_buf();
-        let fresh = UnlockedVault::open(&path, password)?;
+        let v = self.vault()?;
+        let (path, floor) = (v.path().to_path_buf(), v.floor());
+        let fresh = match UnlockedVault::open_above(&path, password, Some(floor), false) {
+            Ok(fresh) => fresh,
+            Err(e) => return Err(self.vault_error(e)),
+        };
         self.install(fresh);
         self.unsaved = false;
         self.upgrade_pending = false;
         self.conflicts.clear();
+        self.raise_mark();
         Ok(())
+    }
+
+    /// "Meinen Stand zurückschreiben" after `vault.rolled_back`: the state in memory is
+    /// written above the mark with the current key (revision mark + 1), not merged with the
+    /// older file. Is the file no longer older (a colleague wrote back first), it is a normal
+    /// save that merges with theirs.
+    pub fn vault_write_back(&mut self) -> Res<()> {
+        self.write_with(|v| v.write_back()).map_err(|(e, _)| e)
+    }
+
+    /// "Aus Sicherung wiederherstellen": the content of the backup file at `backup` (opened
+    /// with its own `password`) replaces sessions, folders, credentials and known hosts; the
+    /// vault keeps its `vault_id` and key. A backup of another vault (another `vault_id`) is
+    /// refused with `vault.backup_foreign`; one without `vault_id` (before the team upgrade)
+    /// is taken. Written under the write lock with the current key and revision
+    /// max(mark, file) + 1, so neither an old revision nor an old password reaches the share
+    /// and every PC takes it as the newest state.
+    pub fn vault_restore_from(&mut self, backup: &Path, password: &str) -> Res<()> {
+        let own_id = self.team_id()?;
+        let mut b = UnlockedVault::open(backup, password)?;
+        if b.data.vault_id.is_some_and(|id| Some(id) != own_id) {
+            return Err(CommandError::new("vault.backup_foreign"));
+        }
+        let content = std::mem::take(&mut b.data);
+        drop(b);
+        let before = self.snapshot()?;
+        self.vault_mut()?.replace_content(content);
+        self.write_with(|v| v.write_back()).map_err(|(e, kept)| {
+            if let (false, Some(v)) = (kept, self.vault.as_mut()) {
+                v.data = before;
+            }
+            e
+        })
     }
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
@@ -589,25 +712,36 @@ impl VaultService {
     /// Take over the file's state read by the poll (`bytes` at `stamp`, no lock held while
     /// reading). Checks again that the vault is unlocked and has no unsaved change, as
     /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file
-    /// keeps the old state, quietly: it is probably being written right now.
+    /// keeps the old state, quietly: it is probably being written right now. A file below
+    /// the mark is not taken over; the newer state in memory then counts as unsaved.
     pub fn apply_refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> Res<RefreshOutcome> {
         let Some(v) = self.vault.as_mut().filter(|_| !self.unsaved) else { return Ok(RefreshOutcome::Unchanged) };
         Ok(match v.refresh_from(bytes, stamp) {
-            Ok(Refreshed::Updated { by }) => RefreshOutcome::Updated { by: by.map(|w| w.who) },
+            Ok(Refreshed::Updated { by }) => {
+                self.raise_mark();
+                RefreshOutcome::Updated { by: by.map(|w| w.who) }
+            }
             Err(VaultError::PasswordChanged) => RefreshOutcome::PasswordChanged,
+            Err(VaultError::RolledBack { file, mark, .. }) => {
+                self.unsaved = true;
+                RefreshOutcome::RolledBack { file, mark }
+            }
             Ok(Refreshed::Unchanged) | Err(_) => RefreshOutcome::Unchanged,
         })
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
     /// the new one. An unsaved change is merged onto the file's state and saved; should
-    /// that conflict, `vault.merge_conflict` lists the records (`vault_conflicts`).
+    /// that conflict, `vault.merge_conflict` lists the records (`vault_conflicts`). A file
+    /// below the mark is refused before the password is tried (`vault.rolled_back`).
     pub fn vault_reopen(&mut self, password: &str) -> Res<()> {
         let v = self.vault_mut()?;
         let id_before = v.data.vault_id;
         let reopened = v.reopen(password);
         v.set_writer(writer_name());
         self.follow_vault_id(id_before);
+        // The file was checked against the mark (also when the merge conflicts).
+        self.raise_mark();
         match reopened {
             Ok(()) if self.unsaved => self.vault_save(),
             Ok(()) => Ok(()),
@@ -616,7 +750,7 @@ impl VaultService {
                 self.unsaved = true;
                 Err(CommandError::new("vault.merge_conflict"))
             }
-            Err(e) => Err(e.into()),
+            Err(e) => Err(self.vault_error(e)),
         }
     }
 
@@ -1528,6 +1662,8 @@ impl VaultService {
         settings.pending_recovery = self.settings.pending_recovery.clone();
         // Personal session values are set through their own commands only.
         settings.personal = self.settings.personal.clone();
+        // High-water marks only rise, and only the core raises them.
+        settings.marks = self.settings.marks.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -3287,5 +3423,332 @@ mod tests {
         f.svc.settings_set(from_ui).unwrap();
         assert!(f.svc.tree().unwrap().sessions[0].favorite);
         assert_eq!(Settings::load(&f.data_dir).personal, f.svc.settings_get().personal);
+    }
+
+    // ----- high-water mark against rolled-back files (plan 10, H1) -------------------------
+
+    /// What the background poll does: stamp, read, hand over.
+    fn poll(svc: &mut VaultService, p: &Path) -> RefreshOutcome {
+        let stamp = rm_vault::file_stamp(p).unwrap();
+        let bytes = fs::read(p).unwrap();
+        svc.apply_refresh(&bytes, stamp).unwrap()
+    }
+
+    fn revision(p: &Path) -> u64 {
+        rm_vault::peek(&fs::read(p).unwrap()).unwrap().revision
+    }
+
+    /// The mark this PC keeps for the file at `p`.
+    fn mark_of(svc: &VaultService, p: &Path) -> Option<u64> {
+        svc.settings_get().mark_for_path(&crate::settings::canonical_path(p)).map(|m| m.revision)
+    }
+
+    fn names(svc: &VaultService) -> Vec<String> {
+        let mut n: Vec<String> = svc.tree().unwrap().sessions.into_iter().map(|s| s.name).collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn open_refuses_an_older_file_with_the_same_key() {
+        let mut f = team();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mark = revision(&f.path());
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(mark));
+        f.svc.vault_lock();
+        fs::write(f.path(), &older).unwrap();
+
+        let err = f.svc.vault_open(&f.path(), "master").unwrap_err();
+        assert_eq!(err.code, "vault.rolled_back");
+        assert_eq!((err.file, err.mark, err.other_key), (Some(revision(&f.path())), Some(mark), Some(false)));
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!((json["file"].as_u64(), json["mark"].as_u64(), json["otherKey"].as_bool()), (err.file, Some(mark), Some(false)));
+        assert!(!f.svc.vault_status().unlocked);
+        assert_eq!(f.svc.failed_attempts(), 0, "no password was tried");
+        assert_eq!(fs::read(f.path()).unwrap(), older, "nothing written");
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(mark), "never lowered");
+        // The next run on this PC remembers the mark; a PC that never saw the newer state
+        // opens the file (first contact).
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        assert_eq!(next_run.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+        assert!(colleague(&f).tree().unwrap().sessions.is_empty());
+        // Other errors keep their shape.
+        assert_eq!(serde_json::to_value(CommandError::new("vault.busy")).unwrap(), serde_json::json!({ "code": "vault.busy" }));
+    }
+
+    #[test]
+    fn open_refuses_a_file_with_an_older_password() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.vault_change_password("master", "neu-und-lang").unwrap();
+        f.svc.vault_lock();
+        fs::write(f.path(), &older).unwrap();
+
+        for pw in ["master", "neu-und-lang", "falsch"] {
+            let err = f.svc.vault_open(&f.path(), pw).unwrap_err();
+            assert_eq!((err.code.as_str(), err.other_key), ("vault.rolled_back", Some(true)), "{pw}");
+            let err = f.svc.vault_open_accept_older(&f.path(), pw).unwrap_err();
+            assert_eq!((err.code.as_str(), err.other_key), ("vault.rolled_back", Some(true)), "never taken over: {pw}");
+        }
+        assert_eq!(f.svc.failed_attempts(), 0, "the password was not tried");
+        assert!(!f.svc.vault_status().unlocked);
+        assert_eq!(fs::read(f.path()).unwrap(), older);
+    }
+
+    #[test]
+    fn accept_older_writes_it_back_above_the_mark() {
+        let mut f = team();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f); // saw the newer state too
+        let mark = revision(&f.path());
+        f.svc.vault_lock();
+        fs::write(f.path(), &older).unwrap();
+        assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+
+        let r = f.svc.vault_open_accept_older(&f.path(), "master").unwrap();
+
+        assert!(r.status.unlocked && !r.status.unsaved);
+        assert_eq!(revision(&f.path()), mark + 1);
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(mark + 1));
+        assert!(names(&f.svc).is_empty(), "the older state");
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.is_empty());
+        // The colleague takes it over as the newest state; this PC opens it again as usual.
+        assert!(matches!(poll(&mut b, &f.path()), RefreshOutcome::Updated { .. }));
+        assert!(names(&b).is_empty());
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        // Nothing older on disk: opened and written like a normal save.
+        f.svc.vault_lock();
+        f.svc.vault_open_accept_older(&f.path(), "master").unwrap();
+        assert_eq!(revision(&f.path()), mark + 2);
+    }
+
+    #[test]
+    fn rollback_while_open_is_kept_until_written_back() {
+        let mut f = team();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mark = revision(&f.path());
+        fs::write(f.path(), &older).unwrap();
+        let file = revision(&f.path());
+        let p = f.path();
+
+        // The poll notices it; the newer state stays in memory and counts as unsaved.
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { file, mark });
+        assert!(f.svc.vault_status().unsaved);
+        assert!(f.svc.watch_target().is_none());
+        assert_eq!(names(&f.svc), ["web"]);
+        // Saving, reopening, reloading and changing the password are refused, nothing is written.
+        let err = f.svc.session_save(ssh("db")).unwrap_err();
+        assert_eq!((err.code.as_str(), err.file, err.mark), ("vault.rolled_back", Some(file), Some(mark)));
+        assert_eq!(names(&f.svc), ["db", "web"], "kept in memory");
+        assert_eq!(f.svc.vault_reopen("master").unwrap_err().code, "vault.rolled_back");
+        assert_eq!(f.svc.vault_reload("master").unwrap_err().code, "vault.rolled_back");
+        assert_eq!(f.svc.vault_change_password("master", "neu-und-lang").unwrap_err().code, "vault.rolled_back");
+        assert_eq!(fs::read(f.path()).unwrap(), older);
+        assert_eq!(names(&f.svc), ["db", "web"]);
+
+        f.svc.vault_write_back().unwrap();
+
+        assert!(!f.svc.vault_status().unsaved);
+        assert_eq!(revision(&f.path()), mark + 1);
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(mark + 1));
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 2);
+        f.svc.session_save(ssh("mail")).unwrap();
+        assert_eq!(f.svc.vault_write_back().map(|_| revision(&f.path())).unwrap(), mark + 3, "nothing older: a save");
+    }
+
+    #[test]
+    fn restore_from_backup_uses_the_current_key_and_a_higher_revision() {
+        let mut f = team();
+        f.svc.session_save(ssh("aus-sicherung")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap(); // the old master password
+        let id = f.svc.team_id().unwrap();
+        f.svc.vault_change_password("master", "neu-und-lang").unwrap();
+        let mut b = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
+        b.vault_open(&f.path(), "neu-und-lang").unwrap();
+        f.svc.session_save(ssh("danach")).unwrap();
+        let before = revision(&f.path());
+        assert_eq!(f.svc.vault_restore_from(&backup, "falsch").unwrap_err().code, "vault.wrong_password");
+        assert_eq!(revision(&f.path()), before, "a wrong backup password changes nothing");
+
+        f.svc.vault_restore_from(&backup, "master").unwrap();
+
+        assert_eq!(revision(&f.path()), before + 1);
+        assert_eq!(mark_of(&f.svc, &f.path()), Some(before + 1));
+        assert_eq!(names(&f.svc), ["aus-sicherung"]);
+        assert!(UnlockedVault::open(&f.path(), "master").is_err(), "the backup's old password opens nothing");
+        let v = UnlockedVault::open(&f.path(), "neu-und-lang").unwrap();
+        assert_eq!((v.data.vault_id, v.data.sessions.len()), (id, 1));
+        // A colleague takes it over as the newest state, without a rollback.
+        assert!(matches!(poll(&mut b, &f.path()), RefreshOutcome::Updated { .. }));
+        assert_eq!(names(&b), ["aus-sicherung"]);
+        b.session_save(ssh("weiter")).unwrap();
+    }
+
+    #[test]
+    fn restore_over_a_rolled_back_file_writes_above_the_mark() {
+        let mut f = team();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = revision(&f.path());
+        fs::write(f.path(), &older).unwrap();
+
+        f.svc.vault_restore_from(&backup, "master").unwrap();
+
+        assert_eq!(revision(&f.path()), mark + 1);
+        assert_eq!(names(&f.svc), ["web"]);
+        let on_disk = UnlockedVault::open(&f.path(), "master").unwrap().data.sessions;
+        assert_eq!(on_disk.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["web"]);
+        assert!(!f.svc.vault_status().unsaved);
+    }
+
+    #[test]
+    fn restore_refuses_a_backup_of_another_vault() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        let other = f.vault_dir.join("anderer.rmvault");
+        let foreign = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_with(&other, "master", KdfParams::MIN, foreign).unwrap();
+
+        assert_eq!(f.svc.vault_restore_from(&other, "master").unwrap_err().code, "vault.backup_foreign");
+
+        assert_eq!(fs::read(f.path()).unwrap(), bytes, "nothing written");
+        assert_eq!(names(&f.svc), ["web"], "nothing replaced");
+        assert!(!f.svc.vault_status().unsaved);
+        // A backup from before the team upgrade (no vault_id) is taken.
+        let legacy = f.vault_dir.join("alt.rmvault");
+        UnlockedVault::create(&legacy, "master", KdfParams::MIN).unwrap();
+        f.svc.vault_restore_from(&legacy, "master").unwrap();
+        assert!(names(&f.svc).is_empty());
+        assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id, f.svc.team_id().unwrap());
+        // Locked: nothing to restore into.
+        f.svc.vault_lock();
+        assert_eq!(f.svc.vault_restore_from(&legacy, "master").unwrap_err().code, "vault.locked");
+    }
+
+    #[test]
+    fn normal_team_flows_never_report_a_rollback() {
+        let mut f = team();
+        let p = f.path();
+        let mut b = colleague(&f);
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        b.vault_export(&backup).unwrap(); // with "master"
+        let fine = |o: RefreshOutcome| assert!(!matches!(o, RefreshOutcome::RolledBack { .. }), "{o:?}");
+
+        // Saves on both sides, polls in between.
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        fine(poll(&mut b, &p));
+        b.session_save(ssh("db")).unwrap();
+        fine(poll(&mut f.svc, &p));
+        // A poll that read the file before an own save finished is no news.
+        b.folder_save(None, None, "B".into()).unwrap();
+        let (stale_stamp, stale) = (rm_vault::file_stamp(&p).unwrap(), fs::read(&p).unwrap());
+        f.svc.folder_save(None, None, "A".into()).unwrap(); // merges B's folder
+        assert_eq!(f.svc.apply_refresh(&stale, stale_stamp).unwrap(), RefreshOutcome::Unchanged);
+        fine(poll(&mut b, &p));
+        // A merge conflict and its resolution.
+        b.session_save(edited(ssh("von b"), &id)).unwrap();
+        assert_eq!(f.svc.session_save(edited(ssh("von a"), &id)).unwrap_err().code, "vault.merge_conflict");
+        f.svc.vault_resolve(vec![pick(&id, Side::Mine)]).unwrap();
+        fine(poll(&mut b, &p));
+        // A colleague changes the master password; this PC reopens with the new one.
+        b.vault_change_password("master", "neu-und-lang").unwrap();
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::PasswordChanged);
+        f.svc.vault_reopen("neu-und-lang").unwrap();
+        f.svc.session_save(ssh("mail")).unwrap();
+        fine(poll(&mut b, &p));
+        // ... and while this PC is not running.
+        f.svc.vault_lock();
+        b.vault_change_password("neu-und-lang", "noch-ein-neues").unwrap();
+        f.svc.vault_open(&p, "noch-ein-neues").unwrap();
+        // An own password change, the colleague's poll and save.
+        f.svc.vault_change_password("noch-ein-neues", "und-noch-eins").unwrap();
+        assert_eq!(poll(&mut b, &p), RefreshOutcome::PasswordChanged);
+        b.vault_reopen("und-noch-eins").unwrap();
+        b.session_save(ssh("dns")).unwrap();
+        fine(poll(&mut f.svc, &p));
+        // A colleague restores a backup made with an earlier password.
+        b.vault_restore_from(&backup, "master").unwrap();
+        fine(poll(&mut f.svc, &p));
+        assert!(names(&f.svc).is_empty(), "the backup's state");
+        f.svc.session_save(ssh("nach-restore")).unwrap();
+        fine(poll(&mut b, &p));
+        // Restarts on both PCs.
+        for svc in [&mut f.svc, &mut b] {
+            svc.vault_lock();
+            svc.vault_open(&p, "und-noch-eins").unwrap();
+        }
+        assert_eq!(names(&f.svc), ["nach-restore"]);
+        assert_eq!(names(&b), ["nach-restore"]);
+    }
+
+    #[test]
+    fn mark_key_is_the_canonical_path() {
+        use crate::settings::canonical_path;
+        let mut f = team();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        let canon = canonical_path(&f.path());
+        assert_eq!(canon, canon.to_lowercase());
+        assert!(!canon.starts_with(r"\\?\"));
+        let id = f.svc.team_id().unwrap().unwrap();
+        let key = crate::settings::mark_key(Some(id), &canon);
+        assert_eq!(key, format!("{id}|{canon}"));
+        assert_eq!(crate::settings::mark_key(None, &canon), format!("|{canon}"));
+        assert_eq!(f.svc.settings_get().marks.get(&key).map(|m| m.revision), Some(revision(&f.path())));
+        f.svc.vault_lock();
+        fs::write(f.path(), &older).unwrap();
+
+        let plain = f.path().to_string_lossy().into_owned();
+        #[allow(unused_mut)]
+        let mut spellings = vec![plain.clone()];
+        #[cfg(windows)]
+        spellings.extend([plain.to_uppercase(), format!(r"\\?\{plain}"), format!("{plain}.")]);
+        for s in spellings {
+            assert_eq!(canonical_path(Path::new(&s)), canon, "{s}");
+            assert_eq!(f.svc.vault_open(Path::new(&s), "master").unwrap_err().code, "vault.rolled_back", "{s}");
+        }
+        // A path that does not resolve: as given, without the prefix, in lower case.
+        #[cfg(windows)]
+        {
+            assert_eq!(canonical_path(Path::new(r"\\?\Q:\Gibt\Es\Nicht.rmvault")), r"q:\gibt\es\nicht.rmvault");
+            assert_eq!(canonical_path(Path::new(r"\\?\UNC\Server\Freigabe\T.rmvault")), r"\\server\freigabe\t.rmvault");
+        }
+        assert_eq!(canonical_path(Path::new("Gibt/Es/Nicht.RMVAULT")), "gibt/es/nicht.rmvault");
+    }
+
+    #[test]
+    fn copies_have_their_own_mark() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let team_mark = mark_of(&f.svc, &f.path());
+        let export = f.vault_dir.join("export.rmvault");
+        let copy = f.vault_dir.join("kopie.rmvault");
+        f.svc.vault_export(&export).unwrap();
+        f.svc.vault_save_as_copy(&copy).unwrap();
+        assert_eq!((mark_of(&f.svc, &export), mark_of(&f.svc, &copy)), (None, None), "written, not seen");
+
+        for c in [&export, &copy] {
+            f.svc.vault_open(c, "master").unwrap();
+            for n in ["a", "b", "c"] {
+                f.svc.session_save(ssh(n)).unwrap();
+            }
+            assert_eq!(mark_of(&f.svc, c), Some(revision(c)));
+            f.svc.vault_lock();
+        }
+
+        assert_eq!(mark_of(&f.svc, &f.path()), team_mark, "the team file's mark is untouched");
+        assert!(revision(&export) > revision(&f.path()));
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(names(&f.svc), ["web"]);
     }
 }

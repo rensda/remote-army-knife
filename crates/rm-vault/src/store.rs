@@ -34,7 +34,56 @@ pub struct UnlockedVault {
     writer: String,
     /// Size and modification time of the file as last read or written by us.
     stamp: Option<FileStamp>,
+    /// The newest state of this file the caller saw before (its high-water mark), if it
+    /// is above our own; see [`UnlockedVault::floor`].
+    floor: Option<Floor>,
     pub data: VaultData,
+}
+
+/// The newest state of a vault file seen on this PC: its high-water mark. A file below it
+/// was put back to an older state ([`Floor::refuses`]). Nothing secret: a revision and a
+/// fingerprint of the data key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Floor {
+    pub revision: u64,
+    /// [`key_fingerprint`] of the file's data key.
+    pub key: [u8; 32],
+}
+
+impl Floor {
+    fn of(h: &Header) -> Floor {
+        Floor { revision: h.revision, key: key_fingerprint(&h.salt, &h.kdf) }
+    }
+
+    /// Whether the file at `file` is below this floor: a lower revision (with any key), or
+    /// the same revision with another key. Every writer takes the larger revision plus one
+    /// under the write lock, so a file that was only written to since is never refused,
+    /// also not after a password change (new key, higher revision).
+    pub fn refuses(&self, file: &Floor) -> bool {
+        file.revision < self.revision || (file.revision == self.revision && file.key != self.key)
+    }
+
+    fn rolled_back(&self, file: &Floor) -> VaultError {
+        VaultError::RolledBack { file: file.revision, mark: self.revision, other_key: file.key != self.key }
+    }
+}
+
+/// Fingerprint of a data key: SHA-256 over the salt and the KDF parameters of the header,
+/// which change with every new key (password change) and with nothing else. No secret
+/// goes in, and the fingerprint reveals none.
+pub fn key_fingerprint(salt: &[u8; 32], kdf: &KdfParams) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(kdf.m_cost_kib.to_le_bytes());
+    h.update(kdf.t_cost.to_le_bytes());
+    h.update(kdf.p_cost.to_le_bytes());
+    h.finalize().into()
+}
+
+/// Revision and key fingerprint of a vault file, from its header alone: no password, no
+/// key derivation.
+pub fn peek(bytes: &[u8]) -> Result<Floor, VaultError> {
+    Header::parse(bytes).map(|h| Floor::of(&h))
 }
 
 /// What a save did besides writing.
@@ -210,6 +259,7 @@ impl UnlockedVault {
             base: data.clone(),
             writer: UNKNOWN_WRITER.into(),
             stamp,
+            floor: None,
             data,
         }
     }
@@ -230,16 +280,67 @@ impl UnlockedVault {
     }
 
     pub fn open(path: &Path, password: &str) -> Result<UnlockedVault, VaultError> {
+        Self::open_above(path, password, None, false)
+    }
+
+    /// [`Self::open`] on a PC that saw this file before: `floor` is the newest state it saw
+    /// there (`None`: first contact, nothing is checked). A file below it is
+    /// [`VaultError::RolledBack`], told from the header alone before any key derivation, so
+    /// an earlier master password is not even tried. `accept_older`: the user chose to take
+    /// over an older file that uses the floor's key (then [`Self::write_back`] puts it above
+    /// the floor); one with another key is refused all the same. The vault keeps `floor`.
+    pub fn open_above(
+        path: &Path,
+        password: &str,
+        floor: Option<Floor>,
+        accept_older: bool,
+    ) -> Result<UnlockedVault, VaultError> {
         remove_stale_tmp_files(path);
         // Stamp first: should the file change while we read, the next poll reads it again.
         let stamp = file_stamp(path).ok();
         let bytes = fs::read(path)?;
+        if let Some(f) = floor {
+            let theirs = peek(&bytes)?;
+            if f.refuses(&theirs) && !(accept_older && theirs.key == f.key) {
+                return Err(f.rolled_back(&theirs));
+            }
+        }
         let (header, dek, data) = decode(&bytes, password)?;
-        Ok(Self::loaded(path, header, dek, &bytes, data, stamp))
+        let mut v = Self::loaded(path, header, dek, &bytes, data, stamp);
+        v.floor = floor;
+        Ok(v)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The newest state of this file the caller saw before (its high-water mark, e.g. kept
+    /// in the local settings); `None` if there is none.
+    pub fn set_floor(&mut self, floor: Option<Floor>) {
+        self.floor = floor;
+    }
+
+    /// The lowest file state this vault accepts: the higher of the floor it was given and
+    /// the state it last read or wrote itself. Refresh, save, reopen and password change
+    /// refuse a file below it with [`VaultError::RolledBack`]. After each of them it is the
+    /// state to keep as the new high-water mark.
+    pub fn floor(&self) -> Floor {
+        let own = Floor::of(&self.header);
+        match self.floor {
+            Some(f) if f.revision > own.revision => f,
+            _ => own,
+        }
+    }
+
+    /// [`VaultError::RolledBack`] if the file `bytes` is below [`Self::floor`]. A file whose
+    /// header cannot be read is left to the caller, as before.
+    fn refuse_below_floor(&self, bytes: &[u8]) -> Result<(), VaultError> {
+        let floor = self.floor();
+        match peek(bytes) {
+            Ok(theirs) if floor.refuses(&theirs) => Err(floor.rolled_back(&theirs)),
+            _ => Ok(()),
+        }
     }
 
     /// `Benutzer@Rechner` written into `modified_by`, `last_writer` and the write lock.
@@ -321,10 +422,12 @@ impl UnlockedVault {
     /// differently fail with [`VaultError::MergeConflict`] until `picks` decides them;
     /// `data` keeps the own change then. Records new or changed since the last read get `modified_by`. Should
     /// the write lock have been lost meanwhile (we hung past its stale limit), or the file
-    /// have changed anyway, nothing is written: [`VaultError::Busy`].
+    /// have changed anyway, nothing is written: [`VaultError::Busy`]. A file below
+    /// [`Self::floor`] is neither merged nor overwritten: [`VaultError::RolledBack`].
     pub fn save_with(&mut self, picks: &Picks) -> Result<SaveOutcome, VaultError> {
         let lock = self.write_lock()?;
         let previous = self.read_file()?;
+        self.refuse_below_floor(&previous)?;
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
         let mut outcome = SaveOutcome::default();
         let mut revision = self.header.revision;
@@ -370,18 +473,25 @@ impl UnlockedVault {
     /// written (only the stamp is kept), bytes older than our own last save or password
     /// change (read before it finished), or an own change not saved yet. A file with
     /// another data key (a colleague changed the master password):
-    /// [`VaultError::PasswordChanged`].
+    /// [`VaultError::PasswordChanged`]. A file below [`Self::floor`] that is still on disk
+    /// as read: [`VaultError::RolledBack`].
     pub fn refresh_from(&mut self, bytes: &[u8], stamp: FileStamp) -> Result<Refreshed, VaultError> {
         let hash = sha256(bytes);
         if hash == self.loaded_hash {
             self.stamp = Some(stamp);
             return Ok(Refreshed::Unchanged);
         }
-        // Every writer takes the larger revision plus one under the write lock, so a
-        // lower one was read before our own write.
         let their_header = Header::parse(bytes)?;
-        if their_header.revision < self.header.revision {
-            return Ok(Refreshed::Unchanged);
+        let floor = self.floor();
+        let theirs = Floor::of(&their_header);
+        if floor.refuses(&theirs) {
+            // Every writer takes the larger revision plus one under the write lock, so these
+            // bytes were either read before our own last write finished (the file has moved
+            // on since: no news), or the file was put back to an older state.
+            if file_stamp(&self.path).ok() != Some(stamp) {
+                return Ok(Refreshed::Unchanged);
+            }
+            return Err(floor.rolled_back(&theirs));
         }
         if !self.same_key(&their_header) {
             return Err(VaultError::PasswordChanged);
@@ -402,10 +512,16 @@ impl UnlockedVault {
     /// working with its key. The own unsaved change is merged onto the file's state, with
     /// the state before as base. Should that conflict, [`VaultError::MergeConflict`] is
     /// returned: the new key is in use anyway and `data` keeps the own change, so
-    /// [`Self::save_with`] resolves it. A wrong password changes nothing.
+    /// [`Self::save_with`] resolves it. A wrong password changes nothing, nor does a file
+    /// below [`Self::floor`] ([`VaultError::RolledBack`], before the password is tried).
     pub fn reopen(&mut self, password: &str) -> Result<(), VaultError> {
         let stamp = file_stamp(&self.path).ok();
         let bytes = self.read_file()?;
+        let floor = self.floor();
+        let file = peek(&bytes)?;
+        if floor.refuses(&file) {
+            return Err(floor.rolled_back(&file));
+        }
         let (header, dek, theirs) = decode(&bytes, password)?;
         self.header = header;
         self.dek = dek;
@@ -415,6 +531,45 @@ impl UnlockedVault {
         self.loaded_hash = sha256(&bytes);
         self.stamp = stamp;
         Ok(())
+    }
+
+    /// "Meinen Stand zurückschreiben": the file was put back below [`Self::floor`], or the
+    /// vault was opened from such a file on purpose ([`Self::open_above`]). The state in
+    /// memory is written under the write lock with the current key and the revision
+    /// max(floor, file) + 1, so every PC takes it as the newest. It is not merged with that
+    /// file (its differences are nobody's changes), and that file does not become the
+    /// `.bak`. The same check before the rename as in [`Self::save_with`].
+    ///
+    /// Is the file no longer below the floor (a colleague wrote back first), this is a
+    /// normal [`Self::save`], merging with their state instead of overwriting it.
+    pub fn write_back(&mut self) -> Result<SaveOutcome, VaultError> {
+        let lock = self.write_lock()?;
+        let previous = self.read_file()?;
+        let theirs = peek(&previous)?;
+        let floor = self.floor();
+        if !floor.refuses(&theirs) {
+            drop(lock);
+            return self.save();
+        }
+        merge::stamp_changes(&self.base, &mut self.data, &self.writer);
+        self.data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
+        let mut header = self.header.for_data(&self.data)?;
+        header.revision = floor.revision.max(theirs.revision).saturating_add(1);
+        let bytes = encode(&header, &self.dek, &self.data)?;
+        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
+        self.written(header, &bytes);
+        Ok(SaveOutcome::default())
+    }
+
+    /// "Aus Sicherung wiederherstellen": sessions, folders, central credentials and known
+    /// hosts become those of `backup`. The vault keeps its own `vault_id` (and key); nothing
+    /// is written yet.
+    pub fn replace_content(&mut self, backup: VaultData) {
+        let VaultData { folders, sessions, known_hosts, credentials, .. } = backup;
+        self.data.folders = folders;
+        self.data.sessions = sessions;
+        self.data.known_hosts = known_hosts;
+        self.data.credentials = credentials;
     }
 
     /// Write the current state (encrypted with the same key) to a new file.
@@ -427,10 +582,16 @@ impl UnlockedVault {
     /// new key too, so the old password opens nothing any more. If the `.bak` cannot be
     /// rewritten it is deleted; if even that fails, [`VaultError::BackupNotRotated`] is
     /// returned — the main file and this vault already use the new password then. Runs
-    /// under the write lock like [`Self::save_with`], with the same check before the rename.
+    /// under the write lock like [`Self::save_with`], with the same checks: the file below
+    /// [`Self::floor`] is [`VaultError::RolledBack`], else changed since we read it
+    /// [`VaultError::Conflict`]. The new revision is the file's plus one, as for any write.
     pub fn change_password(&mut self, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
         let lock = self.write_lock()?;
-        let on_disk = self.current_file_unchanged()?;
+        let on_disk = self.read_file()?;
+        self.refuse_below_floor(&on_disk)?;
+        if sha256(&on_disk) != self.loaded_hash {
+            return Err(VaultError::Conflict);
+        }
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut header = fresh.for_data(&self.data)?;
         header.revision = self.header.revision + 1;

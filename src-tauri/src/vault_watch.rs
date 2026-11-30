@@ -20,6 +20,8 @@ pub enum Event {
     Refreshed { by: Option<String>, at: i64 },
     /// `vault-password-changed`: the file needs the new master password.
     PasswordChanged,
+    /// `vault-rolled-back`: the file was put back below this PC's high-water mark.
+    RolledBack { file: u64, mark: u64 },
 }
 
 /// The file's content if it differs from `last` (size or modification time) and can be
@@ -35,36 +37,42 @@ pub fn probe(path: &Path, last: Option<FileStamp>) -> Option<(Vec<u8>, FileStamp
 }
 
 /// One poll. The service lock is held only for the two short in-memory steps, never while
-/// the file is read. `last_pw_stamp`: the file stamp for which the password change was
-/// reported already, so it is reported once and not at every poll.
-pub fn tick(svc: &Mutex<VaultService>, last_pw_stamp: &mut Option<FileStamp>) -> Option<Event> {
+/// the file is read. `last_reported`: the file stamp for which a password change or a
+/// rollback was reported already, so it is reported once per file state and not at every
+/// poll.
+pub fn tick(svc: &Mutex<VaultService>, last_reported: &mut Option<FileStamp>) -> Option<Event> {
     let (path, last) = svc.lock().unwrap_or_else(|e| e.into_inner()).watch_target()?;
     let (bytes, stamp) = probe(&path, last)?;
     let outcome = svc.lock().unwrap_or_else(|e| e.into_inner()).apply_refresh(&bytes, stamp).ok()?;
-    match outcome {
-        RefreshOutcome::Unchanged => None,
-        RefreshOutcome::Updated { by } => Some(Event::Refreshed { by, at: now_ms() }),
-        RefreshOutcome::PasswordChanged if *last_pw_stamp == Some(stamp) => None,
-        RefreshOutcome::PasswordChanged => {
-            *last_pw_stamp = Some(stamp);
-            Some(Event::PasswordChanged)
-        }
+    let event = match outcome {
+        RefreshOutcome::Unchanged => return None,
+        RefreshOutcome::Updated { by } => return Some(Event::Refreshed { by, at: now_ms() }),
+        RefreshOutcome::PasswordChanged => Event::PasswordChanged,
+        RefreshOutcome::RolledBack { file, mark } => Event::RolledBack { file, mark },
+    };
+    if *last_reported == Some(stamp) {
+        return None;
     }
+    *last_reported = Some(stamp);
+    Some(event)
 }
 
 /// Start the poll thread.
 pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last_pw_stamp = None;
+        let mut last_reported = None;
         loop {
             std::thread::sleep(INTERVAL);
             let state = app.state::<AppState>();
-            match tick(&state.svc, &mut last_pw_stamp) {
+            match tick(&state.svc, &mut last_reported) {
                 Some(Event::Refreshed { by, at }) => {
                     let _ = app.emit("vault-refreshed", serde_json::json!({ "by": by, "at": at }));
                 }
                 Some(Event::PasswordChanged) => {
                     let _ = app.emit("vault-password-changed", ());
+                }
+                Some(Event::RolledBack { file, mark }) => {
+                    let _ = app.emit("vault-rolled-back", serde_json::json!({ "file": file, "mark": mark }));
                 }
                 None => {}
             }
@@ -146,5 +154,30 @@ mod tests {
         // the vault is still usable and the user continues with the new password
         f.mine.lock().unwrap().vault_reopen("neu").unwrap();
         assert_eq!(tick(&f.mine, &mut pw), None);
+    }
+
+    #[test]
+    fn rollback_event_is_reported_once() {
+        let mut f = fixture();
+        let mut seen = None;
+        let path = std::path::PathBuf::from(f.mine.lock().unwrap().vault_status().path.unwrap());
+        let older = fs::read(&path).unwrap();
+        f.theirs.folder_save(None, None, "Neu".into()).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        let mark = rm_vault::peek(&fs::read(&path).unwrap()).unwrap().revision;
+
+        fs::write(&path, &older).unwrap();
+        let file = rm_vault::peek(&older).unwrap().revision;
+
+        assert_eq!(tick(&f.mine, &mut seen), Some(Event::RolledBack { file, mark }));
+        assert_eq!(tick(&f.mine, &mut seen), None);
+        assert_eq!(tick(&f.mine, &mut seen), None);
+        assert_eq!(f.mine.lock().unwrap().tree().unwrap().folders.len(), 1, "the newer state stays in memory");
+        // Written back: nothing is reported again, and the colleague takes it over.
+        f.mine.lock().unwrap().vault_write_back().unwrap();
+        assert_eq!(tick(&f.mine, &mut seen), None);
+        let stamp = file_stamp(&path).unwrap();
+        let out = f.theirs.apply_refresh(&fs::read(&path).unwrap(), stamp).unwrap();
+        assert!(matches!(out, RefreshOutcome::Updated { .. }), "{out:?}");
     }
 }
