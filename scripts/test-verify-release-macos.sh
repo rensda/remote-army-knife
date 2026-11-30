@@ -41,5 +41,9 @@ make_good "$work/nosbom"
 rm "$work/nosbom/sbom-rust-macos.cdx.json"
 expect "missing sbom" 1 "missing" "$work/nosbom"
 
+make_good "$work/slash"
+echo "$(printf 'a%.0s' $(seq 64))  ../x" >> "$work/slash/SHA256SUMS-macos.txt"
+expect "path in sums" 1 "bad line" "$work/slash"
+
 [ "$fail" -eq 0 ] && echo "all verify-release-macos tests passed"
 exit "$fail"
