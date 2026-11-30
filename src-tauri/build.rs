@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "settings_get",
     "settings_set",
     "activity_ping",
+    "set_menu_language",
     "autolock_remaining",
     "ssh_connect",
     "ssh_input",

@@ -510,6 +510,19 @@ pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> Res<()> {
     state.svc().settings_set(settings)
 }
 
+/// Rebuilds the native macOS menu in the UI language (the UI decides the language,
+/// including "follow the OS"). No-op on other systems.
+#[tauri::command(async)]
+pub fn set_menu_language(app: AppHandle, lang: String) {
+    // Cosmetic: a failing menu rebuild leaves the previous menu in place.
+    #[cfg(target_os = "macos")]
+    if let Ok(menu) = crate::mac_menu::build(&app, &lang) {
+        let _ = app.set_menu(menu);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, lang);
+}
+
 // ----- SSH ------------------------------------------------------------------------------
 
 #[derive(Deserialize)]

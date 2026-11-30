@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
 import {
@@ -308,6 +309,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     }
     setMenu({ x, y, items });
   };
+
+  // "About RAK" in the native Mac menu.
+  useEffect(() => {
+    if (locked) return;
+    const un = listen("menu-about", () => setDialog({ kind: "about" })).catch(() => () => {});
+    return () => void un.then((f) => f());
+  }, [locked]);
 
   // Locking closes everything that may hold secrets or act on the vault (spec 6.4).
   useEffect(() => {
