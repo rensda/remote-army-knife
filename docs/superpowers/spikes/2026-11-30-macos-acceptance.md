@@ -25,7 +25,7 @@ Alle Ergebnisfelder sind für den Auftraggeber am Mac (bzw. am Windows-Rechner) 
 | 9 | „Passwort kopieren“ → nach 30 s leer; ein Zwischenablage-Verlauf (z. B. Raycast/Maccy) speichert es nicht. | Zwischenablage nach 30 s leer, nicht im Verlauf. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 10 | Sitzungsmitschnitt hat die richtige Ortszeit im Dateinamen. | Ortszeit stimmt. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 11 | ⌘Q beendet, die `.lock`-Datei neben dem Tresor ist weg. | `.lock` weg. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
-| 12 | DMG im Finder öffnen, App nach /Programme ziehen, Rechtsklick → Öffnen | Willkommensbildschirm erscheint. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
+| 12 | DMG im Finder öffnen, „Remote Army Knife.app“ nach /Programme ziehen, Rechtsklick auf „Remote Army Knife“ → Öffnen | Willkommensbildschirm erscheint. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 13 | ⌃⌘Q mit RAK im Vordergrund UND im Hintergrund/minimiert; schneller Benutzerwechsel; Ruhezustand | Tresor jeweils gesperrt. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 14 | RDP mit Layout Deutsch, Schweizerdeutsch, US | Layout auf dem Server stimmt jeweils. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 15 | Terminal: ⌘C/⌘V/⌘F, ⌘-Klick auf Link, ⌘+Mausrad Zoom | Alles wie beschrieben. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
@@ -34,3 +34,5 @@ Alle Ergebnisfelder sind für den Auftraggeber am Mac (bzw. am Windows-Rechner) 
 | 18 | Geteilter Tresor (1.2), Test: `RAK_SHARE_DIR="/Volumes/<freigabe>/…" cargo test --release -p remote-manager --test shared_vault_share -- --ignored --nocapture --test-threads=1` | Test grün. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 19 | Geteilter Tresor (1.2), gemischte Runde Windows + Mac gleichzeitig auf derselben Freigabe | Änderung erscheint beim anderen; „von Benutzer@Rechner“ zeigt den Mac-Namen. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
 | 20 | Windows: `npm run check` auf dem Windows-Rechner (der Mac-Branch ändert gemeinsamen Code) | Grün. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
+| 21 | Terminal: mehrzeiligen Text kopieren, im Terminal ⌘V; danach einzeiligen Text mit ⌘V | ⌘V im Terminal fügt genau einmal ein; mehrzeiliges Einfügen fragt vorher. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
+| 22 | RDP-Tab hat die Tastatur (hineingeklickt): ⌘H, dann RAK wieder öffnen; ⌘Q | ⌘Q / ⌘H funktionieren, während ein RDP-Tab die Tastatur hat. | Ergebnis: ☐ ok ☐ Fehler, Notiz: … |
