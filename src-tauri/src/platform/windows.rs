@@ -208,14 +208,14 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
     }
 }
 
-/// The user's Documents folder (also when redirected, e.g. to OneDrive).
-pub fn documents_dir() -> Option<std::path::PathBuf> {
+/// A Known Folder path (not derived from environment variables).
+fn known_folder(id: &windows_sys::core::GUID) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: on success raw points to a NUL-terminated UTF-16 string we free with
     // CoTaskMemFree; on failure it is freed as well (documented to be NULL or freeable).
-    let rc = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw) };
+    let rc = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw) };
     let path = if rc == 0 && !raw.is_null() {
         // SAFETY: raw is a valid NUL-terminated wide string here.
         let len = unsafe { (0..).take_while(|&i| *raw.add(i) != 0).count() };
@@ -228,4 +228,35 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     // SAFETY: freeing the buffer the shell allocated (NULL is allowed).
     unsafe { CoTaskMemFree(raw as *const core::ffi::c_void) };
     path
+}
+
+/// The user's Documents folder (also when redirected, e.g. to OneDrive).
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents)
+}
+
+/// Admin-protected roots, from Known Folders: a per-user `ProgramFiles` variable cannot move them.
+pub fn protected_roots() -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows};
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86, &FOLDERID_Windows]
+        .into_iter()
+        .filter_map(known_folder)
+        .collect()
+}
+
+#[cfg(test)]
+mod root_tests {
+    #[test]
+    fn protected_roots_do_not_follow_the_environment() {
+        let tmp = std::env::temp_dir();
+        let old = std::env::var_os("ProgramFiles");
+        std::env::set_var("ProgramFiles", &tmp);
+        let roots = super::protected_roots();
+        match old {
+            Some(v) => std::env::set_var("ProgramFiles", v),
+            None => std::env::remove_var("ProgramFiles"),
+        }
+        assert!(!roots.is_empty());
+        assert!(!roots.iter().any(|r| r == &tmp));
+    }
 }

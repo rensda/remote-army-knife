@@ -91,11 +91,7 @@ fn scrub_environment() {
     let vars: Vec<(String, String)> = std::env::vars_os()
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();
-    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .collect();
+    let roots = platform::protected_roots();
     for name in webview2_vars_to_remove(&vars, &roots) {
         std::env::remove_var(name);
     }
@@ -123,6 +119,9 @@ pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[Pat
             }
             if upper == "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER" {
                 let parts = path_parts(value);
+                if parts.iter().any(|c| c == ".." || c == ".") {
+                    return true;
+                }
                 let protected = roots
                     .iter()
                     .any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
@@ -341,6 +340,16 @@ mod environment_tests {
                 "webview2_user_data_folder".to_string(),
             ]
         );
+    }
+
+
+    #[test]
+    fn parent_components_are_never_protected() {
+        let roots = vec![PathBuf::from("C:\\Program Files")];
+        for p in ["C:\\Program Files\\..\\Users\\x\\wv2", "C:\\Program Files\\.\\..\\Users\\x"] {
+            let vars = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", p)];
+            assert_eq!(super::webview2_vars_to_remove(&vars, &roots).len(), 1, "{p}");
+        }
     }
 
     #[test]
