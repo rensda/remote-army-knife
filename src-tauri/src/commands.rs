@@ -125,43 +125,12 @@ pub const DIALOG_NAME_MAX: usize = 64;
 /// shorter, because its end tells where a password goes (`corp.example.com.attacker.tld`).
 pub const DIALOG_HOST_MAX: usize = 253;
 
-/// Characters that hide, reorder or break text without being seen: control characters (Cc,
-/// line breaks included), format characters (Cf: bidi controls, zero-width characters, the
-/// soft hyphen, the Mongolian vowel separator, tag characters, …) and the line and paragraph
-/// separators (Zl, Zp; Cocoa breaks lines at them). Cf as of Unicode 17, whole blocks where
-/// they hold unassigned code points (U+2065, U+E0000–U+E007F).
-fn hidden_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{0600}'..='\u{0605}'
-                | '\u{061C}'
-                | '\u{06DD}'
-                | '\u{070F}'
-                | '\u{0890}'..='\u{0891}'
-                | '\u{08E2}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{110BD}'
-                | '\u{110CD}'
-                | '\u{13430}'..='\u{1343F}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
-}
-
 /// Text from outside the core (the vault, a file name) for the core's own native dialogs:
-/// the [hidden characters](hidden_char) are left out, so nobody can make a question read
+/// the [hidden characters](crate::text::hidden_char) are left out, so nobody can make a question read
 /// differently than it is; longer than `max` characters it ends with "…". Used by every
 /// native dialog text.
 pub fn dialog_text(s: &str, max: usize) -> String {
-    let clean: Vec<char> = s.chars().filter(|c| !hidden_char(*c)).collect();
+    let clean: Vec<char> = s.chars().filter(|c| !crate::text::hidden_char(*c)).collect();
     if clean.len() <= max {
         return clean.into_iter().collect();
     }

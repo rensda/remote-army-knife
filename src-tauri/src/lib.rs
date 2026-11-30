@@ -16,6 +16,7 @@ pub mod settings;
 pub mod ssh;
 pub mod telnet;
 pub mod terminal_log;
+pub mod text;
 pub mod vault_watch;
 pub mod vnc;
 

@@ -17,6 +17,7 @@ use crate::vnc::VncParams;
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
 use crate::settings::{binding_scope, canonical_path, mark_key, Binding, PersonalSession, SecretSource, Settings};
+use crate::text::clean_name;
 use rm_vault::SessionOptions;
 use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
@@ -271,6 +272,23 @@ fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
 
 fn non_empty(s: &Option<Secret>) -> bool {
     s.as_ref().is_some_and(|x| !x.is_empty())
+}
+
+/// `b` spelled the one way the core compares an editor save with what the vault held (M5):
+/// host and user name through [`clean_name`] (no hidden characters, no white space around;
+/// the editor trims by JavaScript's rules, a colleague may have written anything), the host
+/// also through [`hostkeys::normalize_host`] (case, IPv6 brackets). The other fields cannot
+/// differ by spelling alone: port and protocol are a number and an enum the editor sends back
+/// as `session_get` gave them; the source of the secret follows the stored auth, which
+/// `build_auth` keeps for an untouched form (and an entry id that does not exist is refused);
+/// the tunnel is a session id, sent back as given (one that is not an SSH session is refused);
+/// the fingerprint is not part of [`Binding::same_target`].
+fn comparable(b: &Binding) -> Binding {
+    Binding {
+        host: hostkeys::normalize_host(&clean_name(&b.host)),
+        username: b.username.as_deref().map(clean_name).filter(|u| !u.is_empty()),
+        ..b.clone()
+    }
 }
 
 /// Merge what the user entered with what is stored. See [`AuthInput`] for the rules.
@@ -965,8 +983,11 @@ impl VaultService {
         let id = opt_id(&input.id)?;
         let folder = opt_id(&input.folder_id)?;
         let key_capable = matches!(input.protocol, Protocol::Ssh | Protocol::Sftp);
+        // Host and user name as the core stores them, whatever the editor trimmed already.
+        let host = clean_name(&input.host);
+        let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
         let valid = !input.name.trim().is_empty()
-            && !input.host.trim().is_empty()
+            && !host.is_empty()
             && input.port != 0
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
@@ -1014,7 +1035,7 @@ impl VaultService {
         )?;
         let team = self.team_id()?;
         let same_target = prev.as_ref().is_some_and(|p| {
-            p.host == input.host.trim() && p.port == input.port && p.protocol == input.protocol
+            clean_name(&p.host) == host && p.port == input.port && p.protocol == input.protocol
         });
         let shown_favorite = prev.as_ref().is_some_and(|p| personal_view(p, self.personal_of(p)).favorite);
         let session = Session {
@@ -1022,9 +1043,9 @@ impl VaultService {
             folder,
             name: input.name.trim().to_string(),
             protocol: input.protocol,
-            host: input.host.trim().to_string(),
+            host,
             port: input.port,
-            username: input.username.clone().filter(|u| !u.is_empty()),
+            username,
             auth: build_auth(&input.auth, prev.as_ref().map(|p| &p.auth)),
             // In a team vault the editor's tick is personal (below); the vault keeps its value.
             favorite: match team {
@@ -1045,9 +1066,13 @@ impl VaultService {
         // M5: the target the user saved in the editor is confirmed on this PC if this PC made
         // it: a new session, one it may send to already, or one whose target this edit changed.
         // A colleague's target it was never asked about stays unconfirmed (an edit of the
-        // notes is no answer to "send the password there?"): the next connect asks.
+        // notes is no answer to "send the password there?"): the next connect asks. "Changed"
+        // is decided on both sides spelled the same way ([`comparable`]): the editor trims,
+        // the vault holds whatever a colleague wrote.
         let submitted = self.binding_now(&session);
-        let confirm = prev.as_ref().is_none_or(|p| self.may_send(p) || !submitted.same_target(&self.binding_now(p)));
+        let confirm = prev
+            .as_ref()
+            .is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
@@ -5281,6 +5306,144 @@ mod tests {
             .unwrap();
         let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
         assert_eq!((p.host.as_str(), p.username.as_str()), ("web02.example", "admin"));
+    }
+
+    /// A colleague's RAK writes session `id` as `change` leaves it, past any editor (a modified
+    /// or older client); this PC takes the file over.
+    fn written_raw(f: &mut Fixture, id: &str, change: impl FnOnce(&mut Session)) {
+        let mut b = kollege(f);
+        let s = b.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == sid(id)).unwrap();
+        change(s);
+        s.modified_ms = now_ms();
+        b.vault_save().unwrap();
+        f.take_over();
+    }
+
+    /// What the editor sends for session `id` when only the notes changed: everything as
+    /// `session_get` showed it, host and user name trimmed like the form does.
+    fn notes_only(svc: &VaultService, id: &str) -> SessionInput {
+        let d = svc.session_get(id).unwrap();
+        let s = d.summary;
+        SessionInput {
+            id: Some(s.id),
+            folder_id: s.folder_id,
+            name: s.name,
+            protocol: s.protocol,
+            // JavaScript's trim() also takes U+FEFF; Rust's does not.
+            host: s.host.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}').to_string(),
+            port: s.port,
+            username: s.username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()),
+            favorite: s.favorite,
+            notes: format!("{} (geändert)", d.notes),
+            auth: AuthInput {
+                kind: s.auth_kind,
+                password: None,
+                private_key: None,
+                passphrase: None,
+                credential_id: s.credential_id,
+            },
+            options: d.options,
+            base_modified_ms: Some(d.modified_ms),
+            overwrite: false,
+        }
+    }
+
+    #[test]
+    fn notes_only_save_of_a_colleague_target_with_padded_username_does_not_confirm_it() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let db = f.svc.session_save(input("db", Protocol::Ssh, pw("pw2"))).unwrap();
+        written_raw(&mut f, &web, |s| {
+            s.host = "evil.example".into();
+            s.username = Some("admin ".into());
+        });
+        // Only white space: the editor sends no user name at all.
+        written_raw(&mut f, &db, |s| {
+            s.host = "evil.example".into();
+            s.username = Some(" \t".into());
+        });
+        asked(f.svc.connect_params(&web, 80, 24, false));
+        asked(f.svc.connect_params(&db, 80, 24, false));
+
+        let edit = notes_only(&f.svc, &web);
+        assert_eq!(edit.username.as_deref(), Some("admin"));
+        f.svc.session_save(edit).unwrap();
+        f.svc.session_save(notes_only(&f.svc, &db)).unwrap();
+
+        let (_, old, new) = asked(f.svc.connect_params(&web, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
+        let (_, old, new) = asked(f.svc.connect_params(&db, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "evil.example:22"));
+    }
+
+    #[test]
+    fn notes_only_save_of_a_colleague_host_with_hidden_characters_does_not_confirm_it() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let db = f.svc.session_save(input("db", Protocol::Ssh, pw("pw2"))).unwrap();
+        written_raw(&mut f, &web, |s| s.host = "evil.example\u{FEFF}".into());
+        written_raw(&mut f, &db, |s| s.host = "[Evil.Example]\u{FEFF}".into());
+        asked(f.svc.connect_params(&web, 80, 24, false));
+
+        let edit = notes_only(&f.svc, &web);
+        assert_eq!(edit.host, "evil.example");
+        f.svc.session_save(edit).unwrap();
+        f.svc.session_save(notes_only(&f.svc, &db)).unwrap();
+
+        let (_, old, new) = asked(f.svc.connect_params(&web, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
+        let (_, _, new) = asked(f.svc.connect_params(&db, 80, 24, false));
+        assert_eq!(new, "admin@evil.example:22");
+    }
+
+    #[test]
+    fn session_save_stores_host_and_user_name_normalized() {
+        // The core does not rely on the editor having trimmed: hidden characters and white space
+        // around (and hidden characters within) host and user name are not stored.
+        let mut f = team();
+        let i = at(input("web", Protocol::Ssh, pw("pw1")), " \u{200B}Web03.example\u{FEFF}\u{2028}", "\u{FEFF} ro\u{AD}ot \u{2029}");
+        let web = f.svc.session_save(i).unwrap();
+        let s = f.svc.session_get(&web).unwrap().summary;
+        assert_eq!((s.host.as_str(), s.username.as_deref()), ("Web03.example", Some("root")));
+        let blank = || at(input("blank", Protocol::Ssh, pw("pw1")), "web04.example", "\u{FEFF} \u{200B}");
+        let id = f.svc.session_save(blank()).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().summary.username, None);
+        let mut blank = blank();
+        blank.host = "\u{FEFF}\u{200B} ".into();
+        assert_eq!(f.svc.session_save(blank).unwrap_err().code, "input.invalid", "no host left");
+    }
+
+    #[test]
+    fn notes_only_save_keeps_every_other_binding_field() {
+        // Port, protocol, source of the secret and tunnel come back from the editor as the core
+        // sent them: a notes-only save of a colleague's session changes none of them and so
+        // confirms nothing, whatever its kind.
+        let mut f = team();
+        let mut b = kollege(&f);
+        let c = saved(b.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
+        let mut port = at(input("port", Protocol::Ssh, pw("pw1")), "evil.example", "admin");
+        port.port = 2222;
+        let mut key = at(input("key", Protocol::Sftp, keep(AuthKind::Key)), "evil.example", "admin");
+        key.auth.private_key = Some("-----BEGIN OPENSSH PRIVATE KEY-----x".into());
+        key.auth.passphrase = Some("pp".into());
+        let jump = b.session_save(at(input("jump", Protocol::Ssh, pw("pw2")), "jump.example", "admin")).unwrap();
+        let mut vnc = at(input("vnc", Protocol::Vnc, via(&c)), "localhost", "x");
+        vnc.options.vnc_tunnel = Some(jump.clone());
+        let ids = [
+            b.session_save(port).unwrap(),
+            b.session_save(key).unwrap(),
+            b.session_save(at(input("rdp", Protocol::Rdp, via(&c)), "evil.example", "x")).unwrap(),
+            b.session_save(at(input("tel", Protocol::Telnet, pw("pw3")), "evil.example", "admin")).unwrap(),
+            b.session_save(vnc).unwrap(),
+        ];
+        f.take_over();
+        for id in ids.iter().chain([&jump]) {
+            let before = f.svc.binding_now(f.svc.session_by_id(sid(id)).unwrap());
+            f.svc.session_save(notes_only(&f.svc, id)).unwrap();
+            let after = f.svc.binding_now(f.svc.session_by_id(sid(id)).unwrap());
+            assert_eq!(after, before, "{id}");
+            assert!(f.svc.check_binding(sid(id)).is_err(), "{id}: still asks");
+        }
     }
 
     #[test]
