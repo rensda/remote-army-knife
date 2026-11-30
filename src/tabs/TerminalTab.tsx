@@ -12,7 +12,7 @@ import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
-import { useVault } from "../stores/vault";
+import { keepsChange, useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { terminalBackend } from "./terminal/backend";
@@ -50,6 +50,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const copyOnSelect = useVault((s) => s.settings?.copyOnSelect ?? true);
   const update = useTabs((s) => s.update);
 
+  /** Font size of this session for this user: a saved zoom (personal) wins over the
+   *  session's own. Ctrl+0 goes back to it. A ref: changing it must not recreate the terminal. */
+  const baseFontSize = useRef(DEFAULT_OPTIONS.fontSize);
+
   // Session options (font, theme) — no secrets involved.
   useEffect(() => {
     if (!tab.sessionId) return;
@@ -57,7 +61,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       .sessionGet(tab.sessionId)
       .then((d) => {
         setDetail(d);
-        acknowledged.current = d.options.insecureAck === true;
+        // The core applies neither personal value itself.
+        acknowledged.current = d.personal.insecureAck || d.options.insecureAck === true;
+        baseFontSize.current = d.personal.fontSize ?? d.options.fontSize;
         setOptions(d.options);
       })
       .catch(() => setOptions(DEFAULT_OPTIONS));
@@ -159,10 +165,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     },
     [tab.id, update],
   );
-  /** delta 0: back to the session's font size. */
+  /** delta 0: back to this user's font size of the session. */
   const zoom = useCallback(
     (delta: -1 | 0 | 1) => {
-      const base = optionsRef.current?.fontSize ?? DEFAULT_OPTIONS.fontSize;
+      const base = baseFontSize.current;
       applyFont(delta === 0 ? base : zoomStep(fontSize.current ?? base, delta));
     },
     [applyFont],
@@ -255,7 +261,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     setWarning(false);
     if (tab.sessionId) {
       acknowledged.current = true;
-      api.sessionAckInsecure(tab.sessionId).catch(() => {});
+      // may ask the team-upgrade question (save-problem dialog)
+      const id = tab.sessionId;
+      useVault
+        .getState()
+        .mutate(() => api.sessionAckInsecure(id))
+        .catch(() => {});
     }
     connect();
   };
@@ -291,7 +302,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (!options || !host.current || term.current) return;
     const tm = new Terminal({
       fontFamily: '"Cascadia Mono", Consolas, "SF Mono", monospace',
-      fontSize: options.fontSize,
+      fontSize: baseFontSize.current,
       theme: xtermTheme(options.theme),
       scrollback: 10_000,
       cursorBlink: true,
@@ -320,7 +331,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.onResize(({ cols, rows }) => {
       backend.resize(tab.id, cols, rows).catch(() => {});
     });
-    fontSize.current = options.fontSize;
+    fontSize.current = baseFontSize.current;
     // Ctrl+wheel (⌘+wheel on macOS) zooms the terminal, not the whole window (WebView default).
     tm.attachCustomWheelEventHandler((e) => {
       if (!primaryMod(e)) return true;
@@ -392,10 +403,19 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   useTabCommand(tab.id, (cmd) => {
     if (cmd === "saveFontSize" && tab.sessionId && fontSize.current) {
       const size = fontSize.current;
-      api
-        .sessionSetFontSize(tab.sessionId, size)
-        .then(() => setOptions((o) => (o ? { ...o, fontSize: size } : o)))
-        .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
+      const id = tab.sessionId;
+      // Personal in a team vault (the core decides). A change waiting in the core (team-upgrade
+      // question, busy, …) is up to the save-problem dialog; the size counts already.
+      useVault
+        .getState()
+        .mutate(() => api.sessionSetFontSize(id, size))
+        .then(() => {
+          baseFontSize.current = size;
+        })
+        .catch((e) => {
+          if (keepsChange(e)) baseFontSize.current = size;
+          else setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown")));
+        });
     } else if (cmd === "recordStart" && tab.state === "connected") {
       void startRecording(true);
     } else if (cmd === "recordStop") {

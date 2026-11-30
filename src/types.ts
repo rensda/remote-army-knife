@@ -105,6 +105,19 @@ export interface SessionDetail extends SessionSummary {
   hasPassword: boolean;
   hasPrivateKey: boolean;
   hasPassphrase: boolean;
+  /** The state shown; sent back as `SessionInput.baseModifiedMs`. */
+  modifiedMs: number;
+  /** `Benutzer@Rechner` of the last change (team vaults). */
+  modifiedBy: string | null;
+  personal: PersonalSession;
+}
+
+/** A session's values that belong to this user (team vault: local settings). */
+export interface PersonalSession {
+  favorite: boolean;
+  /** Zoom saved from the tab menu; null = `options.fontSize`. */
+  fontSize: number | null;
+  insecureAck: boolean;
 }
 
 export interface FolderDto {
@@ -135,6 +148,9 @@ export interface CredentialDto {
   notes: string;
   hasPassword: boolean;
   usedBy: string[];
+  /** The state shown; sent back as `CredentialInput.baseModifiedMs`. */
+  modifiedMs: number;
+  modifiedBy: string | null;
 }
 
 export interface CredentialInput {
@@ -145,6 +161,10 @@ export interface CredentialInput {
   password: string | null;
   notes: string;
   allowDuplicate: boolean;
+  /** `modifiedMs` when the form showed the entry; changed since → `credential.changed_elsewhere`. */
+  baseModifiedMs?: number | null;
+  /** Save even though it was changed elsewhere (after asking). */
+  overwrite?: boolean;
 }
 
 export type CredentialSaveResult = { kind: "saved"; id: string } | { kind: "duplicate"; id: string; name: string };
@@ -168,6 +188,34 @@ export interface SessionInput {
   notes: string;
   auth: AuthInput;
   options: SessionOptions;
+  /** `modifiedMs` when the editor opened the session; changed since → `session.changed_elsewhere`. */
+  baseModifiedMs?: number | null;
+  /** Save even though it was changed elsewhere (after asking). */
+  overwrite?: boolean;
+}
+
+// ----- shared vault (src-tauri/src/dto.rs, rm-vault merge.rs) ------------------------------
+
+export type RecordKind = "Folder" | "Session" | "Credential" | "KnownHost";
+export type ChangeKind = "Modified" | "Deleted";
+export type Side = "Mine" | "Theirs";
+
+/** A record both sides changed differently (`vault_conflicts`). */
+export interface MergeConflict {
+  kind: RecordKind;
+  key: string;
+  name: string;
+  mine: ChangeKind;
+  theirs: ChangeKind;
+  /** Who wrote the other version, if known. */
+  theirsBy: string | null;
+}
+
+/** The choice for one conflicting record (`vault_resolve`). */
+export interface MergePick {
+  kind: RecordKind;
+  key: string;
+  side: Side;
 }
 
 export interface VaultStatus {
@@ -176,6 +224,8 @@ export interface VaultStatus {
   name: string | null;
   /** Copy holding changes a lock could not save (same password), or null. */
   recovery: string | null;
+  /** A change waits in memory for a save (its dialog was closed); missing = false. */
+  unsaved?: boolean;
 }
 
 export interface LockHolder {

@@ -6,7 +6,9 @@ import type {
   CredentialDto,
   CredentialInput,
   CredentialSaveResult,
+  MergeConflict,
   MergeGroup,
+  MergePick,
   KnownHost,
   Listing,
   OpenResult,
@@ -25,9 +27,13 @@ import type {
   VaultStatus,
 } from "./types";
 
-/** Error from the core; `code` is translated via `errors.<code>`. */
+/** Error from the core; `code` is translated via `errors.<code>`. `who` (`Benutzer@Rechner`):
+ *  who holds the write lock (`vault.busy`) or changed the record (`*.changed_elsewhere`). */
 export class ApiError extends Error {
-  constructor(public readonly code: string) {
+  constructor(
+    public readonly code: string,
+    public readonly who: string | null = null,
+  ) {
     super(code);
     this.name = "ApiError";
   }
@@ -37,11 +43,9 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    const code =
-      typeof e === "object" && e !== null && typeof (e as { code?: unknown }).code === "string"
-        ? (e as { code: string }).code
-        : "unknown";
-    throw new ApiError(code);
+    const err = typeof e === "object" && e !== null ? (e as { code?: unknown; who?: unknown }) : {};
+    const code = typeof err.code === "string" ? err.code : "unknown";
+    throw new ApiError(code, typeof err.who === "string" ? err.who : null);
   }
 }
 
@@ -58,6 +62,11 @@ export const api = {
   vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
   vaultReload: (password: string) => call<void>("vault_reload", { password }),
   vaultSave: () => call<void>("vault_save"),
+  // Answers to a change waiting in the core (never resend the original command).
+  vaultConflicts: () => call<MergeConflict[]>("vault_conflicts"),
+  vaultResolve: (picks: MergePick[]) => call<void>("vault_resolve", { picks }),
+  vaultTeamUpgrade: (accept: boolean) => call<void>("vault_team_upgrade", { accept }),
+  vaultReopen: (password: string) => call<void>("vault_reopen", { password }),
 
   tree: () => call<TreeDto>("tree"),
   sessionGet: (id: string) => call<SessionDetail>("session_get", { id }),
@@ -72,6 +81,9 @@ export const api = {
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
   sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
+  /** The star in the tree; personal in a team vault. */
+  sessionSetFavorite: (sessionId: string, favorite: boolean) =>
+    call<void>("session_set_favorite", { sessionId, favorite }),
   /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
   terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
     call<string>("terminal_log_start", { tabId, target, chooseFolder }),

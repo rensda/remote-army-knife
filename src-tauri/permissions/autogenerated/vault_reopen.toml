@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-reopen"
+description = "Enables the vault_reopen command without any pre-configured scope."
+commands.allow = ["vault_reopen"]
+
+[[permission]]
+identifier = "deny-vault-reopen"
+description = "Denies the vault_reopen command without any pre-configured scope."
+commands.deny = ["vault_reopen"]

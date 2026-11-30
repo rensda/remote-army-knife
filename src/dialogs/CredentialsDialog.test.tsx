@@ -1,9 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import CredentialsDialog from "./CredentialsDialog";
-import { api } from "../api";
-import type { CredentialDto } from "../types";
+import { api, ApiError } from "../api";
+import type { CredentialDto, CredentialSaveResult } from "../types";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -31,6 +31,8 @@ const admin: CredentialDto = {
   notes: "",
   hasPassword: true,
   usedBy: ["dc01", "web01"],
+  modifiedMs: 2000,
+  modifiedBy: "a@pc1",
 };
 
 beforeEach(() => {
@@ -63,6 +65,8 @@ test("new_entry_is_saved", async () => {
     password: "pw1",
     notes: "",
     allowDuplicate: false,
+    baseModifiedMs: null,
+    overwrite: false,
   });
 });
 
@@ -189,4 +193,53 @@ test("renaming_without_password_change_needs_no_question", async () => {
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(api.credentialSave).toHaveBeenCalledWith(expect.objectContaining({ name: "Domain-Admin-neu", password: null }));
+});
+
+test("credential_changed_elsewhere_asks_then_overwrites", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialSave).mockRejectedValueOnce(new ApiError("credential.changed_elsewhere", "b@pc2"));
+  vi.mocked(api.credentialSave).mockResolvedValueOnce({ kind: "saved", id: "c1" });
+  render(<CredentialsDialog onClose={() => {}} />);
+  const row = (await screen.findByText("Domain-Admin")).closest("tr")!;
+  await user.click(within(row).getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Name"), "-neu");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const ask = await screen.findByRole("alertdialog");
+  expect(ask).toHaveTextContent("b@pc2 has changed this in the meantime. Save your version?");
+  await user.click(within(ask).getByRole("button", { name: "Yes" }));
+  expect(api.credentialSave).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "c1", baseModifiedMs: 2000, overwrite: false }));
+  expect(api.credentialSave).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "c1", baseModifiedMs: 2000, overwrite: true }));
+  expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+});
+
+test("a_new_entry_the_core_keeps_is_not_sent_twice", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.credentialSave).mockRejectedValueOnce(new ApiError("vault.busy", "b@pc2"));
+  render(<CredentialsDialog onClose={() => {}} />);
+  await screen.findByText("Domain-Admin");
+  await user.click(screen.getByRole("button", { name: "New entry" }));
+  await user.type(screen.getByLabelText("Name"), "root Unraid");
+  await user.type(screen.getByLabelText("User name"), "root");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  // the change waits in the core; the save-problem dialog takes over, the form is gone
+  expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+  expect(api.credentialSave).toHaveBeenCalledTimes(1);
+});
+
+test("save_is_disabled_while_saving", async () => {
+  const user = userEvent.setup();
+  let finish!: (r: CredentialSaveResult) => void;
+  vi.mocked(api.credentialSave).mockImplementationOnce(() => new Promise<CredentialSaveResult>((r) => (finish = r)));
+  render(<CredentialsDialog onClose={() => {}} />);
+  await screen.findByText("Domain-Admin");
+  await user.click(screen.getByRole("button", { name: "New entry" }));
+  await user.type(screen.getByLabelText("Name"), "root Unraid");
+  await user.type(screen.getByLabelText("User name"), "root");
+  const save = screen.getByRole("button", { name: "Save" });
+  await user.click(save);
+  expect(save).toBeDisabled();
+  await user.click(save);
+  expect(api.credentialSave).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ kind: "saved", id: "c2" }));
+  expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
 });

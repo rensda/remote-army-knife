@@ -4,13 +4,13 @@
 use async_trait::async_trait;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::client::{
     CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
 };
-use crate::commands::AppState;
+use crate::commands::save_in_background;
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,12 +186,12 @@ impl SshUi for TauriSshUi {
 
     fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) {
         // Vault locked meanwhile: the connection proceeds, the key is just not remembered.
-        let _ = self.app.state::<AppState>().svc().known_host_trust(host, port, algorithm, fingerprint);
+        save_in_background(&self.app, |svc| svc.known_host_trust(host, port, algorithm, fingerprint));
     }
 
     fn password_to_save(&self, password: Zeroizing<String>) {
         if let Some(id) = &self.session_id {
-            let _ = self.app.state::<AppState>().svc().session_store_password(id, &password);
+            save_in_background(&self.app, |svc| svc.session_store_password(id, &password));
         }
     }
 }

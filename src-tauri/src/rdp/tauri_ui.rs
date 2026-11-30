@@ -10,7 +10,7 @@ use super::cert::CertAsk;
 use super::connect::{LoginAnswer, RdpError, RdpUi};
 use super::creds::TabCreds;
 use super::session::{RdpConn, RdpEvent};
-use crate::commands::AppState;
+use crate::commands::{save_in_background, AppState};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 use crate::ssh::manager::{Closeable, ConnManager};
 
@@ -116,7 +116,7 @@ impl RdpUi for TauriRdpUi {
     }
 
     fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
-        let _ = self.app.state::<AppState>().svc().rdp_cert_trust(host, port, fingerprint);
+        save_in_background(&self.app, |svc| svc.rdp_cert_trust(host, port, fingerprint));
     }
 
     fn known_cert(&self, host: &str, port: u16) -> Option<String> {

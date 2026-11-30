@@ -22,10 +22,15 @@
       "backup_not_rotated": "Se cambió la contraseña maestra, pero el archivo de copia antiguo (.bak) está en uso y no se pudo reemplazar. Todavía se abre con la contraseña anterior; elimínelo cuando quede libre.",
       "io": "No se pudo leer ni escribir el archivo. Compruebe que no sea de solo lectura ni esté en uso.",
       "serialization": "No se pudo leer el contenido de la bóveda.",
-      "locked": "La bóveda está bloqueada."
+      "locked": "La bóveda está bloqueada.",
+      "upgrade_question": "La bóveda debe convertirse para uso en equipo antes de poder guardar este cambio.",
+      "merge_conflict": "Otra persona cambió las mismas entradas. Elija qué versión conservar.",
+      "busy": "La bóveda se está guardando en otro ordenador en este momento. Inténtelo de nuevo en un momento.",
+      "password_changed": "La contraseña maestra de esta bóveda ha cambiado. Introduzca la nueva para guardar."
     },
     "session": {
-      "not_found": "La sesión ya no existe."
+      "not_found": "La sesión ya no existe.",
+      "changed_elsewhere": "La sesión se modificó en otro lugar mientras tanto."
     },
     "folder": {
       "not_found": "La carpeta ya no existe."
@@ -101,6 +106,9 @@
     "log": {
       "write_failed": "No se pudo escribir la grabación y se detuvo (¿disco lleno o carpeta sin permiso de escritura?).",
       "start_failed": "No se pudo iniciar la grabación: no se puede escribir en la carpeta."
+    },
+    "credential": {
+      "changed_elsewhere": "La entrada se modificó en otro lugar mientras tanto."
     }
   },
   "welcome": {
@@ -142,7 +150,9 @@
     "password": "Contraseña maestra",
     "missing_title": "No se encuentra el archivo de la bóveda",
     "missing_text": "No se encuentra el archivo de la bóveda, por ejemplo porque se retiró la memoria USB. Sus cambios siguen aquí. Vuelva a conectar la unidad e inténtelo de nuevo, o guárdelos como copia.",
-    "retry": "Reintentar"
+    "retry": "Reintentar",
+    "busy_title": "Se está guardando la bóveda",
+    "busy_text": "{{who}} está guardando la bóveda en este momento. Su cambio sigue aquí; inténtelo de nuevo en un momento."
   },
   "menu": {
     "file": "Archivo",
@@ -202,7 +212,12 @@
     "scaled": "escalado",
     "vnc": "VNC · {{target}}",
     "vnc_tunnel": "a través del túnel SSH {{name}}",
-    "view_only": "Solo ver"
+    "view_only": "Solo ver",
+    "refreshed": "Bóveda actualizada (por {{who}}, {{time}})",
+    "refreshed_unknown": "Bóveda actualizada ({{time}})",
+    "restored": "Restaurado porque aún se usa: {{names}}",
+    "pending": "Un cambio aún no se ha guardado.",
+    "save_again": "Guardar de nuevo"
   },
   "settings": {
     "title": "Configuración",
@@ -313,7 +328,8 @@
     "old": "Contraseña maestra actual",
     "new": "Nueva contraseña maestra",
     "repeat": "Repetir nueva contraseña maestra",
-    "done": "Se ha cambiado la contraseña maestra."
+    "done": "Se ha cambiado la contraseña maestra.",
+    "busy": "{{who}} está guardando la bóveda en este momento. Inténtelo de nuevo en un momento."
   },
   "export": {
     "done": "Copia de seguridad guardada."
@@ -498,5 +514,34 @@
   },
   "detached": {
     "locked": "La bóveda está bloqueada. Desbloquéela en la ventana principal."
+  },
+  "team": {
+    "upgrade_title": "Bóveda de equipo",
+    "upgrade_text": "Esta bóveda se convertirá para uso en equipo. Después solo RAK 1.2 y versiones posteriores podrán abrirla. ¿Convertir?",
+    "upgrade_hint": "Uso en equipo: los cambios simultáneos se combinan y los favoritos siguen siendo personales. No: este cambio se guarda en el formato anterior y se le volverá a preguntar la próxima vez que se abra la bóveda.",
+    "merge_title": "Modificado al mismo tiempo",
+    "merge_text": "Usted y otra persona modificaron estas entradas al mismo tiempo. Elija qué versión conservar.",
+    "merge_again": "Alguien volvió a guardar mientras tanto. Elija de nuevo.",
+    "kind_Folder": "Carpeta",
+    "kind_Session": "Sesión",
+    "kind_Credential": "Credencial",
+    "kind_KnownHost": "Host conocido",
+    "conflict_modified": "Modificado en ambos lados",
+    "conflict_deleted_theirs": "Eliminado en otro lugar, modificado por usted",
+    "conflict_deleted_mine": "Eliminado por usted, modificado en otro lugar",
+    "mine": "Mi versión",
+    "theirs": "Versión de {{who}}",
+    "theirs_unknown": "Otra versión",
+    "all_mine": "Todas las mías",
+    "all_theirs": "Todas las de {{who}}",
+    "all_theirs_unknown": "Todas las demás",
+    "save_choice": "Guardar selección",
+    "password_title": "Contraseña maestra cambiada",
+    "password_text": "La contraseña maestra de esta bóveda se cambió en otro ordenador. Introduzca la nueva contraseña para continuar. Hasta entonces no se guarda nada; sus cambios siguen aquí.",
+    "password_new": "Nueva contraseña maestra",
+    "password_continue": "Continuar",
+    "changed_elsewhere": "{{who}} ha modificado esto mientras tanto. ¿Guardar su versión?",
+    "changed_elsewhere_unknown": "Esto se modificó en otro lugar mientras tanto. ¿Guardar su versión?",
+    "upgrade_later": "Decidir más tarde"
   }
 }
