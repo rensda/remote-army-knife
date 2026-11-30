@@ -13,10 +13,10 @@ Umgebung: macOS 27.2.1 (arm64), Rust stable 1.100.1 (Targets aarch64/x86_64-appl
 
 Beide testen das Windows-Verhalten des Read-only-Attributs: Dort verhindert es das atomare Ersetzen der Vault-Datei per Rename, unter Unix entscheidet nur das Verzeichnis-Schreibrecht, daher gelingt das Speichern.
 
-- `crates/rm-vault/tests/store.rs`: `save_failure_keeps_original` (samt Hilfsfunktion `files_in`)
+- `crates/rm-vault/tests/store.rs`: `save_failure_keeps_original`
 - `src-tauri/src/service.rs`: `failed_save_rolls_back_so_retry_does_not_duplicate` (samt Hilfsfunktion `set_readonly`)
 
-Unix-Gegenstücke (`*_unix`, Verzeichnis 0o555 mit Drop-Guard) decken dasselbe Verhalten auf macOS ab; sie überspringen sich zur Laufzeit, wenn die Rechte nicht greifen (z. B. root). Stand danach: 469 bestanden, 0 fehlgeschlagen.
+Die Hilfsfunktion `files_in` in `store.rs` ist nicht beschränkt, beide Plattformen nutzen sie. Unix-Gegenstücke (`*_unix`, Verzeichnis 0o555 mit Drop-Guard, später ergänzt) decken dasselbe Verhalten auf macOS ab; sie überspringen sich zur Laufzeit, wenn die Rechte nicht greifen (z. B. root). Stand danach: 469 bestanden, 0 fehlgeschlagen.
 
 ## Offene Fehlschläge
 
