@@ -1,21 +1,21 @@
 import { useState } from "react";
-import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
+import { dialogText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
 /** `admin@10.0.0.5:22 (SSH, Eintrag „Domain-Admin“, über Tunnel „Jump“)`: the core sends data, not words. */
 export function describeTarget(t: TFunction, d: TargetDto): string {
-  const where = `${d.username ? `${d.username}@` : ""}${d.host}:${d.port}`;
+  const where = `${d.username ? `${dialogText(d.username)}@` : ""}${dialogText(d.host)}:${d.port}`;
   const parts: string[] = [];
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
   else if (d.secretKind === "credential")
-    parts.push(d.secretName ? t("targetConfirm.secret_credential", { name: d.secretName }) : t("targetConfirm.secret_credential_unnamed"));
-  if (d.tunnelName) parts.push(t("targetConfirm.tunnel", { name: d.tunnelName }));
+    parts.push(d.secretName ? t("targetConfirm.secret_credential", { name: dialogText(d.secretName) }) : t("targetConfirm.secret_credential_unnamed"));
+  if (d.tunnelName) parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }));
   return parts.length ? `${where} (${parts.join(", ")})` : where;
 }
 
@@ -55,11 +55,13 @@ export default function TargetConfirmDialog({ sessionId, change: first, onConfir
     }
   };
 
-  const text = change.old
-    ? t("targetConfirm.text", { by: change.by, old: describeTarget(t, change.old), new: describeTarget(t, change.new) })
-    : t("targetConfirm.text_new", { by: change.by, new: describeTarget(t, change.new) });
+  const text = t("targetConfirm.text", {
+    by: dialogText(change.by),
+    old: change.old ? describeTarget(t, change.old) : t("targetConfirm.never_connected"),
+    new: describeTarget(t, change.new),
+  });
 
-  return createPortal(
+  return (
     <Modal title={t("targetConfirm.title")} onClose={onCancel} width={560}>
       <p className="warn-text">{text}</p>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
@@ -74,7 +76,6 @@ export default function TargetConfirmDialog({ sessionId, change: first, onConfir
           {t("targetConfirm.send")}
         </button>
       </div>
-    </Modal>,
-    document.body,
+    </Modal>
   );
 }

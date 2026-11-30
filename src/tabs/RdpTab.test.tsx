@@ -386,7 +386,7 @@ test("rdp: an unconfirmed target asks, and declining reconnects without the stor
   vi.mocked(api.rdpConnect).mockRejectedValueOnce(new ApiError("session.target_unconfirmed", null, null, null, null, target));
   open();
   const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveTextContent("created by kollege@pc2: admin@dc01:3389 (RDP, own credentials)");
+  expect(dialog).toHaveTextContent("created or changed by kollege@pc2: never connected from this PC → admin@dc01:3389 (RDP, own credentials)");
   await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.rdpConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);

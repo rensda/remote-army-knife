@@ -558,11 +558,11 @@ test("unconfirmed_target_shows_old_and_new_and_who", async () => {
   expect(useTabs.getState().tabs[0].state).toBe("disconnected");
 });
 
-test("a session never confirmed on this PC uses the 'created by' wording", async () => {
+test("a session never confirmed on this PC says so in place of the old target", async () => {
   vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed(change({ old: null })));
   openSsh();
   const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveTextContent("This session was created by kollege@pc2: admin@evil.example:2222");
+  expect(dialog).toHaveTextContent("created or changed by kollege@pc2: never connected from this PC → admin@evil.example:2222");
 });
 
 test("send_and_remember_confirms_then_reconnects", async () => {
@@ -632,4 +632,44 @@ test("telnet 'send password' refused as unconfirmed shows the dialog, then sends
   await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
   await waitFor(() => expect(api.telnetSendPassword).toHaveBeenCalledTimes(2));
   expect(api.telnetConnect).toHaveBeenCalledTimes(1);
+});
+
+test("target_dialog_is_not_shown_while_locked", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  openSsh();
+  await screen.findByRole("dialog");
+  act(() => useVault.setState({ status: { unlocked: false, path: "v", name: "v", recovery: null } }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  // unlocking again does not bring the old question back: it was cleared
+  act(() => useVault.setState({ status: { unlocked: true, path: "v", name: "v", recovery: null } }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("target_dialog_of_a_hidden_tab_stays_in_its_pane", async () => {
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh" }));
+  useTabs.setState({
+    tabs: [{ id: "t1", sessionId: "s1", protocol: "ssh", title: "router", state: "placeholder" }],
+    activeId: "t1",
+  });
+  const { container } = render(
+    <div data-testid="pane" hidden>
+      <Harness />
+    </div>,
+  );
+  const dialog = await screen.findByRole("dialog", { hidden: true });
+  expect(container.contains(dialog)).toBe(true);
+  expect(screen.getByTestId("pane").contains(dialog)).toBe(true);
+});
+
+test("colleague_text_is_neutralised_in_the_dialog", async () => {
+  const evil = "evil\u202Eexe\u200B.example" + "x".repeat(100);
+  vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed(change({ by: "bo\u202Eb", new: { ...change().new, host: evil } })));
+  openSsh();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).not.toMatch(/[\u202E\u200B]/);
+  expect(dialog).toHaveTextContent("created or changed by bob");
+  expect(dialog.textContent).toContain("evilexe.example");
+  expect(dialog.textContent).toContain("…");
+  expect(dialog.textContent).not.toContain("x".repeat(80));
 });

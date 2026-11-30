@@ -376,7 +376,7 @@
     "new": "Clave presentada",
     "open_known_hosts": "Abrir hosts conocidos…",
     "changed_by": "Modificada en la bóveda por {{by}}.",
-    "changed_by_unknown": "Modificada en la bóveda (se desconoce quién, o la entrada fue eliminada).",
+    "changed_by_unknown": "Modificada en la bóveda (autor desconocido o entrada eliminada).",
     "trust_changed": "Confiar"
   },
   "credentials": {
@@ -586,12 +586,12 @@
   "targetConfirm": {
     "title": "¿Enviar la contraseña guardada?",
     "text": "Esta sesión fue creada o modificada por {{by}}: {{old}} → {{new}}. ¿Enviar la contraseña guardada a este destino?",
-    "text_new": "Esta sesión fue creada por {{by}}: {{new}}. ¿Enviar la contraseña guardada a este destino?",
     "send": "Enviar y recordar",
     "without": "Conectar sin la contraseña guardada",
     "secret_own": "credenciales propias",
     "secret_credential": "entrada «{{name}}»",
     "secret_credential_unnamed": "entrada central",
-    "tunnel": "mediante el túnel «{{name}}»"
+    "tunnel": "mediante el túnel «{{name}}»",
+    "never_connected": "nunca conectada desde este PC"
   }
 }

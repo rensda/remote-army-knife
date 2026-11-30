@@ -376,7 +376,7 @@
     "new": "Chiave presentata",
     "open_known_hosts": "Apri host noti…",
     "changed_by": "Modificata nella cassaforte da {{by}}.",
-    "changed_by_unknown": "Modificata nella cassaforte (autore sconosciuto, oppure la voce è stata eliminata).",
+    "changed_by_unknown": "Modificata nella cassaforte (autore sconosciuto o voce eliminata).",
     "trust_changed": "Considera attendibile"
   },
   "credentials": {
@@ -586,12 +586,12 @@
   "targetConfirm": {
     "title": "Inviare la password salvata?",
     "text": "Questa sessione è stata creata o modificata da {{by}}: {{old}} → {{new}}. Inviare la password salvata a questa destinazione?",
-    "text_new": "Questa sessione è stata creata da {{by}}: {{new}}. Inviare la password salvata a questa destinazione?",
     "send": "Invia e ricorda",
     "without": "Connetti senza la password salvata",
     "secret_own": "credenziali proprie",
     "secret_credential": "voce «{{name}}»",
     "secret_credential_unnamed": "voce centrale",
-    "tunnel": "tramite il tunnel «{{name}}»"
+    "tunnel": "tramite il tunnel «{{name}}»",
+    "never_connected": "mai connessa da questo PC"
   }
 }

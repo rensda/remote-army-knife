@@ -74,7 +74,7 @@ test("host_key_dialog_names_the_colleague", () => {
 
 test("a deleted vault entry is worded as unknown", () => {
   render(<HostKeyDialog event={{ ...changed, changedBy: "?" }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
-  expect(screen.getByText(/by whom is unknown, or the entry was deleted/)).toBeInTheDocument();
+  expect(screen.getByText(/author unknown or entry deleted/)).toBeInTheDocument();
 });
 
 test("a plain changed key (server changed) has no colleague line and no Trust", () => {

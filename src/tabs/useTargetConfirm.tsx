@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api";
 import TargetConfirmDialog from "../dialogs/TargetConfirmDialog";
+import { useVault } from "../stores/vault";
 import type { TargetChange } from "../types";
 
 /**
@@ -16,6 +17,11 @@ import type { TargetChange } from "../types";
 export function useTargetConfirm(sessionId: string | null, reconnect: () => void) {
   const [pending, setPending] = useState<{ change: TargetChange; retry?: () => void } | null>(null);
   const withoutStored = useRef(false);
+  // Locking closes everything that shows vault data; nothing stays pending behind the lock.
+  const unlocked = useVault((s) => s.status.unlocked);
+  useEffect(() => {
+    if (!unlocked) setPending(null);
+  }, [unlocked]);
   const reconnectRef = useRef(reconnect);
   reconnectRef.current = reconnect;
 
@@ -26,7 +32,7 @@ export function useTargetConfirm(sessionId: string | null, reconnect: () => void
   }, [sessionId]);
 
   let dialog: ReactNode = null;
-  if (pending && sessionId) {
+  if (pending && sessionId && unlocked) {
     const { retry } = pending;
     dialog = (
       <TargetConfirmDialog

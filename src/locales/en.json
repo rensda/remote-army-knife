@@ -376,7 +376,7 @@
     "new": "Presented key",
     "open_known_hosts": "Open known hosts…",
     "changed_by": "Changed in the vault by {{by}}.",
-    "changed_by_unknown": "Changed in the vault (by whom is unknown, or the entry was deleted).",
+    "changed_by_unknown": "Changed in the vault (author unknown or entry deleted).",
     "trust_changed": "Trust"
   },
   "credentials": {
@@ -586,12 +586,12 @@
   "targetConfirm": {
     "title": "Send the stored password?",
     "text": "This session was created or changed by {{by}}: {{old}} → {{new}}. Send the stored password to this target?",
-    "text_new": "This session was created by {{by}}: {{new}}. Send the stored password to this target?",
     "send": "Send and remember",
     "without": "Connect without stored password",
     "secret_own": "own credentials",
     "secret_credential": "entry “{{name}}”",
     "secret_credential_unnamed": "central entry",
-    "tunnel": "via tunnel “{{name}}”"
+    "tunnel": "via tunnel “{{name}}”",
+    "never_connected": "never connected from this PC"
   }
 }

@@ -376,7 +376,7 @@
     "new": "Vorgelegter Schlüssel",
     "open_known_hosts": "Bekannte Hosts öffnen…",
     "changed_by": "Im Tresor geändert von {{by}}.",
-    "changed_by_unknown": "Im Tresor geändert (von wem, ist unbekannt, oder der Eintrag wurde gelöscht).",
+    "changed_by_unknown": "Im Tresor geändert (Urheber unbekannt oder Eintrag gelöscht).",
     "trust_changed": "Vertrauen"
   },
   "credentials": {
@@ -586,12 +586,12 @@
   "targetConfirm": {
     "title": "Gespeichertes Passwort senden?",
     "text": "Diese Session wurde von {{by}} angelegt oder geändert: {{old}} → {{new}}. Gespeichertes Passwort an dieses Ziel senden?",
-    "text_new": "Diese Session wurde von {{by}} angelegt: {{new}}. Gespeichertes Passwort an dieses Ziel senden?",
     "send": "Senden und merken",
     "without": "Ohne gespeichertes Passwort verbinden",
     "secret_own": "eigene Zugangsdaten",
     "secret_credential": "Eintrag „{{name}}“",
     "secret_credential_unnamed": "zentraler Eintrag",
-    "tunnel": "über Tunnel „{{name}}“"
+    "tunnel": "über Tunnel „{{name}}“",
+    "never_connected": "noch nie von diesem PC verbunden"
   }
 }
