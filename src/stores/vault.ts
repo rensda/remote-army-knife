@@ -226,6 +226,8 @@ export function listenForVaultEvents(): Promise<() => void> {
     listen<LastRefresh | null>("vault-refreshed", async (e) => {
       await useVault.getState().refresh().catch(() => {});
       useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
+      // The core takes a file over only at or above the mark: a rollback shown here is over.
+      if (useVault.getState().saveProblem === "rolledBack") useVault.setState({ saveProblem: null, problemWho: null });
     }),
     listen("vault-password-changed", () => useVault.setState({ saveProblem: "password", problemWho: null })),
     // The background poll found an older file; the core kept the newer state in memory.

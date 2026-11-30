@@ -22,6 +22,8 @@ pub enum Event {
     PasswordChanged,
     /// `vault-rolled-back`: the file was put back below this PC's high-water mark.
     RolledBack { file: u64, mark: u64 },
+    /// `vault-save-problem`: after a repaired rollback the own change could not be written.
+    SaveProblem { code: String },
 }
 
 /// The file's content if it differs from `last` (size or modification time) and can be
@@ -49,6 +51,7 @@ pub fn tick(svc: &Mutex<VaultService>, last_reported: &mut Option<FileStamp>) ->
         RefreshOutcome::Updated { by } => return Some(Event::Refreshed { by, at: now_ms() }),
         RefreshOutcome::PasswordChanged => Event::PasswordChanged,
         RefreshOutcome::RolledBack { file, mark } => Event::RolledBack { file, mark },
+        RefreshOutcome::SaveProblem { code } => return Some(Event::SaveProblem { code }),
     };
     if *last_reported == Some(stamp) {
         return None;
@@ -73,6 +76,9 @@ pub fn spawn(app: AppHandle) {
                 }
                 Some(Event::RolledBack { file, mark }) => {
                     let _ = app.emit("vault-rolled-back", serde_json::json!({ "file": file, "mark": mark }));
+                }
+                Some(Event::SaveProblem { code }) => {
+                    let _ = app.emit("vault-save-problem", serde_json::json!({ "code": code, "who": null }));
                 }
                 None => {}
             }
@@ -179,5 +185,28 @@ mod tests {
         let stamp = file_stamp(&path).unwrap();
         let out = f.theirs.apply_refresh(&fs::read(&path).unwrap(), stamp).unwrap();
         assert!(matches!(out, RefreshOutcome::Updated { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn after_a_rollback_the_colleagues_repair_is_reported_as_a_refresh() {
+        let mut f = fixture();
+        let mut seen = None;
+        let path = std::path::PathBuf::from(f.mine.lock().unwrap().vault_status().path.unwrap());
+        let older = fs::read(&path).unwrap();
+        f.theirs.folder_save(None, None, "Neu".into()).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        fs::write(&path, &older).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::RolledBack { .. })));
+        let stamp = file_stamp(&path).unwrap();
+        let out = f.theirs.apply_refresh(&older, stamp).unwrap();
+        assert!(matches!(out, RefreshOutcome::RolledBack { .. }), "{out:?}");
+
+        // The colleague writes back; the poll here takes it over and says so.
+        f.theirs.vault_write_back().unwrap();
+        f.theirs.folder_save(None, None, "Danach".into()).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        assert_eq!(f.mine.lock().unwrap().tree().unwrap().folders.len(), 2);
+        assert!(!f.mine.lock().unwrap().vault_status().unsaved);
+        assert_eq!(tick(&f.mine, &mut seen), None);
     }
 }

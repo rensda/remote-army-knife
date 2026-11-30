@@ -42,6 +42,21 @@ test("refresh_event_reloads_the_tree_and_sets_the_status_line", async () => {
   expect(listeners.size).toBe(0);
 });
 
+test("a_refresh_after_a_rollback_closes_the_rollback_message", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
+  vi.mocked(api.tree).mockResolvedValue({ folders: [], sessions: [] });
+  await listenForVaultEvents();
+  await listeners.get("vault-rolled-back")!({ payload: { file: 7, mark: 8 } });
+  expect(useVault.getState().saveProblem).toBe("rolledBack");
+  // The core takes over a refreshed file only once it is back at or above the mark.
+  await listeners.get("vault-refreshed")!({ payload: { by: "a@pc1", at: 1_764_430_800_000 } });
+  expect(useVault.getState().saveProblem).toBeNull();
+  // Any other open problem stays.
+  useVault.setState({ saveProblem: "busy", problemWho: "a@pc1" });
+  await listeners.get("vault-refreshed")!({ payload: { by: "a@pc1", at: 1_764_430_800_001 } });
+  expect(useVault.getState().saveProblem).toBe("busy");
+});
+
 test("waiting_change_events_open_the_matching_dialog", async () => {
   await listenForVaultEvents();
   await listeners.get("vault-save-problem")!({ payload: { code: "vault.busy", who: "b@pc2" } });

@@ -66,8 +66,12 @@ pub enum RefreshOutcome {
     PasswordChanged,
     /// The file was put back below this PC's high-water mark (`file` < `mark`, or the same
     /// revision with another key). Nothing taken over; the newer state in memory counts as
-    /// unsaved until it is written back.
+    /// unsaved until it is written back or the file is back at or above the mark.
     RolledBack { file: u64, mark: u64 },
+    /// The file came back above the mark after a rollback, but the own change made in the
+    /// meantime could not be written onto it (`code`, e.g. `vault.merge_conflict`): the
+    /// user decides, as after a failed save.
+    SaveProblem { code: String },
 }
 
 pub struct VaultService {
@@ -79,6 +83,11 @@ pub struct VaultService {
     kdf_override: Option<KdfParams>,
     /// The vault in memory holds changes the file does not (see [`Self::commit`]).
     unsaved: bool,
+    /// The poll or a save found the file below the mark (`vault.rolled_back`). The state in
+    /// memory waits as unsaved, and the poll keeps looking at the file: once a colleague
+    /// wrote back or restored it (at or above the mark), it is taken over, or the own change
+    /// made meanwhile is written onto it ([`Self::apply_refresh`]).
+    rolled_back: bool,
     /// The user said no to the team upgrade: saved like 1.1 until the vault is opened again.
     upgrade_declined: bool,
     /// The team-upgrade question is open (the last save returned `vault.upgrade_question`).
@@ -336,6 +345,7 @@ impl VaultService {
             failed_attempts: 0,
             kdf_override,
             unsaved: false,
+            rolled_back: false,
             upgrade_declined: false,
             upgrade_pending: false,
             conflicts: Vec::new(),
@@ -392,6 +402,7 @@ impl VaultService {
             Ok(outcome) => {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
+                self.rolled_back = false;
                 self.conflicts.clear();
                 self.follow_vault_id(id_before);
                 self.follow_binding_scope();
@@ -401,6 +412,7 @@ impl VaultService {
             Err(e) => {
                 let kept = keeps_change(&e);
                 self.unsaved |= kept;
+                self.rolled_back |= matches!(e, VaultError::RolledBack { .. });
                 let error = CommandError::from(&e);
                 if let VaultError::MergeConflict(c) = e {
                     self.conflicts = c;
@@ -425,6 +437,7 @@ impl VaultService {
     fn vault_error(&mut self, e: VaultError) -> CommandError {
         if matches!(e, VaultError::RolledBack { .. }) && self.vault.is_some() {
             self.unsaved = true;
+            self.rolled_back = true;
         }
         CommandError::from(e)
     }
@@ -717,6 +730,7 @@ impl VaultService {
     /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
     /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
+        self.rolled_back = false;
         self.upgrade_declined = false;
         self.upgrade_pending = false;
         self.conflicts.clear();
@@ -789,6 +803,7 @@ impl VaultService {
         };
         self.install(fresh);
         self.unsaved = false;
+        self.rolled_back = false;
         self.upgrade_pending = false;
         self.conflicts.clear();
         self.follow_binding_scope();
@@ -875,9 +890,10 @@ impl VaultService {
     }
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
-    /// `None` while locked or while an own change is not saved yet (nothing is taken over).
+    /// `None` while locked or while an own change is not saved yet (nothing is taken over),
+    /// except after a rollback: then the poll keeps looking until the file is repaired.
     pub fn watch_target(&self) -> Option<(PathBuf, Option<FileStamp>)> {
-        let v = self.vault.as_ref().filter(|_| !self.unsaved)?;
+        let v = self.vault.as_ref().filter(|_| !self.unsaved || self.rolled_back)?;
         Some((v.path().to_path_buf(), v.stamp()))
     }
 
@@ -885,22 +901,59 @@ impl VaultService {
     /// reading). Checks again that the vault is unlocked and has no unsaved change, as
     /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file
     /// keeps the old state, quietly: it is probably being written right now. A file below
-    /// the mark is not taken over; the newer state in memory then counts as unsaved.
+    /// the mark is not taken over; the newer state in memory then counts as unsaved until
+    /// the file is back at or above the mark ([`Self::after_rollback`]).
     pub fn apply_refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> Res<RefreshOutcome> {
-        let Some(v) = self.vault.as_mut().filter(|_| !self.unsaved) else { return Ok(RefreshOutcome::Unchanged) };
+        if self.unsaved && !self.rolled_back {
+            return Ok(RefreshOutcome::Unchanged);
+        }
+        let waiting = self.rolled_back;
+        let Some(v) = self.vault.as_mut() else { return Ok(RefreshOutcome::Unchanged) };
         Ok(match v.refresh_from(bytes, stamp) {
+            // After a rollback this happens only without an own change (data == base).
             Ok(Refreshed::Updated { by }) => {
+                self.unsaved = false;
+                self.rolled_back = false;
                 self.follow_binding_scope();
                 self.raise_mark();
                 RefreshOutcome::Updated { by: by.map(|w| w.who) }
             }
+            Ok(Refreshed::Unchanged) if waiting => self.after_rollback(bytes),
             Err(VaultError::PasswordChanged) => RefreshOutcome::PasswordChanged,
             Err(VaultError::RolledBack { file, mark, .. }) => {
                 self.unsaved = true;
+                self.rolled_back = true;
                 RefreshOutcome::RolledBack { file, mark }
             }
             Ok(Refreshed::Unchanged) | Err(_) => RefreshOutcome::Unchanged,
         })
+    }
+
+    /// The poll read `bytes` while this PC waits after a rollback, and nothing was taken
+    /// over. Still below the mark (or read while it was being replaced): the wait goes on.
+    /// Otherwise the file holds exactly this PC's last state (the wait ends), or this PC
+    /// changed something meanwhile: that change is saved onto the file, merged like any
+    /// save (it runs under the service lock, once per repair). A conflict waits for the
+    /// user as after a failed save; a file put back again, or busy, waits for the next poll.
+    fn after_rollback(&mut self, bytes: &[u8]) -> RefreshOutcome {
+        let Some(v) = self.vault.as_ref() else { return RefreshOutcome::Unchanged };
+        if rm_vault::peek(bytes).map_or(true, |file| v.floor().refuses(&file)) {
+            return RefreshOutcome::Unchanged;
+        }
+        if !v.has_own_change() {
+            self.unsaved = false;
+            self.rolled_back = false;
+            self.raise_mark();
+            return RefreshOutcome::Updated { by: None };
+        }
+        match self.vault_save() {
+            Ok(()) => RefreshOutcome::Updated { by: None },
+            Err(e) if matches!(e.code.as_str(), "vault.rolled_back" | "vault.busy") => RefreshOutcome::Unchanged,
+            Err(e) => {
+                self.rolled_back = false;
+                RefreshOutcome::SaveProblem { code: e.code }
+            }
+        }
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -4346,7 +4399,9 @@ mod tests {
         // The poll notices it; the newer state stays in memory and counts as unsaved.
         assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { file, mark });
         assert!(f.svc.vault_status().unsaved);
-        assert!(f.svc.watch_target().is_none());
+        // The poll keeps looking at the file (a colleague may repair it) and reports it again.
+        assert!(f.svc.watch_target().is_some());
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { file, mark });
         assert_eq!(names(&f.svc), ["web"]);
         // Saving, reopening, reloading and changing the password are refused, nothing is written.
         let err = f.svc.session_save(ssh("db")).unwrap_err();
@@ -4366,6 +4421,95 @@ mod tests {
         assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 2);
         f.svc.session_save(ssh("mail")).unwrap();
         assert_eq!(f.svc.vault_write_back().map(|_| revision(&f.path())).unwrap(), mark + 3, "nothing older: a save");
+    }
+
+    /// Two PCs on the shared file; the file is put back below both marks.
+    fn rolled_back_for_both(f: &mut Fixture, b: &mut VaultService, older: &[u8]) {
+        let p = f.path();
+        fs::write(&p, older).unwrap();
+        assert!(matches!(poll(b, &p), RefreshOutcome::RolledBack { .. }));
+        assert!(matches!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { .. }));
+    }
+
+    fn names_on_disk(p: &Path) -> Vec<String> {
+        let mut n: Vec<String> = UnlockedVault::open(p, "master").unwrap().data.sessions.into_iter().map(|s| s.name).collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn a_pc_that_saw_a_rollback_follows_the_colleagues_write_back() {
+        let mut f = team();
+        let p = f.path();
+        let mut b = colleague(&f);
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(&p).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        let mark = revision(&p);
+        rolled_back_for_both(&mut f, &mut b, &older);
+        assert!(b.watch_target().is_some(), "B keeps looking at the file while it waits");
+
+        f.svc.vault_write_back().unwrap();
+
+        // B takes the repaired file over, without a message of its own.
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        assert!(!b.vault_status().unsaved);
+        assert_eq!(names(&b), ["db", "web"]);
+        assert_eq!(mark_of(&b, &p), Some(mark + 1));
+        // ... and A's later saves as well.
+        f.svc.session_save(ssh("mail")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        assert_eq!(names(&b), ["db", "mail", "web"]);
+    }
+
+    #[test]
+    fn own_change_made_during_a_rollback_is_merged_once_the_file_is_repaired() {
+        let mut f = team();
+        let p = f.path();
+        let mut b = colleague(&f);
+        f.svc.session_save(ssh("web")).unwrap();
+        let older = fs::read(&p).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        rolled_back_for_both(&mut f, &mut b, &older);
+        assert_eq!(b.session_save(ssh("mail")).unwrap_err().code, "vault.rolled_back");
+        assert_eq!(fs::read(&p).unwrap(), older, "nothing written while the file is older");
+
+        f.svc.vault_write_back().unwrap();
+        f.svc.session_save(ssh("smtp")).unwrap();
+
+        // B merges its own change onto the repaired file and writes it.
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        assert!(!b.vault_status().unsaved);
+        assert_eq!(names_on_disk(&p), ["db", "mail", "smtp", "web"]);
+        assert_eq!(names(&b), ["db", "mail", "smtp", "web"]);
+        assert!(matches!(poll(&mut f.svc, &p), RefreshOutcome::Updated { .. }));
+        assert_eq!(names(&f.svc), ["db", "mail", "smtp", "web"]);
+    }
+
+    #[test]
+    fn a_conflict_after_a_repaired_rollback_is_a_save_problem() {
+        let mut f = team();
+        let p = f.path();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f);
+        let older = fs::read(&p).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        rolled_back_for_both(&mut f, &mut b, &older);
+        assert_eq!(b.session_save(edited(ssh("von b"), &id)).unwrap_err().code, "vault.rolled_back");
+
+        f.svc.vault_write_back().unwrap();
+        f.svc.session_save(edited(ssh("von a"), &id)).unwrap();
+        let written = fs::read(&p).unwrap();
+
+        assert_eq!(poll(&mut b, &p), RefreshOutcome::SaveProblem { code: "vault.merge_conflict".into() });
+        assert_eq!(b.vault_conflicts().len(), 1);
+        assert!(b.vault_status().unsaved);
+        assert!(b.watch_target().is_none(), "the conflict waits for the user");
+        assert_eq!(fs::read(&p).unwrap(), written, "nothing written over the colleague's change");
     }
 
     #[test]
