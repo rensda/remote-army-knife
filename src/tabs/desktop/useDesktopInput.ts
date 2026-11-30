@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import { isMac } from "../../lib/platform";
 import { toRemote } from "./canvas";
 
 /**
@@ -9,6 +10,10 @@ import { toRemote } from "./canvas";
  * - "physical": every key as a physical key (QEMU VNC: the guest's layout decides).
  * In both modes: Ctrl+Alt+End = Ctrl+Alt+Del, F11 = fullscreen, Ctrl+Shift+F9 = overlay,
  * app shortcuts never fire while the desktop has the keyboard, losing focus releases all.
+ * macOS: ⌘C/V/X/A/Z/F are Ctrl+C/V/X/A/Z/F, ⌘ alone (pressed and released) is the Windows
+ * key, other ⌘ combinations stay local; ⌃⌥⌦ is Ctrl+Alt+Del. In characters mode ⌥ is like
+ * AltGr (its characters go out as characters); Alt reaches the server only with a key that
+ * types nothing (⌥Tab, ⌥F4).
  */
 export type DesktopInput =
   | { kind: "char"; ch: string; code: string; down: boolean }
@@ -26,6 +31,9 @@ const WHEEL_STEP = 120;
 const WHEEL_NOTCH_PX = 100;
 const WHEEL_LINE_PX = 40;
 const WHEEL_PAGE_PX = 800;
+/** macOS: ⌘ plus one of these (by the character on the key) is the Ctrl shortcut on the server. */
+const MAC_CTRL_KEYS = new Set(["c", "v", "x", "a", "z", "f"]);
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 
 interface Options {
   send: (e: DesktopInput) => void;
@@ -40,18 +48,30 @@ interface Options {
   onToggleFullscreen: () => void;
   onFocus?: () => void;
   onBlur?: () => void;
+  /** macOS rules for ⌘ and ⌥ (default: detected from the platform). */
+  mac?: boolean;
 }
 
 export function useDesktopInput(o: Options) {
   const { send, active, mode } = o;
+  const mac = o.mac ?? isMac();
   /** Physical keys the server sees pressed (by code); characters sent, by key. */
   const pressed = useRef(new Set<string>());
   const charsDown = useRef(new Map<string, string>());
   const wheelAcc = useRef({ x: 0, y: 0 });
+  /** macOS: ⌘ held with no other key yet (by code); it becomes the Windows key on release. */
+  const metaPending = useRef<string | null>(null);
+  /** macOS: keys taken by a ⌘ combination, their keyup stays local too. */
+  const swallowed = useRef(new Set<string>());
+  /** macOS characters mode: ⌥ held but not sent (by code). */
+  const altPending = useRef<string | null>(null);
 
   const releaseAll = useCallback(() => {
     pressed.current.clear();
     charsDown.current.clear();
+    metaPending.current = null;
+    swallowed.current.clear();
+    altPending.current = null;
     if (active) send({ kind: "releaseAll" });
   }, [send, active]);
 
@@ -80,7 +100,13 @@ export function useDesktopInput(o: Options) {
     if (!active) return;
     const altGr = e.getModifierState("AltGraph");
     // Ctrl+Alt+Del always goes to the local Windows; like mstsc, Ctrl+Alt+End stands in.
-    if (e.code === "End" && e.ctrlKey && e.altKey && !altGr) {
+    // (A Mac's ⌥ may report AltGraph; there it is still Alt.)
+    if (e.code === "End" && e.ctrlKey && e.altKey && (mac || !altGr)) {
+      if (down) send({ kind: "ctrlAltDel" });
+      return;
+    }
+    // A Mac keyboard has no Ctrl+Alt+Del of its own: ⌃⌥⌦ (fn+⌃⌥⌫) sends it.
+    if (mac && e.code === "Delete" && e.ctrlKey && e.altKey) {
       if (down) send({ kind: "ctrlAltDel" });
       return;
     }
@@ -98,9 +124,39 @@ export function useDesktopInput(o: Options) {
         send({ kind: "key", code: "ControlLeft", key: "Control", down: false });
       }
     };
+    if (mac) {
+      if (e.key === "Meta") {
+        if (down) metaPending.current = keyId;
+        else if (metaPending.current === keyId) {
+          metaPending.current = null;
+          send({ kind: "key", code: keyId, key: "Meta", down: true });
+          send({ kind: "key", code: keyId, key: "Meta", down: false });
+        }
+        return;
+      }
+      if (down) {
+        metaPending.current = null;
+        // macOS drops the keyup of keys released while ⌘ is held: a stale entry goes here.
+        swallowed.current.delete(keyId);
+        if (e.metaKey && !MODIFIER_KEYS.has(e.key)) {
+          swallowed.current.add(keyId);
+          if (MAC_CTRL_KEYS.has(e.key.toLowerCase())) {
+            // Tapped in one go: the keyup may never come while ⌘ is held.
+            const ctrlHeld = pressed.current.has("ControlLeft") || pressed.current.has("ControlRight");
+            if (!ctrlHeld) send({ kind: "key", code: "ControlLeft", key: "Control", down: true });
+            send({ kind: "key", code: e.code, key: e.key, down: true });
+            send({ kind: "key", code: e.code, key: e.key, down: false });
+            if (!ctrlHeld) send({ kind: "key", code: "ControlLeft", key: "Control", down: false });
+          }
+          return;
+        }
+      } else if (swallowed.current.delete(keyId)) {
+        return;
+      }
+    }
     if (mode === "physical") {
       if (e.nativeEvent.isComposing) return;
-      if (e.key === "AltGraph" && down) releaseFakeCtrl();
+      if (!mac && e.key === "AltGraph" && down) releaseFakeCtrl();
       physical(down);
       return;
     }
@@ -115,15 +171,35 @@ export function useDesktopInput(o: Options) {
     }
     // Characters mode: the server does not see AltRight at all; the character follows.
     if (e.key === "AltGraph") {
-      if (down) releaseFakeCtrl();
+      if (down && !mac) releaseFakeCtrl();
+      return;
+    }
+    // ⌥ waits: it goes to the server only with a key that types nothing (⌥Tab, ⌥F4).
+    if (mac && e.key === "Alt") {
+      if (down) altPending.current = keyId;
+      else {
+        altPending.current = null;
+        if (pressed.current.has(keyId)) physical(false);
+      }
       return;
     }
     if (e.key === "Dead" || e.nativeEvent.isComposing) return;
     const printable = [...e.key].length === 1 && e.key !== " ";
-    if (down && printable && (altGr || (!e.ctrlKey && !e.altKey && !e.metaKey))) {
+    const macOption = mac && e.altKey && !e.ctrlKey && !e.metaKey;
+    const alt = altPending.current;
+    if (down && printable && (altGr || macOption || (!e.ctrlKey && !e.altKey && !e.metaKey))) {
+      // ⌥ already sent for an earlier ⌥Tab: the server must not see Alt with the character.
+      if (mac && alt && pressed.current.has(alt)) {
+        pressed.current.delete(alt);
+        send({ kind: "key", code: alt, key: "Alt", down: false });
+      }
       charsDown.current.set(keyId, e.key);
       send({ kind: "char", ch: e.key, code: e.code, down: true });
       return;
+    }
+    if (mac && down && e.altKey && alt && !pressed.current.has(alt) && !MODIFIER_KEYS.has(e.key)) {
+      pressed.current.add(alt);
+      send({ kind: "key", code: alt, key: "Alt", down: true });
     }
     physical(down);
   };
@@ -137,6 +213,8 @@ export function useDesktopInput(o: Options) {
 
   const pointerButton = (e: PointerEvent, down: boolean) => {
     if (down) {
+      // ⌘-click: releasing ⌘ afterwards is not the Windows key.
+      metaPending.current = null;
       o.box.current?.focus();
       try {
         (e.target as Element).setPointerCapture?.(e.pointerId);

@@ -111,3 +111,15 @@ test("a_detached_window_offers_no_new_window_and_no_close_others", () => {
   expect(l).not.toContain("tabmenu.open_in_window");
   expect(l).not.toContain("tabmenu.close_others");
 });
+
+test("mac_ctrl_alt_del_entry_shows_ctrl_option_forward_delete", () => {
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
+  try {
+    for (const protocol of ["rdp", "vnc"] as const) {
+      expect(item(tabMenuItems(tab({ protocol }), ctx, actions(), t), "tabmenu.ctrl_alt_del")?.shortcut).toBe("⌃⌥⌦");
+    }
+  } finally {
+    ua.mockRestore();
+  }
+  expect(item(tabMenuItems(tab({ protocol: "rdp" }), ctx, actions(), t), "tabmenu.ctrl_alt_del")?.shortcut).toBeUndefined();
+});

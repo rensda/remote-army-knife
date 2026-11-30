@@ -346,3 +346,28 @@ test("ctrl_alt_del_command_sends_cad", async () => {
   act(() => tabCommands.send("t1", "ctrlAltDel"));
   expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "ctrlAltDel" });
 });
+
+const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+
+test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_the_windows_key", async () => {
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+  try {
+    await connected();
+    fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
+    fireEvent.keyDown(desktop(), { code: "KeyC", key: "c", metaKey: true });
+    fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
+    fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
+    fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
+    const calls = vi.mocked(api.rdpInput).mock.calls.map((c) => c[1]);
+    expect(calls).toEqual([
+      { type: "key", scancode: 0x1d, down: true },
+      { type: "key", scancode: 0x2e, down: true },
+      { type: "key", scancode: 0x2e, down: false },
+      { type: "key", scancode: 0x1d, down: false },
+      { type: "key", scancode: 0xe05b, down: true },
+      { type: "key", scancode: 0xe05b, down: false },
+    ]);
+  } finally {
+    ua.mockRestore();
+  }
+});
