@@ -7,6 +7,7 @@ pub mod files;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub mod hostkeys;
+pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
 pub mod rdp;
@@ -180,6 +181,7 @@ pub fn run() {
             commands::folder_delete,
             commands::reveal_secret,
             commands::copy_secret,
+            commands::clipboard_read_text,
             commands::open_tab_window,
             commands::window_tab_spec,
             commands::session_set_font_size,
@@ -236,6 +238,7 @@ pub fn run() {
             commands::session_ack_insecure,
             commands::session_confirm_target,
             commands::session_trust_key,
+            commands::set_menu_language,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -249,9 +252,24 @@ pub fn run() {
                 // Keeps the WebView2 cache next to the exe in portable mode.
                 .data_directory(paths.webview_dir.clone())
                 .build()?;
+            #[cfg(target_os = "macos")]
+            {
+                let lang = app
+                    .state::<AppState>()
+                    .svc()
+                    .settings_get()
+                    .language
+                    .unwrap_or_else(|| "en".into());
+                app.set_menu(mac_menu::build(app, &lang)?)?;
+            }
             autolock::spawn(app.handle().clone());
             vault_watch::spawn(app.handle().clone());
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == mac_menu::ABOUT_ID {
+                let _ = app.emit("menu-about", ());
+            }
         })
         .on_window_event(|window, event| match event {
             WindowEvent::DragDrop(e) => on_drag_drop(window, e),

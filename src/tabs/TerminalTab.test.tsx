@@ -1,5 +1,5 @@
 import { tabCommands } from "../stores/tabCommands";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
 import { api, ApiError } from "../api";
@@ -22,6 +22,8 @@ const screenState = vi.hoisted(() => ({
   wheel: null as ((e: WheelEvent) => boolean) | null,
   key: null as ((e: KeyboardEvent) => boolean) | null,
   term: null as { options: Record<string, unknown> } | null,
+  selection: "",
+  pasted: [] as string[],
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -73,11 +75,16 @@ vi.mock("@xterm/xterm", () => ({
       screenState.wheel = h;
     }
     hasSelection() {
-      return false;
+      return screenState.selection !== "";
+    }
+    getSelection() {
+      return screenState.selection;
     }
     write() {}
     focus() {}
-    paste() {}
+    paste(text: string) {
+      screenState.pasted.push(text);
+    }
     dispose() {}
   },
 }));
@@ -104,6 +111,7 @@ vi.mock("../api", async (orig) => {
       telnetInput: fn(),
       telnetSendPassword: fn(),
       sessionAckInsecure: fn(),
+      clipboardReadText: vi.fn(async () => ""),
     },
   };
 });
@@ -433,4 +441,92 @@ test("reconnect_after_session_deleted_elsewhere_shows_not_found", async () => {
   expect(await screen.findByText("The session no longer exists.")).toBeInTheDocument();
   expect(useTabs.getState().tabs).toHaveLength(1);
   expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+});
+
+// ----- clipboard keys: one paste, through the guard ----------------------------------------
+
+const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+const WIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+function keyDown(over: Partial<KeyboardEvent>) {
+  const e = {
+    type: "keydown",
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    key: "",
+    code: "",
+    preventDefault: vi.fn(),
+    ...over,
+  } as unknown as KeyboardEvent;
+  let handled!: boolean;
+  act(() => {
+    handled = screenState.key!(e);
+  });
+  return { handled, prevented: (e.preventDefault as ReturnType<typeof vi.fn>).mock.calls.length > 0 };
+}
+
+async function clipboardTab(ua: string, clip: string) {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
+  // The text comes from the core: WKWebView's readText() shows a "Paste" bubble on every call.
+  vi.mocked(api.clipboardReadText).mockReset().mockResolvedValue(clip);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { readText: vi.fn(async () => "from-webview"), writeText: vi.fn(async () => {}) },
+  });
+  screenState.selection = "";
+  screenState.pasted = [];
+  await zoomTab();
+}
+
+describe("clipboard keys", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    screenState.selection = "";
+  });
+
+  test("mac_cmd_v_is_taken_from_the_native_paste_and_pastes_once", async () => {
+    await clipboardTab(MAC_UA, "ls");
+    const r = keyDown({ metaKey: true, key: "v", code: "KeyV" });
+    expect(r.handled).toBe(false);
+    // Not prevented, WKWebView would also run Edit > Paste: a second, unguarded paste.
+    expect(r.prevented).toBe(true);
+    await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  test("right_click_pastes_from_the_core_clipboard", async () => {
+    await clipboardTab(MAC_UA, "uptime");
+    fireEvent.contextMenu(document.querySelector(".terminal-host")!);
+    await waitFor(() => expect(screenState.pasted).toEqual(["uptime"]));
+    expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  test("mac_cmd_c_with_selection_and_cmd_f_are_taken_from_the_native_menu", async () => {
+    await clipboardTab(MAC_UA, "");
+    screenState.selection = "uptime";
+    const c = keyDown({ metaKey: true, key: "c", code: "KeyC" });
+    expect(c.handled).toBe(false);
+    expect(c.prevented).toBe(true);
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("uptime");
+    const f = keyDown({ metaKey: true, key: "f", code: "KeyF" });
+    expect(f.handled).toBe(false);
+    expect(f.prevented).toBe(true);
+  });
+
+  test("mac_cmd_q_stays_with_the_native_menu", async () => {
+    await clipboardTab(MAC_UA, "");
+    const r = keyDown({ metaKey: true, key: "q", code: "KeyQ" });
+    expect(r.handled).toBe(false);
+    expect(r.prevented).toBe(false);
+  });
+
+  test("windows_ctrl_shift_v_pastes_without_touching_the_default", async () => {
+    await clipboardTab(WIN_UA, "ls");
+    const r = keyDown({ ctrlKey: true, shiftKey: true, key: "V", code: "KeyV" });
+    expect(r.handled).toBe(false);
+    expect(r.prevented).toBe(false);
+    await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
+  });
 });

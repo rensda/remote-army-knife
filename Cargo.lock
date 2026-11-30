@@ -4651,10 +4651,12 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote-manager"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "arboard",
  "async-trait",
+ "block2",
+ "core-foundation",
  "des",
  "encoding_rs",
  "flate2",
@@ -4670,6 +4672,10 @@ dependencies = [
  "ironrdp-svc",
  "ironrdp-tls",
  "ironrdp-tokio",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rcgen",
  "rm-vault",
  "russh",
@@ -4781,7 +4787,7 @@ dependencies = [
 
 [[package]]
 name = "rm-vault"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",

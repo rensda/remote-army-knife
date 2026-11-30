@@ -5,6 +5,13 @@
 //! cargo test --test shared_vault_share -- --ignored --nocapture --test-threads=1
 //! ```
 //!
+//! macOS (share mounted in the Finder, e.g. via ⌘K `smb://server/share`):
+//!
+//! ```text
+//! RAK_SHARE_DIR="/Volumes/share/rak-test/Tresor-Freigabe" \
+//!   cargo test --test shared_vault_share -- --ignored --nocapture --test-threads=1
+//! ```
+//!
 //! Two independent RAK cores ("A" and "B", each with its own data folder, like two PCs)
 //! share one vault on the SMB path and go through the 8 steps of
 //! `docs/superpowers/spikes/2026-11-29-plan9-acceptance.md`. The dialogs themselves are

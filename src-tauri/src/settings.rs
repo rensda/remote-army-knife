@@ -10,6 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::platform::Os;
+
 const SETTINGS_FILE: &str = "settings.json";
 const PORTABLE_FLAG: &str = "portable.flag";
 const DATA_DIR: &str = "RAK";
@@ -28,8 +30,9 @@ pub struct AppPaths {
 impl AppPaths {
     /// Portable mode when `portable.flag` sits next to the executable: everything is
     /// then kept in `<exe_dir>/data`, nothing goes to the user profile.
-    pub fn detect(exe_dir: &Path, appdata: &Path) -> AppPaths {
-        let portable = exe_dir.join(PORTABLE_FLAG).is_file();
+    /// On macOS the flag is ignored: settings always live in Application Support.
+    pub fn detect(os: Os, exe_dir: &Path, appdata: &Path) -> AppPaths {
+        let portable = os != Os::MacOs && exe_dir.join(PORTABLE_FLAG).is_file();
         let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
         let log_dir = if portable { exe_dir.join("logs") } else { data_dir.join("logs") };
         AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir, log_dir }
@@ -37,8 +40,8 @@ impl AppPaths {
 
     /// `detect`, plus taking over the settings of the old name when installed. A failed
     /// copy only means starting with defaults.
-    pub fn prepare(exe_dir: &Path, appdata: &Path) -> AppPaths {
-        let p = AppPaths::detect(exe_dir, appdata);
+    pub fn prepare(os: Os, exe_dir: &Path, appdata: &Path) -> AppPaths {
+        let p = AppPaths::detect(os, exe_dir, appdata);
         if !p.portable {
             let _ = migrate_legacy(appdata);
         }
@@ -51,15 +54,38 @@ impl AppPaths {
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
-        let appdata = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .unwrap_or_else(|| exe_dir.clone());
-        let mut p = AppPaths::prepare(&exe_dir, &appdata);
+        let os = Os::current();
+        let appdata = config_base(
+            os,
+            std::env::var_os("APPDATA").map(PathBuf::from),
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+            &exe_dir,
+        );
+        let mut p = AppPaths::prepare(os, &exe_dir, &appdata);
         p.log_dir = log_dir_for(&p, &exe_dir, crate::platform::documents_dir().as_deref());
         p
     }
+}
+
+/// Base folder that holds the `RAK` data folder. macOS: `~/Library/Application Support`;
+/// elsewhere APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
+pub fn config_base(
+    os: Os,
+    appdata: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    home: Option<PathBuf>,
+    exe_dir: &Path,
+) -> PathBuf {
+    if os == Os::MacOs {
+        if let Some(h) = home {
+            return h.join("Library").join("Application Support");
+        }
+    }
+    appdata
+        .or(xdg)
+        .or_else(|| home.map(|h| h.join(".config")))
+        .unwrap_or_else(|| exe_dir.to_path_buf())
 }
 
 /// Recordings: portable next to the exe (`.\logs`), installed in `Documents\RAK\Logs`,
@@ -482,10 +508,34 @@ mod tests {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
         fs::write(exe.path().join("portable.flag"), b"").unwrap();
-        let p = AppPaths::detect(exe.path(), appdata.path());
+        let p = AppPaths::detect(Os::Windows, exe.path(), appdata.path());
         assert!(p.portable);
         assert_eq!(p.data_dir, exe.path().join("data"));
         assert_eq!(p.webview_dir, exe.path().join("data").join("webview"));
+    }
+
+    #[test]
+    fn mac_settings_live_in_application_support() {
+        let p = config_base(Os::MacOs, None, None, Some("/Users/a".into()), Path::new("/x"));
+        assert_eq!(p, PathBuf::from("/Users/a/Library/Application Support"));
+    }
+
+    #[test]
+    fn windows_uses_appdata_unchanged() {
+        let p = config_base(Os::Windows, Some("C:\\A".into()), None, None, Path::new("C:\\x"));
+        assert_eq!(p, PathBuf::from("C:\\A"));
+    }
+
+    #[test]
+    fn portable_flag_is_ignored_on_mac() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let p = AppPaths::detect(Os::MacOs, exe.path(), appdata.path());
+        assert!(!p.portable);
+        assert_eq!(p.data_dir, appdata.path().join("RAK"));
+        let w = AppPaths::detect(Os::Windows, exe.path(), appdata.path());
+        assert!(w.portable, "Windows behaviour unchanged");
     }
 
     #[test]
@@ -508,7 +558,7 @@ mod tests {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
         fs::write(exe.path().join("portable.flag"), b"").unwrap();
-        let p = AppPaths::detect(exe.path(), appdata.path());
+        let p = AppPaths::detect(Os::Windows, exe.path(), appdata.path());
         assert_eq!(p.log_dir, exe.path().join("logs"));
         assert_eq!(log_dir_for(&p, exe.path(), Some(Path::new("D:/Docs"))), exe.path().join("logs"));
     }
@@ -517,7 +567,7 @@ mod tests {
     fn installed_log_dir_is_in_documents() {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
-        let p = AppPaths::detect(exe.path(), appdata.path());
+        let p = AppPaths::detect(Os::Windows, exe.path(), appdata.path());
         let docs = PathBuf::from("D:/Docs");
         assert_eq!(log_dir_for(&p, exe.path(), Some(&docs)), docs.join("RAK").join("Logs"));
         // no documents folder known: inside the data folder
@@ -528,7 +578,7 @@ mod tests {
     fn default_data_dir_is_rak() {
         let exe = tempfile::tempdir().unwrap();
         let appdata = tempfile::tempdir().unwrap();
-        let p = AppPaths::detect(exe.path(), appdata.path());
+        let p = AppPaths::detect(Os::Windows, exe.path(), appdata.path());
         assert!(!p.portable);
         assert_eq!(p.data_dir, appdata.path().join("RAK"));
         assert_eq!(p.webview_dir, appdata.path().join("RAK").join("webview"));
@@ -567,7 +617,7 @@ mod tests {
         let old = appdata.path().join("RemoteManager");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("settings.json"), b"{}").unwrap();
-        let p = AppPaths::prepare(exe.path(), appdata.path());
+        let p = AppPaths::prepare(Os::Windows, exe.path(), appdata.path());
         assert!(p.portable);
         assert!(!appdata.path().join("RAK").exists());
     }
@@ -579,7 +629,7 @@ mod tests {
         let old = appdata.path().join("RemoteManager");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("settings.json"), b"{}").unwrap();
-        let p = AppPaths::prepare(exe.path(), appdata.path());
+        let p = AppPaths::prepare(Os::Windows, exe.path(), appdata.path());
         assert!(!p.portable);
         assert!(p.data_dir.join("settings.json").is_file());
     }
@@ -590,7 +640,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
-        assert_eq!(conf["version"], "1.2.0");
+        assert_eq!(conf["version"], "1.2.1");
         assert_eq!(conf["identifier"], "app.rak.remote-army-knife");
     }
 
