@@ -64,7 +64,7 @@ echo "==> Rust SBOM"
 cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json --override-filename sbom-rust
 mv -f src-tauri/sbom-rust.json "$out/sbom-rust-macos.cdx.json"
 # cargo-cyclonedx also writes one per workspace member; the app's SBOM already lists them.
-find crates -name sbom-rust.json -delete 2>/dev/null || true
+find crates tools -name sbom-rust.json -delete 2>/dev/null || true
 
 # --- checksums ---------------------------------------------------------------
 (cd "$out" && LC_ALL=C ls -1 | grep -v '^SHA256SUMS-macos.txt$' | sort | xargs shasum -a 256 > SHA256SUMS-macos.txt)

@@ -4,7 +4,7 @@
 //   Windows) must refuse an update-test build before doing anything.
 // - update-test-server: on every platform (Node only).
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -100,6 +100,16 @@ if (posixBash()) {
   guardCases("release-macos.sh", "release-macos.sh", (p) => ["bash", [], p.replaceAll("\\", "/")]);
 } else {
   console.log("skip release-macos.sh guard tests (no POSIX bash)");
+}
+
+// --- SBOM cleanup ------------------------------------------------------------
+// The per-member sbom-rust.json must be removed under crates/ AND tools/ (rak-sign),
+// else the next release fails with "working tree not clean".
+for (const [file, cmd] of [["release.ps1", "Get-ChildItem"], ["release-macos.sh", "find"]]) {
+  const line = readFileSync(join("scripts", file), "utf8").split("\n").find((l) => l.includes(cmd) && l.includes("sbom-rust.json")) ?? "";
+  const ok = /\bcrates\b/.test(line) && /\btools\b/.test(line);
+  console.log(`${ok ? "ok  " : "FAIL"} ${file} SBOM cleanup covers crates and tools`);
+  if (!ok) failed++;
 }
 
 // --- update-test-server ------------------------------------------------------

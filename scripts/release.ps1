@@ -78,7 +78,7 @@ Invoke-Step "Rust SBOM" {
 }
 Move-Item -Force "src-tauri\sbom-rust.json" (Join-Path $out "sbom-rust.cdx.json")
 # cargo-cyclonedx also writes one per workspace member; the app's SBOM already lists them.
-Get-ChildItem crates -Recurse -Filter "sbom-rust.json" | Remove-Item
+Get-ChildItem crates, tools -Recurse -Filter "sbom-rust.json" | Remove-Item
 Invoke-Step "npm SBOM" {
     npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file (Join-Path $out "sbom-npm.cdx.json")
 }
