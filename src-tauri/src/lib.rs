@@ -97,6 +97,21 @@ fn scrub_environment() {
     for name in webview2_vars_to_remove(&vars, &roots) {
         std::env::remove_var(name);
     }
+    for name in loader_vars_to_remove(&vars) {
+        std::env::remove_var(name);
+    }
+}
+
+/// macOS loader variables. `DYLD_*` names libraries the dynamic loader injects; the
+/// Hardened Runtime of the signed app makes dyld ignore them for RAK itself, but they
+/// would still reach any process RAK starts. `__XPC_*` variables are handed (without the
+/// prefix) to XPC services such as WebKit's helper processes. Returns the names to remove;
+/// harmless elsewhere, where nothing reads them.
+pub fn loader_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
+    vars.iter()
+        .filter(|(name, _)| name.starts_with("DYLD_") || name.starts_with("__XPC_"))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn path_parts(p: &str) -> Vec<String> {
@@ -392,5 +407,40 @@ mod environment_tests {
         assert_eq!(super::webview2_vars_to_remove(&user, &roots).len(), 1);
         let prefix = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\Program FilesX\\wv2")];
         assert_eq!(super::webview2_vars_to_remove(&prefix, &roots).len(), 1);
+    }
+
+    #[test]
+    fn loader_variables_are_removed() {
+        let vars = vec![
+            v("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+            v("DYLD_LIBRARY_PATH", "/tmp"),
+            v("DYLD_FRAMEWORK_PATH", "/tmp"),
+            v("__XPC_DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+            v("__XPC_SSLKEYLOGFILE", "/tmp/keys.log"),
+            v("PATH", "/usr/bin"),
+            v("HOME", "/Users/x"),
+            v("MY_DYLD_NOTE", "1"),
+        ];
+        let mut out = super::loader_vars_to_remove(&vars);
+        out.sort();
+        assert_eq!(
+            out,
+            vec![
+                "DYLD_FRAMEWORK_PATH".to_string(),
+                "DYLD_INSERT_LIBRARIES".to_string(),
+                "DYLD_LIBRARY_PATH".to_string(),
+                "__XPC_DYLD_INSERT_LIBRARIES".to_string(),
+                "__XPC_SSLKEYLOGFILE".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn scrub_removes_loader_variables() {
+        std::env::set_var("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib");
+        std::env::set_var("__XPC_DYLD_LIBRARY_PATH", "/tmp");
+        super::scrub_environment();
+        assert!(std::env::var_os("DYLD_INSERT_LIBRARIES").is_none());
+        assert!(std::env::var_os("__XPC_DYLD_LIBRARY_PATH").is_none());
     }
 }

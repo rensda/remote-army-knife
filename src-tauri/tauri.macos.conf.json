@@ -3,7 +3,8 @@
     "targets": ["dmg", "app"],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "hardenedRuntime": true
     }
   }
 }

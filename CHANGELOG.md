@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Security (macOS)
+
+- **Hardened Runtime is required:** the app was already signed with it (Tauri's default), so the dynamic loader ignores `DYLD_*` variables and only loads libraries signed like the app. The setting is now explicit, and the release check refuses a DMG whose app lacks it or has an entitlement that weakens it again (debugger access, `DYLD_*` variables, foreign libraries, unsigned or JIT memory).
+- **Loader variables removed at start:** `DYLD_*` and `__XPC_*` variables are removed from RAK's environment, so they reach neither processes RAK starts nor WebKit's helper processes. This is the macOS counterpart to removing `WEBVIEW2_*` on Windows.
+- Checked, nothing to change: user settings (`defaults`, command-line arguments) do not switch on WebKit's developer tools or Web Inspector in RAK. The release build never enables them, and the app has no debugger entitlement.
+
 ## 1.3.0 – 2026-11-30
 
 Security hardening (plan 10). Existing vaults of every format still open; there is no new file format.
