@@ -237,19 +237,47 @@ pub fn chain(log: &mut Vec<AuditEntry>, pending: Vec<PendingEntry>, who: &str, n
     }
 }
 
-/// The `(seq, hash)` anchor recorded by the most recent `Pruned` entry of the log.
-fn latest_anchor(log: &[AuditEntry]) -> Option<(u64, [u8; 32])> {
+/// The most recent `Pruned` entry with its `(seq, hash)` anchor.
+fn latest_anchor(log: &[AuditEntry]) -> Option<(&AuditEntry, u64, [u8; 32])> {
     let e = log.iter().rev().find(|e| e.action == AuditAction::Pruned)?;
     let field = |name: &str| e.fields.iter().find(|f| f.field == name).and_then(|f| f.new.as_deref());
     let seq = field("anchor_seq")?.parse().ok()?;
     let hash = unhex(field("anchor_hash")?)?;
-    Some((seq, hash))
+    Some((e, seq, hash))
 }
 
-/// Checks the chain and the remembered `mark` (the newest `(seq, hash)` this PC has
-/// seen). A chain break wins over a missing mark.
-pub fn verify(log: &[AuditEntry], mark: Option<(u64, [u8; 32])>) -> ChainStatus {
+/// The newest entry this PC has seen: its `seq`, `hash` and `at_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainMark {
+    pub seq: u64,
+    pub hash: [u8; 32],
+    pub at_ms: i64,
+}
+
+impl ChainMark {
+    pub fn of(e: &AuditEntry) -> Self {
+        ChainMark { seq: e.seq, hash: e.hash, at_ms: e.at_ms }
+    }
+}
+
+/// Checks the chain and the remembered `mark`. A chain break wins over a missing mark.
+///
+/// A mark inside the retained range must be found with the same hash. A mark below
+/// the retained range is accepted only when the first remaining entry really links to
+/// the anchor of the latest `Pruned` entry, and either (a) at least `MIN_ENTRIES`
+/// entries remain, or (b) the `Pruned` entry is more than `MIN_AGE_DAYS` newer than
+/// the mark.
+///
+/// Residual limit: someone with the master password who forges a plausible prune
+/// (at least `MIN_ENTRIES` entries kept, or only history older than `MIN_AGE_DAYS`
+/// removed) is not detected, but the forged `Pruned` entry stays visible in the log.
+pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     let anchor = latest_anchor(log);
+    // The anchor counts only when the first entry actually links through it.
+    let anchored = match (log.first(), &anchor) {
+        (Some(first), Some((_, aseq, ahash))) => first.seq == aseq + 1 && first.prev == *ahash,
+        _ => false,
+    };
     let mut prev: Option<&AuditEntry> = None;
     for e in log {
         if e.hash != entry_hash(e) {
@@ -257,26 +285,31 @@ pub fn verify(log: &[AuditEntry], mark: Option<(u64, [u8; 32])>) -> ChainStatus 
         }
         let linked = match prev {
             Some(p) => e.seq == p.seq + 1 && e.prev == p.hash,
-            None => {
-                (e.seq == 1 && e.prev == GENESIS) || anchor.is_some_and(|(s, h)| e.seq == s + 1 && e.prev == h)
-            }
+            None => (e.seq == 1 && e.prev == GENESIS) || anchored,
         };
         if !linked {
             return ChainStatus::Broken { at_seq: e.seq };
         }
         prev = Some(e);
     }
-    let Some((mark_seq, mark_hash)) = mark else { return ChainStatus::Ok };
-    if let Some((aseq, ahash)) = anchor {
-        if mark_seq < aseq || (mark_seq == aseq && mark_hash == ahash) {
+    let Some(m) = mark else { return ChainStatus::Ok };
+    let first_seq = log.first().map_or(u64::MAX, |e| e.seq);
+    if m.seq >= first_seq {
+        return if log.iter().any(|e| e.seq == m.seq && e.hash == m.hash) {
+            ChainStatus::Ok
+        } else {
+            ChainStatus::MarkMissing { mark_seq: m.seq }
+        };
+    }
+    if let (true, Some((pruned, aseq, ahash))) = (anchored, anchor) {
+        let hash_ok = m.seq != aseq || m.hash == ahash;
+        let big_enough = log.len() >= MIN_ENTRIES as usize;
+        let old_enough = pruned.at_ms - m.at_ms > i64::from(MIN_AGE_DAYS) * DAY_MS;
+        if hash_ok && (big_enough || old_enough) {
             return ChainStatus::Ok;
         }
     }
-    if log.iter().any(|e| e.seq == mark_seq && e.hash == mark_hash) {
-        ChainStatus::Ok
-    } else {
-        ChainStatus::MarkMissing { mark_seq }
-    }
+    ChainStatus::MarkMissing { mark_seq: m.seq }
 }
 
 /// Removes the oldest entries beyond `max_entries` or older than `max_age_days`
@@ -327,6 +360,10 @@ mod tests {
         log
     }
 
+    fn mk(e: &AuditEntry) -> ChainMark {
+        ChainMark::of(e)
+    }
+
     fn policy(days: u32, entries: u32) -> AuditPolicy {
         AuditPolicy { max_age_days: days, max_entries: entries, modified_ms: 0, modified_by: None }
     }
@@ -341,7 +378,7 @@ mod tests {
             assert_eq!(w[1].prev, w[0].hash);
         }
         assert_eq!(verify(&log, None), ChainStatus::Ok);
-        assert_eq!(verify(&log, Some((4, log[3].hash))), ChainStatus::Ok);
+        assert_eq!(verify(&log, Some(&mk(&log[3]))), ChainStatus::Ok);
         assert_eq!(verify(&[], None), ChainStatus::Ok);
     }
 
@@ -362,15 +399,15 @@ mod tests {
     #[test]
     fn mark_must_exist_with_same_hash() {
         let log = log_of(7);
-        let mark = (5, log[4].hash);
-        assert_eq!(verify(&log, Some(mark)), ChainStatus::Ok);
+        let mark = mk(&log[4]);
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
         // the log is rewritten from entry 5 on: a consistent chain with other content
         let mut rewritten = log[..4].to_vec();
         chain(&mut rewritten, vec![pend("other5"), pend("other6")], "mallory", 9_999);
         assert_eq!(verify(&rewritten, None), ChainStatus::Ok);
-        assert_eq!(verify(&rewritten, Some(mark)), ChainStatus::MarkMissing { mark_seq: 5 });
+        assert_eq!(verify(&rewritten, Some(&mark)), ChainStatus::MarkMissing { mark_seq: 5 });
         // truncated tail
-        assert_eq!(verify(&log[..3], Some(mark)), ChainStatus::MarkMissing { mark_seq: 5 });
+        assert_eq!(verify(&log[..3], Some(&mark)), ChainStatus::MarkMissing { mark_seq: 5 });
     }
 
     #[test]
@@ -418,17 +455,90 @@ mod tests {
     #[test]
     fn mark_below_logged_anchor_is_ok() {
         let mut log = log_of(10);
-        let mark = (2, log[1].hash);
+        let mark = mk(&log[1]);
         let p = prune(&mut log, &policy(730, 5), 2_000).unwrap();
-        chain(&mut log, vec![p], "alice", 2_000);
-        assert_eq!(verify(&log, Some(mark)), ChainStatus::Ok);
+        chain(&mut log, vec![p], "alice", 100 * DAY_MS);
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
         // a mark above the anchor that is gone is still missing
-        assert_eq!(verify(&log, Some((7, [7; 32]))), ChainStatus::MarkMissing { mark_seq: 7 });
+        let gone = ChainMark { seq: 7, hash: [7; 32], at_ms: 1_000 };
+        assert_eq!(verify(&log, Some(&gone)), ChainStatus::MarkMissing { mark_seq: 7 });
         // a forged first entry that does not match the anchor is broken
         let mut forged = log.clone();
         forged[0].prev = [9; 32];
         forged[0].hash = entry_hash(&forged[0]);
         assert_eq!(verify(&forged, None), ChainStatus::Broken { at_seq: forged[0].seq });
+    }
+
+    #[test]
+    fn old_mark_below_anchor_ok_by_age() {
+        let mut log = log_of(10);
+        let mark = mk(&log[1]);
+        let p = prune(&mut log, &policy(730, 5), 2_000).unwrap();
+        // pruned less than 90 days after the mark, few entries remain: not enough
+        chain(&mut log, vec![p], "alice", 80 * DAY_MS);
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::MarkMissing { mark_seq: 2 });
+        let mut log2 = log_of(10);
+        let p2 = prune(&mut log2, &policy(730, 5), 2_000).unwrap();
+        chain(&mut log2, vec![p2], "alice", 91 * DAY_MS);
+        assert_eq!(verify(&log2, Some(&mark)), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn legit_prune_by_count_keeps_mark_ok() {
+        let mut log = log_of(1_200);
+        let mark = mk(&log[4]);
+        let p = prune(&mut log, &policy(730, MIN_ENTRIES), 2_000).unwrap();
+        chain(&mut log, vec![p], "alice", 2_000);
+        assert!(log.len() >= MIN_ENTRIES as usize);
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
+    }
+
+    fn anchor_fields(seq: &str, hash: &[u8; 32]) -> Vec<FieldChange> {
+        vec![
+            FieldChange { field: "anchor_seq".into(), old: None, new: Some(seq.into()), secret: false },
+            FieldChange { field: "anchor_hash".into(), old: None, new: Some(hex(hash)), secret: false },
+        ]
+    }
+
+    #[test]
+    fn fake_single_entry_truncation_is_detected() {
+        let log = log_of(10);
+        let mark = mk(&log[9]);
+        // everything replaced by one Pruned entry that claims a huge anchor
+        let anchor_hash = [5u8; 32];
+        let mut e = AuditEntry {
+            seq: 1_001,
+            at_ms: 5_000,
+            who: "mallory".into(),
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: anchor_fields("1000", &anchor_hash),
+            note: None,
+            prev: anchor_hash,
+            hash: [0; 32],
+        };
+        e.hash = entry_hash(&e);
+        assert_eq!(verify(&[e], Some(&mark)), ChainStatus::MarkMissing { mark_seq: 10 });
+    }
+
+    #[test]
+    fn fake_pruned_entry_cannot_hide_a_rewritten_tail() {
+        let log = log_of(10);
+        let mark = mk(&log[9]);
+        let mut forged = log[..4].to_vec();
+        chain(&mut forged, vec![pend("x5"), pend("x6")], "mallory", 9_000);
+        let fake = PendingEntry {
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: anchor_fields("1000", &[1; 32]),
+            note: None,
+        };
+        chain(&mut forged, vec![fake], "mallory", 9_001);
+        assert_eq!(verify(&forged, Some(&mark)), ChainStatus::MarkMissing { mark_seq: 10 });
     }
 
     #[test]
