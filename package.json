@@ -14,6 +14,7 @@
     "test:scripts": "node scripts/test-scripts.mjs",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "release:mac": "bash scripts/release-macos.sh",
+    "release:sign": "cargo run --release -p rak-sign -- sign",
     "translations": "node scripts/translations-table.mjs"
   },
   "dependencies": {
