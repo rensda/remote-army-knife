@@ -554,7 +554,7 @@ test("unconfirmed_target_shows_old_and_new_and_who", async () => {
   expect(dialog).toHaveTextContent("kollege@pc2");
   expect(dialog).toHaveTextContent("admin@10.0.0.5:22 (SSH, entry “Domain-Admin”)");
   expect(dialog).toHaveTextContent("admin@evil.example:2222 (SSH, entry “Domain-Admin”, via tunnel “Jump”)");
-  expect(dialog).toHaveTextContent("Send the stored password to this target?");
+  expect(dialog).toHaveTextContent("Send the stored credentials to this target?");
   expect(useTabs.getState().tabs[0].state).toBe("disconnected");
 });
 
@@ -592,7 +592,7 @@ test("without_stored_password_reconnects_with_the_flag", async () => {
   vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
   openSsh();
   await screen.findByRole("dialog");
-  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   expect(api.sessionConfirmTarget).not.toHaveBeenCalled();
   await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.sshConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
@@ -602,7 +602,7 @@ test("the flag stays on for later reconnects of the tab until the target is conf
   vi.mocked(api.sshConnect).mockRejectedValueOnce(unconfirmed());
   openSsh();
   await screen.findByRole("dialog");
-  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
   act(() => tabCommands.send("t1", "disconnect"));
   await userEvent.click(await screen.findByRole("button", { name: "Reconnect" }));

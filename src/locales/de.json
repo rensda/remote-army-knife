@@ -630,10 +630,10 @@
     "confirm": "Wiederherstellen"
   },
   "targetConfirm": {
-    "title": "Gespeichertes Passwort senden?",
-    "text": "Diese Session wurde von {{by}} angelegt oder geändert: {{old}} → {{new}}. Gespeichertes Passwort an dieses Ziel senden?",
+    "title": "Gespeicherte Zugangsdaten senden?",
+    "text": "Diese Session wurde von {{by}} angelegt oder geändert: {{old}} → {{new}}. Gespeicherte Zugangsdaten an dieses Ziel senden?",
     "send": "Senden und merken",
-    "without": "Ohne gespeichertes Passwort verbinden",
+    "without": "Ohne gespeicherte Zugangsdaten verbinden",
     "secret_own": "eigene Zugangsdaten",
     "secret_credential": "Eintrag „{{name}}“",
     "secret_credential_unnamed": "zentraler Eintrag",

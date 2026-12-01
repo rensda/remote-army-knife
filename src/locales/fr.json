@@ -630,10 +630,10 @@
     "confirm": "Restaurer"
   },
   "targetConfirm": {
-    "title": "Envoyer le mot de passe enregistré ?",
-    "text": "Cette session a été créée ou modifiée par {{by}} : {{old}} → {{new}}. Envoyer le mot de passe enregistré à cette cible ?",
+    "title": "Envoyer les identifiants enregistrés ?",
+    "text": "Cette session a été créée ou modifiée par {{by}} : {{old}} → {{new}}. Envoyer les identifiants enregistrés à cette cible ?",
     "send": "Envoyer et mémoriser",
-    "without": "Se connecter sans mot de passe enregistré",
+    "without": "Se connecter sans les identifiants enregistrés",
     "secret_own": "identifiants propres",
     "secret_credential": "entrée « {{name}} »",
     "secret_credential_unnamed": "entrée centrale",

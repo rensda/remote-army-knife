@@ -630,10 +630,10 @@
     "confirm": "Restaurar"
   },
   "targetConfirm": {
-    "title": "¿Enviar la contraseña guardada?",
-    "text": "Esta sesión fue creada o modificada por {{by}}: {{old}} → {{new}}. ¿Enviar la contraseña guardada a este destino?",
+    "title": "¿Enviar las credenciales guardadas?",
+    "text": "Esta sesión fue creada o modificada por {{by}}: {{old}} → {{new}}. ¿Enviar las credenciales guardadas a este destino?",
     "send": "Enviar y recordar",
-    "without": "Conectar sin la contraseña guardada",
+    "without": "Conectar sin las credenciales guardadas",
     "secret_own": "credenciales propias",
     "secret_credential": "entrada «{{name}}»",
     "secret_credential_unnamed": "entrada central",

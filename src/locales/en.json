@@ -630,10 +630,10 @@
     "confirm": "Restore"
   },
   "targetConfirm": {
-    "title": "Send the stored password?",
-    "text": "This session was created or changed by {{by}}: {{old}} → {{new}}. Send the stored password to this target?",
+    "title": "Send the stored credentials?",
+    "text": "This session was created or changed by {{by}}: {{old}} → {{new}}. Send the stored credentials to this target?",
     "send": "Send and remember",
-    "without": "Connect without stored password",
+    "without": "Connect without stored credentials",
     "secret_own": "own credentials",
     "secret_credential": "entry “{{name}}”",
     "secret_credential_unnamed": "central entry",

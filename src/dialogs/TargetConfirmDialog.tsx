@@ -27,7 +27,7 @@ interface Props {
   change: TargetChange;
   /** This PC confirmed the target (the core's own question was answered with yes). */
   onConfirmed: () => void;
-  /** "Ohne gespeichertes Passwort verbinden". */
+  /** "Ohne gespeicherte Zugangsdaten verbinden". */
   onWithout: () => void;
   onCancel: () => void;
 }
