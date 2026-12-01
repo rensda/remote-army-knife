@@ -199,7 +199,8 @@
     "connect_here": "Connect in this window",
     "restore_backup": "Restore from backup…",
     "check_updates": "Check for updates…",
-    "audit": "Change log…"
+    "audit": "Change log…",
+    "folder_style": "Icon and colour…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -345,7 +346,33 @@
   "folder": {
     "new_title": "New folder",
     "rename_title": "Rename folder",
-    "name": "Folder name"
+    "name": "Folder name",
+    "style_title": "Icon and colour",
+    "icon": "Icon",
+    "color": "Colour",
+    "no_color": "No colour",
+    "icons": {
+      "folder": "Folder",
+      "company": "Company",
+      "site": "Site",
+      "datacenter": "Data centre",
+      "cloud": "Cloud",
+      "network": "Network",
+      "customer": "Customer",
+      "lab": "Lab",
+      "security": "Security",
+      "home": "Home"
+    },
+    "colors": {
+      "red": "Red",
+      "orange": "Orange",
+      "yellow": "Yellow",
+      "green": "Green",
+      "teal": "Teal",
+      "blue": "Blue",
+      "purple": "Purple",
+      "gray": "Grey"
+    }
   },
   "confirm": {
     "delete_session": "Delete session “{{name}}”?",

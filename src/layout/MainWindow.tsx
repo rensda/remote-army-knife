@@ -7,6 +7,7 @@ import {
   ChangePasswordDialog,
   ConfirmDialog,
   FolderDialog,
+  FolderStyleDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
 import UpdateDialog from "../dialogs/UpdateDialog";
@@ -47,6 +48,7 @@ export type EditTarget = { sessionId: string | null; folderId: string | null } |
 
 type Dialog =
   | { kind: "folder"; id: string | null; parentId: string | null; name: string }
+  | { kind: "folderStyle"; id: string }
   | { kind: "confirm"; text: string; onConfirm: () => void }
   | { kind: "settings" }
   | { kind: "about" }
@@ -327,6 +329,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.new_session"), onSelect: () => setEditing({ sessionId: null, folderId: sel.id }) },
         { label: t("menu.new_folder"), onSelect: () => setDialog({ kind: "folder", id: null, parentId: sel.id, name: "" }) },
         { label: t("menu.rename"), onSelect: () => editItem(sel), separatorBefore: true },
+        { label: t("menu.folder_style"), onSelect: () => setDialog({ kind: "folderStyle", id: sel.id }) },
         { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true },
       ];
     } else {
@@ -447,7 +450,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
                 onMoveSession={(id, folderId) => run(() => api.sessionMove(id, folderId))}
                 onMoveFolder={(id, parentId) => {
                   const f = folder(id);
-                  if (f) run(() => api.folderSave(id, parentId, f.name));
+                  if (f) run(() => api.folderSave(id, parentId, f.name, f.icon ?? null, f.color ?? null));
                 }}
               />
             </div>
@@ -495,7 +498,21 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         <FolderDialog
           title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
           initial={dialog.name}
-          onSubmit={(name) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name)).then(() => {})}
+          initialStyle={{ icon: folder(dialog.id ?? "")?.icon ?? null, color: folder(dialog.id ?? "")?.color ?? null }}
+          onSubmit={(name, icon, color) =>
+            mutate(() => api.folderSave(dialog.id, dialog.parentId, name, icon, color)).then(() => {})
+          }
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "folderStyle" && folder(dialog.id) && (
+        <FolderStyleDialog
+          initial={{ icon: folder(dialog.id)?.icon ?? null, color: folder(dialog.id)?.color ?? null }}
+          onSubmit={(icon, color) => {
+            const f = folder(dialog.id);
+            if (!f) return Promise.resolve();
+            return mutate(() => api.folderSave(f.id, f.parentId, f.name, icon, color)).then(() => {});
+          }}
           onClose={() => setDialog(null)}
         />
       )}

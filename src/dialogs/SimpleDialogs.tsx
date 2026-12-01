@@ -8,6 +8,7 @@ import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import PasswordStrength from "../components/PasswordStrength";
+import FolderStylePicker from "../components/FolderStylePicker";
 import { masterPasswordOk } from "../lib/passwordStrength";
 import { errorKey, LANGUAGE_NAMES, LANGUAGES } from "../i18n";
 import i18n, { detectLanguage } from "../i18n";
@@ -17,16 +18,21 @@ import { keepsChange, useVault } from "../stores/vault";
 export function FolderDialog({
   title,
   initial,
+  initialStyle,
   onSubmit,
   onClose,
 }: {
   title: string;
   initial: string;
-  onSubmit: (name: string) => Promise<void>;
+  /** Given: the dialog also offers icon and colour (the folder's stored keys). */
+  initialStyle?: { icon: string | null; color: string | null };
+  onSubmit: (name: string, icon: string | null, color: string | null) => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(initial);
+  const [icon, setIcon] = useState(initialStyle?.icon ?? null);
+  const [color, setColor] = useState(initialStyle?.color ?? null);
   const [error, setError] = useState<string | null>(null);
   /** Saving can wait for the write lock: a second Enter must not create a second folder. */
   const [saving, setSaving] = useState(false);
@@ -35,7 +41,7 @@ export function FolderDialog({
     if (!name.trim() || saving) return;
     setSaving(true);
     try {
-      await onSubmit(name.trim());
+      await onSubmit(name.trim(), icon, color);
       onClose();
     } catch (err) {
       // A change waiting in the core is decided in the save-problem dialog; submitting a
@@ -53,12 +59,76 @@ export function FolderDialog({
           <span>{t("folder.name")}</span>
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </label>
+        {initialStyle && (
+          <FolderStylePicker
+            icon={icon}
+            color={color}
+            onChange={(i, c) => {
+              setIcon(i);
+              setColor(c);
+            }}
+          />
+        )}
         {error && <p className="error-text">{t(errorKey(error))}</p>}
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.cancel")}
           </button>
           <button type="submit" className="primary" disabled={!name.trim() || saving}>
+            {t("common.ok")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** "Symbol und Farbe…": pick a folder's icon and colour. */
+export function FolderStyleDialog({
+  initial,
+  onSubmit,
+  onClose,
+}: {
+  initial: { icon: string | null; color: string | null };
+  onSubmit: (icon: string | null, color: string | null) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [icon, setIcon] = useState(initial.icon);
+  const [color, setColor] = useState(initial.color);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onSubmit(icon, color);
+      onClose();
+    } catch (err) {
+      if (keepsChange(err)) onClose();
+      else setError(err instanceof ApiError ? err.code : "unknown");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal title={t("folder.style_title")} onClose={onClose}>
+      <form onSubmit={submit} className="dialog-form">
+        <FolderStylePicker
+          icon={icon}
+          color={color}
+          onChange={(i, c) => {
+            setIcon(i);
+            setColor(c);
+          }}
+        />
+        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="actions">
+          <button type="button" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" className="primary" disabled={saving}>
             {t("common.ok")}
           </button>
         </div>

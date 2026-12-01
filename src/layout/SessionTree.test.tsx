@@ -74,3 +74,48 @@ test("double click still connects", () => {
   fireEvent.doubleClick(screen.getByText("db01"));
   expect(p.onConnect).toHaveBeenCalledWith("s1");
 });
+
+test("tree renders folder SVG icon and colour class", () => {
+  useVault.setState({
+    tree: { folders: [{ id: "f1", parentId: null, name: "Prod", icon: "cloud", color: "teal" }], sessions: [] },
+  });
+  const { container } = render(
+    <SessionTree
+      searchRef={createRef<HTMLInputElement>()}
+      selection={null}
+      onSelect={vi.fn()}
+      onConnect={vi.fn()}
+      onQuickConnect={vi.fn()}
+      onContextMenu={vi.fn()}
+      onMoveSession={vi.fn()}
+      onMoveFolder={vi.fn()}
+    />,
+  );
+  const icon = container.querySelector(".folder-icon");
+  expect(icon).toHaveClass("folder-color-teal");
+  expect(icon).toHaveAttribute("data-icon", "cloud");
+  expect(icon?.querySelector("svg")).not.toBeNull();
+  expect(screen.getByText("Prod")).not.toHaveClass("folder-color-teal");
+  expect(container.textContent).not.toContain("📁");
+});
+
+test("unknown icon key renders default folder icon", () => {
+  useVault.setState({
+    tree: { folders: [{ id: "f1", parentId: null, name: "Prod", icon: "from-the-future", color: "sparkle" }], sessions: [] },
+  });
+  const { container } = render(
+    <SessionTree
+      searchRef={createRef<HTMLInputElement>()}
+      selection={null}
+      onSelect={vi.fn()}
+      onConnect={vi.fn()}
+      onQuickConnect={vi.fn()}
+      onContextMenu={vi.fn()}
+      onMoveSession={vi.fn()}
+      onMoveFolder={vi.fn()}
+    />,
+  );
+  const icon = container.querySelector(".folder-icon");
+  expect(icon).toHaveAttribute("data-icon", "folder");
+  expect(icon?.className).toBe("folder-icon");
+});

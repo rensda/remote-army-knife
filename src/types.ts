@@ -124,6 +124,10 @@ export interface FolderDto {
   id: string;
   parentId: string | null;
   name: string;
+  /** Stored icon key (may be unknown to this version); absent = default. */
+  icon?: string | null;
+  /** Stored colour key; absent = none. */
+  color?: string | null;
 }
 
 export interface TreeDto {

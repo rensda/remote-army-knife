@@ -199,7 +199,8 @@
     "connect_here": "In diesem Fenster verbinden",
     "restore_backup": "Aus Sicherung wiederherstellen…",
     "check_updates": "Nach Updates suchen…",
-    "audit": "Änderungsprotokoll…"
+    "audit": "Änderungsprotokoll…",
+    "folder_style": "Symbol und Farbe…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -345,7 +346,33 @@
   "folder": {
     "new_title": "Neuer Ordner",
     "rename_title": "Ordner umbenennen",
-    "name": "Ordnername"
+    "name": "Ordnername",
+    "style_title": "Symbol und Farbe",
+    "icon": "Symbol",
+    "color": "Farbe",
+    "no_color": "Keine Farbe",
+    "icons": {
+      "folder": "Ordner",
+      "company": "Firma",
+      "site": "Standort",
+      "datacenter": "Rechenzentrum",
+      "cloud": "Cloud",
+      "network": "Netzwerk",
+      "customer": "Kunde",
+      "lab": "Labor",
+      "security": "Sicherheit",
+      "home": "Zuhause"
+    },
+    "colors": {
+      "red": "Rot",
+      "orange": "Orange",
+      "yellow": "Gelb",
+      "green": "Grün",
+      "teal": "Türkis",
+      "blue": "Blau",
+      "purple": "Violett",
+      "gray": "Grau"
+    }
   },
   "confirm": {
     "delete_session": "Sitzung „{{name}}“ löschen?",

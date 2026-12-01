@@ -921,8 +921,10 @@ pub fn folder_save(
     id: Option<String>,
     parent_id: Option<String>,
     name: String,
+    icon: Option<String>,
+    color: Option<String>,
 ) -> Res<String> {
-    saving(&app, &state, |svc| svc.folder_save(id, parent_id, name))
+    saving(&app, &state, |svc| svc.folder_save(id, parent_id, name, icon, color))
 }
 
 #[tauri::command(async)]
@@ -2473,7 +2475,7 @@ mod path_tests {
         let path = dir.path().join("v.rmvault");
         let mut svc = VaultService::new(dir.path().join("data"), Some(rm_vault::KdfParams::MIN));
         svc.vault_create(&path, "master").unwrap();
-        svc.folder_save(None, None, "Ordner".into()).unwrap();
+        svc.folder_save(None, None, "Ordner".into(), None, None).unwrap();
         // The log is wiped behind RAK's back: the mark is missing.
         let mut other = rm_vault::UnlockedVault::open(&path, "master").unwrap();
         other.data.audit.clear();
@@ -2803,7 +2805,7 @@ mod audit_command_tests {
         let path = dir.path().join("v.rmvault");
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
         state.svc().vault_create(&path, "master").unwrap();
-        state.svc().folder_save(None, None, "Ordner".into()).unwrap();
+        state.svc().folder_save(None, None, "Ordner".into(), None, None).unwrap();
         (dir, state, path)
     }
 

@@ -4,6 +4,7 @@ import { usePointerDrag } from "../lib/pointerDrag";
 import { filterTree } from "../lib/treeFilter";
 import { parseQuickConnect, type QuickTarget } from "../lib/quickConnect";
 import { useVault } from "../stores/vault";
+import { FolderIcon } from "../lib/folderIcons";
 import { PROTOCOL_BADGE, type FolderDto, type SessionSummary } from "../types";
 
 export type Selection = { kind: "session" | "folder"; id: string } | null;
@@ -122,7 +123,8 @@ export default function SessionTree(props: Props) {
           >
             {open ? "▾" : "▸"}
           </button>
-          <span className="tree-label">📁 {f.name}</span>
+          <FolderIcon icon={f.icon} color={f.color} />
+          <span className="tree-label">{f.name}</span>
         </div>,
       );
       if (open) out.push(...renderLevel(f.id, depth + 1));

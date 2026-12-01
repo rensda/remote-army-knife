@@ -1122,3 +1122,57 @@ body.dragging * {
 table.audit-table td {
   vertical-align: top;
 }
+
+/* Folder symbols: the colour is the icon's, the label keeps the text colour. */
+.folder-icon {
+  display: inline-flex;
+  flex: none;
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+.folder-color-red { color: var(--folder-red); }
+.folder-color-orange { color: var(--folder-orange); }
+.folder-color-yellow { color: var(--folder-yellow); }
+.folder-color-green { color: var(--folder-green); }
+.folder-color-teal { color: var(--folder-teal); }
+.folder-color-blue { color: var(--folder-blue); }
+.folder-color-purple { color: var(--folder-purple); }
+.folder-color-gray { color: var(--folder-gray); }
+
+.folder-style {
+  display: grid;
+  gap: 8px;
+}
+
+.folder-style .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.folder-style .choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.folder-style .choice[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  background: var(--selected);
+}
+
+.folder-style .swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+}

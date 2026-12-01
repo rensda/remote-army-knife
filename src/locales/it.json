@@ -199,7 +199,8 @@
     "connect_here": "Connetti in questa finestra",
     "restore_backup": "Ripristina da backup…",
     "check_updates": "Cerca aggiornamenti…",
-    "audit": "Registro delle modifiche…"
+    "audit": "Registro delle modifiche…",
+    "folder_style": "Icona e colore…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -345,7 +346,33 @@
   "folder": {
     "new_title": "Nuova cartella",
     "rename_title": "Rinomina cartella",
-    "name": "Nome cartella"
+    "name": "Nome cartella",
+    "style_title": "Icona e colore",
+    "icon": "Icona",
+    "color": "Colore",
+    "no_color": "Nessun colore",
+    "icons": {
+      "folder": "Cartella",
+      "company": "Azienda",
+      "site": "Sede",
+      "datacenter": "Data center",
+      "cloud": "Cloud",
+      "network": "Rete",
+      "customer": "Cliente",
+      "lab": "Laboratorio",
+      "security": "Sicurezza",
+      "home": "Casa"
+    },
+    "colors": {
+      "red": "Rosso",
+      "orange": "Arancione",
+      "yellow": "Giallo",
+      "green": "Verde",
+      "teal": "Turchese",
+      "blue": "Blu",
+      "purple": "Viola",
+      "gray": "Grigio"
+    }
   },
   "confirm": {
     "delete_session": "Eliminare la sessione «{{name}}»?",

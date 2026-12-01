@@ -340,3 +340,35 @@ test("help_menu_opens_the_update_dialog_and_checks_manually", async () => {
   expect(api.updateCheck).toHaveBeenCalledWith(true);
   expect(await screen.findByText("RAK is up to date (version 1.3.0).")).toBeInTheDocument();
 });
+
+test("\"Symbol und Farbe…\" saves the picked keys", async () => {
+  twoOfEach();
+  const save = vi.spyOn(api, "folderSave").mockResolvedValue("f2");
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Icon and colour…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Icon and colour" });
+  await userEvent.click(within(dlg).getByRole("button", { name: "Cloud" }));
+  await userEvent.click(within(dlg).getByRole("button", { name: "Teal" }));
+  expect(within(dlg).getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(within(dlg).getByRole("button", { name: "OK" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith("f2", null, "Zwei", "cloud", "teal"));
+  save.mockRestore();
+});
+
+test("the folder dialog offers icon and colour and keeps the stored keys when untouched", async () => {
+  twoOfEach();
+  useVault.setState({
+    tree: {
+      ...useVault.getState().tree,
+      folders: [{ id: "f2", parentId: null, name: "Zwei", icon: "future-icon", color: "blue" }],
+    },
+  });
+  const save = vi.spyOn(api, "folderSave").mockResolvedValue("f2");
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(within(dlg).getByRole("button", { name: "OK" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith("f2", null, "Zwei", "future-icon", "blue"));
+  save.mockRestore();
+});

@@ -21,6 +21,16 @@
   --proto-telnet: #f59e0b;
   --proto-sftp: #2dd4bf;
 
+  /* folder icon colours (on --panel) */
+  --folder-red: #dc2626;
+  --folder-orange: #c2570c;
+  --folder-yellow: #a16207;
+  --folder-green: #15803d;
+  --folder-teal: #0f766e;
+  --folder-blue: #2563eb;
+  --folder-purple: #7e22ce;
+  --folder-gray: #6b7280;
+
   --radius: 6px;
   --font: "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: "Cascadia Mono", Consolas, "SF Mono", monospace;
@@ -40,6 +50,14 @@
     --danger: #f87171;
     --warn: #fbbf24;
     --ok: #4ade80;
+    --folder-red: #f87171;
+    --folder-orange: #fb923c;
+    --folder-yellow: #facc15;
+    --folder-green: #4ade80;
+    --folder-teal: #2dd4bf;
+    --folder-blue: #60a5fa;
+    --folder-purple: #c084fc;
+    --folder-gray: #9ca3af;
   }
 }
 

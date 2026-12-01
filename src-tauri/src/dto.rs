@@ -161,6 +161,10 @@ pub struct FolderDto {
     pub id: String,
     pub parent_id: Option<String>,
     pub name: String,
+    /// Icon key as stored (may be unknown to this version).
+    pub icon: Option<String>,
+    /// Colour key as stored.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
