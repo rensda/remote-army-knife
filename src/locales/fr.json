@@ -200,6 +200,7 @@
     "check_updates": "Rechercher des mises à jour…"
   },
   "tree": {
+    "favorites": "Favoris",
     "search_placeholder": "Rechercher ou user@host …",
     "empty": "Aucune session. Utilisez Session → Nouvelle session.",
     "no_results": "Aucun résultat. Appuyez sur Entrée pour vous connecter à « {{query}} ».",

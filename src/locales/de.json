@@ -200,6 +200,7 @@
     "check_updates": "Nach Updates suchen…"
   },
   "tree": {
+    "favorites": "Favoriten",
     "search_placeholder": "Suchen oder user@host …",
     "empty": "Noch keine Sitzungen. Sitzung → Neue Sitzung.",
     "no_results": "Keine Treffer. Enter verbindet mit „{{query}}“.",

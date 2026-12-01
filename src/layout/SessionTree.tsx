@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { usePointerDrag } from "../lib/pointerDrag";
+import { FolderIcon } from "../components/FolderIcon";
 import { filterTree } from "../lib/treeFilter";
 import { parseQuickConnect, type QuickTarget } from "../lib/quickConnect";
 import { useVault } from "../stores/vault";
@@ -17,7 +18,13 @@ interface Props {
   onContextMenu: (s: Selection, x: number, y: number) => void;
   onMoveSession: (sessionId: string, folderId: string | null) => void;
   onMoveFolder: (folderId: string, parentId: string | null) => void;
+  /** Folders (and the favorites group) that are collapsed; owned by the main window. */
+  collapsed: Set<string>;
+  onCollapsedChange: (next: Set<string>) => void;
 }
+
+/** Fixed id of the favorites group in the collapsed set. */
+export const FAVORITES_ID = "__favorites__";
 
 type DragItem = { kind: "session" | "folder"; id: string };
 
@@ -36,7 +43,7 @@ export default function SessionTree(props: Props) {
   const { t } = useTranslation();
   const tree = useVault((s) => s.tree);
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const { collapsed } = props;
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -65,13 +72,12 @@ export default function SessionTree(props: Props) {
     if (target) props.onQuickConnect(target);
   };
 
-  const toggle = (id: string) =>
-    setCollapsed((c) => {
-      const n = new Set(c);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  const toggle = (id: string) => {
+    const n = new Set(collapsed);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    props.onCollapsedChange(n);
+  };
 
   const dragItem = usePointerDrag<DragItem>({
     onDrop: ({ kind, id }, target) => {
@@ -88,6 +94,58 @@ export default function SessionTree(props: Props) {
 
   const isSelected = (kind: "session" | "folder", id: string) =>
     props.selection?.kind === kind && props.selection.id === id;
+
+  const sessionRow = (s: SessionSummary, key: string, paddingLeft: number) => (
+    <div
+      key={key}
+      role="treeitem"
+      aria-selected={isSelected("session", s.id)}
+      className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
+      style={{ paddingLeft }}
+      title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
+      {...dragItem({ kind: "session", id: s.id })}
+      onClick={() => props.onSelect({ kind: "session", id: s.id })}
+      onDoubleClick={() => props.onConnect(s.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        props.onSelect({ kind: "session", id: s.id });
+        props.onContextMenu({ kind: "session", id: s.id }, e.clientX, e.clientY);
+      }}
+    >
+      <span className={`badge ${s.protocol}`}>{PROTOCOL_BADGE[s.protocol]}</span>
+      <span className="tree-label">{s.name}</span>
+      {s.favorite && <span className="star">★</span>}
+    </div>
+  );
+
+  const renderFavorites = (): React.ReactNode[] => {
+    const favs = tree.sessions.filter((s) => visible.favoriteIds.has(s.id)).sort(byName);
+    if (favs.length === 0) return [];
+    const open = filtering || !collapsed.has(FAVORITES_ID);
+    const group = (
+      <div
+        key="favorites"
+        role="treeitem"
+        aria-expanded={open}
+        className="tree-row folder favorites"
+        style={{ paddingLeft: 6 }}
+        onDoubleClick={() => toggle(FAVORITES_ID)}
+      >
+        <button
+          className="twisty"
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggle(FAVORITES_ID);
+          }}
+        >
+          {open ? "▾" : "▸"}
+        </button>
+        <span className="tree-label">★ {t("tree.favorites")}</span>
+      </div>
+    );
+    return [group, ...(open ? favs.map((s) => sessionRow(s, `fs-${s.id}`, 20)) : [])];
+  };
 
   const renderLevel = (parentId: string | null, depth: number): React.ReactNode[] => {
     const out: React.ReactNode[] = [];
@@ -122,40 +180,20 @@ export default function SessionTree(props: Props) {
           >
             {open ? "▾" : "▸"}
           </button>
-          <span className="tree-label">📁 {f.name}</span>
+          <FolderIcon icon={f.icon} />
+          <span className="tree-label">{f.name}</span>
         </div>,
       );
       if (open) out.push(...renderLevel(f.id, depth + 1));
     }
     for (const s of sessionsByFolder.get(parentId) ?? []) {
       if (!visible.sessionIds.has(s.id)) continue;
-      out.push(
-        <div
-          key={`s-${s.id}`}
-          role="treeitem"
-          aria-selected={isSelected("session", s.id)}
-          className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
-          style={{ paddingLeft: 20 + depth * 14 }}
-          title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
-          {...dragItem({ kind: "session", id: s.id })}
-          onClick={() => props.onSelect({ kind: "session", id: s.id })}
-          onDoubleClick={() => props.onConnect(s.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            props.onSelect({ kind: "session", id: s.id });
-            props.onContextMenu({ kind: "session", id: s.id }, e.clientX, e.clientY);
-          }}
-        >
-          <span className={`badge ${s.protocol}`}>{PROTOCOL_BADGE[s.protocol]}</span>
-          <span className="tree-label">{s.name}</span>
-          {s.favorite && <span className="star">★</span>}
-        </div>,
-      );
+      out.push(sessionRow(s, `s-${s.id}`, 20 + depth * 14));
     }
     return out;
   };
 
-  const rows = renderLevel(null, 0);
+  const rows = [...renderFavorites(), ...renderLevel(null, 0)];
   const quick = filtering && visible.sessionIds.size === 0 ? parseQuickConnect(query) : null;
 
   return (

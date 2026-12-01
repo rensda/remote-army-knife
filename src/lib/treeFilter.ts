@@ -3,6 +3,8 @@ import type { TreeDto } from "../types";
 export interface TreeFilterResult {
   folderIds: Set<string>;
   sessionIds: Set<string>;
+  /** Visible sessions that are favorites (for the favorites group). */
+  favoriteIds: Set<string>;
 }
 
 /**
@@ -16,6 +18,7 @@ export function filterTree(tree: TreeDto, query: string): TreeFilterResult {
     return {
       folderIds: new Set(tree.folders.map((f) => f.id)),
       sessionIds: new Set(tree.sessions.map((s) => s.id)),
+      favoriteIds: new Set(tree.sessions.filter((s) => s.favorite).map((s) => s.id)),
     };
   }
 
@@ -55,5 +58,6 @@ export function filterTree(tree: TreeDto, query: string): TreeFilterResult {
   for (const id of inMatchedFolder) addAncestors(parent.get(id) ?? null);
   for (const s of tree.sessions) if (sessionIds.has(s.id)) addAncestors(s.folderId);
 
-  return { folderIds, sessionIds };
+  const favoriteIds = new Set(tree.sessions.filter((s) => s.favorite && sessionIds.has(s.id)).map((s) => s.id));
+  return { folderIds, sessionIds, favoriteIds };
 }

@@ -200,6 +200,7 @@
     "check_updates": "Check for updates…"
   },
   "tree": {
+    "favorites": "Favorites",
     "search_placeholder": "Search or user@host …",
     "empty": "No sessions yet. Use Session → New session.",
     "no_results": "No matches. Press Enter to connect to “{{query}}”.",

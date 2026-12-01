@@ -200,6 +200,7 @@
     "check_updates": "Cerca aggiornamenti…"
   },
   "tree": {
+    "favorites": "Preferiti",
     "search_placeholder": "Cerca o user@host …",
     "empty": "Nessuna sessione. Usa Sessione → Nuova sessione.",
     "no_results": "Nessun risultato. Premi Invio per connetterti a «{{query}}».",

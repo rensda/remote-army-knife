@@ -54,11 +54,17 @@ test("a matching folder name shows the folder and its whole subtree", () => {
 test("filterTree handles 2000 sessions under 50ms", () => {
   const big: TreeDto = {
     folders: Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, parentId: i ? `f${i - 1}` : null, name: `F${i}`, icon: null })),
-    sessions: Array.from({ length: 2000 }, (_, i) => s(`s${i}`, `f${i % 100}`, `server-${i}`, `10.0.${i % 255}.1`)),
+    sessions: Array.from({ length: 2000 }, (_, i) => ({
+      ...s(`s${i}`, `f${i % 100}`, `server-${i}`, `10.0.${i % 255}.1`),
+      favorite: i % 10 === 0,
+    })),
   };
   filterTree(big, "warmup");
   const t0 = performance.now();
   const r = filterTree(big, "server-1999");
   expect(performance.now() - t0).toBeLessThan(50);
   expect([...r.sessionIds]).toEqual(["s1999"]);
+  expect(r.favoriteIds.size).toBe(0);
+  expect(filterTree(big, "server-1990").favoriteIds).toEqual(new Set(["s1990"]));
+  expect(filterTree(big, "").favoriteIds.size).toBe(200);
 });

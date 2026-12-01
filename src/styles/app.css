@@ -261,7 +261,13 @@ button.link {
   outline: 2px solid var(--accent);
 }
 
-.tree-row.folder .tree-label {
+.tree-row.folder .folder-icon {
+  flex: none;
+  margin-right: 4px;
+  color: var(--muted);
+}
+
+.tree-label {
   font-weight: 600;
 }
 
