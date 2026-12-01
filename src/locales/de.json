@@ -29,7 +29,8 @@
       "password_changed": "Das Master-Passwort dieses Tresors wurde geändert. Geben Sie das neue ein, um zu speichern.",
       "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein.",
       "rolled_back": "Die Tresor-Datei ist älter als der zuletzt auf diesem PC gesehene Stand.",
-      "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor."
+      "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor.",
+      "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -197,7 +198,8 @@
     "connect_new_window": "In neuem Fenster verbinden",
     "connect_here": "In diesem Fenster verbinden",
     "restore_backup": "Aus Sicherung wiederherstellen…",
-    "check_updates": "Nach Updates suchen…"
+    "check_updates": "Nach Updates suchen…",
+    "audit": "Änderungsprotokoll…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -239,7 +241,9 @@
     "weak_change": "Passwort ändern",
     "weak_dismiss": "Ausblenden",
     "rollback_pending": "Die Tresor-Datei ist älter als der zuletzt gesehene Stand – Speichern ist gesperrt",
-    "rollback_write_back": "Meinen Stand zurückschreiben"
+    "rollback_write_back": "Meinen Stand zurückschreiben",
+    "audit_warning": "Änderungsprotokoll: Integritätswarnung",
+    "audit_show": "Anzeigen"
   },
   "settings": {
     "title": "Einstellungen",
@@ -570,7 +574,8 @@
     "password_continue": "Weiter",
     "changed_elsewhere": "{{who}} hat das inzwischen geändert. Ihre Version speichern?",
     "changed_elsewhere_unknown": "Das wurde inzwischen anderswo geändert. Ihre Version speichern?",
-    "upgrade_later": "Später entscheiden"
+    "upgrade_later": "Später entscheiden",
+    "kind_AuditPolicy": "Aufbewahrung des Änderungsprotokolls"
   },
   "rollback": {
     "title": "Tresor-Datei ist älter",
@@ -621,5 +626,74 @@
     "hint": "Version {{version}} verfügbar",
     "hint_show": "Ansehen",
     "notes": "Neuerungen"
+  },
+  "audit": {
+    "title": "Änderungsprotokoll",
+    "empty": "Keine Einträge.",
+    "who": "Benutzer",
+    "who_all": "Alle",
+    "from": "Von",
+    "to": "Bis",
+    "col_time": "Zeit",
+    "col_who": "Benutzer",
+    "col_action": "Aktion",
+    "col_what": "Eintrag",
+    "empty_value": "–",
+    "field_change": "{{field}}: {{old}} → {{new}}",
+    "secret_password": "Passwort geändert",
+    "secret_key": "Schlüssel geändert",
+    "secret_passphrase": "Passphrase geändert",
+    "secret_other": "{{field}} geändert",
+    "notes_changed": "Notizen geändert",
+    "field_host": "Host",
+    "field_port": "Port",
+    "field_user": "Benutzer",
+    "field_username": "Benutzername",
+    "field_name": "Name",
+    "field_protocol": "Protokoll",
+    "field_folder": "Ordner",
+    "field_parent": "Übergeordneter Ordner",
+    "field_credential": "Anmeldedaten",
+    "field_auth": "Anmeldeart",
+    "field_icon": "Symbol",
+    "field_color": "Farbe",
+    "field_maxAgeDays": "Aufbewahrung (Tage)",
+    "field_maxEntries": "Aufbewahrung (Einträge)",
+    "action_Created": "Angelegt",
+    "action_Changed": "Geändert",
+    "action_Deleted": "Gelöscht",
+    "action_Moved": "Verschoben",
+    "action_PasswordChanged": "Master-Passwort geändert",
+    "action_Restored": "Wiederhergestellt",
+    "action_WrittenBack": "Zurückgeschrieben",
+    "action_FormatUpgraded": "Format umgestellt",
+    "action_Imported": "Importiert",
+    "action_Pruned": "Gekürzt",
+    "action_PolicyChanged": "Aufbewahrung geändert",
+    "action_CheckAcknowledged": "Hinweis gesehen",
+    "kind_Folder": "Ordner",
+    "kind_Session": "Sitzung",
+    "kind_Credential": "Anmeldedaten",
+    "kind_KnownHost": "Bekannter Host",
+    "kind_Vault": "Tresor",
+    "warning_broken": "Das Änderungsprotokoll wurde verändert: Eintrag {{seq}} passt nicht zu seiner Prüfsumme oder zum Eintrag davor.",
+    "warning_markMissing": "Das Änderungsprotokoll wurde gekürzt oder umgeschrieben: Eintrag {{seq}}, den dieser Rechner schon gesehen hat, fehlt oder ist anders.",
+    "acknowledge": "Hinweis gesehen",
+    "acknowledge_each": "Jeder Rechner bestätigt einen Hinweis selbst.",
+    "export_csv": "Als CSV exportieren…",
+    "export_json": "Als JSON exportieren…",
+    "export_done": "Änderungsprotokoll exportiert.",
+    "policy_button": "Aufbewahrung…",
+    "policy_title": "Aufbewahrung des Änderungsprotokolls",
+    "policy_days": "Einträge behalten (Tage)",
+    "policy_entries": "Höchstens so viele Einträge",
+    "policy_hint": "Mindestens {{days}} Tage und {{entries}} Einträge. Weniger zu behalten fragt noch einmal nach; ältere Einträge werden dann gelöscht.",
+    "policy_modified": "Zuletzt geändert von {{who}}, {{time}}",
+    "limits": "Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet. Wer das Master-Passwort kennt, kann neue Einträge fälschen oder eine glaubwürdige Kürzung vortäuschen; erkannt wird, wenn bereits gesehene Einträge gelöscht oder umgeschrieben werden."
+  },
+  "format4": {
+    "title": "Neues Tresor-Format",
+    "text": "Dieser Tresor wird für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
+    "hint": "Nein oder später: Die Änderung wird nicht gespeichert, bis Sie umstellen. Beim nächsten Speichern werden Sie erneut gefragt."
   }
 }

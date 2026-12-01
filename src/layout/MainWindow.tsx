@@ -14,6 +14,7 @@ import { useUpdate } from "../stores/update";
 import type { UpdateCheck } from "../types";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
+import AuditLogDialog from "../dialogs/AuditLogDialog";
 import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -52,6 +53,7 @@ type Dialog =
   | { kind: "update"; initial?: UpdateCheck }
   | { kind: "changepw" }
   | { kind: "restore" }
+  | { kind: "audit" }
   | { kind: "knownhosts" }
   | { kind: "credentials" }
   | null;
@@ -257,6 +259,11 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         {
           label: t("menu.restore_backup"),
           onSelect: () => setDialog({ kind: "restore" }),
+          disabled: locked || !status.unlocked,
+        },
+        {
+          label: t("menu.audit"),
+          onSelect: () => setDialog({ kind: "audit" }),
           disabled: locked || !status.unlocked,
         },
         { label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
@@ -471,6 +478,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       </div>
       <StatusBar
         onChangePassword={() => setDialog({ kind: "changepw" })}
+        onShowAudit={() => setDialog({ kind: "audit" })}
         onShowUpdate={() => setDialog({ kind: "update", initial: useUpdate.getState().available ?? undefined })}
       />
 
@@ -505,6 +513,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "audit" && <AuditLogDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "restore" && <RestoreBackupDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />

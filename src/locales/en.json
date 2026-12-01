@@ -29,7 +29,8 @@
       "password_changed": "The master password of this vault was changed. Enter the new one to save.",
       "password_too_short": "The master password must be at least 12 characters long.",
       "rolled_back": "The vault file is older than the last state seen on this PC.",
-      "backup_foreign": "This backup belongs to a different vault."
+      "backup_foreign": "This backup belongs to a different vault.",
+      "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -197,7 +198,8 @@
     "connect_new_window": "Connect in new window",
     "connect_here": "Connect in this window",
     "restore_backup": "Restore from backup…",
-    "check_updates": "Check for updates…"
+    "check_updates": "Check for updates…",
+    "audit": "Change log…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -239,7 +241,9 @@
     "weak_change": "Change password",
     "weak_dismiss": "Dismiss",
     "rollback_pending": "The vault file is older than the last state seen – saving is blocked",
-    "rollback_write_back": "Write my state back"
+    "rollback_write_back": "Write my state back",
+    "audit_warning": "Change log: integrity warning",
+    "audit_show": "Show"
   },
   "settings": {
     "title": "Settings",
@@ -570,7 +574,8 @@
     "password_continue": "Continue",
     "changed_elsewhere": "{{who}} has changed this in the meantime. Save your version?",
     "changed_elsewhere_unknown": "This was changed elsewhere in the meantime. Save your version?",
-    "upgrade_later": "Decide later"
+    "upgrade_later": "Decide later",
+    "kind_AuditPolicy": "Change log retention"
   },
   "rollback": {
     "title": "Vault file is older",
@@ -621,5 +626,74 @@
     "hint": "Version {{version}} available",
     "hint_show": "View",
     "notes": "What's new"
+  },
+  "audit": {
+    "title": "Change log",
+    "empty": "No entries.",
+    "who": "User",
+    "who_all": "All",
+    "from": "From",
+    "to": "To",
+    "col_time": "Time",
+    "col_who": "User",
+    "col_action": "Action",
+    "col_what": "Entry",
+    "empty_value": "–",
+    "field_change": "{{field}}: {{old}} → {{new}}",
+    "secret_password": "Password changed",
+    "secret_key": "Key changed",
+    "secret_passphrase": "Passphrase changed",
+    "secret_other": "{{field}} changed",
+    "notes_changed": "Notes changed",
+    "field_host": "Host",
+    "field_port": "Port",
+    "field_user": "User",
+    "field_username": "Username",
+    "field_name": "Name",
+    "field_protocol": "Protocol",
+    "field_folder": "Folder",
+    "field_parent": "Parent folder",
+    "field_credential": "Credential",
+    "field_auth": "Sign-in method",
+    "field_icon": "Icon",
+    "field_color": "Colour",
+    "field_maxAgeDays": "Retention (days)",
+    "field_maxEntries": "Retention (entries)",
+    "action_Created": "Created",
+    "action_Changed": "Changed",
+    "action_Deleted": "Deleted",
+    "action_Moved": "Moved",
+    "action_PasswordChanged": "Master password changed",
+    "action_Restored": "Restored",
+    "action_WrittenBack": "Written back",
+    "action_FormatUpgraded": "Format converted",
+    "action_Imported": "Imported",
+    "action_Pruned": "Trimmed",
+    "action_PolicyChanged": "Retention changed",
+    "action_CheckAcknowledged": "Warning seen",
+    "kind_Folder": "Folder",
+    "kind_Session": "Session",
+    "kind_Credential": "Credential",
+    "kind_KnownHost": "Known host",
+    "kind_Vault": "Vault",
+    "warning_broken": "The change log was altered: entry {{seq}} does not match its checksum or the entry before it.",
+    "warning_markMissing": "The change log was shortened or rewritten: entry {{seq}}, which this computer has already seen, is missing or different.",
+    "acknowledge": "Warning seen",
+    "acknowledge_each": "Every computer acknowledges a warning itself.",
+    "export_csv": "Export as CSV…",
+    "export_json": "Export as JSON…",
+    "export_done": "Change log exported.",
+    "policy_button": "Retention…",
+    "policy_title": "Change log retention",
+    "policy_days": "Keep entries for (days)",
+    "policy_entries": "Keep at most this many entries",
+    "policy_hint": "At least {{days}} days and {{entries}} entries. Keeping less asks once more; older entries are then deleted.",
+    "policy_modified": "Last changed by {{who}}, {{time}}",
+    "limits": "User@computer is reported by each computer itself. Anyone who knows the master password can forge new entries or fake a believable trim; what is detected is when entries already seen are deleted or rewritten."
+  },
+  "format4": {
+    "title": "New vault format",
+    "text": "This vault will be converted for RAK 1.5. Colleagues with RAK 1.4 or older cannot open it afterwards until they update.",
+    "hint": "No or later: the change is not saved until you convert. You are asked again with the next save."
   }
 }

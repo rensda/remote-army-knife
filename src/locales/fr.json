@@ -29,7 +29,8 @@
       "password_changed": "Le mot de passe maître de ce coffre a été modifié. Saisissez le nouveau pour enregistrer.",
       "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères.",
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
-      "backup_foreign": "Cette sauvegarde appartient à un autre coffre."
+      "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
+      "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -197,7 +198,8 @@
     "connect_new_window": "Se connecter dans une nouvelle fenêtre",
     "connect_here": "Se connecter dans cette fenêtre",
     "restore_backup": "Restaurer depuis une sauvegarde…",
-    "check_updates": "Rechercher des mises à jour…"
+    "check_updates": "Rechercher des mises à jour…",
+    "audit": "Journal des modifications…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -239,7 +241,9 @@
     "weak_change": "Modifier le mot de passe",
     "weak_dismiss": "Masquer",
     "rollback_pending": "Le fichier du coffre est plus ancien que le dernier état vu – l'enregistrement est bloqué",
-    "rollback_write_back": "Réécrire mon état"
+    "rollback_write_back": "Réécrire mon état",
+    "audit_warning": "Journal des modifications : avertissement d’intégrité",
+    "audit_show": "Afficher"
   },
   "settings": {
     "title": "Paramètres",
@@ -570,7 +574,8 @@
     "password_continue": "Continuer",
     "changed_elsewhere": "{{who}} a modifié cet élément entre-temps. Enregistrer votre version ?",
     "changed_elsewhere_unknown": "Cet élément a été modifié ailleurs entre-temps. Enregistrer votre version ?",
-    "upgrade_later": "Décider plus tard"
+    "upgrade_later": "Décider plus tard",
+    "kind_AuditPolicy": "Conservation du journal des modifications"
   },
   "rollback": {
     "title": "Le fichier du coffre est plus ancien",
@@ -621,5 +626,74 @@
     "hint": "Version {{version}} disponible",
     "hint_show": "Afficher",
     "notes": "Nouveautés"
+  },
+  "audit": {
+    "title": "Journal des modifications",
+    "empty": "Aucune entrée.",
+    "who": "Utilisateur",
+    "who_all": "Tous",
+    "from": "Du",
+    "to": "Au",
+    "col_time": "Heure",
+    "col_who": "Utilisateur",
+    "col_action": "Action",
+    "col_what": "Entrée",
+    "empty_value": "–",
+    "field_change": "{{field}} : {{old}} → {{new}}",
+    "secret_password": "Mot de passe modifié",
+    "secret_key": "Clé modifiée",
+    "secret_passphrase": "Phrase secrète modifiée",
+    "secret_other": "{{field}} modifié",
+    "notes_changed": "Notes modifiées",
+    "field_host": "Hôte",
+    "field_port": "Port",
+    "field_user": "Utilisateur",
+    "field_username": "Nom d’utilisateur",
+    "field_name": "Nom",
+    "field_protocol": "Protocole",
+    "field_folder": "Dossier",
+    "field_parent": "Dossier parent",
+    "field_credential": "Identifiants",
+    "field_auth": "Méthode de connexion",
+    "field_icon": "Icône",
+    "field_color": "Couleur",
+    "field_maxAgeDays": "Conservation (jours)",
+    "field_maxEntries": "Conservation (entrées)",
+    "action_Created": "Créé",
+    "action_Changed": "Modifié",
+    "action_Deleted": "Supprimé",
+    "action_Moved": "Déplacé",
+    "action_PasswordChanged": "Mot de passe principal modifié",
+    "action_Restored": "Restauré",
+    "action_WrittenBack": "Réécrit",
+    "action_FormatUpgraded": "Format converti",
+    "action_Imported": "Importé",
+    "action_Pruned": "Réduit",
+    "action_PolicyChanged": "Conservation modifiée",
+    "action_CheckAcknowledged": "Avertissement vu",
+    "kind_Folder": "Dossier",
+    "kind_Session": "Session",
+    "kind_Credential": "Identifiants",
+    "kind_KnownHost": "Hôte connu",
+    "kind_Vault": "Coffre",
+    "warning_broken": "Le journal des modifications a été altéré : l’entrée {{seq}} ne correspond pas à sa somme de contrôle ou à l’entrée précédente.",
+    "warning_markMissing": "Le journal des modifications a été raccourci ou réécrit : l’entrée {{seq}}, que cet ordinateur a déjà vue, est absente ou différente.",
+    "acknowledge": "Avertissement vu",
+    "acknowledge_each": "Chaque ordinateur confirme lui-même un avertissement.",
+    "export_csv": "Exporter en CSV…",
+    "export_json": "Exporter en JSON…",
+    "export_done": "Journal des modifications exporté.",
+    "policy_button": "Conservation…",
+    "policy_title": "Conservation du journal des modifications",
+    "policy_days": "Conserver les entrées (jours)",
+    "policy_entries": "Nombre maximal d’entrées",
+    "policy_hint": "Au moins {{days}} jours et {{entries}} entrées. Conserver moins redemande une confirmation ; les entrées plus anciennes sont alors supprimées.",
+    "policy_modified": "Dernière modification par {{who}}, {{time}}",
+    "limits": "Utilisateur@ordinateur est indiqué par chaque ordinateur lui-même. Quiconque connaît le mot de passe principal peut falsifier de nouvelles entrées ou simuler un raccourcissement crédible ; on détecte la suppression ou la réécriture d’entrées déjà vues."
+  },
+  "format4": {
+    "title": "Nouveau format du coffre",
+    "text": "Ce coffre va être converti pour RAK 1.5. Les collègues avec RAK 1.4 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
+    "hint": "Non ou plus tard : la modification n’est pas enregistrée tant que vous ne convertissez pas. La question revient à la prochaine sauvegarde."
   }
 }

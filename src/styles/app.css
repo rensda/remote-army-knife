@@ -1105,3 +1105,20 @@ body.dragging * {
 .modal progress {
   width: 100%;
 }
+
+.audit-filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.audit-warning {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+
+table.audit-table td {
+  vertical-align: top;
+}

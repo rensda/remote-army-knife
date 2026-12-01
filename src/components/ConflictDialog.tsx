@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import MergeConflictDialog from "../dialogs/MergeConflictDialog";
+import Format4Dialog from "../dialogs/Format4Dialog";
 import PasswordChangedDialog from "../dialogs/PasswordChangedDialog";
 import RolledBackDialog from "../dialogs/RolledBackDialog";
 import TeamUpgradeDialog from "../dialogs/TeamUpgradeDialog";
@@ -20,6 +21,8 @@ export default function ConflictDialog() {
       return <MergeConflictDialog />;
     case "upgrade":
       return <TeamUpgradeDialog />;
+    case "format4":
+      return <Format4Dialog />;
     case "password":
       return <PasswordChangedDialog />;
     case "rolledBack":
@@ -34,7 +37,7 @@ export default function ConflictDialog() {
  * e.g. USB stick unplugged (`missing`), or a colleague is writing it right now (`busy`).
  * Unsaved changes stay in memory meanwhile.
  */
-function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "password" | "rolledBack" | null> }) {
+function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "format4" | "password" | "rolledBack" | null> }) {
   const { t } = useTranslation();
   const { problemWho, dismissProblem, answer } = useVault();
   const [password, setPassword] = useState("");

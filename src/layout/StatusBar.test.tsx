@@ -162,3 +162,23 @@ test("status_bar_hint_on_update_available", async () => {
   await userEvent.click(screen.getByRole("button", { name: "View" }));
   expect(open).toHaveBeenCalledTimes(1);
 });
+
+test("status bar shows audit warning", async () => {
+  const user = userEvent.setup();
+  const onShowAudit = vi.fn();
+  useVault.setState({
+    status: { unlocked: true, path: "v", name: "main", recovery: null, auditWarning: { kind: "broken", seq: 4 } },
+  });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<StatusBar onShowAudit={onShowAudit} />);
+  expect(screen.getByText("Change log: integrity warning")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Show" }));
+  expect(onShowAudit).toHaveBeenCalled();
+});
+
+test("status bar shows no audit warning for an intact log", () => {
+  useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<StatusBar onShowAudit={() => {}} />);
+  expect(screen.queryByText("Change log: integrity warning")).not.toBeInTheDocument();
+});

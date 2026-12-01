@@ -24,8 +24,17 @@ function useBriefly<T>(value: T | null): T | null {
 /**
  * `onChangePassword`: opens the change-password dialog; without it the weak-password hint is not shown.
  * `onShowUpdate`: opens the update dialog; without it the update hint is not shown.
+ * `onShowAudit`: opens the change log; the integrity warning is shown either way.
  */
-export default function StatusBar({ onChangePassword, onShowUpdate }: { onChangePassword?: () => void; onShowUpdate?: () => void }) {
+export default function StatusBar({
+  onChangePassword,
+  onShowUpdate,
+  onShowAudit,
+}: {
+  onChangePassword?: () => void;
+  onShowUpdate?: () => void;
+  onShowAudit?: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const { status } = useVault();
   const refreshed = useBriefly(useVault((s) => s.lastRefresh));
@@ -182,6 +191,16 @@ export default function StatusBar({ onChangePassword, onShowUpdate }: { onChange
           <button className="statusbar-action" onClick={saveAgain} disabled={savingAgain}>
             {t("status.save_again")}
           </button>
+        </>
+      )}
+      {status.auditWarning && (
+        <>
+          <span className="warn-text">{t("status.audit_warning")}</span>
+          {onShowAudit && (
+            <button className="statusbar-action" onClick={onShowAudit}>
+              {t("status.audit_show")}
+            </button>
+          )}
         </>
       )}
       {weakPassword && onChangePassword && (

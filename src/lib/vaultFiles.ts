@@ -9,7 +9,7 @@ export function pickExistingVault(): Promise<string | null> {
 
 /** `purpose`: what the file is for; the chosen path works for that purpose only. */
 export function pickNewVaultLocation(
-  purpose: "create" | "export" | "copy",
+  purpose: "create" | "export" | "copy" | "audit-export",
   defaultName = "connections.rmvault",
 ): Promise<string | null> {
   return api.vaultPickNew(purpose, defaultName);

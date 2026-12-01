@@ -196,7 +196,7 @@ export interface SessionInput {
 
 // ----- shared vault (src-tauri/src/dto.rs, rm-vault merge.rs) ------------------------------
 
-export type RecordKind = "Folder" | "Session" | "Credential" | "KnownHost";
+export type RecordKind = "Folder" | "Session" | "Credential" | "KnownHost" | "AuditPolicy";
 export type ChangeKind = "Modified" | "Deleted";
 export type Side = "Mine" | "Theirs";
 
@@ -226,6 +226,70 @@ export interface VaultStatus {
   recovery: string | null;
   /** A change waits in memory for a save (its dialog was closed); missing = false. */
   unsaved?: boolean;
+  /** The audit log failed its integrity check (plan 13); stays until "Hinweis gesehen". */
+  auditWarning?: AuditWarning | null;
+}
+
+/** `broken`: an entry does not match its hash or predecessor; `markMissing`: the entry this PC last saw is gone or changed. */
+export interface AuditWarning {
+  kind: "broken" | "markMissing";
+  seq: number;
+}
+
+export type AuditAction =
+  | "Created"
+  | "Changed"
+  | "Deleted"
+  | "Moved"
+  | "PasswordChanged"
+  | "Restored"
+  | "WrittenBack"
+  | "FormatUpgraded"
+  | "Imported"
+  | "Pruned"
+  | "PolicyChanged"
+  | "CheckAcknowledged";
+export type AuditKind = "Folder" | "Session" | "Credential" | "KnownHost" | "Vault";
+
+/** One changed field; a secret field never carries values. */
+export interface AuditField {
+  field: string;
+  old: string | null;
+  new: string | null;
+  secret: boolean;
+}
+
+/** An entry of the change log (`audit_list`), newest first. */
+export interface AuditEntry {
+  seq: number;
+  atMs: number;
+  who: string;
+  action: AuditAction;
+  kind: AuditKind;
+  record: string | null;
+  name: string;
+  fields: AuditField[];
+  note: string | null;
+  prev: string;
+  hash: string;
+}
+
+/** Narrows the log down; every part is optional (`audit_list`, `audit_export`). */
+export interface AuditFilter {
+  who?: string;
+  fromMs?: number;
+  toMs?: number;
+  record?: string;
+}
+
+/** Retention in force and its lowest values (`audit_policy_get`). */
+export interface AuditPolicy {
+  maxAgeDays: number;
+  maxEntries: number;
+  minAgeDays: number;
+  minEntries: number;
+  modifiedMs: number;
+  modifiedBy: string | null;
 }
 
 /** A backup picked for "Aus Sicherung wiederherstellen", shown before the user confirms. */

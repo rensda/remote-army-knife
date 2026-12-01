@@ -65,6 +65,7 @@ test("every core error code has a translation", () => {
     "input.invalid",
     "clipboard.unavailable",
     "vault.upgrade_question",
+    "vault.format4_question",
     "vault.merge_conflict",
     "vault.busy",
     "vault.password_changed",
@@ -90,4 +91,14 @@ test("shared_vault_texts_are_the_fixed_ones", () => {
   expect(lookup(de, "status.restored")).toBe("Wiederhergestellt, weil noch verwendet: {{names}}");
   expect(lookup(de, "team.changed_elsewhere")).toBe("{{who}} hat das inzwischen geändert. Ihre Version speichern?");
   expect(lookup(de, "conflict.busy_text")).toMatch(/^Tresor wird gerade von \{\{who\}\} gespeichert/);
+});
+
+test("audit_texts_are_the_fixed_ones", () => {
+  expect(lookup(de, "format4.text")).toBe(
+    "Dieser Tresor wird für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
+  );
+  expect(lookup(de, "audit.acknowledge_each")).toBe("Jeder Rechner bestätigt einen Hinweis selbst.");
+  expect(lookup(de, "audit.secret_password")).toBe("Passwort geändert");
+  expect(lookup(de, "team.kind_AuditPolicy")).toBe("Aufbewahrung des Änderungsprotokolls");
+  expect(lookup(de, "audit.limits")).toMatch(/^Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet\./);
 });

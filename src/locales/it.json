@@ -29,7 +29,8 @@
       "password_changed": "La password principale di questa cassaforte è stata cambiata. Inserisci quella nuova per salvare.",
       "password_too_short": "La password principale deve contenere almeno 12 caratteri.",
       "rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo PC.",
-      "backup_foreign": "Questo backup appartiene a un'altra cassaforte."
+      "backup_foreign": "Questo backup appartiene a un'altra cassaforte.",
+      "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -197,7 +198,8 @@
     "connect_new_window": "Connetti in una nuova finestra",
     "connect_here": "Connetti in questa finestra",
     "restore_backup": "Ripristina da backup…",
-    "check_updates": "Cerca aggiornamenti…"
+    "check_updates": "Cerca aggiornamenti…",
+    "audit": "Registro delle modifiche…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -239,7 +241,9 @@
     "weak_change": "Cambia password",
     "weak_dismiss": "Nascondi",
     "rollback_pending": "Il file della cassaforte è più vecchio dell'ultimo stato visto: il salvataggio è bloccato",
-    "rollback_write_back": "Riscrivi il mio stato"
+    "rollback_write_back": "Riscrivi il mio stato",
+    "audit_warning": "Registro delle modifiche: avviso di integrità",
+    "audit_show": "Mostra"
   },
   "settings": {
     "title": "Impostazioni",
@@ -570,7 +574,8 @@
     "password_continue": "Continua",
     "changed_elsewhere": "{{who}} ha modificato questo elemento nel frattempo. Salvare la tua versione?",
     "changed_elsewhere_unknown": "Questo elemento è stato modificato altrove nel frattempo. Salvare la tua versione?",
-    "upgrade_later": "Decidi più tardi"
+    "upgrade_later": "Decidi più tardi",
+    "kind_AuditPolicy": "Conservazione del registro delle modifiche"
   },
   "rollback": {
     "title": "Il file della cassaforte è più vecchio",
@@ -621,5 +626,74 @@
     "hint": "Versione {{version}} disponibile",
     "hint_show": "Mostra",
     "notes": "Novità"
+  },
+  "audit": {
+    "title": "Registro delle modifiche",
+    "empty": "Nessuna voce.",
+    "who": "Utente",
+    "who_all": "Tutti",
+    "from": "Dal",
+    "to": "Al",
+    "col_time": "Ora",
+    "col_who": "Utente",
+    "col_action": "Azione",
+    "col_what": "Voce",
+    "empty_value": "–",
+    "field_change": "{{field}}: {{old}} → {{new}}",
+    "secret_password": "Password modificata",
+    "secret_key": "Chiave modificata",
+    "secret_passphrase": "Passphrase modificata",
+    "secret_other": "{{field}} modificato",
+    "notes_changed": "Note modificate",
+    "field_host": "Host",
+    "field_port": "Porta",
+    "field_user": "Utente",
+    "field_username": "Nome utente",
+    "field_name": "Nome",
+    "field_protocol": "Protocollo",
+    "field_folder": "Cartella",
+    "field_parent": "Cartella superiore",
+    "field_credential": "Credenziali",
+    "field_auth": "Metodo di accesso",
+    "field_icon": "Icona",
+    "field_color": "Colore",
+    "field_maxAgeDays": "Conservazione (giorni)",
+    "field_maxEntries": "Conservazione (voci)",
+    "action_Created": "Creato",
+    "action_Changed": "Modificato",
+    "action_Deleted": "Eliminato",
+    "action_Moved": "Spostato",
+    "action_PasswordChanged": "Password principale modificata",
+    "action_Restored": "Ripristinato",
+    "action_WrittenBack": "Riscritto",
+    "action_FormatUpgraded": "Formato convertito",
+    "action_Imported": "Importato",
+    "action_Pruned": "Ridotto",
+    "action_PolicyChanged": "Conservazione modificata",
+    "action_CheckAcknowledged": "Avviso visto",
+    "kind_Folder": "Cartella",
+    "kind_Session": "Sessione",
+    "kind_Credential": "Credenziali",
+    "kind_KnownHost": "Host noto",
+    "kind_Vault": "Cassaforte",
+    "warning_broken": "Il registro delle modifiche è stato alterato: la voce {{seq}} non corrisponde alla sua somma di controllo né alla voce precedente.",
+    "warning_markMissing": "Il registro delle modifiche è stato accorciato o riscritto: la voce {{seq}}, che questo computer aveva già visto, manca o è diversa.",
+    "acknowledge": "Avviso visto",
+    "acknowledge_each": "Ogni computer conferma un avviso da sé.",
+    "export_csv": "Esporta come CSV…",
+    "export_json": "Esporta come JSON…",
+    "export_done": "Registro delle modifiche esportato.",
+    "policy_button": "Conservazione…",
+    "policy_title": "Conservazione del registro delle modifiche",
+    "policy_days": "Conserva le voci (giorni)",
+    "policy_entries": "Numero massimo di voci",
+    "policy_hint": "Almeno {{days}} giorni e {{entries}} voci. Conservare meno richiede un’ulteriore conferma; le voci più vecchie vengono poi eliminate.",
+    "policy_modified": "Ultima modifica di {{who}}, {{time}}",
+    "limits": "Utente@computer è comunicato da ciascun computer stesso. Chi conosce la password principale può falsificare nuove voci o simulare una riduzione credibile; viene rilevato quando voci già viste vengono eliminate o riscritte."
+  },
+  "format4": {
+    "title": "Nuovo formato della cassaforte",
+    "text": "Questa cassaforte verrà convertita per RAK 1.5. I colleghi con RAK 1.4 o precedente non potranno più aprirla finché non aggiornano.",
+    "hint": "No o più tardi: la modifica non viene salvata finché non converti. Al prossimo salvataggio viene richiesto di nuovo."
   }
 }
