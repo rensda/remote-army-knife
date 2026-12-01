@@ -7,6 +7,7 @@
 | Prüfung | Ergebnis |
 |---------|----------|
 | `npm run check` (mit frischem, leerem `TEMP`/`TMP`) | ✔ grün (Task 6, 2026-12-01): Clippy, Rust-Tests einschließlich Smoke-Fuzzing 732 bestanden, 0 fehlgeschlagen, 11 ignoriert; cargo deny, cargo audit und npm audit ohne Funde, Vitest 485 in 58 Dateien, tsc, Skript-Tests (verify-release, Schutz der Release-Skripte, Testserver). Danach lag im leeren `TEMP` wie bei Plan 10 ein leerer Ordner `rak-secrets-<Nummer>`. |
+| `npm run check` am Mac (frischer, leerer `TMPDIR`) | ✔ grün (Task 8, 2026-12-01, Stand `65afa7e`): Rust 731 bestanden, 0 fehlgeschlagen, 12 ignoriert (gesamt 743 wie unter Windows; zusätzlich ignoriert der nur unter macOS laufende `clipboard::macos_tests::copied_password_is_marked_concealed_and_pasteable`), Vitest 485 in 58 Dateien, Skript-Tests einschließlich Testserver. Danach wieder ein leerer `rak-secrets-<Nummer>` im `TMPDIR`. |
 | `cargo clippy --workspace --all-targets -- -D warnings` und dasselbe mit `--features remote-manager/update-test` | ✔ beide ohne Warnung (Task 6) |
 | `cargo test -p remote-manager --features update-test --lib title` | ✔ `test_build_title_has_marker`: Fenstertitel „RAK – Remote Army Knife – TEST-BUILD (Updates)“. Ohne das Feature prüft `release_title_has_no_marker` den Titel ohne Zusatz. |
 | Über-Dialog (Vitest `AboutDialog.test.tsx`) | ✔ `test_build_shows_its_marker`: Der Dialog zeigt den Fenstertitel des Kerns, also im Test-Build mit „TEST-BUILD (Updates)“; `release_build_shows_the_plain_name` ohne. |
@@ -117,12 +118,13 @@ Gleicher Ablauf am MacBook. Der Testserver muss auf dem Rechner laufen, auf dem 
 
 | # | Schritt | Erwartet | Ergebnis |
 |---|---------|----------|----------|
-| M1 | Titel und Über | „… – TEST-BUILD (Updates)“ | offen |
-| M2 | Hinweis und Dialog wie Windows 2 und 3 | wie Windows | offen |
-| M3 | „Jetzt installieren“ | **Natives Fenster:** „RAK 1.4.99 installieren? … danach öffnet sich die Installationsdatei im Finder. Ziehen Sie Remote Army Knife dann in den Ordner Programme.“ „Abbrechen“ ändert nichts. | offen |
-| M4 | „Installieren“ | Download mit Fortschritt; Finder öffnet die DMG; RAK ist beendet, der Tresor gesperrt. Kein Quarantäne-Hinweis beim Öffnen der DMG. | offen |
-| M5 | `npm run release:mac` (echter Lauf auf `feat/updater`) | Letzte Zeile `DMG SHA-256: <hash>  RAK_1.4.0_universal.dmg`; derselbe Hash wie in `SHA256SUMS-macos.txt` | offen |
-| M6 | Schutz: `RAK_UPDATE_TEST_URL=x npm run release:mac` | Sofortiger Abbruch „refusing to build a release with update-test …“ | offen |
+| M1 | Titel und Über | „… – TEST-BUILD (Updates)“ | ✔ 2026-12-01, MacBook, Test-Build `65afa7e` (`--features update-test`, ad-hoc, Hardened Runtime), geklickt von René. |
+| M2 | Hinweis und Dialog wie Windows 2 und 3 | wie Windows | ✔ Hinweis „Version 1.4.99 verfügbar“, „Ansehen“ öffnet den Dialog, Neuerungen als reiner Text. Testserver: beim Start nur `releases/latest`, `update-manifest.json`, `.sig` (keine DMG). |
+| M3 | „Jetzt installieren“ | **Natives Fenster:** „RAK 1.4.99 installieren? … danach öffnet sich die Installationsdatei im Finder. Ziehen Sie Remote Army Knife dann in den Ordner Programme.“ „Abbrechen“ ändert nichts. | ✔ Natives Fenster, „Abbrechen“ ändert nichts. |
+| M4 | „Installieren“ | Download mit Fortschritt; Finder öffnet die DMG; RAK ist beendet, der Tresor gesperrt. Kein Quarantäne-Hinweis beim Öffnen der DMG. | ✔ DMG erst jetzt geladen, liegt in `$TMPDIR/rak-update-<zufall>/RAK_1.4.99_universal.dmg`, SHA-256 `1cfee3ad…62c7fd` und 24.833.514 Bytes wie signiert. Finder hat sie eingehängt, RAK beendet. `xattr -l`: nur `com.apple.lastuseddate#PS` und `com.apple.provenance`, **kein** `com.apple.quarantine`. **Hinweis:** Beim Test wurde die Test-DMG nach „Programme“ installiert; das installierte RAK ist danach 1.4.99 und bekommt keine echten Updates mehr. Am Mac die DMG im Test nur öffnen, nicht installieren (oder ein Test-Benutzerkonto nehmen). |
+| M5 | `npm run release:mac` (echter Lauf auf `feat/updater`) | Letzte Zeile `DMG SHA-256: <hash>  RAK_1.4.0_universal.dmg`; derselbe Hash wie in `SHA256SUMS-macos.txt` | ✔ 2026-12-01, MacBook, Stand `65afa7e`, frischer `TMPDIR`: Exit 0, Prüfungen grün (Rust 731/0/12, Vitest 485), Verify ok. Letzte Zeile `DMG SHA-256: b82afe4ca051ecbf4c6b2ab70e1cf8198da7baee0ebc27ce4ff7a4d3d50bf165  RAK_1.4.0_universal.dmg`, gleich mit `SHA256SUMS-macos.txt`. **Befund:** Danach lag `tools/rak-sign/sbom-rust.json` ungetrackt im Checkout (die Aufräumzeile löscht nur unter `crates/`, `tools/rak-sign` ist neu im Workspace); `release.ps1` ebenso. Der nächste Release-Lauf wäre an „working tree not clean“ gescheitert. Behoben in `0fe1fa0` (beide Skripte löschen jetzt auch unter `tools/`). |
+| M6 | Schutz: `RAK_UPDATE_TEST_URL=x npm run release:mac` | Sofortiger Abbruch „refusing to build a release with update-test …“ | ✔ 2026-12-01: Abbruch nach 0 s mit „refusing to build a release with update-test: RAK_UPDATE_TEST_URL is set“, Exit 1, nichts gebaut. |
+| M7 | Manipuliert wie Windows 8: Server liefert eine DMG mit einem geänderten Byte (Offset 1.000.000, SHA-256 `05b9aed5…`), Manifest und Signatur unverändert gültig; „Nach Updates suchen…“ → „Installieren“ | „Die heruntergeladene Datei ist beschädigt (Prüfsumme stimmt nicht). Sie wurde nicht gestartet.“; nichts geöffnet | ✔ 2026-12-01: Meldung erschienen (René). Testserver: manipulierte DMG ausgeliefert; danach kein Image eingehängt, RAK läuft weiter, kein neuer `rak-update-*`-Ordner im `TMPDIR` (Datei gelöscht). |
 
 ## Echte Schlüssel (Task 7)
 
