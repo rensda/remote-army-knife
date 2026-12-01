@@ -206,7 +206,10 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
         return Err(CommandError::invalid());
     }
     let r = svc.vault_restore_confirm();
-    state.drop_backup_pick();
+    // After the format-4 question the restore is repeated with the same pick.
+    if !r.as_ref().is_err_and(|e| e.code == "vault.format4_question") {
+        state.drop_backup_pick();
+    }
     r
 }
 
@@ -583,21 +586,29 @@ pub fn acknowledge_if_shown(svc: &mut VaultService, shown: &AuditWarningDto) -> 
     svc.audit_acknowledge()
 }
 
+/// The user's answer to [`audit_acknowledge_question`]: "Abbrechen" is `audit.cancelled`
+/// (nothing logged, nothing saved, the mark stays); "Bestätigen" acknowledges the warning
+/// if it is still the one shown.
+pub fn acknowledge_answer(svc: &mut VaultService, shown: &AuditWarningDto, confirmed: bool) -> Res<()> {
+    if !confirmed {
+        return Err(CommandError::new("audit.cancelled"));
+    }
+    acknowledge_if_shown(svc, shown)
+}
+
 /// "Hinweis gesehen" after a failed audit check (plan 13). The core asks in a native dialog
 /// of its own first: the acknowledgement moves this PC's chain mark, and a script in the UI
-/// alone must not silence the warning. On "Abbrechen" nothing changes. Without a warning:
-/// `input.invalid`.
+/// alone must not silence the warning. On "Abbrechen": `audit.cancelled`, nothing changes.
+/// Without a warning: `input.invalid`.
 #[tauri::command]
 pub async fn audit_acknowledge(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     let shown = state.svc().vault_status().audit_warning.ok_or_else(CommandError::invalid)?;
-    if !native_confirm(&app, audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await {
-        return Ok(());
-    }
+    let confirmed = native_confirm(&app, audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await;
     let handle = app.clone();
     // Saving can wait for the write lock: off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        saving(&handle, &state, |svc| acknowledge_if_shown(svc, &shown))
+        saving(&handle, &state, |svc| acknowledge_answer(svc, &shown, confirmed))
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))?
@@ -2373,6 +2384,36 @@ mod path_tests {
         let shown = AuditWarningDto { kind: "markMissing".into(), seq: 3 };
         assert_eq!(acknowledge_if_shown(&mut svc, &shown).unwrap_err().code, "input.invalid");
         assert!(rm_vault::UnlockedVault::open(&dir.path().join("v.rmvault"), "master").unwrap().data.audit.is_empty());
+    }
+
+    #[test]
+    fn declined_acknowledge_is_cancelled_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.rmvault");
+        let mut svc = VaultService::new(dir.path().join("data"), Some(rm_vault::KdfParams::MIN));
+        svc.vault_create(&path, "master").unwrap();
+        svc.folder_save(None, None, "Ordner".into()).unwrap();
+        // The log is wiped behind RAK's back: the mark is missing.
+        let mut other = rm_vault::UnlockedVault::open(&path, "master").unwrap();
+        other.data.audit.clear();
+        let copy = dir.path().join("copy.rmvault");
+        other.save_as_copy(&copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        svc.apply_refresh(&bytes, rm_vault::file_stamp(&path).unwrap()).unwrap();
+        let shown = svc.vault_status().audit_warning.expect("warning");
+        let marks = svc.settings_get().audit_marks;
+
+        assert_eq!(acknowledge_answer(&mut svc, &shown, false).unwrap_err().code, "audit.cancelled");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing saved");
+        assert_eq!(svc.settings_get().audit_marks, marks, "the mark stays");
+        assert_eq!(svc.vault_status().audit_warning, Some(shown.clone()));
+        assert!(!svc.vault_status().unsaved);
+        // "Bestätigen" afterwards logs exactly one acknowledgement: nothing was left queued.
+        acknowledge_answer(&mut svc, &shown, true).unwrap();
+        let log = rm_vault::UnlockedVault::open(&path, "master").unwrap().data.audit;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].action, rm_vault::audit::AuditAction::CheckAcknowledged);
     }
 
     #[test]

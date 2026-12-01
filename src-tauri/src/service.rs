@@ -458,10 +458,24 @@ impl VaultService {
         self.write_with(|v| v.save_with(picks))
     }
 
-    /// Whether saving `v` needs the format-4 question first: a team vault whose file is
-    /// below version 4, which RAK 1.4 and older still open. Personal vaults convert silently.
+    /// Whether writing `v` needs the format-4 question first: the file is a team vault (its
+    /// own `vault_id`, as last read or written) below version 4, which RAK 1.4 and older still
+    /// open. Personal vaults convert silently, and so does a file the user just agreed to make
+    /// a team vault (the 1.2 upgrade question was the one question).
     fn asks_format4(v: &UnlockedVault) -> bool {
-        v.data.vault_id.is_some() && v.file_version() < FORMAT4
+        v.base().vault_id.is_some() && v.file_version() < FORMAT4
+    }
+
+    /// Before a write that is no save (write-back, restore, password change): a team vault
+    /// file below format 4 asks `vault.format4_question` first. Nothing is written and nothing
+    /// is kept as unsaved; once the user agreed (which saves), they repeat the action.
+    fn format4_first(&mut self) -> Res<()> {
+        let v = self.vault()?;
+        if Self::asks_format4(v) && !self.format4_accepted {
+            self.format4_pending = true;
+            return Err(CommandError::new("vault.format4_question"));
+        }
+        Ok(())
     }
 
     /// Run a write of the vault file (`write`: a save, a write-back) and keep the service in
@@ -937,6 +951,7 @@ impl VaultService {
     }
 
     pub fn vault_change_password(&mut self, old: &str, new: &str) -> Res<()> {
+        self.format4_first()?;
         let v = self.vault()?;
         let (path, floor) = (v.path().to_path_buf(), v.floor());
         // The old password is checked against the file; one below the mark is not even tried.
@@ -1001,6 +1016,7 @@ impl VaultService {
     /// older file. Is the file no longer older (a colleague wrote back first), it is a normal
     /// save that merges with theirs.
     pub fn vault_write_back(&mut self) -> Res<()> {
+        self.format4_first()?;
         self.write_with(|v| v.write_back()).map_err(|(e, _)| e)
     }
 
@@ -1046,6 +1062,11 @@ impl VaultService {
     /// state. Without a pick: `input.invalid`.
     pub fn vault_restore_confirm(&mut self) -> Res<()> {
         let own_id = self.team_id()?;
+        if self.picked_backup.is_none() {
+            return Err(CommandError::invalid());
+        }
+        // The pick stays: the restore is repeated once the question is answered.
+        self.format4_first()?;
         let (content, revision) = self.picked_backup.take().ok_or_else(CommandError::invalid)?;
         if content.vault_id.is_some_and(|id| Some(id) != own_id) {
             return Err(CommandError::new("vault.backup_foreign"));
@@ -6088,5 +6109,71 @@ mod tests {
         assert!(log.iter().any(|e| e.seq == mark.seq && e.hash == mark.hash));
         assert_eq!(log.last().unwrap().action, rm_vault::audit::AuditAction::Restored);
         assert_eq!(audit_mark(&f), Some(tip(&f)));
+    }
+
+    #[test]
+    fn accepted_team_upgrade_on_v1_file_asks_only_once() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create_at_version(&p, "master", KdfParams::MIN, VaultData::default(), 1).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
+        // The 1.2 question was the one question: the file was no team vault yet.
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_some());
+        assert_eq!(v.data.sessions.len(), 1);
+        assert!(!f.svc.vault_status().unsaved);
+    }
+
+    #[test]
+    fn write_back_asks_format4_on_v3_team_file() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.vault_write_back().unwrap_err().code, "vault.format4_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written");
+        assert!(!f.svc.vault_status().unsaved, "no change of its own waits");
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+        f.svc.vault_write_back().unwrap(); // repeated: no question any more
+    }
+
+    #[test]
+    fn restore_confirm_asks_format4_on_v3_team_file() {
+        let mut f = team_v3();
+        let p = f.path();
+        let id = UnlockedVault::open(&p, "master").unwrap().data.vault_id;
+        let backup = f.vault_dir.join("backup.rmvault");
+        let folder = Folder { id: Uuid::new_v4(), parent: None, name: "alt".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+        let data = VaultData { vault_id: id, folders: vec![folder], ..VaultData::default() };
+        UnlockedVault::create_at_version(&backup, "master", KdfParams::MIN, data, 3).unwrap();
+        f.svc.vault_restore_pick(&backup, "master").unwrap();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "vault.format4_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written");
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 0, "nothing restored yet");
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+        f.svc.vault_restore_confirm().unwrap(); // repeated with the same pick
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert_eq!(v.data.folders.len(), 1);
+        let actions: Vec<_> = v.data.audit.iter().map(|e| e.action).collect();
+        assert_eq!(actions.first(), Some(&rm_vault::audit::AuditAction::FormatUpgraded), "{actions:?}");
+        assert_eq!(actions.last(), Some(&rm_vault::audit::AuditAction::Restored), "{actions:?}");
+    }
+
+    #[test]
+    fn change_password_asks_format4_on_v3_team_file() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.vault_change_password("master", "neues-passwort").unwrap_err().code, "vault.format4_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written");
+        f.svc.vault_format4_upgrade(true).unwrap();
+        f.svc.vault_change_password("master", "neues-passwort").unwrap();
+        assert_eq!(format_version(&p), 4);
+        assert!(UnlockedVault::open(&p, "neues-passwort").is_ok());
     }
 }
