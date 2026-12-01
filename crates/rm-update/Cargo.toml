@@ -1,0 +1,20 @@
+[package]
+name = "rm-update"
+description = "Update manifest format, signature check and version rule for RAK - Remote Army Knife"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+ed25519-dalek = "3"
+base64 = "0.22"
+thiserror = "2"
+
+[features]
+# Test builds only: embed the public keys of the throw-away test signing keys
+# (seeds [0x11; 32] and [0x22; 32]) instead of all-zero placeholders.
+update-test = []
