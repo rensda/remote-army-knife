@@ -99,6 +99,9 @@ pub struct VaultService {
     /// Deleted records that saves brought back because something still uses them (names),
     /// until [`Self::take_restored`].
     restored: Vec<String>,
+    /// A save switched the vault file to format version 4 (older RAK versions can no
+    /// longer open it), until [`Self::take_format_raised`].
+    format_raised: bool,
     /// The open vault file's [`canonical_path`], the path part of its high-water mark.
     mark_path: Option<String>,
     /// The content of the backup picked for "Aus Sicherung wiederherstellen" (opened and
@@ -190,7 +193,6 @@ fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
     out
 }
 
-/// Names of the records a merge restored (folders and credentials).
 /// The id of the favorites group in the tree (not a folder of the vault).
 const FAVORITES_GROUP: &str = "__favorites__";
 
@@ -215,6 +217,7 @@ fn action_name(a: rm_vault::ChangeAction) -> &'static str {
     }
 }
 
+/// Names of the records a merge restored (folders and credentials).
 fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<String> {
     restored
         .iter()
@@ -376,6 +379,7 @@ impl VaultService {
             upgrade_pending: false,
             conflicts: Vec::new(),
             restored: Vec::new(),
+            format_raised: false,
             mark_path: None,
             picked_backup: None,
             picked_backup_name: String::new(),
@@ -428,6 +432,7 @@ impl VaultService {
         match result {
             Ok(outcome) => {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
+                self.format_raised |= outcome.became_v4;
                 self.unsaved = false;
                 self.rolled_back = false;
                 self.conflicts.clear();
@@ -604,6 +609,11 @@ impl VaultService {
         std::mem::take(&mut self.restored)
     }
 
+    /// Whether a save switched the vault to format version 4 since the last call.
+    pub fn take_format_raised(&mut self) -> bool {
+        std::mem::take(&mut self.format_raised)
+    }
+
     /// The vault's `vault_id` if it is a team vault.
     fn team_id(&self) -> Res<Option<Uuid>> {
         Ok(self.vault()?.data.vault_id)
@@ -652,8 +662,16 @@ impl VaultService {
                 name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
                 recovery: self.recovery_path(),
                 unsaved: self.unsaved,
+                team: v.data.vault_id.is_some(),
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false },
+            None => VaultStatus {
+                unlocked: false,
+                path: None,
+                name: None,
+                recovery: self.recovery_path(),
+                unsaved: false,
+                team: false,
+            },
         }
     }
 
@@ -768,6 +786,7 @@ impl VaultService {
         self.upgrade_pending = false;
         self.conflicts.clear();
         self.restored.clear();
+        self.format_raised = false;
         self.mark_path = None;
         self.picked_backup = None;
         self.bound_scope = None;
@@ -4414,6 +4433,41 @@ mod tests {
         f.svc.vault_restore_pick(&backup, "master").unwrap();
         f.svc.vault_restore_cancel();
         assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn restore_keeps_a_personal_vault_at_its_version() {
+        let mut f = unlocked();
+        f.svc.session_save(ssh("aus-sicherung")).unwrap();
+        let backup = f.vault_dir.join("sicherung.rmvault");
+        f.svc.vault_export(&backup).unwrap();
+        f.svc.session_save(ssh("danach")).unwrap();
+        assert_eq!(format_version(&f.path()), 1);
+        restore(&mut f.svc, &backup, "master").unwrap();
+        assert_eq!(names(&f.svc), ["aus-sicherung"]);
+        assert_eq!(format_version(&f.path()), 1, "no change log, so no version 4");
+        assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.changes.is_empty());
+        assert!(!f.svc.take_format_raised());
+    }
+
+    #[test]
+    fn switch_to_version_4_is_reported_once() {
+        let mut f = team();
+        assert_eq!(format_version(&f.path()), 3);
+        assert!(!f.svc.take_format_raised());
+        f.svc.folder_save(None, None, "Server".into(), None).unwrap();
+        assert_eq!(format_version(&f.path()), 4);
+        assert!(f.svc.take_format_raised());
+        assert!(!f.svc.take_format_raised(), "reported once");
+        f.svc.folder_save(None, None, "Clients".into(), None).unwrap();
+        assert!(!f.svc.take_format_raised(), "already version 4");
+    }
+
+    #[test]
+    fn status_tells_whether_the_vault_is_a_team_vault() {
+        assert!(team().svc.vault_status().team);
+        assert!(!unlocked().svc.vault_status().team);
+        assert!(!fixture().svc.vault_status().team);
     }
 
     #[test]

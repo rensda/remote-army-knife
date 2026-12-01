@@ -43,6 +43,8 @@ interface VaultStore {
   lastRefresh: LastRefresh | null;
   /** Deleted records a save brought back because something still uses them. */
   restored: string[] | null;
+  /** A save switched the vault file to format version 4; a new object for every such save. */
+  formatRaised: { at: number } | null;
   /**
    * The file was found older than the mark and the state in memory is not yet written back.
    * Stays after "Später entscheiden" (the status bar shows it); gone once nothing is waiting
@@ -125,6 +127,7 @@ const CLEARED = {
   rollback: null,
   lastRefresh: null,
   restored: null,
+  formatRaised: null,
   weakPassword: false,
 };
 
@@ -166,6 +169,7 @@ export const useVault = create<VaultStore>((set, get) => {
     rollback: null,
     lastRefresh: null,
     restored: null,
+    formatRaised: null,
     weakPassword: false,
     dismissWeakPassword: () => set({ weakPassword: false }),
     refresh: async () => {
@@ -218,8 +222,8 @@ export function listenForAutoLock(): Promise<() => void> {
 /**
  * Events of the shared vault, in every window (main and tab windows): a colleague's save
  * taken over in the background, the master password changed elsewhere, a save made while
- * connecting that waits for a decision, deleted records brought back, a save problem
- * answered or put off in another window.
+ * connecting that waits for a decision, deleted records brought back, the switch to
+ * format 4, a save problem answered or put off in another window.
  */
 export function listenForVaultEvents(): Promise<() => void> {
   const subs = [
@@ -249,6 +253,8 @@ export function listenForVaultEvents(): Promise<() => void> {
       const names = e.payload?.names ?? [];
       if (names.length) useVault.setState({ restored: names });
     }),
+    // A save wrote format version 4 over an older file: older RAK versions refuse it now.
+    listen("vault-format-raised", () => useVault.setState({ formatRaised: { at: Date.now() } })),
     // Answered or put off in another window: close the same dialog here.
     listen<{ origin: string } | null>(PROBLEM_CLEARED, (e) => {
       if (e.payload?.origin === WINDOW_ID) return;

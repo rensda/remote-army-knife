@@ -14,6 +14,8 @@ export default function ChangeLogDialog({ sessionId, onClose }: { sessionId?: st
   const [error, setError] = useState<string | null>(null);
 
   const lastRefresh = useVault((s) => s.lastRefresh);
+  // Only team vaults keep a change log.
+  const personal = useVault((s) => s.status.team === false);
   useEffect(() => {
     api
       .changesList()
@@ -45,7 +47,7 @@ export default function ChangeLogDialog({ sessionId, onClose }: { sessionId?: st
           onChange={(e) => setFilter(e.target.value)}
         />
       )}
-      {entries && entries.length === 0 && <p className="muted">{t("changelog.empty")}</p>}
+      {entries && entries.length === 0 && <p className="muted">{t(personal ? "changelog.team_only" : "changelog.empty")}</p>}
       {shown.length > 0 && (
         <div className="table-wrap">
           <table className="known-hosts">

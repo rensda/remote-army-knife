@@ -368,6 +368,8 @@ pub struct VaultStatus {
     /// A change waits in memory for a save (team-upgrade question, merge conflict, write
     /// lock busy, …); the status bar offers to save it again.
     pub unsaved: bool,
+    /// A team vault (`vault_id` set): only these keep a change log.
+    pub team: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

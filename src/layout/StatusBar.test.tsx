@@ -29,7 +29,7 @@ vi.mock("../api", async (orig) => {
   };
 });
 
-beforeEach(() => useVault.setState({ lastRefresh: null, restored: null }));
+beforeEach(() => useVault.setState({ lastRefresh: null, restored: null, formatRaised: null }));
 
 function show(tab: Partial<Tab>) {
   useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
@@ -97,6 +97,24 @@ test("shows_restored_records", async () => {
   show({});
   expect(screen.getByText("Restored because still in use: Kunde Müller, Domain-Admin")).toBeInTheDocument();
   stop();
+});
+
+test("shows_the_switch_to_format_4_once", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const stop = await listenForVaultEvents();
+    show({});
+    expect(screen.queryByText("Older RAK versions can no longer open this vault.")).not.toBeInTheDocument();
+    await act(async () => {
+      await listeners.get("vault-format-raised")!({ payload: null });
+    });
+    expect(screen.getByText("Older RAK versions can no longer open this vault.")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(screen.queryByText("Older RAK versions can no longer open this vault.")).not.toBeInTheDocument();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("status_bar_shows_a_pending_change_after_dismiss", async () => {

@@ -241,6 +241,8 @@ export interface VaultStatus {
   recovery: string | null;
   /** A change waits in memory for a save (its dialog was closed); missing = false. */
   unsaved?: boolean;
+  /** A team vault (only these keep a change log); missing = unknown. */
+  team?: boolean;
 }
 
 /** A backup picked for "Aus Sicherung wiederherstellen", shown before the user confirms. */

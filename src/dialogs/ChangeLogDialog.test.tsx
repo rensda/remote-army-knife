@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import ChangeLogDialog from "./ChangeLogDialog";
 import { api } from "../api";
+import { useVault } from "../stores/vault";
 import type { ChangeEntry } from "../types";
 
 vi.mock("../api", async (orig) => {
@@ -29,7 +30,10 @@ const LOG: ChangeEntry[] = [
   entry({ id: "0", record: "vault", recordId: "v", name: "backup.rak", action: "restored" }),
 ];
 
-beforeEach(() => vi.mocked(api.changesList).mockResolvedValue(LOG));
+beforeEach(() => {
+  vi.mocked(api.changesList).mockResolvedValue(LOG);
+  useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null, team: true } });
+});
 
 test("lists entries newest first with local time, who, action, name and fields", async () => {
   render(<ChangeLogDialog onClose={vi.fn()} />);
@@ -78,4 +82,12 @@ test("empty log shows the empty text", async () => {
   vi.mocked(api.changesList).mockResolvedValue([]);
   render(<ChangeLogDialog onClose={vi.fn()} />);
   expect(await screen.findByText("No changes recorded yet.")).toBeInTheDocument();
+});
+
+test("a personal vault says the log is kept for team vaults only", async () => {
+  vi.mocked(api.changesList).mockResolvedValue([]);
+  useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null, team: false } });
+  render(<ChangeLogDialog onClose={vi.fn()} />);
+  expect(await screen.findByText("The change log is kept only for team vaults.")).toBeInTheDocument();
+  expect(screen.queryByText("No changes recorded yet.")).not.toBeInTheDocument();
 });
