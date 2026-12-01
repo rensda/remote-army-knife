@@ -299,7 +299,7 @@ test("vnc: an unconfirmed target (also of the tunnel session) asks before connec
   open();
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent("192.168.1.17:5900 (VNC, own credentials, via tunnel “Jump”)");
-  await userEvent.click(screen.getByRole("button", { name: "Connect without stored password" }));
+  await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.vncConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
 });

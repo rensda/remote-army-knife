@@ -1807,8 +1807,8 @@ pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
     };
     let (new_de, new_en) = (target_text(&change.new, true), target_text(&change.new, false));
     format!(
-        "Gespeichertes Passwort an ein neues Ziel senden?\nBisher: {old_de}\nJetzt: {new_de}\nGeändert von: {by}\n\n\
-         Send the stored password to a new target?\nBefore: {old_en}\nNow: {new_en}\nChanged by: {by}"
+        "Gespeicherte Zugangsdaten an ein neues Ziel senden?\nBisher: {old_de}\nJetzt: {new_de}\nGeändert von: {by}\n\n\
+         Send the stored credentials to a new target?\nBefore: {old_en}\nNow: {new_en}\nChanged by: {by}"
     )
 }
 
@@ -2190,9 +2190,9 @@ mod path_tests {
         };
         assert_eq!(
             confirm_target_question(&change),
-            "Gespeichertes Passwort an ein neues Ziel senden?\nBisher: admin@10.0.0.5:22 (SSH, eigenes Passwort/Schlüssel)\n\
+            "Gespeicherte Zugangsdaten an ein neues Ziel senden?\nBisher: admin@10.0.0.5:22 (SSH, eigenes Passwort/Schlüssel)\n\
              Jetzt: CORP\\admin@evil.example:22 (SSH, Eintrag „Domain-Admin“)\nGeändert von: kollege@pc2\n\nSend the stored \
-             password to a new target?\nBefore: admin@10.0.0.5:22 (SSH, own password/key)\nNow: CORP\\admin@evil.example:22 \
+             credentials to a new target?\nBefore: admin@10.0.0.5:22 (SSH, own password/key)\nNow: CORP\\admin@evil.example:22 \
              (SSH, entry \"Domain-Admin\")\nChanged by: kollege@pc2"
         );
         // A new session, a VNC tunnel, an IPv6 host, a protocol not recorded yet.

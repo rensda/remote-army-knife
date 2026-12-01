@@ -595,10 +595,10 @@
     "confirm": "Ripristina"
   },
   "targetConfirm": {
-    "title": "Inviare la password salvata?",
-    "text": "Questa sessione è stata creata o modificata da {{by}}: {{old}} → {{new}}. Inviare la password salvata a questa destinazione?",
+    "title": "Inviare le credenziali salvate?",
+    "text": "Questa sessione è stata creata o modificata da {{by}}: {{old}} → {{new}}. Inviare le credenziali salvate a questa destinazione?",
     "send": "Invia e ricorda",
-    "without": "Connetti senza la password salvata",
+    "without": "Connetti senza le credenziali salvate",
     "secret_own": "credenziali proprie",
     "secret_credential": "voce «{{name}}»",
     "secret_credential_unnamed": "voce centrale",

@@ -10,7 +10,7 @@ import type { TargetChange } from "../types";
  *
  * - "Senden und merken": the connect is repeated (`reconnect`) or, for "Passwort senden", the
  *   send (`retry`); the flag is dropped, the target is confirmed now.
- * - "Ohne gespeichertes Passwort verbinden": `withoutStored` turns on and STAYS on for every
+ * - "Ohne gespeicherte Zugangsdaten verbinden": `withoutStored` turns on and STAYS on for every
  *   later connect of this tab (reconnect button, tab menu), until the user confirms the target.
  * - "Abbrechen": nothing happens, the tab stays disconnected.
  */
