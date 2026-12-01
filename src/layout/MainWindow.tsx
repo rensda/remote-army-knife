@@ -11,6 +11,7 @@ import {
 import UpdateDialog from "../dialogs/UpdateDialog";
 import { useUpdate } from "../stores/update";
 import type { UpdateCheck } from "../types";
+import ChangeLogDialog from "../dialogs/ChangeLogDialog";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
@@ -53,6 +54,7 @@ type Dialog =
   | { kind: "changepw" }
   | { kind: "restore" }
   | { kind: "knownhosts" }
+  | { kind: "changelog"; sessionId?: string }
   | { kind: "credentials" }
   | null;
 
@@ -311,6 +313,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       items: [
         { label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
         { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
+        { label: t("menu.changelog"), onSelect: () => setDialog({ kind: "changelog" }) },
         { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
     },
@@ -336,6 +339,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
+        { label: t("menu.history"), onSelect: () => setDialog({ kind: "changelog", sessionId: sel.id }) },
         { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true, separatorBefore: true },
       ];
     } else if (sel?.kind === "folder") {
@@ -530,6 +534,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
       />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "changelog" && <ChangeLogDialog sessionId={dialog.sessionId} onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "restore" && <RestoreBackupDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (

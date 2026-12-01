@@ -197,7 +197,9 @@
     "connect_new_window": "Se connecter dans une nouvelle fenêtre",
     "connect_here": "Se connecter dans cette fenêtre",
     "restore_backup": "Restaurer depuis une sauvegarde…",
-    "check_updates": "Rechercher des mises à jour…"
+    "check_updates": "Rechercher des mises à jour…",
+    "changelog": "Journal des modifications…",
+    "history": "Historique…"
   },
   "tree": {
     "favorites": "Favoris",
@@ -641,5 +643,47 @@
     "hint": "Version {{version}} disponible",
     "hint_show": "Afficher",
     "notes": "Nouveautés"
+  },
+  "changelog": {
+    "title": "Journal des modifications",
+    "filter": "Filtre",
+    "time": "Heure",
+    "who": "Par",
+    "action": "Action",
+    "entry": "Entrée",
+    "fields": "Champs",
+    "empty": "Aucune modification enregistrée pour l’instant.",
+    "actions": {
+      "created": "créé",
+      "changed": "modifié",
+      "moved": "déplacé",
+      "deleted": "supprimé",
+      "restored": "restauré depuis une sauvegarde"
+    },
+    "records": {
+      "session": "Session",
+      "folder": "Dossier",
+      "credential": "Identifiants",
+      "known_host": "Clé d’hôte",
+      "vault": "Coffre"
+    },
+    "field": {
+      "name": "Nom",
+      "folder": "Dossier",
+      "protocol": "Protocole",
+      "host": "Hôte",
+      "port": "Port",
+      "username": "Nom d’utilisateur",
+      "auth": "Méthode de connexion",
+      "password": "Mot de passe",
+      "private_key": "Clé privée",
+      "passphrase": "Phrase secrète",
+      "credential": "Entrée partagée",
+      "notes": "Notes",
+      "options": "Options",
+      "icon": "Icône",
+      "algorithm": "Algorithme",
+      "fingerprint": "Empreinte"
+    }
   }
 }

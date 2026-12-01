@@ -197,7 +197,9 @@
     "connect_new_window": "Connetti in una nuova finestra",
     "connect_here": "Connetti in questa finestra",
     "restore_backup": "Ripristina da backup…",
-    "check_updates": "Cerca aggiornamenti…"
+    "check_updates": "Cerca aggiornamenti…",
+    "changelog": "Registro delle modifiche…",
+    "history": "Cronologia…"
   },
   "tree": {
     "favorites": "Preferiti",
@@ -641,5 +643,47 @@
     "hint": "Versione {{version}} disponibile",
     "hint_show": "Mostra",
     "notes": "Novità"
+  },
+  "changelog": {
+    "title": "Registro delle modifiche",
+    "filter": "Filtro",
+    "time": "Ora",
+    "who": "Da",
+    "action": "Azione",
+    "entry": "Voce",
+    "fields": "Campi",
+    "empty": "Nessuna modifica registrata finora.",
+    "actions": {
+      "created": "creato",
+      "changed": "modificato",
+      "moved": "spostato",
+      "deleted": "eliminato",
+      "restored": "ripristinato da un backup"
+    },
+    "records": {
+      "session": "Sessione",
+      "folder": "Cartella",
+      "credential": "Credenziali",
+      "known_host": "Chiave host",
+      "vault": "Cassaforte"
+    },
+    "field": {
+      "name": "Nome",
+      "folder": "Cartella",
+      "protocol": "Protocollo",
+      "host": "Host",
+      "port": "Porta",
+      "username": "Nome utente",
+      "auth": "Metodo di accesso",
+      "password": "Password",
+      "private_key": "Chiave privata",
+      "passphrase": "Passphrase",
+      "credential": "Voce condivisa",
+      "notes": "Note",
+      "options": "Opzioni",
+      "icon": "Icona",
+      "algorithm": "Algoritmo",
+      "fingerprint": "Impronta"
+    }
   }
 }

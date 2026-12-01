@@ -197,7 +197,9 @@
     "connect_new_window": "Connect in new window",
     "connect_here": "Connect in this window",
     "restore_backup": "Restore from backup…",
-    "check_updates": "Check for updates…"
+    "check_updates": "Check for updates…",
+    "changelog": "Change log…",
+    "history": "History…"
   },
   "tree": {
     "favorites": "Favorites",
@@ -641,5 +643,47 @@
     "hint": "Version {{version}} available",
     "hint_show": "View",
     "notes": "What's new"
+  },
+  "changelog": {
+    "title": "Change log",
+    "filter": "Filter",
+    "time": "Time",
+    "who": "By",
+    "action": "Action",
+    "entry": "Entry",
+    "fields": "Fields",
+    "empty": "No changes recorded yet.",
+    "actions": {
+      "created": "created",
+      "changed": "changed",
+      "moved": "moved",
+      "deleted": "deleted",
+      "restored": "restored from backup"
+    },
+    "records": {
+      "session": "Session",
+      "folder": "Folder",
+      "credential": "Credentials",
+      "known_host": "Host key",
+      "vault": "Vault"
+    },
+    "field": {
+      "name": "Name",
+      "folder": "Folder",
+      "protocol": "Protocol",
+      "host": "Host",
+      "port": "Port",
+      "username": "Username",
+      "auth": "Sign-in method",
+      "password": "Password",
+      "private_key": "Private key",
+      "passphrase": "Passphrase",
+      "credential": "Shared entry",
+      "notes": "Notes",
+      "options": "Options",
+      "icon": "Icon",
+      "algorithm": "Algorithm",
+      "fingerprint": "Fingerprint"
+    }
   }
 }

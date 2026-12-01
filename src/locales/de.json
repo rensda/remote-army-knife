@@ -197,7 +197,9 @@
     "connect_new_window": "In neuem Fenster verbinden",
     "connect_here": "In diesem Fenster verbinden",
     "restore_backup": "Aus Sicherung wiederherstellen…",
-    "check_updates": "Nach Updates suchen…"
+    "check_updates": "Nach Updates suchen…",
+    "changelog": "Änderungsprotokoll…",
+    "history": "Verlauf…"
   },
   "tree": {
     "favorites": "Favoriten",
@@ -641,5 +643,47 @@
     "hint": "Version {{version}} verfügbar",
     "hint_show": "Ansehen",
     "notes": "Neuerungen"
+  },
+  "changelog": {
+    "title": "Änderungsprotokoll",
+    "filter": "Filter",
+    "time": "Zeit",
+    "who": "Von",
+    "action": "Aktion",
+    "entry": "Eintrag",
+    "fields": "Felder",
+    "empty": "Noch keine Änderungen aufgezeichnet.",
+    "actions": {
+      "created": "angelegt",
+      "changed": "geändert",
+      "moved": "verschoben",
+      "deleted": "gelöscht",
+      "restored": "aus Sicherung wiederhergestellt"
+    },
+    "records": {
+      "session": "Session",
+      "folder": "Ordner",
+      "credential": "Anmeldedaten",
+      "known_host": "Host-Schlüssel",
+      "vault": "Tresor"
+    },
+    "field": {
+      "name": "Name",
+      "folder": "Ordner",
+      "protocol": "Protokoll",
+      "host": "Host",
+      "port": "Port",
+      "username": "Benutzername",
+      "auth": "Anmeldeart",
+      "password": "Passwort",
+      "private_key": "Privater Schlüssel",
+      "passphrase": "Passphrase",
+      "credential": "Zentraler Eintrag",
+      "notes": "Notizen",
+      "options": "Optionen",
+      "icon": "Symbol",
+      "algorithm": "Algorithmus",
+      "fingerprint": "Fingerabdruck"
+    }
   }
 }

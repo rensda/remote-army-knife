@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0 – unreleased
+
+Tree and change log (plan 13).
+
+> **Team vaults and RAK 1.4:** team vaults are now written in vault format 4. RAK 1.4 refuses them ("created with a newer version"); the 1.4 updater then offers 1.5, so update first.
+
+### Session tree
+
+- **Favorites group:** favorite sessions are also listed in a "Favorites" group at the top of the tree.
+- **Folder icons:** each folder can have its own icon.
+- **Collapsed folders are remembered:** the tree opens the way it was left.
+
+### Change log
+
+- **Extras → "Change log…":** shows who changed what and when (sessions, folders, credentials, known hosts, restores from a backup). Only the names of the changed fields are recorded, never their values. The last 2000 entries are kept.
+- **"History…"** in a session's context menu shows the entries of that session only, deleted ones included.
+
 ## 1.4.0 – 2026-12-01
 
 Updates from inside RAK (plan 12). Vaults and settings are unchanged.
