@@ -126,7 +126,8 @@ pub struct VaultService {
 /// [`audit::verify`] of `log` against this PC's chain `mark`, except for a break the user
 /// already acknowledged: the file keeps a broken chain for good (it is never repaired), so
 /// a break counts as seen when the log holds a `CheckAcknowledged` entry for exactly that
-/// break, after it and at or before the mark (which the acknowledgement moved past it).
+/// break, after it and at or before the mark (which the acknowledgement moved past it), and
+/// the history before the break is still the one acknowledged ([`break_acknowledged`]).
 /// The chain after such a break is still checked, as is the mark.
 fn audit_status(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     let mut status = audit::verify(log, mark);
@@ -139,16 +140,31 @@ fn audit_status(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     status
 }
 
+/// The stored hash (hex) of the entry right before the one with `at_seq` in `log`; `None`
+/// when that entry is the first one (or not in the log). Recorded with the acknowledgement
+/// of a break at `at_seq`: since the check reached `at_seq` before failing, it pins every
+/// entry before the break.
+fn hash_before(log: &[AuditEntry], at_seq: u64) -> Option<String> {
+    let pos = log.iter().position(|e| e.seq == at_seq)?;
+    pos.checked_sub(1).map(|i| audit::hex(&log[i].hash))
+}
+
 /// Whether `log` holds a `CheckAcknowledged` entry for the break at `at_seq`, after it and
-/// at or before `mark_seq`.
+/// at or before `mark_seq`, made while the entries before the break were the ones there now:
+/// its `before_hash` is the stored hash of the entry right before `at_seq` (the chain up to
+/// it was found intact, so that hash covers all of them); without one, the break must still
+/// be the first entry. A history rewritten before an acknowledged break is reported again.
 fn break_acknowledged(log: &[AuditEntry], at_seq: u64, mark_seq: u64) -> bool {
+    let Some(pos) = log.iter().position(|e| e.seq == at_seq) else { return false };
+    let before = pos.checked_sub(1).map(|i| audit::hex(&log[i].hash));
     let value = |e: &AuditEntry, name: &str| e.fields.iter().find(|f| f.field == name).and_then(|f| f.new.clone());
-    log.iter().any(|e| {
+    log[pos + 1..].iter().any(|e| {
         e.action == AuditAction::CheckAcknowledged
             && e.seq > at_seq
             && e.seq <= mark_seq
             && value(e, "found").as_deref() == Some("broken")
             && value(e, "found_seq") == Some(at_seq.to_string())
+            && value(e, "before_hash") == before
     })
 }
 
@@ -722,16 +738,23 @@ impl VaultService {
         let key = self.audit_key().ok_or_else(CommandError::invalid)?;
         let remembered = self.settings.audit_mark(&key).map(|m| m.seq.to_string());
         let was_unsaved = self.unsaved;
+        let mut fields = vec![
+            audit::plain("mark_seq", None, remembered),
+            audit::plain("found", None, Some(found.kind.clone())),
+            audit::plain("found_seq", None, Some(found.seq.to_string())),
+        ];
+        // A break: pin the history before it ([`break_acknowledged`]).
+        if found.kind == "broken" {
+            if let Some(h) = hash_before(&self.vault()?.base().audit, found.seq) {
+                fields.push(audit::plain("before_hash", None, Some(h)));
+            }
+        }
         self.vault_mut()?.push_event(PendingEntry {
             action: AuditAction::CheckAcknowledged,
             kind: AuditKind::Vault,
             record: None,
             name: String::new(),
-            fields: vec![
-                audit::plain("mark_seq", None, remembered),
-                audit::plain("found", None, Some(found.kind)),
-                audit::plain("found_seq", None, Some(found.seq.to_string())),
-            ],
+            fields,
             note: None,
         });
         if let Err((e, _)) = self.persist(&Picks::new()) {
@@ -6175,5 +6198,30 @@ mod tests {
         f.svc.vault_change_password("master", "neues-passwort").unwrap();
         assert_eq!(format_version(&p), 4);
         assert!(UnlockedVault::open(&p, "neues-passwort").is_ok());
+    }
+
+    #[test]
+    fn prefix_rewrite_after_acknowledge_is_detected() {
+        let mut f = team();
+        for name in ["web", "db", "mail"] {
+            f.svc.session_save(ssh(name)).unwrap();
+        }
+        // A late entry is tampered with, and the user acknowledges the break.
+        tamper(&mut f, |log| log[2].name = "anders".into());
+        assert_eq!(warning(&f), Some(("broken".into(), 3)));
+        let before = rm_vault::audit::hex(&file_log(&f)[1].hash);
+        f.svc.audit_acknowledge().unwrap();
+        assert_eq!(field(file_log(&f).last().unwrap(), "before_hash"), Some(before.as_str()), "the history before the break is pinned");
+        assert_eq!(warning(&f), None);
+        // Then all history before the break is rewritten as a fresh, consistent chain; the
+        // break itself stays where it was.
+        tamper(&mut f, |log| {
+            log[0].name = "umgeschrieben".into();
+            log[0].hash = rm_vault::audit::entry_hash(&log[0]);
+            log[1].prev = log[0].hash;
+            log[1].hash = rm_vault::audit::entry_hash(&log[1]);
+        });
+        assert_eq!(rm_vault::audit::verify(&file_log(&f), None), ChainStatus::Broken { at_seq: 3 }, "the first break is still at 3");
+        assert_eq!(warning(&f), Some(("broken".into(), 3)), "a rewritten prefix is reported again");
     }
 }
