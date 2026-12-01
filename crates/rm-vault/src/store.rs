@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VERSION};
+use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Writer};
 use crate::writelock::{self, WriteLock};
@@ -37,7 +38,15 @@ pub struct UnlockedVault {
     /// The newest state of this file the caller saw before (its high-water mark), if it
     /// is above our own; see [`UnlockedVault::floor`].
     floor: Option<Floor>,
+    /// Vault-level audit events waiting for the next successful write.
+    events: Vec<PendingEntry>,
+    /// Copied into every own-change entry of the next successful write.
+    change_note: Option<String>,
     pub data: VaultData,
+}
+
+fn vault_event(action: AuditAction, note: Option<String>) -> PendingEntry {
+    PendingEntry { action, kind: AuditKind::Vault, record: None, name: String::new(), fields: Vec::new(), note }
 }
 
 /// The newest state of a vault file seen on this PC: its high-water mark. A file below it
@@ -260,6 +269,8 @@ impl UnlockedVault {
             writer: UNKNOWN_WRITER.into(),
             stamp,
             floor: None,
+            events: Vec::new(),
+            change_note: None,
             data,
         }
     }
@@ -406,12 +417,64 @@ impl UnlockedVault {
         }
     }
 
-    /// Memory in step with the file just written (still under the write lock).
+    /// Memory in step with the file just written (still under the write lock). The audit
+    /// events and the change note it carried are done.
     fn written(&mut self, header: Header, bytes: &[u8]) {
         self.header = header;
         self.loaded_hash = sha256(bytes);
         self.base = self.data.clone();
         self.stamp = file_stamp(&self.path).ok();
+        self.events.clear();
+        self.change_note = None;
+    }
+
+    /// A vault-level audit event (password changed, restored, format upgraded, import
+    /// summary, policy changed, check acknowledged, ...). It waits until the next successful
+    /// write and is chained there; a failed write keeps it queued.
+    pub fn push_event(&mut self, e: PendingEntry) {
+        self.events.push(e);
+    }
+
+    /// Takes back the newest queued event, e.g. when the caller undoes the change it
+    /// describes after a failed write.
+    pub fn retract_last_event(&mut self) -> Option<PendingEntry> {
+        self.events.pop()
+    }
+
+    /// A note (e.g. `"import"`) for every own-change entry of the next successful write;
+    /// cleared by it.
+    pub fn set_change_note(&mut self, note: Option<String>) {
+        self.change_note = note;
+    }
+
+    /// Append this PC's entries to `data.audit` (the log as it will be written: the file's,
+    /// or ours without a merge), all with `self.writer` and `now`: own changes from `base`
+    /// to `data` (with the change note), the queued events, then `extra` (events of this
+    /// write only). Then the log is pruned with `data`'s policy and the `Pruned` entry
+    /// chained too. Under the write lock, before encoding; the queue is cleared only once
+    /// the file is written ([`Self::written`]).
+    fn seal_audit(&self, data: &mut VaultData, now: i64, extra: Vec<PendingEntry>) {
+        let mut entries = audit::own_changes(&self.base, data, &self.data);
+        if let Some(note) = &self.change_note {
+            for e in &mut entries {
+                e.note = Some(note.clone());
+            }
+        }
+        entries.extend(self.events.iter().cloned());
+        entries.extend(extra);
+        audit::chain(&mut data.audit, entries, &self.writer, now);
+        let policy = data.audit_policy.clone().unwrap_or_default();
+        if let Some(pruned) = audit::prune(&mut data.audit, &policy, now) {
+            audit::chain(&mut data.audit, vec![pruned], &self.writer, now);
+        }
+    }
+
+    /// The state in memory as it is to be written without a merge: the log is the one we
+    /// last read or wrote.
+    fn unmerged(&self) -> VaultData {
+        let mut d = self.data.clone();
+        d.audit.clone_from(&self.base.audit);
+        d
     }
 
     /// [`Self::save_with`] without picks.
@@ -457,17 +520,17 @@ impl UnlockedVault {
             outcome = SaveOutcome { merged_from: Some(from), restored: m.restored };
             merged = Some(m.data);
         }
-        let data = merged.as_mut().unwrap_or(&mut self.data);
-        data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
-        // Version 3 for a team vault, 2 with central credentials, else 1 (see format.rs).
-        let mut header = self.header.for_data(data)?;
+        // The merge keeps the file's log; without one it is ours as last read or written.
+        let mut data = merged.unwrap_or_else(|| self.unmerged());
+        let now = now_ms();
+        data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now });
+        self.seal_audit(&mut data, now, Vec::new());
+        let mut header = self.header.for_data(&data)?;
         header.revision = revision + 1;
-        let bytes = encode(&header, &self.dek, data)?;
+        let bytes = encode(&header, &self.dek, &data)?;
         write_atomic(&bak_path(&self.path), &previous)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
-        if let Some(m) = merged {
-            self.data = m;
-        }
+        self.data = data;
         self.written(header, &bytes);
         Ok(outcome)
     }
@@ -572,24 +635,31 @@ impl UnlockedVault {
             return self.save();
         }
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
-        self.data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
-        let mut header = self.header.for_data(&self.data)?;
+        // The log in memory is kept: it is a superset of the older file's.
+        let mut data = self.data.clone();
+        let now = now_ms();
+        data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now });
+        self.seal_audit(&mut data, now, vec![vault_event(AuditAction::WrittenBack, None)]);
+        let mut header = self.header.for_data(&data)?;
         header.revision = floor.revision.max(theirs.revision).saturating_add(1);
-        let bytes = encode(&header, &self.dek, &self.data)?;
+        let bytes = encode(&header, &self.dek, &data)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
+        self.data = data;
         self.written(header, &bytes);
         Ok(SaveOutcome::default())
     }
 
     /// "Aus Sicherung wiederherstellen": sessions, folders, central credentials and known
-    /// hosts become those of `backup`. The vault keeps its own `vault_id` (and key); nothing
-    /// is written yet.
-    pub fn replace_content(&mut self, backup: VaultData) {
+    /// hosts become those of `backup` (file revision `revision`). The vault keeps its own
+    /// `vault_id` (and key) and its current audit log, the newer chain; a `Restored` event
+    /// with the revision as note is queued. Nothing is written yet.
+    pub fn replace_content(&mut self, backup: VaultData, revision: u64) {
         let VaultData { folders, sessions, known_hosts, credentials, .. } = backup;
         self.data.folders = folders;
         self.data.sessions = sessions;
         self.data.known_hosts = known_hosts;
         self.data.credentials = credentials;
+        self.push_event(vault_event(AuditAction::Restored, Some(revision.to_string())));
     }
 
     /// Write the current state (encrypted with the same key) to a new file.
@@ -613,12 +683,16 @@ impl UnlockedVault {
             return Err(VaultError::Conflict);
         }
         let (fresh, dek) = new_header(new_password, kdf)?;
-        let mut header = fresh.for_data(&self.data)?;
+        let mut data = self.unmerged();
+        // The event carries no value of any kind, and is chained only with this write.
+        self.seal_audit(&mut data, now_ms(), vec![vault_event(AuditAction::PasswordChanged, None)]);
+        let mut header = fresh.for_data(&data)?;
         header.revision = self.header.revision + 1;
-        let bytes = encode(&header, &dek, &self.data)?;
+        let bytes = encode(&header, &dek, &data)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
         self.dek = dek;
+        self.data = data;
         self.written(header, &bytes);
 
         let bak_file = bak_path(&self.path);

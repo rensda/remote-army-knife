@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audit::AuditPolicy;
 use crate::model::{Auth, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub enum RecordKind {
     Session,
     Credential,
     KnownHost,
+    /// The retention of the audit log (one record, key `"policy"`).
+    AuditPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +58,7 @@ pub struct Merged {
     pub restored: Vec<(RecordKind, String)>,
 }
 
-trait Record: Clone + PartialEq {
+pub(crate) trait Record: Clone + PartialEq {
     const KIND: RecordKind;
     fn key(&self) -> String;
     fn name(&self) -> String;
@@ -145,7 +148,28 @@ impl Record for KnownHost {
     }
 }
 
-fn index<T: Record>(list: &[T]) -> HashMap<String, &T> {
+/// The audit retention is one vault-wide record: changed differently on two PCs, it is a
+/// conflict like any other record.
+impl Record for AuditPolicy {
+    const KIND: RecordKind = RecordKind::AuditPolicy;
+    fn key(&self) -> String {
+        "policy".into()
+    }
+    fn name(&self) -> String {
+        "policy".into()
+    }
+    fn modified_by(&self) -> Option<String> {
+        self.modified_by.clone()
+    }
+    fn set_modified_by(&mut self, who: &str) {
+        self.modified_by = Some(who.to_string());
+    }
+    fn normalized(&self) -> Self {
+        AuditPolicy { modified_ms: 0, modified_by: None, ..self.clone() }
+    }
+}
+
+pub(crate) fn index<T: Record>(list: &[T]) -> HashMap<String, &T> {
     let mut map = HashMap::new();
     for r in list {
         map.entry(r.key()).or_insert(r);
@@ -153,7 +177,7 @@ fn index<T: Record>(list: &[T]) -> HashMap<String, &T> {
     map
 }
 
-fn same<T: Record>(a: Option<&T>, b: Option<&T>) -> bool {
+pub(crate) fn same<T: Record>(a: Option<&T>, b: Option<&T>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(x), Some(y)) => x.normalized() == y.normalized(),
@@ -349,6 +373,7 @@ pub(crate) fn stamp_changes(base: &VaultData, mine: &mut VaultData, who: &str) {
     stamp_kind(&base.sessions, &mut mine.sessions, who);
     stamp_kind(&base.credentials, &mut mine.credentials, who);
     stamp_kind(&base.known_hosts, &mut mine.known_hosts, who);
+    stamp_kind(base.audit_policy.as_slice(), mine.audit_policy.as_mut_slice(), who);
 }
 
 /// Merge `mine` and `theirs` against their common `base`, record by record.
@@ -366,6 +391,8 @@ pub fn merge(
     let sessions = merge_kind(&base.sessions, &mine.sessions, &theirs.sessions, picks, &mut conflicts);
     let credentials = merge_kind(&base.credentials, &mine.credentials, &theirs.credentials, picks, &mut conflicts);
     let known_hosts = merge_kind(&base.known_hosts, &mine.known_hosts, &theirs.known_hosts, picks, &mut conflicts);
+    let [b, m, t] = [base, mine, theirs].map(|d| d.audit_policy.as_slice());
+    let audit_policy = merge_kind(b, m, t, picks, &mut conflicts).into_iter().next();
     if !conflicts.is_empty() {
         return Err(conflicts);
     }
@@ -378,8 +405,9 @@ pub fn merge(
         credentials,
         vault_id: theirs.vault_id.or(mine.vault_id),
         last_writer: mine.last_writer.clone(),
-        audit: mine.audit.clone(),
-        audit_policy: mine.audit_policy.clone(),
+        // The file's log stays as it is; the writer appends its own entries after the merge.
+        audit: theirs.audit.clone(),
+        audit_policy,
     };
     let mut restored = Vec::new();
     // A folder moved back to its place in `theirs` may need a parent restored, and a
@@ -683,5 +711,38 @@ mod tests {
         let m = merge(&base, &mine, &theirs, &no_picks()).unwrap();
         assert_eq!(m.data.schema, 3);
         assert_eq!(m.data.vault_id, theirs.vault_id);
+    }
+
+    #[test]
+    fn audit_is_theirs_and_policy_merges_as_a_record() {
+        use crate::audit::{chain, AuditAction, AuditKind, PendingEntry};
+        let ev = || PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: None,
+            name: "x".into(),
+            fields: vec![],
+            note: None,
+        };
+        let base = vault_with(&[]);
+        let mut mine = base.clone();
+        chain(&mut mine.audit, vec![ev()], "me", 1);
+        let mut theirs = base.clone();
+        chain(&mut theirs.audit, vec![ev(), ev()], "them", 2);
+        let m = merge(&base, &mine, &theirs, &no_picks()).unwrap();
+        assert_eq!(m.data.audit, theirs.audit, "the file's log, never mine");
+
+        let pol = |days| Some(AuditPolicy { max_age_days: days, ..AuditPolicy::default() });
+        mine.audit_policy = pol(100);
+        assert_eq!(merge(&base, &mine, &theirs, &no_picks()).unwrap().data.audit_policy, pol(100));
+        theirs.audit_policy = pol(200);
+        let c = merge(&base, &mine, &theirs, &no_picks()).err().unwrap();
+        assert_eq!((c[0].kind, c[0].key.as_str(), c[0].mine), (RecordKind::AuditPolicy, "policy", ChangeKind::Modified));
+        let p = Picks::from([((RecordKind::AuditPolicy, "policy".to_string()), Side::Theirs)]);
+        assert_eq!(merge(&base, &mine, &theirs, &p).unwrap().data.audit_policy, pol(200));
+        mine.audit_policy = None;
+        let base2 = VaultData { audit_policy: pol(200), ..base.clone() };
+        theirs.audit_policy = pol(200);
+        assert_eq!(merge(&base2, &mine, &theirs, &no_picks()).unwrap().data.audit_policy, None, "back to the defaults");
     }
 }

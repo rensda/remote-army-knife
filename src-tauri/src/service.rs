@@ -103,8 +103,8 @@ pub struct VaultService {
     mark_path: Option<String>,
     /// The content of the backup picked for "Aus Sicherung wiederherstellen" (opened and
     /// checked), until the user confirms or cancels, picks again, or the vault is locked.
-    /// Dropping it wipes its secrets.
-    picked_backup: Option<VaultData>,
+    /// Dropping it wipes its secrets. With its revision, for the audit log.
+    picked_backup: Option<(VaultData, u64)>,
     /// Where the confirmed targets (M5) of the open vault are kept in the settings
     /// ([`binding_scope`]). Set when it is opened; follows the vault only when a change of
     /// its `vault_id` was saved or taken over, never an unsaved one.
@@ -198,7 +198,7 @@ fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<St
                 RecordKind::Credential => {
                     data.credentials.iter().find(|c| c.id.to_string() == *key).map(|c| c.name.clone())
                 }
-                RecordKind::Session | RecordKind::KnownHost => None,
+                RecordKind::Session | RecordKind::KnownHost | RecordKind::AuditPolicy => None,
             };
             name.unwrap_or_else(|| key.clone())
         })
@@ -850,7 +850,7 @@ impl VaultService {
             by: content.last_writer.as_ref().map(|w| w.who.clone()),
             sessions: content.sessions.len(),
         };
-        self.picked_backup = Some(content);
+        self.picked_backup = Some((content, info.revision));
         Ok(info)
     }
 
@@ -867,15 +867,17 @@ impl VaultService {
     /// state. Without a pick: `input.invalid`.
     pub fn vault_restore_confirm(&mut self) -> Res<()> {
         let own_id = self.team_id()?;
-        let content = self.picked_backup.take().ok_or_else(CommandError::invalid)?;
+        let (content, revision) = self.picked_backup.take().ok_or_else(CommandError::invalid)?;
         if content.vault_id.is_some_and(|id| Some(id) != own_id) {
             return Err(CommandError::new("vault.backup_foreign"));
         }
         let before = self.snapshot()?;
-        self.vault_mut()?.replace_content(content);
+        self.vault_mut()?.replace_content(content, revision);
         self.write_with(|v| v.write_back()).map_err(|(e, kept)| {
             if let (false, Some(v)) = (kept, self.vault.as_mut()) {
                 v.data = before;
+                // Nothing was restored: the queued `Restored` event goes too.
+                v.retract_last_event();
             }
             e
         })

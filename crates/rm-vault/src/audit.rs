@@ -4,9 +4,14 @@
 //! chains pending entries under the write lock, so `seq` and `prev` are only assigned
 //! there.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::merge::{index, same, Record};
+use crate::model::{Auth, Credential, Folder, KnownHost, RdpResolution, Session, SessionOptions, VaultData};
 
 /// Lowest retention a policy may be lowered to (enforced by the caller).
 pub const MIN_AGE_DAYS: u32 = 90;
@@ -212,11 +217,16 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
 }
 
 /// Appends `pending` to `log`, assigning `seq`, `prev` and `hash`. The first entry of
-/// an empty log has `seq` 1 and an all-zero `prev`.
+/// an empty log has `seq` 1 and an all-zero `prev`. A secret field never keeps a value:
+/// its `old` and `new` are cleared here whatever the caller passed.
 pub fn chain(log: &mut Vec<AuditEntry>, pending: Vec<PendingEntry>, who: &str, now_ms: i64) {
-    for p in pending {
+    for mut p in pending {
+        for f in p.fields.iter_mut().filter(|f| f.secret) {
+            f.old = None;
+            f.new = None;
+        }
         let (seq, prev) = match log.last() {
-            Some(last) => (last.seq + 1, last.hash),
+            Some(last) => (last.seq.saturating_add(1), last.hash),
             None => (1, GENESIS),
         };
         let mut e = AuditEntry {
@@ -275,7 +285,7 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     let anchor = latest_anchor(log);
     // The anchor counts only when the first entry actually links through it.
     let anchored = match (log.first(), &anchor) {
-        (Some(first), Some((_, aseq, ahash))) => first.seq == aseq + 1 && first.prev == *ahash,
+        (Some(first), Some((_, aseq, ahash))) => aseq.checked_add(1) == Some(first.seq) && first.prev == *ahash,
         _ => false,
     };
     let mut prev: Option<&AuditEntry> = None;
@@ -284,7 +294,7 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
             return ChainStatus::Broken { at_seq: e.seq };
         }
         let linked = match prev {
-            Some(p) => e.seq == p.seq + 1 && e.prev == p.hash,
+            Some(p) => p.seq.checked_add(1) == Some(e.seq) && e.prev == p.hash,
             None => (e.seq == 1 && e.prev == GENESIS) || anchored,
         };
         if !linked {
@@ -304,7 +314,7 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     if let (true, Some((pruned, aseq, ahash))) = (anchored, anchor) {
         let hash_ok = m.seq != aseq || m.hash == ahash;
         let big_enough = log.len() >= MIN_ENTRIES as usize;
-        let old_enough = pruned.at_ms - m.at_ms > i64::from(MIN_AGE_DAYS) * DAY_MS;
+        let old_enough = pruned.at_ms.saturating_sub(m.at_ms) > i64::from(MIN_AGE_DAYS) * DAY_MS;
         if hash_ok && (big_enough || old_enough) {
             return ChainStatus::Ok;
         }
@@ -319,7 +329,7 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
 pub fn prune(log: &mut Vec<AuditEntry>, policy: &AuditPolicy, now_ms: i64) -> Option<PendingEntry> {
     let max_age_ms = i64::from(policy.max_age_days) * DAY_MS;
     let by_count = log.len().saturating_sub(policy.max_entries as usize);
-    let by_age = log.iter().take_while(|e| now_ms - e.at_ms > max_age_ms).count();
+    let by_age = log.iter().take_while(|e| now_ms.saturating_sub(e.at_ms) > max_age_ms).count();
     let n = by_count.max(by_age).min(log.len().saturating_sub(1));
     if n == 0 {
         return None;
@@ -337,9 +347,247 @@ pub fn prune(log: &mut Vec<AuditEntry>, policy: &AuditPolicy, now_ms: i64) -> Op
     })
 }
 
+/// A changed field that is not secret.
+pub fn plain(field: &str, old: Option<String>, new: Option<String>) -> FieldChange {
+    FieldChange { field: field.to_string(), old, new, secret: false }
+}
+
+fn diff(out: &mut Vec<FieldChange>, field: &str, old: Option<String>, new: Option<String>) {
+    if old != new {
+        out.push(plain(field, old, new));
+    }
+}
+
+fn text(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+
+fn shown(v: impl ToString) -> Option<String> {
+    Some(v.to_string())
+}
+
+/// A unit enum as its variant name in lower case (`Ssh` → `ssh`).
+fn variant(v: impl std::fmt::Debug) -> Option<String> {
+    Some(format!("{v:?}").to_lowercase())
+}
+
+fn id_text(id: Option<Uuid>) -> Option<String> {
+    id.map(|i| i.to_string())
+}
+
+/// A record kind the audit log follows.
+trait Audited: Record {
+    const AUDIT_KIND: AuditKind;
+    /// The one field whose change alone is a move.
+    const PLACE: Option<&'static str>;
+    fn id(&self) -> Uuid;
+    /// The changed fields, in a fixed order. `modified_*` and the favourite flag do not count.
+    fn fields(old: &Self, new: &Self) -> Vec<FieldChange>;
+}
+
+impl Audited for Folder {
+    const AUDIT_KIND: AuditKind = AuditKind::Folder;
+    const PLACE: Option<&'static str> = Some("parent");
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn fields(o: &Self, n: &Self) -> Vec<FieldChange> {
+        let mut out = Vec::new();
+        diff(&mut out, "name", text(&o.name), text(&n.name));
+        diff(&mut out, "parent", id_text(o.parent), id_text(n.parent));
+        diff(&mut out, "icon", o.icon.clone(), n.icon.clone());
+        diff(&mut out, "color", o.color.clone(), n.color.clone());
+        out
+    }
+}
+
+fn auth_kind(a: &Auth) -> &'static str {
+    match a {
+        Auth::None => "none",
+        Auth::Password { .. } => "password",
+        Auth::Key { .. } => "key",
+        Auth::Agent => "agent",
+        Auth::Credential { .. } => "credential",
+    }
+}
+
+/// The kind of authentication and the credential it refers to with values; passwords,
+/// keys and passphrases only as "changed".
+fn auth_fields(out: &mut Vec<FieldChange>, o: &Auth, n: &Auth) {
+    diff(out, "auth", text(auth_kind(o)), text(auth_kind(n)));
+    let credential = |a: &Auth| match a {
+        Auth::Credential { id } => Some(id.to_string()),
+        _ => None,
+    };
+    diff(out, "credential", credential(o), credential(n));
+    let password = |a: &Auth| match a {
+        Auth::Password { password } => Some(password.clone()),
+        _ => None,
+    };
+    let key = |a: &Auth| match a {
+        Auth::Key { private_key, .. } => Some(private_key.clone()),
+        _ => None,
+    };
+    let passphrase = |a: &Auth| match a {
+        Auth::Key { passphrase, .. } => passphrase.clone(),
+        _ => None,
+    };
+    if password(o) != password(n) {
+        out.push(FieldChange::secret("password"));
+    }
+    if key(o) != key(n) {
+        out.push(FieldChange::secret("privateKey"));
+    }
+    if passphrase(o) != passphrase(n) {
+        out.push(FieldChange::secret("passphrase"));
+    }
+}
+
+fn resolution(r: RdpResolution) -> Option<String> {
+    match r {
+        RdpResolution::Fit => text("fit"),
+        RdpResolution::Fixed { width, height } => Some(format!("{width}x{height}")),
+    }
+}
+
+fn option_fields(out: &mut Vec<FieldChange>, o: &SessionOptions, n: &SessionOptions) {
+    diff(out, "legacyAlgorithms", shown(o.legacy_algorithms), shown(n.legacy_algorithms));
+    diff(out, "fontSize", shown(o.font_size), shown(n.font_size));
+    diff(out, "theme", variant(o.theme), variant(n.theme));
+    diff(out, "charset", variant(o.charset), variant(n.charset));
+    diff(out, "insecureAck", shown(o.insecure_ack), shown(n.insecure_ack));
+    diff(out, "rdpResolution", resolution(o.rdp_resolution), resolution(n.rdp_resolution));
+    diff(out, "rdpColorDepth", shown(o.rdp_color_depth), shown(n.rdp_color_depth));
+    diff(out, "rdpClipboard", shown(o.rdp_clipboard), shown(n.rdp_clipboard));
+    diff(out, "vncQuality", variant(o.vnc_quality), variant(n.vnc_quality));
+    diff(out, "vncViewOnly", shown(o.vnc_view_only), shown(n.vnc_view_only));
+    diff(out, "vncClipboard", shown(o.vnc_clipboard), shown(n.vnc_clipboard));
+    diff(out, "vncTunnel", id_text(o.vnc_tunnel), id_text(n.vnc_tunnel));
+    diff(out, "logEnabled", shown(o.log_enabled), shown(n.log_enabled));
+    diff(out, "logDir", o.log_dir.clone(), n.log_dir.clone());
+    diff(out, "openInWindow", shown(o.open_in_window), shown(n.open_in_window));
+}
+
+/// Notes are free text: only that they changed, without the text.
+fn notes_field(out: &mut Vec<FieldChange>, o: &str, n: &str) {
+    if o != n {
+        out.push(plain("notes", None, None));
+    }
+}
+
+impl Audited for Session {
+    const AUDIT_KIND: AuditKind = AuditKind::Session;
+    const PLACE: Option<&'static str> = Some("folder");
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn fields(o: &Self, n: &Self) -> Vec<FieldChange> {
+        let mut out = Vec::new();
+        diff(&mut out, "name", text(&o.name), text(&n.name));
+        diff(&mut out, "folder", id_text(o.folder), id_text(n.folder));
+        diff(&mut out, "protocol", variant(o.protocol), variant(n.protocol));
+        diff(&mut out, "host", text(&o.host), text(&n.host));
+        diff(&mut out, "port", shown(o.port), shown(n.port));
+        diff(&mut out, "username", o.username.clone(), n.username.clone());
+        auth_fields(&mut out, &o.auth, &n.auth);
+        notes_field(&mut out, &o.notes, &n.notes);
+        option_fields(&mut out, &o.options, &n.options);
+        out
+    }
+}
+
+impl Audited for Credential {
+    const AUDIT_KIND: AuditKind = AuditKind::Credential;
+    const PLACE: Option<&'static str> = None;
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn fields(o: &Self, n: &Self) -> Vec<FieldChange> {
+        let mut out = Vec::new();
+        diff(&mut out, "name", text(&o.name), text(&n.name));
+        diff(&mut out, "username", text(&o.username), text(&n.username));
+        if o.password != n.password {
+            out.push(FieldChange::secret("password"));
+        }
+        notes_field(&mut out, &o.notes, &n.notes);
+        out
+    }
+}
+
+impl Audited for KnownHost {
+    const AUDIT_KIND: AuditKind = AuditKind::KnownHost;
+    const PLACE: Option<&'static str> = None;
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn fields(o: &Self, n: &Self) -> Vec<FieldChange> {
+        let mut out = Vec::new();
+        // The key holds host (any case), port and kind: only the case can change here.
+        diff(&mut out, "host", text(&o.host), text(&n.host));
+        diff(&mut out, "algorithm", text(&o.algorithm), text(&n.algorithm));
+        diff(&mut out, "fingerprint", text(&o.fingerprint_sha256), text(&n.fingerprint_sha256));
+        out
+    }
+}
+
+fn entry_of<T: Audited>(action: AuditAction, r: &T, fields: Vec<FieldChange>) -> PendingEntry {
+    PendingEntry { action, kind: T::AUDIT_KIND, record: Some(r.id()), name: r.name(), fields, note: None }
+}
+
+fn kind_changes<T: Audited>(base: &[T], written: &[T], mine: &[T], out: &mut Vec<PendingEntry>) {
+    let (b, w, m) = (index(base), index(written), index(mine));
+    let mut seen = HashSet::new();
+    for r in mine {
+        let key = r.key();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let old = b.get(&key).copied();
+        // Not changed by me, or the written state is not mine (picked "theirs", restored).
+        if same(old, Some(r)) || !same(w.get(&key).copied(), Some(r)) {
+            continue;
+        }
+        let entry = match old {
+            None => entry_of(AuditAction::Created, r, Vec::new()),
+            Some(o) => {
+                let fields = T::fields(o, r);
+                if fields.is_empty() {
+                    continue; // e.g. only the favourite flag
+                }
+                let moved = T::PLACE.is_some_and(|p| fields.iter().all(|f| f.field == p));
+                entry_of(if moved { AuditAction::Moved } else { AuditAction::Changed }, r, fields)
+            }
+        };
+        out.push(entry);
+    }
+    for r in base {
+        let key = r.key();
+        if m.contains_key(&key) || w.contains_key(&key) || !seen.insert(key) {
+            continue;
+        }
+        out.push(entry_of(AuditAction::Deleted, r, Vec::new()));
+    }
+}
+
+/// The entries for what this PC changed and what actually reached the file: records where
+/// `mine` differs from `base` and `written` equals `mine` (in the sense of the merge, so
+/// `modified_*` do not count). A record whose conflict was resolved "theirs", or that the
+/// merge restored, gets none; nor does a colleague's change merged in. Secret fields appear
+/// only as [`FieldChange::secret`]. `note` is left to the caller.
+pub fn own_changes(base: &VaultData, written: &VaultData, mine: &VaultData) -> Vec<PendingEntry> {
+    let mut out = Vec::new();
+    kind_changes(&base.folders, &written.folders, &mine.folders, &mut out);
+    kind_changes(&base.sessions, &written.sessions, &mine.sessions, &mut out);
+    kind_changes(&base.credentials, &written.credentials, &mine.credentials, &mut out);
+    kind_changes(&base.known_hosts, &written.known_hosts, &mine.known_hosts, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Auth, Folder, KnownHost, Protocol, Session, SessionOptions, TrustKind};
+    use crate::Secret;
 
     fn pend(name: &str) -> PendingEntry {
         PendingEntry {
@@ -548,6 +796,170 @@ mod tests {
         assert!(f.secret);
         assert_eq!(f.old, None);
         assert_eq!(f.new, None);
+    }
+
+    #[test]
+    fn chain_strips_values_of_secret_fields() {
+        let mut p = pend("s");
+        p.fields = vec![
+            FieldChange { field: "password".into(), old: Some("old-pw".into()), new: Some("new-pw".into()), secret: true },
+            FieldChange { field: "host".into(), old: Some("a".into()), new: Some("b".into()), secret: false },
+        ];
+        let mut log = Vec::new();
+        chain(&mut log, vec![p], "alice", 1);
+        assert_eq!(log[0].fields[0], FieldChange::secret("password"));
+        assert_eq!(log[0].fields[1].new.as_deref(), Some("b"), "plain fields keep their values");
+        assert_eq!(verify(&log, None), ChainStatus::Ok);
+        assert!(!format!("{log:?}").contains("-pw"));
+    }
+
+    #[test]
+    fn verify_and_prune_survive_extreme_values() {
+        let entry = |seq: u64, at_ms: i64, prev: [u8; 32], action: AuditAction, fields: Vec<FieldChange>| {
+            let mut e = AuditEntry {
+                seq,
+                at_ms,
+                who: "mallory".into(),
+                action,
+                kind: AuditKind::Vault,
+                record: None,
+                name: String::new(),
+                fields,
+                note: None,
+                prev,
+                hash: [0; 32],
+            };
+            e.hash = entry_hash(&e);
+            e
+        };
+        // a Pruned entry anchored at u64::MAX, then an entry at seq u64::MAX
+        let anchor = anchor_fields("18446744073709551615", &[3; 32]);
+        let first = entry(u64::MAX, i64::MIN, [3; 32], AuditAction::Pruned, anchor);
+        let second = entry(u64::MAX, i64::MAX, first.hash, AuditAction::Changed, vec![]);
+        let log = vec![first.clone(), second];
+        let lo = ChainMark { seq: 1, hash: [1; 32], at_ms: i64::MAX };
+        let hi = ChainMark { seq: u64::MAX, hash: [1; 32], at_ms: i64::MIN };
+        assert!(matches!(verify(&log, None), ChainStatus::Broken { .. }));
+        assert!(matches!(verify(&log, Some(&lo)), ChainStatus::Broken { .. }));
+        let single = vec![first.clone()];
+        assert_eq!(verify(&single, None), ChainStatus::Broken { at_seq: u64::MAX }, "u64::MAX + 1 links nothing");
+        assert_eq!(verify(&single, Some(&hi)), ChainStatus::Broken { at_seq: u64::MAX });
+        // anchored at u64::MAX - 1: the first entry links, the next one cannot follow it
+        let top = entry(u64::MAX, 0, [4; 32], AuditAction::Pruned, anchor_fields("18446744073709551614", &[4; 32]));
+        let after = entry(0, 0, top.hash, AuditAction::Changed, vec![]);
+        assert_eq!(verify(std::slice::from_ref(&top), Some(&lo)), ChainStatus::MarkMissing { mark_seq: 1 });
+        assert_eq!(verify(&[top.clone(), after], None), ChainStatus::Broken { at_seq: 0 });
+        // a sound pruned log whose Pruned entry is at i64::MIN and a mark at i64::MAX
+        let mut ok = log_of(10);
+        let p = prune(&mut ok, &policy(730, 5), 2_000).unwrap();
+        chain(&mut ok, vec![p], "alice", i64::MIN);
+        let old = ChainMark { at_ms: i64::MAX, ..mk(&log_of(10)[1]) };
+        assert_eq!(verify(&ok, Some(&old)), ChainStatus::MarkMissing { mark_seq: 2 });
+        let ancient = ChainMark { at_ms: i64::MIN, ..old };
+        let mut late = log_of(10);
+        let p = prune(&mut late, &policy(730, 5), 2_000).unwrap();
+        chain(&mut late, vec![p], "alice", i64::MAX);
+        assert_eq!(verify(&late, Some(&ancient)), ChainStatus::Ok, "saturates to 'old enough'");
+
+        // prune: ages from i64::MIN up to now = i64::MAX and the reverse
+        let mut log = vec![entry(1, i64::MIN, GENESIS, AuditAction::Changed, vec![])];
+        let second = entry(2, i64::MAX, log[0].hash, AuditAction::Changed, vec![]);
+        log.push(second);
+        let mut a = log.clone();
+        assert!(prune(&mut a, &policy(MIN_AGE_DAYS, u32::MAX), i64::MAX).is_some());
+        assert_eq!(a.len(), 1);
+        let mut b = log.clone();
+        assert!(prune(&mut b, &policy(u32::MAX, u32::MAX), i64::MIN).is_none());
+        // chaining onto seq u64::MAX does not panic
+        let mut c = vec![entry(u64::MAX, 0, GENESIS, AuditAction::Changed, vec![])];
+        chain(&mut c, vec![pend("x")], "alice", 0);
+        assert_eq!(c.len(), 2);
+        assert!(matches!(verify(&c, None), ChainStatus::Broken { .. }));
+    }
+
+    fn vault_with_session() -> (VaultData, Uuid) {
+        let s = Session {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "web".into(),
+            protocol: Protocol::Ssh,
+            host: "10.0.0.1".into(),
+            port: 22,
+            username: Some("root".into()),
+            auth: Auth::Password { password: Secret::new("pw-1".into()) },
+            favorite: false,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: 1,
+            modified_by: None,
+        };
+        let id = s.id;
+        (VaultData { sessions: vec![s], ..VaultData::default() }, id)
+    }
+
+    #[test]
+    fn own_changes_lists_fields_moves_and_deletions() {
+        let (base, sid) = vault_with_session();
+        let f = Folder { id: Uuid::new_v4(), parent: None, name: "F".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+        let fid = f.id;
+        let mut mine = base.clone();
+        mine.folders.push(f);
+        mine.sessions[0].folder = Some(fid);
+        let changes = own_changes(&base, &mine, &mine);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!((changes[0].action, changes[0].kind, changes[0].record), (AuditAction::Created, AuditKind::Folder, Some(fid)));
+        assert_eq!((changes[1].action, changes[1].kind), (AuditAction::Moved, AuditKind::Session));
+        assert_eq!(changes[1].fields, vec![plain("folder", None, Some(fid.to_string()))]);
+
+        // several fields, options and the secret in one go; modified_* and favourite do not count
+        let mut mine2 = base.clone();
+        let s = &mut mine2.sessions[0];
+        s.port = 2222;
+        s.username = None;
+        s.options.font_size = 18;
+        s.auth = Auth::Password { password: Secret::new("pw-2".into()) };
+        s.favorite = true;
+        s.modified_ms = 99;
+        s.modified_by = Some("me".into());
+        let c = own_changes(&base, &mine2, &mine2);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].action, AuditAction::Changed);
+        assert_eq!(
+            c[0].fields,
+            vec![
+                plain("port", Some("22".into()), Some("2222".into())),
+                plain("username", Some("root".into()), None),
+                FieldChange::secret("password"),
+                plain("fontSize", Some("14".into()), Some("18".into())),
+            ]
+        );
+        assert!(!format!("{c:?}").contains("pw-"));
+
+        // a deletion, and a record the written state does not have as mine: no entry
+        let gone = VaultData::default();
+        let d = own_changes(&base, &gone, &gone);
+        assert_eq!((d[0].action, d[0].record, d[0].name.as_str()), (AuditAction::Deleted, Some(sid), "web"));
+        assert!(own_changes(&base, &base, &gone).is_empty(), "written kept it (theirs or restored)");
+        assert!(own_changes(&base, &base, &mine2).is_empty(), "written is not mine");
+
+        // known hosts and credentials
+        let mut mine3 = base.clone();
+        mine3.known_hosts.push(KnownHost {
+            id: Uuid::new_v4(),
+            host: "srv".into(),
+            port: 22,
+            kind: TrustKind::SshHostKey,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:a".into(),
+            added_ms: 1,
+            modified_by: None,
+        });
+        let c = own_changes(&base, &mine3, &mine3);
+        assert_eq!((c[0].action, c[0].kind, c[0].name.as_str()), (AuditAction::Created, AuditKind::KnownHost, "srv:22"));
+        let mut mine4 = mine3.clone();
+        mine4.known_hosts[0].fingerprint_sha256 = "SHA256:b".into();
+        let c = own_changes(&mine3, &mine4, &mine4);
+        assert_eq!(c[0].fields, vec![plain("fingerprint", Some("SHA256:a".into()), Some("SHA256:b".into()))]);
     }
 
     #[test]

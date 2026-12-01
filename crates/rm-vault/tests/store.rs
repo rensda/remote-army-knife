@@ -1065,7 +1065,7 @@ fn replace_content_keeps_the_vault_id() {
         ..VaultData::default()
     };
 
-    a.replace_content(backup);
+    a.replace_content(backup, 1);
 
     assert_eq!(a.data.vault_id, id);
     let names: Vec<&str> = a.data.sessions.iter().map(|s| s.name.as_str()).collect();
@@ -1090,4 +1090,357 @@ fn recovery_copy_shares_key_across_version_switches() {
     v.save().unwrap();
     let reopened = UnlockedVault::open(&p, "pw").unwrap();
     assert!(reopened.shares_key_with(&copy));
+}
+
+// ----- audit log: entries at write time (plan 13, task 3) ------------------------------
+
+use rm_vault::audit::{self as al, AuditAction, AuditEntry, AuditKind, AuditPolicy, ChainStatus, FieldChange, PendingEntry};
+
+/// The entries `who` wrote, in order.
+fn entries_by<'a>(d: &'a VaultData, who: &str) -> Vec<&'a AuditEntry> {
+    d.audit.iter().filter(|e| e.who == who).collect()
+}
+
+fn assert_linear(log: &[AuditEntry]) {
+    assert_eq!(al::verify(log, None), ChainStatus::Ok);
+    let seqs: Vec<u64> = log.iter().map(|e| e.seq).collect();
+    let want: Vec<u64> = (1..=log.len() as u64).collect();
+    assert_eq!(seqs, want, "seqs 1..n without gaps");
+}
+
+fn event(action: AuditAction, note: Option<&str>) -> PendingEntry {
+    PendingEntry { action, kind: AuditKind::Vault, record: None, name: String::new(), fields: vec![], note: note.map(Into::into) }
+}
+
+#[test]
+fn own_edit_becomes_one_changed_entry_with_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).host = "10.0.0.1".into();
+    a.save().unwrap();
+    find_mut(&mut a, s1).host = "10.0.0.2".into();
+    a.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    let mine = entries_by(&d, "a@pc1");
+    assert_eq!(mine.len(), 2, "{mine:?}");
+    let e = mine[1];
+    assert_eq!((e.action, e.kind, e.record), (AuditAction::Changed, AuditKind::Session, Some(s1)));
+    assert_eq!(e.name, "s1");
+    assert_eq!(
+        e.fields,
+        vec![FieldChange { field: "host".into(), old: Some("10.0.0.1".into()), new: Some("10.0.0.2".into()), secret: false }]
+    );
+    assert_eq!(e.at_ms, d.last_writer.as_ref().unwrap().at_ms, "same time as last_writer");
+    assert_eq!(e.note, None);
+    // the setup's two new sessions are logged as created by setup@pc0
+    let setup = entries_by(&d, "setup@pc0");
+    assert_eq!(setup.iter().map(|e| e.action).collect::<Vec<_>>(), [AuditAction::Created, AuditAction::Created]);
+    assert_linear(&d.audit);
+}
+
+#[test]
+fn password_change_is_logged_without_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).auth = Auth::Password { password: Secret::new("Canary-pw-4711".into()) };
+    let c = credential("central", "Canary-cred-0815");
+    let cid = c.id;
+    a.data.credentials.push(c);
+    a.save().unwrap();
+    a.data.credentials[0].password = Secret::new("Canary-cred-0816".into());
+    find_mut(&mut a, s1).auth = Auth::Key {
+        private_key: Secret::new("Canary-key-1".into()),
+        passphrase: Some(Secret::new("Canary-pp-1".into())),
+    };
+    a.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    let mine = entries_by(&d, "a@pc1");
+    let dump = format!("{:?}", d.audit);
+    for canary in ["Canary-pw-4711", "Canary-cred-0815", "Canary-cred-0816", "Canary-key-1", "Canary-pp-1"] {
+        assert!(!dump.contains(canary), "{canary} leaked: {dump}");
+    }
+    let first_session = mine.iter().find(|e| e.record == Some(s1)).unwrap();
+    assert_eq!(first_session.fields, vec![FieldChange::secret("password")], "pw -> other pw: only 'changed'");
+    let cred_created = mine.iter().find(|e| e.record == Some(cid)).unwrap();
+    assert_eq!((cred_created.action, cred_created.kind), (AuditAction::Created, AuditKind::Credential));
+    let cred_changed = mine.iter().rev().find(|e| e.record == Some(cid)).unwrap();
+    assert_eq!(cred_changed.action, AuditAction::Changed);
+    assert_eq!(cred_changed.fields, vec![FieldChange::secret("password")]);
+    let key = mine.iter().rev().find(|e| e.record == Some(s1)).unwrap();
+    assert!(key.fields.contains(&FieldChange::secret("privateKey")), "{:?}", key.fields);
+    assert!(key.fields.contains(&FieldChange::secret("passphrase")), "{:?}", key.fields);
+    assert!(key.fields.contains(&FieldChange {
+        field: "auth".into(),
+        old: Some("password".into()),
+        new: Some("key".into()),
+        secret: false
+    }));
+    assert!(d.audit.iter().flat_map(|e| &e.fields).filter(|f| f.secret).all(|f| f.old.is_none() && f.new.is_none()));
+}
+
+#[test]
+fn conflict_picked_theirs_writes_no_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    find_mut(&mut b, s1).name = "from-b".into();
+    a.save().unwrap();
+    assert!(matches!(b.save(), Err(VaultError::MergeConflict(_))));
+    let picks = Picks::from([((RecordKind::Session, s1.to_string()), Side::Theirs)]);
+    b.save_with(&picks).unwrap();
+
+    let d = on_disk(&p, "pw");
+    assert!(entries_by(&d, "b@pc2").is_empty(), "{:?}", d.audit);
+    assert_eq!(entries_by(&d, "a@pc1").len(), 1);
+    assert_linear(&d.audit);
+
+    // picking "mine" logs it
+    find_mut(&mut a, s1).name = "a-again".into();
+    find_mut(&mut b, s1).name = "b-again".into();
+    a.save().unwrap();
+    let picks = Picks::from([((RecordKind::Session, s1.to_string()), Side::Mine)]);
+    b.save_with(&picks).unwrap();
+    let d = on_disk(&p, "pw");
+    let by_b = entries_by(&d, "b@pc2");
+    assert_eq!(by_b.len(), 1);
+    assert_eq!(by_b[0].fields[0].new.as_deref(), Some("b-again"));
+}
+
+#[test]
+fn merged_colleague_change_is_not_logged_by_me() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).host = "from-a.example".into();
+    find_mut(&mut b, s2).host = "from-b.example".into();
+    a.save().unwrap();
+    b.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    let by_a = entries_by(&d, "a@pc1");
+    let by_b = entries_by(&d, "b@pc2");
+    assert_eq!(by_a.iter().map(|e| e.record).collect::<Vec<_>>(), [Some(s1)]);
+    assert_eq!(by_b.iter().map(|e| e.record).collect::<Vec<_>>(), [Some(s2)], "A's change is not logged again by B");
+    assert_linear(&d.audit);
+}
+
+#[test]
+fn concurrent_saves_keep_one_linear_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    for round in 0..3 {
+        find_mut(&mut a, s1).host = format!("a{round}.example");
+        find_mut(&mut b, s2).host = format!("b{round}.example");
+        a.save().unwrap();
+        b.save().unwrap();
+    }
+    let d = on_disk(&p, "pw");
+    assert_linear(&d.audit);
+    assert_eq!(d.audit.len(), 2 + 6);
+    for e in &d.audit {
+        let want = match e.record {
+            Some(id) if id == s1 && e.action == AuditAction::Changed => "a@pc1",
+            Some(id) if id == s2 && e.action == AuditAction::Changed => "b@pc2",
+            _ => "setup@pc0",
+        };
+        assert_eq!(e.who, want, "{e:?}");
+    }
+    assert_eq!(b.data.audit, d.audit, "memory in step with the file");
+}
+
+#[test]
+fn restore_keeps_the_newer_audit_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let backup = on_disk(&p, "pw");
+    let mut a = opened_by(&p, "a@pc1");
+    for i in 0..3 {
+        find_mut(&mut a, s1).host = format!("h{i}.example");
+        a.save().unwrap();
+    }
+    let before = on_disk(&p, "pw").audit;
+    assert!(backup.audit.len() < before.len());
+
+    a.replace_content(backup, 7);
+    a.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    assert_linear(&d.audit);
+    assert_eq!(&d.audit[..before.len()], &before[..], "the newer chain is kept, not the backup's");
+    let restored = d.audit.iter().find(|e| e.action == AuditAction::Restored).unwrap();
+    assert_eq!((restored.kind, restored.note.as_deref(), restored.who.as_str()), (AuditKind::Vault, Some("7"), "a@pc1"));
+    assert!(restored.fields.is_empty());
+    // the restored host shows up as an own change
+    let back = d.audit.iter().rev().find(|e| e.record == Some(s1)).unwrap();
+    assert_eq!(back.fields[0].new.as_deref(), Some("s1.example"));
+}
+
+#[test]
+fn note_applies_to_one_write_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    a.set_change_note(Some("import".into()));
+    find_mut(&mut a, s1).host = "one.example".into();
+    a.data.sessions.push(session("s3"));
+    a.push_event(event(AuditAction::Imported, Some("1 new, 1 changed")));
+    a.save().unwrap();
+    find_mut(&mut a, s2).host = "two.example".into();
+    a.save().unwrap();
+
+    let d = on_disk(&p, "pw");
+    let mine = entries_by(&d, "a@pc1");
+    assert_eq!(
+        mine.iter().map(|e| (e.action, e.note.as_deref())).collect::<Vec<_>>(),
+        [
+            (AuditAction::Changed, Some("import")),
+            (AuditAction::Created, Some("import")),
+            (AuditAction::Imported, Some("1 new, 1 changed")),
+            (AuditAction::Changed, None),
+        ],
+        "the note and the event belong to one write only"
+    );
+}
+
+#[test]
+fn pending_events_wait_for_a_successful_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "from-a".into();
+    a.save().unwrap();
+    find_mut(&mut b, s1).name = "from-b".into();
+    b.set_change_note(Some("import".into()));
+    b.push_event(event(AuditAction::Imported, None));
+    assert!(matches!(b.save(), Err(VaultError::MergeConflict(_))));
+    assert!(b.data.audit.iter().all(|e| e.who != "b@pc2"), "nothing chained in memory");
+    let picks = Picks::from([((RecordKind::Session, s1.to_string()), Side::Mine)]);
+    b.save_with(&picks).unwrap();
+    let d = on_disk(&p, "pw");
+    let by_b = entries_by(&d, "b@pc2");
+    assert_eq!(
+        by_b.iter().map(|e| (e.action, e.note.as_deref())).collect::<Vec<_>>(),
+        [(AuditAction::Changed, Some("import")), (AuditAction::Imported, None)]
+    );
+    assert_linear(&d.audit);
+}
+
+#[test]
+fn prune_runs_on_save_and_logs_anchor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    a.data.audit_policy = Some(AuditPolicy { max_age_days: 730, max_entries: 4, modified_ms: 1, modified_by: None });
+    for i in 0..6 {
+        find_mut(&mut a, s1).host = format!("h{i}.example");
+        a.save().unwrap();
+    }
+    let d = on_disk(&p, "pw");
+    assert_eq!(d.audit.len(), 5, "4 kept + the Pruned entry");
+    let last = d.audit.last().unwrap();
+    assert_eq!((last.action, last.kind, last.who.as_str()), (AuditAction::Pruned, AuditKind::Vault, "a@pc1"));
+    let anchor = last.fields.iter().find(|f| f.field == "anchor_seq").unwrap().new.clone().unwrap();
+    assert_eq!(anchor.parse::<u64>().unwrap() + 1, d.audit[0].seq, "the first kept entry follows the anchor");
+    assert_eq!(al::verify(&d.audit, None), ChainStatus::Ok);
+    assert_eq!(a.data.audit, d.audit);
+}
+
+#[test]
+fn policy_conflict_reported_as_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, _, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    a.data.audit_policy = Some(AuditPolicy { max_age_days: 365, ..AuditPolicy::default() });
+    b.data.audit_policy = Some(AuditPolicy { max_age_days: 400, ..AuditPolicy::default() });
+    a.save().unwrap();
+    assert_eq!(on_disk(&p, "pw").audit_policy.unwrap().modified_by.as_deref(), Some("a@pc1"), "stamped like a record");
+    let conflicts = match b.save() {
+        Err(VaultError::MergeConflict(c)) => c,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!((conflicts[0].kind, conflicts[0].key.as_str()), (RecordKind::AuditPolicy, "policy"));
+    assert_eq!(conflicts[0].theirs_by.as_deref(), Some("a@pc1"));
+    let picks = Picks::from([((RecordKind::AuditPolicy, "policy".to_string()), Side::Mine)]);
+    b.save_with(&picks).unwrap();
+    assert_eq!(on_disk(&p, "pw").audit_policy.unwrap().max_age_days, 400);
+
+    // only one side changed it: taken over without a conflict
+    let mut c = opened_by(&p, "c@pc3");
+    let mut d = opened_by(&p, "d@pc4");
+    c.data.audit_policy.as_mut().unwrap().max_entries = 2_000;
+    c.save().unwrap();
+    d.data.sessions.push(session("new"));
+    d.save().unwrap();
+    assert_eq!(on_disk(&p, "pw").audit_policy.unwrap().max_entries, 2_000);
+}
+
+#[test]
+fn password_change_and_write_back_are_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let older = fs::read(&p).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).name = "saved".into();
+    a.save().unwrap();
+    fs::write(&p, &older).unwrap();
+    find_mut(&mut a, s2).name = "pending".into();
+    assert!(matches!(a.save(), Err(VaultError::RolledBack { .. })));
+    a.write_back().unwrap();
+
+    let d = on_disk(&p, "pw");
+    assert_linear(&d.audit);
+    let mine = entries_by(&d, "a@pc1");
+    assert_eq!(
+        mine.iter().map(|e| (e.action, e.record)).collect::<Vec<_>>(),
+        [(AuditAction::Changed, Some(s1)), (AuditAction::Changed, Some(s2)), (AuditAction::WrittenBack, None)],
+        "the in-memory log is kept, the older file's is not"
+    );
+
+    a.change_password("neu", kdf()).unwrap();
+    let d = on_disk(&p, "neu");
+    assert_linear(&d.audit);
+    let last = d.audit.last().unwrap();
+    assert_eq!((last.action, last.kind, last.who.as_str()), (AuditAction::PasswordChanged, AuditKind::Vault, "a@pc1"));
+    assert!(last.fields.is_empty() && last.note.is_none(), "no value of any kind: {last:?}");
+    assert!(!format!("{:?}", d.audit).contains("neu"));
+    assert_eq!(a.data.audit, d.audit);
+    let bak = UnlockedVault::open(&rm_vault::store::bak_path(&p), "neu").unwrap();
+    assert_eq!(bak.data.audit, d.audit, "the .bak holds the same log");
+}
+
+#[test]
+fn failed_password_change_logs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut b, s1).name = "from-b".into();
+    b.save().unwrap();
+    assert!(matches!(a.change_password("neu", kdf()), Err(VaultError::Conflict)));
+    find_mut(&mut a, s2).host = "x.example".into();
+    a.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert!(d.audit.iter().all(|e| e.action != AuditAction::PasswordChanged), "{:?}", d.audit);
+}
+
+#[test]
+fn favourite_toggle_is_not_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, _) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    find_mut(&mut a, s1).favorite = true;
+    a.save().unwrap();
+    assert!(entries_by(&on_disk(&p, "pw"), "a@pc1").is_empty());
 }
