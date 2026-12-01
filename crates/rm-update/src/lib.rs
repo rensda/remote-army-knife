@@ -308,20 +308,50 @@ mod tests {
         );
     }
 
+    /// Forged signature for the small-order zero key: R = identity, s = 0.
+    fn forged_zero_key_sig() -> String {
+        let mut raw = [0u8; 64];
+        raw[0] = 1;
+        base64::engine::general_purpose::STANDARD.encode(raw)
+    }
+
     #[test]
     fn zero_placeholder_key_never_verifies() {
+        let sig = forged_zero_key_sig();
+        for patch in 0..16 {
+            let json = manifest_json(&format!("1.4.{patch}"));
+            assert_eq!(
+                verify_manifest(
+                    json.as_bytes(),
+                    sig.as_bytes(),
+                    &[[0u8; 32]],
+                    &format!("v1.4.{patch}"),
+                    &running("1.3.0")
+                ),
+                Err(UpdateError::BadSignature),
+                "forged signature accepted for 1.4.{patch}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "update-test"))]
+    #[test]
+    fn default_build_embedded_keys_reject_everything() {
+        assert_eq!(keys::embedded(), [[0u8; 32]; 2]);
         let json = manifest_json("1.4.0");
-        let sig = sign_manifest(json.as_bytes(), &key_a());
-        assert_eq!(
-            verify_manifest(
-                json.as_bytes(),
-                sig.as_bytes(),
-                &[[0u8; 32]],
-                "v1.4.0",
-                &running("1.3.0")
-            ),
-            Err(UpdateError::BadSignature)
-        );
+        let good = sign_manifest(json.as_bytes(), &key_a());
+        for sig in [good, forged_zero_key_sig()] {
+            assert_eq!(
+                verify_manifest(
+                    json.as_bytes(),
+                    sig.as_bytes(),
+                    &keys::embedded(),
+                    "v1.4.0",
+                    &running("1.3.0")
+                ),
+                Err(UpdateError::BadSignature)
+            );
+        }
     }
 
     #[test]
