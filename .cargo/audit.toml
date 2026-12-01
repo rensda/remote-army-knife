@@ -1,6 +1,8 @@
 # cargo audit configuration. `npm run check` runs `cargo audit --deny warnings`, so any
 # NEW unsound/unmaintained/yanked advisory fails the build; the ones below were reviewed
-# (plan 7, 2026-11-29) and are accepted with the reason given.
+# (plan 7, 2026-11-29) and are accepted with the reason given. Reasons rechecked for the
+# macOS builds on 2026-12-01 with `cargo tree -p remote-manager -e normal -i <crate>` for
+# --target x86_64-pc-windows-msvc, aarch64-apple-darwin and x86_64-apple-darwin.
 
 [advisories]
 ignore = [
@@ -16,15 +18,21 @@ ignore = [
   "RUSTSEC-2026-0580",
   "RUSTSEC-2026-0581",
   "RUSTSEC-2026-0582",
-  # atomic-polyfill (unmaintained): heapless 0.7 on non-x86 targets only; not built for Windows.
+  # atomic-polyfill (unmaintained): heapless 0.7 pulls it in only for targets without native
+  # atomics; built neither for Windows nor for macOS (arm64 and x86_64).
   "RUSTSEC-2023-0089",
-  # Linux/macOS-only Tauri dependencies (GTK, D-Bus); not part of the Windows build.
+  # Linux-only Tauri dependencies (GTK, D-Bus); part of neither the Windows nor the macOS build.
   "RUSTSEC-2024-0429", # glib
   "RUSTSEC-2026-0370", # zvariant
   "RUSTSEC-2026-0371", # zbus_names
   "RUSTSEC-2026-0372", # zvariant_derive
-  # Unmaintained, not in the Windows build (checked with cargo tree --target x86_64-pc-windows-msvc).
+  # Unmaintained, in neither the Windows nor the macOS build.
   "RUSTSEC-2024-0370", # proc-macro-error (glib-macros, Linux)
-  "RUSTSEC-2026-0441", # pin-utils (async-dnssd via sspi, macOS)
   "RUSTSEC-2026-0543", # chrono (russh-util, wasm only)
+  # pin-utils (unmaintained): IS in the macOS build, via async-dnssd <- sspi, which sspi uses
+  # on macOS only to look up a Kerberos KDC over DNS (detect_kdc_url). That lookup runs only
+  # on sspi's Kerberos/Negotiate path; RAK passes no Kerberos config to connect_finalize, so
+  # ironrdp-connector uses ClientMode::Ntlm and the code is linked but not reached. Not in
+  # the Windows build.
+  "RUSTSEC-2026-0441",
 ]
