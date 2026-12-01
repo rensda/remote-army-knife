@@ -198,7 +198,7 @@ fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<St
                 RecordKind::Credential => {
                     data.credentials.iter().find(|c| c.id.to_string() == *key).map(|c| c.name.clone())
                 }
-                RecordKind::Session | RecordKind::KnownHost => None,
+                RecordKind::Session | RecordKind::KnownHost | RecordKind::Vault => None,
             };
             name.unwrap_or_else(|| key.clone())
         })
@@ -1264,7 +1264,7 @@ impl VaultService {
                 me
             }
             None => {
-                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None };
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None, icon: None };
                 let new_id = f.id;
                 self.vault_mut()?.data.folders.push(f);
                 new_id
@@ -3034,7 +3034,7 @@ mod tests {
         let p = f.vault_dir.join("main.rmvault");
         // someone else writes the file
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -3126,7 +3126,7 @@ mod tests {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -3666,7 +3666,7 @@ mod tests {
         f.svc.session_save(ssh("db")).unwrap();
         assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None });
         other.save().unwrap();
         assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.conflict");
         f.svc.vault_reload("master").unwrap();
@@ -3747,6 +3747,7 @@ mod tests {
             name: "Mein".into(),
             modified_ms: 0,
             modified_by: None,
+            icon: None,
         });
         f.svc.unsaved = true;
         assert!(f.svc.watch_target().is_none());

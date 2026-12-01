@@ -666,7 +666,7 @@ mod tests {
     }
 
     fn folder(name: &str) -> Folder {
-        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None }
+        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None, icon: None }
     }
 
     fn names(d: &VaultData) -> Vec<String> {
@@ -755,5 +755,84 @@ mod tests {
             a.save().unwrap();
             assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a", "from-b"]);
         }
+    }
+
+    fn version_of_file(p: &Path) -> (u16, Vec<u8>) {
+        let bytes = fs::read(p).unwrap();
+        (Header::parse(&bytes).unwrap().version, bytes)
+    }
+
+    #[test]
+    fn folder_icon_makes_version_4_and_old_reader_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.data.folders.push(Folder { icon: Some("server".into()), ..folder("a") });
+        v.save().unwrap();
+        let (version, bytes) = version_of_file(&p);
+        assert_eq!(version, 4);
+        assert!(matches!(Header::parse_with_max(&bytes, 3), Err(VaultError::UnsupportedVersion(4))));
+    }
+
+    #[test]
+    fn unknown_icon_key_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.data.folders.push(Folder { icon: Some("rack".into()), ..folder("a") });
+        v.save().unwrap();
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.save().unwrap();
+        let v = UnlockedVault::open(&p, "pw").unwrap();
+        assert_eq!(v.data.folders[0].icon.as_deref(), Some("rack"));
+    }
+
+    #[test]
+    fn version_3_vault_opened_and_saved_with_icon_becomes_4() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        assert_eq!(version_of_file(&p).0, 3);
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.data.folders.push(Folder { icon: Some("server".into()), ..folder("a") });
+        v.save().unwrap();
+        assert_eq!(version_of_file(&p).0, 4);
+        let v = UnlockedVault::open(&p, "pw").unwrap();
+        assert_eq!(v.data.folders[0].icon.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn change_list_makes_version_4_and_password_change_keeps_it_openable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.data.changes.push(crate::model::Change {
+            id: Uuid::new_v4(),
+            at_ms: 1,
+            who: "a".into(),
+            record: crate::RecordKind::Vault,
+            record_id: Uuid::new_v4(),
+            name: "v".into(),
+            action: crate::model::ChangeAction::Changed,
+            fields: vec![],
+        });
+        v.change_password("neu", KdfParams::MIN).unwrap();
+        assert_eq!(version_of_file(&p).0, 4);
+        assert_eq!(UnlockedVault::open(&p, "neu").unwrap().data.changes.len(), 1);
+    }
+
+    #[test]
+    fn vault_without_icons_and_changes_keeps_old_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut v = UnlockedVault::open(&p, "pw").unwrap();
+        v.data.folders.push(folder("a"));
+        v.save().unwrap();
+        assert_eq!(version_of_file(&p).0, 3);
+        let p1 = dir.path().join("plain.rmvault");
+        UnlockedVault::create(&p1, "pw", KdfParams::MIN).unwrap();
+        let mut v = UnlockedVault::open(&p1, "pw").unwrap();
+        v.data.folders.push(folder("a"));
+        v.save().unwrap();
+        assert_eq!(version_of_file(&p1).0, 1);
     }
 }

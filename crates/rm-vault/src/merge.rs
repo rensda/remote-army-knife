@@ -9,14 +9,17 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Auth, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
+use crate::model::{Auth, Change, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RecordKind {
     Folder,
     Session,
     Credential,
     KnownHost,
+    /// Entries that concern the whole vault (change list only; never merged).
+    Vault,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +381,7 @@ pub fn merge(
         credentials,
         vault_id: theirs.vault_id.or(mine.vault_id),
         last_writer: mine.last_writer.clone(),
+        changes: merge_changes(&mine.changes, &theirs.changes),
     };
     let mut restored = Vec::new();
     // A folder moved back to its place in `theirs` may need a parent restored, and a
@@ -391,6 +395,14 @@ pub fn merge(
     Ok(Merged { data, restored })
 }
 
+/// The change list is append-only: both sides' entries, once each, oldest first.
+fn merge_changes(mine: &[Change], theirs: &[Change]) -> Vec<Change> {
+    let mut all = mine.to_vec();
+    all.extend(theirs.iter().filter(|c| !mine.iter().any(|m| m.id == c.id)).cloned());
+    all.sort_by_key(|c| c.at_ms);
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,7 +410,7 @@ mod tests {
     use crate::Secret;
 
     fn folder(name: &str) -> Folder {
-        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None }
+        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None, icon: None }
     }
 
     fn session(name: &str) -> Session {

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 pub use uuid::Uuid;
 
+use crate::merge::RecordKind;
 use crate::Secret;
 
 /// Current schema of [`VaultData`].
@@ -77,6 +78,9 @@ pub struct Folder {
     /// Who changed this entry last (team vaults).
     #[serde(default)]
     pub modified_by: Option<String>,
+    /// Icon key; unknown keys are kept as they are. Setting one means format version 4.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +235,29 @@ pub struct Writer {
     pub at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeAction {
+    Created,
+    Changed,
+    Moved,
+    Deleted,
+    Restored,
+}
+
+/// One entry of the change list of a vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub id: Uuid,
+    pub at_ms: i64,
+    pub who: String,
+    pub record: RecordKind,
+    pub record_id: Uuid,
+    pub name: String,
+    pub action: ChangeAction,
+    pub fields: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultData {
     pub schema: u32,
@@ -246,6 +273,9 @@ pub struct VaultData {
     /// The last writer of a team vault.
     #[serde(default)]
     pub last_writer: Option<Writer>,
+    /// The change list (format version 4).
+    #[serde(default)]
+    pub changes: Vec<Change>,
 }
 
 impl VaultData {
@@ -253,6 +283,12 @@ impl VaultData {
     /// RAK 1.0 refuses them instead of dropping the entries on its next save.
     pub fn needs_v2(&self) -> bool {
         !self.credentials.is_empty() || self.sessions.iter().any(|s| matches!(s.auth, Auth::Credential { .. }))
+    }
+
+    /// A folder icon or a change list makes the vault format version 4, so that RAK 1.4
+    /// refuses it instead of dropping them on its next save.
+    pub fn needs_v4(&self) -> bool {
+        !self.changes.is_empty() || self.folders.iter().any(|f| f.icon.is_some())
     }
 
     pub fn credential(&self, id: Uuid) -> Option<&Credential> {
@@ -270,6 +306,7 @@ impl Default for VaultData {
             credentials: Vec::new(),
             vault_id: None,
             last_writer: None,
+            changes: Vec::new(),
         }
     }
 }
@@ -500,5 +537,52 @@ mod tests {
         let bytes = rmp_serde::to_vec_named(&old).unwrap();
         let s: Session = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(s.options, SessionOptions::default());
+    }
+
+    #[test]
+    fn old_folder_without_icon_loads_with_none() {
+        #[derive(Serialize)]
+        struct OldFolder {
+            id: Uuid,
+            parent: Option<Uuid>,
+            name: String,
+            modified_ms: i64,
+        }
+        let old = OldFolder { id: Uuid::from_u128(1), parent: None, name: "f".into(), modified_ms: 1 };
+        let f: Folder = rmp_serde::from_slice(&rmp_serde::to_vec_named(&old).unwrap()).unwrap();
+        assert_eq!(f.icon, None);
+    }
+
+    #[test]
+    fn old_vault_without_changes_loads_empty() {
+        #[derive(Serialize)]
+        struct OldData {
+            schema: u32,
+            folders: Vec<Folder>,
+            sessions: Vec<Session>,
+            known_hosts: Vec<KnownHost>,
+        }
+        let old = OldData { schema: 1, folders: vec![], sessions: vec![], known_hosts: vec![] };
+        let d: VaultData = rmp_serde::from_slice(&rmp_serde::to_vec_named(&old).unwrap()).unwrap();
+        assert!(d.changes.is_empty());
+        assert!(!d.needs_v4());
+    }
+
+    #[test]
+    fn change_roundtrips_with_snake_case_names() {
+        let c = Change {
+            id: Uuid::from_u128(1),
+            at_ms: 5,
+            who: "anna@PC1".into(),
+            record: RecordKind::KnownHost,
+            record_id: Uuid::from_u128(2),
+            name: "h".into(),
+            action: ChangeAction::Restored,
+            fields: vec!["name".into()],
+        };
+        let b = rmp_serde::to_vec_named(&c).unwrap();
+        assert!(String::from_utf8_lossy(&b).contains("known_host"));
+        assert!(String::from_utf8_lossy(&b).contains("restored"));
+        assert_eq!(rmp_serde::from_slice::<Change>(&b).unwrap(), c);
     }
 }

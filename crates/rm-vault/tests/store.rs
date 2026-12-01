@@ -1055,7 +1055,7 @@ fn replace_content_keeps_the_vault_id() {
     let (p, _, _) = team_vault(dir.path());
     let mut a = opened_by(&p, "a@pc1");
     let id = a.data.vault_id;
-    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None };
+    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None, icon: None };
     let backup = VaultData {
         vault_id: Some(Uuid::new_v4()),
         folders: vec![folder],

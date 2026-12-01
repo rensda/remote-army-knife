@@ -30,7 +30,8 @@ pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// 1: original format. 2: same layout, used for vaults with central credentials so that
 /// RAK 1.0 (which knows only 1) refuses them instead of dropping data on save.
 /// 3: team vaults (`vault_id` set), so that older versions refuse them.
-pub(crate) const FORMAT_VERSION: u16 = 3;
+/// 4: folder icons or a change list, so that RAK 1.4 (knows up to 3) refuses them.
+pub(crate) const FORMAT_VERSION: u16 = 4;
 /// The format version of team vaults.
 pub(crate) const TEAM_VERSION: u16 = 3;
 const KDF_ARGON2ID: u8 = 1;
@@ -56,7 +57,7 @@ pub(crate) struct Header {
     pub revision: u64,
     /// Wrap per format version (index = version - 1). The one of `version` is always
     /// present; the others only where the KEK was known (create, open, password change).
-    pub wraps: [Option<Wrap>; 3],
+    pub wraps: [Option<Wrap>; 4],
 }
 
 impl Header {
@@ -64,10 +65,12 @@ impl Header {
         self.wraps[usize::from(self.version) - 1].as_ref().expect("wrap of the header's own version")
     }
 
-    /// The header to write `data` with: version 3 for a team vault, 2 if it uses central
-    /// credentials, else 1.
+    /// The header to write `data` with: version 4 if a folder has an icon or there is a
+    /// change list, 3 for a team vault, 2 if it uses central credentials, else 1.
     pub(crate) fn for_data(&self, data: &VaultData) -> Result<Header, VaultError> {
-        let version = if data.vault_id.is_some() {
+        let version = if data.needs_v4() {
+            4
+        } else if data.vault_id.is_some() {
             TEAM_VERSION
         } else if data.needs_v2() {
             2
@@ -106,7 +109,7 @@ impl Header {
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
-        let mut wraps = [None, None, None];
+        let mut wraps = [None, None, None, None];
         wraps[usize::from(version) - 1] =
             Some(Wrap { nonce: bytes[55..79].try_into().unwrap(), wrapped: bytes[79..127].try_into().unwrap() });
         Ok(Header {
@@ -166,6 +169,7 @@ pub(crate) fn new_header(
         Some(wrap_for(1, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(2, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(3, &kek, &dek, &kdf, &salt)?),
+        Some(wrap_for(4, &kek, &dek, &kdf, &salt)?),
     ];
     Ok((Header { version: 1, kdf, salt, revision: 0, wraps }, dek))
 }
@@ -242,7 +246,7 @@ pub(crate) fn decode(
     dek.copy_from_slice(&dek_vec);
     let (mut header, data) = decode_with_dek(bytes, &dek)?;
     // The KEK is known only now: prepare the wraps of the other versions, so a later save
-    // can switch between 1, 2 and 3 without asking for the password.
+    // can switch between 1 to 4 without asking for the password.
     for other in (1..=FORMAT_VERSION).filter(|v| *v != header.version) {
         header.wraps[usize::from(other) - 1] = Some(wrap_for(other, &kek, &dek, &header.kdf, &header.salt)?);
     }
@@ -409,8 +413,8 @@ mod tests {
     #[test]
     fn future_version_rejected() {
         let mut b = sealed("pw", &data_with(1));
-        b[8] = 4;
-        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(4))));
+        b[8] = 5;
+        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(5))));
     }
 
     fn version_of(bytes: &[u8]) -> u16 {
