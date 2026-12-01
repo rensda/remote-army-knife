@@ -1,6 +1,6 @@
 # „Nach Updates suchen“ – Design (Plan 12, RAK 1.4)
 
-Stand: 2026-12-01. Vom Auftraggeber im Gespräch entschieden: Reihenfolge, Schlüsselort, Mac-Verhalten, Ansatz. Mit „(meine Wahl)“ markierte Punkte sind Vorschläge des Entwurfs, die der Auftraggeber beim Lesen prüft.
+Stand: 2026-12-01. Vom Auftraggeber im Gespräch entschieden: Reihenfolge, Schlüsselort, Mac-Verhalten, Ansatz, Prüfsummen-Abgleich der Mac-Dateien vor dem Signieren, Aufbewahrung des Reserve-Schlüssels. Mit „(meine Wahl)“ markierte Punkte sind Vorschläge des Entwurfs, die der Auftraggeber beim Lesen prüft.
 
 ## Absicht und Warum
 
@@ -121,13 +121,17 @@ Der Release-Schlüssel ist Ed25519. Entschieden: Er liegt auf dem Windows-PC des
 
 - **Zwei Schlüssel:**
   - **„Release“:** liegt verschlüsselt auf dem PC unter `%USERPROFILE%\.rak-release\update-key.enc`, außerhalb des Repos.
-  - **„Reserve“:** liegt nur offline, z. B. auf einem USB-Stick im Schrank und ausgedruckt.
+  - **„Reserve“:** liegt nur offline (Entscheidung des Auftraggebers): nur verschlüsselt, als Datei auf zwei USB-Sticks, mit einem **eigenen** Passwort. Dieses Passwort steht auf Papier und wird getrennt von den Sticks aufbewahrt (z. B. Sticks im Schrank, Passwort im Safe oder bei den Unterlagen). Es liegt nicht im Passwort-Manager des PCs, damit es bei einem kompromittierten PC sauber bleibt. Es gibt keinen Klartext-Ausdruck des Schlüssels.
 
   RAK enthält beide öffentlichen Schlüssel und akzeptiert eine Signatur von einem der beiden. Geht der Release-Schlüssel verloren oder wird er kompromittiert, signiert der Reserve-Schlüssel ein Update, das einen neuen Schlüsselsatz einbaut. Ohne Reserve müssten alle PCs von Hand neu installieren.
-- **Verschlüsselung der Schlüsseldatei:** Passwort mit Argon2id, Inhalt mit XChaCha20-Poly1305. Das sind dieselben Bausteine wie im Tresor (`rm-vault`). Das Passwort gehört in den Passwort-Manager des Auftraggebers.
+- **Verschlüsselung der Schlüsseldateien:** Passwort mit Argon2id, Inhalt mit XChaCha20-Poly1305. Das sind dieselben Bausteine wie im Tresor (`rm-vault`). Das Passwort des Release-Schlüssels gehört in den Passwort-Manager des Auftraggebers; das des Reserve-Schlüssels nicht (siehe oben).
 - **Werkzeug `rak-sign`:** ein neues Werkzeug im Workspace, z. B. `tools/rak-sign` als Rust-Programm. Befehle:
-  - `keygen --name release|reserve`: erzeugt einen Schlüssel, fragt nach einem Passwort, schreibt die verschlüsselte Datei und gibt den öffentlichen Schlüssel zum Einbauen aus.
-  - `sign <version>`: baut `update-manifest.json` aus `dist-release/<version>/SHA256SUMS.txt`, der Mac-Prüfsummendatei, den Dateigrößen und dem CHANGELOG-Abschnitt, signiert es und prüft die Signatur sofort gegen die eingebauten öffentlichen Schlüssel.
+  - `keygen --name release|reserve --out <datei>`: erzeugt einen Schlüssel, fragt zweimal nach einem Passwort, schreibt die verschlüsselte Datei und gibt den öffentlichen Schlüssel zum Einbauen aus. Für den Reserve-Schlüssel wird `--out` direkt auf den USB-Stick gerichtet; die zweite Kopie entsteht durch Kopieren der Datei.
+  - `sign <version> [--key <datei>]`: baut `update-manifest.json` und signiert es. Ohne `--key` wird der Release-Schlüssel benutzt, mit `--key` z. B. der Reserve-Schlüssel vom Stick. Die Signatur wird sofort gegen die eingebauten öffentlichen Schlüssel geprüft. Eingaben:
+    - `dist-release/<version>/SHA256SUMS.txt` mit den Windows-Dateien;
+    - `dist-release/<version>-macos/` mit DMG, `SHA256SUMS-macos.txt` und SBOM (so schreibt `release-macos.sh` heute; das Skript bleibt unverändert);
+    - die Dateigrößen;
+    - den CHANGELOG-Abschnitt.
   - `verify <dir>`: prüft wie RAK selbst.
 
   Das Werkzeug liest Passwörter nur interaktiv, nie aus Argumenten oder Umgebungsvariablen.
@@ -135,9 +139,10 @@ Der Release-Schlüssel ist Ed25519. Entschieden: Er liegt auf dem Windows-PC des
 ### Release-Ablauf (neu)
 
 1. Windows-Release bauen wie bisher (`npm run release`).
-2. Mac-Release bauen und die Dateien wie bei 1.3.0 hierher holen. Die Mac-Dateien und `SHA256SUMS-macos.txt` liegen dann in `dist-release/<version>/`.
-3. `npm run release:sign -- <version>` (fragt das Schlüsselpasswort) erzeugt das Verzeichnis und die Signatur.
-4. GitHub-Release mit allen Dateien veröffentlichen, einschließlich Verzeichnis und Signatur.
+2. Mac-Release bauen. `release-macos.sh` gibt am Ende die SHA-256 der DMG aus.
+3. Die Mac-Dateien nach `dist-release/<version>-macos/` auf den Windows-PC holen. Bevorzugt geht das direkt über das lokale Netz, z. B. über eine Freigabe auf dem Windows-PC, also nicht über GitHub. Wenn das nicht passt, geht es wie bei 1.3.0 über einen temporären Branch.
+4. `npm run release:sign -- <version>` fragt das Schlüsselpasswort und erzeugt das Verzeichnis und die Signatur. **Prüfsummen-Abgleich (Entscheidung des Auftraggebers):** Vor dem Signieren zeigt das Werkzeug die SHA-256 der DMG und fragt: „Stimmt dieser Wert mit dem überein, den der Mac nach dem Build angezeigt hat? (ja/nein)“. Nur bei „ja“ wird signiert. So kann eine auf dem Transportweg, etwa auf GitHub, ausgetauschte DMG nicht signiert werden.
+5. GitHub-Release mit allen Dateien veröffentlichen, einschließlich Verzeichnis und Signatur.
 
 Ein Release ohne gültiges Verzeichnis wird von RAK nicht angeboten. Fehlt es noch, z. B. weil die Mac-Dateien fehlen, sieht der Updater „aktuell“; das ist sicher. Wird das Verzeichnis erst nachgereicht, bieten die PCs das Update ab dann an.
 
@@ -203,7 +208,7 @@ Zur Quarantäne auf dem Mac (meine Wahl): RAK setzt an der geladenen DMG kein Qu
 
 | Bedrohung | Schutz |
 |---|---|
-| Übernommenes GitHub-Konto tauscht Dateien | Signatur des Verzeichnisses (Schlüssel nicht auf GitHub); Prüfsumme je Datei |
+| Übernommenes GitHub-Konto tauscht Dateien | Signatur des Verzeichnisses (Schlüssel nicht auf GitHub); Prüfsumme je Datei; Abgleich der DMG-Prüfsumme mit dem Mac vor dem Signieren (für den Fall, dass die Mac-Dateien über GitHub kommen) |
 | Mitlesen oder Ändern unterwegs | TLS und Signatur |
 | Downgrade oder Wiedereinspielen eines alten Release | `version` im signierten Inhalt, gleich Tag, größer als laufende Version |
 | Riesige Antworten | Größengrenzen für Verzeichnis und Dateien |
@@ -212,13 +217,22 @@ Zur Quarantäne auf dem Mac (meine Wahl): RAK setzt an der geladenen DMG kein Qu
 | Gestohlener Release-Schlüssel | Passwortschutz; Wechsel über den Reserve-Schlüssel; ein Rest bleibt |
 | Zurückhalten von Updates („freeze“) | Nicht erkennbar; ein Rest bleibt |
 
+### Test-Build für die Abnahme von Hand (meine Wahl)
+
+Repository-Adresse und öffentliche Schlüssel sind fest eingebaut. Ein Test-Release im echten Repository würde allen fünf PCs als „latest“ angeboten. Darum gibt es einen Test-Schalter:
+
+- **Cargo-Feature `update-test`:** tauscht die Adresse gegen einen lokalen Testserver (`127.0.0.1`, auch per HTTP, nur in diesem Feature) und die eingebauten öffentlichen Schlüssel gegen Test-Schlüssel. Deren geheimer Teil liegt nur als Test-Datei im Repo und ist ausdrücklich wertlos.
+- **Kennzeichnung:** Ein solcher Build zeigt im Fenstertitel und im Über-Dialog „TEST-BUILD (Updates)“.
+- **Testserver:** Ein kleines Skript (z. B. `scripts/update-test-server.mjs`) liefert Release-JSON, Verzeichnis, Signatur und eine Installationsdatei mit höherer Version. Damit lassen sich auf Windows die Übergabe an `msiexec` und auf dem Mac `open` mit der nativen Bestätigung echt durchklicken.
+- **Schutz der Release-Skripte:** `release.ps1` und `release-macos.sh` verweigern einen Build mit diesem Feature. RAK fragt der Release-Build beim Prüfschritt ab, ob die echten Schlüssel eingebaut sind.
+
 ### Mac-Teil
 
 Parallel in der Mac-Sitzung:
 
 - DMG öffnen, beenden, native Bestätigung auf dem Mac;
-- Test mit einer lokal signierten Test-Version;
-- `scripts/release-macos.sh` ändert sich nicht.
+- Abnahme mit dem Test-Build und dem Testserver;
+- `scripts/release-macos.sh` bekommt nur eine Zeile, die am Ende die SHA-256 der DMG deutlich ausgibt (für den Abgleich vor dem Signieren), plus den Schutz gegen das Test-Feature. Sonst ändert es sich nicht.
 
 Die Mac-Prüfsummen fließen auf dem Windows-PC ins Verzeichnis ein.
 
@@ -235,7 +249,10 @@ Die Mac-Prüfsummen fließen auf dem Windows-PC ins Verzeichnis ein.
 - **Werkzeug `rak-sign`:**
   - `keygen`, dann `sign`, dann `verify` ergibt dasselbe, was RAK akzeptiert;
   - falsches Passwort;
-  - fehlende Mac-Datei ohne `--windows-only`.
+  - fehlende Mac-Datei ohne `--windows-only`;
+  - Prüfsummen-Abgleich mit „nein“ signiert nichts;
+  - `--key` mit dem Reserve-Schlüssel.
+- **Release-Schutz:** `release.ps1` lehnt einen Build mit `update-test` ab.
 - **Ende-zu-Ende in einem Test:** Ein lokaler HTTPS-Testserver liefert Release-JSON, Verzeichnis und Datei (Host-Liste im Test überschreibbar, nur in Tests). Die Prüfung erkennt die neue Version, die Installation lädt und prüft, und das Starten wird im Test durch einen Stub ersetzt.
 - **Oberfläche (Vitest):**
   - Statusleisten-Hinweis;
