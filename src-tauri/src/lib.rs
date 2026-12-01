@@ -4,6 +4,7 @@
 #[cfg(all(feature = "update-test", not(debug_assertions)))]
 compile_error!("update-test builds must be debug builds; release builds never include the test keys");
 
+pub mod audit_cmd;
 pub mod autolock;
 pub mod clipboard;
 pub mod commands;
@@ -198,6 +199,11 @@ pub fn run() {
             commands::vault_team_upgrade,
             commands::vault_format4_upgrade,
             commands::audit_acknowledge,
+            commands::audit_list,
+            commands::audit_who,
+            commands::audit_export,
+            commands::audit_policy_get,
+            commands::audit_policy_set,
             commands::vault_reopen,
             commands::vault_problem_cleared,
             commands::vault_open_accept_older,

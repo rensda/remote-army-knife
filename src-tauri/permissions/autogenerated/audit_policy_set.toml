@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audit-policy-set"
+description = "Enables the audit_policy_set command without any pre-configured scope."
+commands.allow = ["audit_policy_set"]
+
+[[permission]]
+identifier = "deny-audit-policy-set"
+description = "Denies the audit_policy_set command without any pre-configured scope."
+commands.deny = ["audit_policy_set"]

@@ -531,3 +531,77 @@ impl From<VaultError> for CommandError {
         CommandError::from(&e)
     }
 }
+
+/// What `audit_list` and `audit_export` narrow the log down to (plan 13); every part is
+/// optional. `who`: the writer exactly as logged; `from_ms`/`to_ms`: both ends included;
+/// `record`: the record's id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AuditFilter {
+    pub who: Option<String>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub record: Option<String>,
+}
+
+/// One changed field of an audit entry. A secret field carries no values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AuditFieldDto {
+    pub field: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    pub secret: bool,
+}
+
+/// An audit log entry for the UI and the JSON export: `prev` and `hash` as hex, the time
+/// in ms since the epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntryDto {
+    pub seq: u64,
+    pub at_ms: i64,
+    pub who: String,
+    pub action: rm_vault::audit::AuditAction,
+    pub kind: rm_vault::audit::AuditKind,
+    pub record: Option<String>,
+    pub name: String,
+    pub fields: Vec<AuditFieldDto>,
+    pub note: Option<String>,
+    pub prev: String,
+    pub hash: String,
+}
+
+impl AuditEntryDto {
+    pub fn of(e: &rm_vault::audit::AuditEntry) -> Self {
+        AuditEntryDto {
+            seq: e.seq,
+            at_ms: e.at_ms,
+            who: e.who.clone(),
+            action: e.action,
+            kind: e.kind,
+            record: e.record.map(|r| r.to_string()),
+            name: e.name.clone(),
+            fields: e
+                .fields
+                .iter()
+                .map(|f| AuditFieldDto { field: f.field.clone(), old: f.old.clone(), new: f.new.clone(), secret: f.secret })
+                .collect(),
+            note: e.note.clone(),
+            prev: rm_vault::audit::hex(&e.prev),
+            hash: rm_vault::audit::hex(&e.hash),
+        }
+    }
+}
+
+/// The retention of the audit log in force (the defaults when the vault has none) and the
+/// lowest values it may be set to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditPolicyDto {
+    pub max_age_days: u32,
+    pub max_entries: u32,
+    pub min_age_days: u32,
+    pub min_entries: u32,
+    pub modified_ms: i64,
+    pub modified_by: Option<String>,
+}

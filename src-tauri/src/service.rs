@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, ChainMark, ChainStatus, PendingEntry};
+use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, AuditPolicy, ChainMark, ChainStatus, PendingEntry};
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
     FileStamp, Refreshed, SaveOutcome, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
+use crate::audit_cmd;
 use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
@@ -774,6 +775,53 @@ impl VaultService {
         }
         self.check_audit();
         Ok(())
+    }
+
+    // ----- audit log: list and retention (plan 13, task 5) ----------------------------------
+
+    /// The entries of the log as last read or written that pass `filter`, newest first.
+    pub fn audit_list(&self, filter: &AuditFilter) -> Res<Vec<AuditEntryDto>> {
+        Ok(audit_cmd::list(&self.vault()?.base().audit, filter))
+    }
+
+    /// The distinct writers in the log, for the filter.
+    pub fn audit_who(&self) -> Res<Vec<String>> {
+        Ok(audit_cmd::who(&self.vault()?.base().audit))
+    }
+
+    /// The retention in force (the defaults when the vault has none).
+    pub fn audit_policy_get(&self) -> Res<AuditPolicyDto> {
+        Ok(audit_cmd::policy_dto(&self.vault()?.data.audit_policy.clone().unwrap_or_default()))
+    }
+
+    /// Checks a new retention: below the minimums is `input.invalid`. `Some(n)`: it lowers
+    /// a limit and `n` entries would go now (the command asks natively first); `None`: it
+    /// keeps or raises both limits.
+    pub fn audit_policy_plan(&self, max_age_days: u32, max_entries: u32) -> Res<Option<usize>> {
+        audit_cmd::check_policy(max_age_days, max_entries)?;
+        let v = self.vault()?;
+        let current = v.data.audit_policy.clone().unwrap_or_default();
+        if max_age_days >= current.max_age_days && max_entries >= current.max_entries {
+            return Ok(None);
+        }
+        let new = AuditPolicy { max_age_days, max_entries, ..current };
+        Ok(Some(audit_cmd::would_go(&v.base().audit, &new, now_ms())))
+    }
+
+    /// Sets the retention and saves (like any change, so the format-4 question applies). The
+    /// `PolicyChanged` entry is made at write time from what the merge kept
+    /// ([`audit::own_changes`]); the log is pruned in the same write. The caller asked first
+    /// when [`Self::audit_policy_plan`] said so.
+    pub fn audit_policy_set(&mut self, max_age_days: u32, max_entries: u32) -> Res<()> {
+        audit_cmd::check_policy(max_age_days, max_entries)?;
+        let before = self.snapshot()?;
+        let v = self.vault_mut()?;
+        let current = v.data.audit_policy.clone().unwrap_or_default();
+        if (current.max_age_days, current.max_entries) == (max_age_days, max_entries) {
+            return Ok(());
+        }
+        v.data.audit_policy = Some(AuditPolicy { max_age_days, max_entries, modified_ms: now_ms(), modified_by: None });
+        self.commit(before)
     }
 
     /// Names of deleted records that saves brought back since the last call, because a

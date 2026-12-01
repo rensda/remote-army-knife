@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audit-who"
+description = "Enables the audit_who command without any pre-configured scope."
+commands.allow = ["audit_who"]
+
+[[permission]]
+identifier = "deny-audit-who"
+description = "Denies the audit_who command without any pre-configured scope."
+commands.deny = ["audit_who"]

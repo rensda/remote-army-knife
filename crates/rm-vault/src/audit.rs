@@ -570,6 +570,30 @@ fn kind_changes<T: Audited>(base: &[T], written: &[T], mine: &[T], out: &mut Vec
     }
 }
 
+/// The retention policy as this PC changed it and the write kept it: one `PolicyChanged`
+/// entry with `maxAgeDays`/`maxEntries` old → new (a missing policy counts as the defaults).
+/// A policy the merge took from the file ("theirs") is not ours: no entry.
+fn policy_changes(base: &VaultData, written: &VaultData, mine: &VaultData, out: &mut Vec<PendingEntry>) {
+    let (b, w, m) = (base.audit_policy.as_ref(), written.audit_policy.as_ref(), mine.audit_policy.as_ref());
+    if same(b, m) || !same(w, m) {
+        return;
+    }
+    let (old, new) = (b.cloned().unwrap_or_default(), m.cloned().unwrap_or_default());
+    let mut fields = Vec::new();
+    diff(&mut fields, "maxAgeDays", shown(old.max_age_days), shown(new.max_age_days));
+    diff(&mut fields, "maxEntries", shown(old.max_entries), shown(new.max_entries));
+    if !fields.is_empty() {
+        out.push(PendingEntry {
+            action: AuditAction::PolicyChanged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields,
+            note: None,
+        });
+    }
+}
+
 /// The entries for what this PC changed and what actually reached the file: records where
 /// `mine` differs from `base` and `written` equals `mine` (in the sense of the merge, so
 /// `modified_*` do not count). A record whose conflict was resolved "theirs", or that the
@@ -581,6 +605,7 @@ pub fn own_changes(base: &VaultData, written: &VaultData, mine: &VaultData) -> V
     kind_changes(&base.sessions, &written.sessions, &mine.sessions, &mut out);
     kind_changes(&base.credentials, &written.credentials, &mine.credentials, &mut out);
     kind_changes(&base.known_hosts, &written.known_hosts, &mine.known_hosts, &mut out);
+    policy_changes(base, written, mine, &mut out);
     out
 }
 
@@ -976,5 +1001,40 @@ mod tests {
         let mut e = log[1].clone();
         e.who = "bob".into();
         assert_ne!(entry_hash(&e), base);
+    }
+
+    fn pol_fields(e: &PendingEntry) -> Vec<(&str, Option<&str>, Option<&str>)> {
+        e.fields.iter().map(|f| (f.field.as_str(), f.old.as_deref(), f.new.as_deref())).collect()
+    }
+
+    #[test]
+    fn policy_change_is_logged_from_the_merge_outcome() {
+        let base = VaultData::default();
+        let mut mine = base.clone();
+        mine.audit_policy = Some(policy(365, 50_000));
+        let c = own_changes(&base, &mine, &mine);
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].action, c[0].kind, c[0].record), (AuditAction::PolicyChanged, AuditKind::Vault, None));
+        assert_eq!(pol_fields(&c[0]), vec![("maxAgeDays", Some("730"), Some("365"))], "only what differs from the defaults");
+        // lowered again from a stored policy
+        let mut later = mine.clone();
+        later.audit_policy = Some(policy(365, 2_000));
+        let c = own_changes(&mine, &later, &later);
+        assert_eq!(pol_fields(&c[0]), vec![("maxEntries", Some("50000"), Some("2000"))]);
+        // only the stamp changed: nothing
+        let mut stamped = later.clone();
+        stamped.audit_policy.as_mut().unwrap().modified_ms = 5;
+        assert!(own_changes(&later, &stamped, &stamped).is_empty());
+    }
+
+    #[test]
+    fn policy_theirs_pick_logs_nothing() {
+        let base = VaultData::default();
+        let mut mine = base.clone();
+        mine.audit_policy = Some(policy(365, 50_000));
+        let mut theirs = base.clone();
+        theirs.audit_policy = Some(policy(200, 50_000));
+        assert!(own_changes(&base, &theirs, &mine).is_empty(), "the file kept the colleague's policy");
+        assert!(own_changes(&base, &base, &mine).is_empty(), "written is not mine");
     }
 }

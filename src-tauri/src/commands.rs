@@ -86,7 +86,7 @@ pub struct BackupPick {
 
 /// The purposes `vault_pick_new` serves; `"open"` has its own command.
 pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
-    ["create", "export", "copy"].into_iter().find(|p| *p == purpose)
+    ["create", "export", "copy", "audit-export"].into_iter().find(|p| *p == purpose)
 }
 
 /// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
@@ -632,6 +632,67 @@ pub async fn audit_acknowledge(app: AppHandle, state: State<'_, AppState>) -> Re
     .map_err(|_| CommandError::new("vault.io"))?
 }
 
+/// The audit log, newest first, narrowed down by `filter` (plan 13).
+#[tauri::command(async)]
+pub fn audit_list(state: State<'_, AppState>, filter: AuditFilter) -> Res<Vec<AuditEntryDto>> {
+    state.svc().audit_list(&filter)
+}
+
+/// The distinct writers in the audit log, for the filter.
+#[tauri::command(async)]
+pub fn audit_who(state: State<'_, AppState>) -> Res<Vec<String>> {
+    state.svc().audit_who()
+}
+
+/// Writes the filtered audit log to `dest` (a path from the core's own "audit-export" dialog)
+/// as `"csv"` or `"json"`.
+pub fn audit_export_to(state: &AppState, filter: &AuditFilter, format: &str, dest: &Path) -> Res<()> {
+    state.check_path("audit-export", dest)?;
+    let bytes = crate::audit_cmd::export_bytes(&state.svc(), filter, format)?;
+    std::fs::write(dest, bytes).map_err(|_| CommandError::new("vault.io"))
+}
+
+#[tauri::command(async)]
+pub fn audit_export(state: State<'_, AppState>, filter: AuditFilter, format: String, dest: PathBuf) -> Res<()> {
+    audit_export_to(&state, &filter, &format, &dest)
+}
+
+#[tauri::command(async)]
+pub fn audit_policy_get(state: State<'_, AppState>) -> Res<AuditPolicyDto> {
+    state.svc().audit_policy_get()
+}
+
+/// The user's answer to the question before a retention is lowered (`needs_confirm`): "Abbrechen"
+/// is `audit.cancelled`, nothing changes. Otherwise the retention is saved.
+pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32, needs_confirm: bool, confirmed: bool) -> Res<()> {
+    if needs_confirm && !confirmed {
+        return Err(CommandError::new("audit.cancelled"));
+    }
+    svc.audit_policy_set(max_age_days, max_entries)
+}
+
+/// Sets how long and how many audit entries are kept (plan 13). Values below the minimums:
+/// `input.invalid`. Lowering a limit is asked in a native dialog of the core first, naming
+/// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. The change is
+/// logged and saved like any other.
+#[tauri::command]
+pub async fn audit_policy_set(app: AppHandle, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
+    let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
+    let confirmed = match plan {
+        Some(going) => {
+            native_confirm(&app, crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+        }
+        None => true,
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        saving(&handle, &state, |svc| policy_answer(svc, max_age_days, max_entries, plan.is_some(), confirmed))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?
+}
+
 /// Continue with the master password a colleague set (after `vault.password_changed`).
 #[tauri::command(async)]
 pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
@@ -742,7 +803,8 @@ pub async fn vault_pick_new(
 ) -> Res<Option<String>> {
     let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file().add_filter("RAK vault", &["rmvault"]).set_file_name(suggested_file_name(&default_name));
+    let mut dialog = app.dialog().file().set_file_name(suggested_file_name(&default_name));
+    dialog = if purpose == "audit-export" { dialog.add_filter("CSV / JSON", &["csv", "json"]) } else { dialog.add_filter("RAK vault", &["rmvault"]) };
     if let Some(w) = main_window(&app) {
         dialog = dialog.set_parent(&w);
     }
@@ -2241,6 +2303,7 @@ mod path_tests {
         assert_eq!(pick_purpose("create"), Some("create"));
         assert_eq!(pick_purpose("export"), Some("export"));
         assert_eq!(pick_purpose("copy"), Some("copy"));
+        assert_eq!(pick_purpose("audit-export"), Some("audit-export"));
         assert_eq!(pick_purpose("open"), None, "open has its own command");
         assert_eq!(pick_purpose(""), None);
     }
@@ -2725,5 +2788,86 @@ mod carried_tests {
         // Direct is not the tunnel either.
         assert_eq!(vnc_route(&t.svc.quick_vnc_params("localhost", 5900).unwrap()), "");
         assert!(vnc_route(&p).contains("@jump.example:22"), "{}", vnc_route(&p));
+    }
+}
+
+#[cfg(test)]
+mod audit_command_tests {
+    use super::*;
+    use rm_vault::audit::{AuditAction, AuditKind};
+    use rm_vault::{KdfParams, UnlockedVault};
+
+    /// A team vault (format 4) with one logged change.
+    fn open() -> (tempfile::TempDir, AppState, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.rmvault");
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.svc().vault_create(&path, "master").unwrap();
+        state.svc().folder_save(None, None, "Ordner".into()).unwrap();
+        (dir, state, path)
+    }
+
+    #[test]
+    fn export_refuses_unpicked_path() {
+        let (dir, state, _) = open();
+        let dest = dir.path().join("audit.csv");
+        let f = AuditFilter::default();
+        assert_eq!(audit_export_to(&state, &f, "csv", &dest).unwrap_err().code, "input.path_not_chosen");
+        assert!(!dest.exists());
+        // A path picked for another purpose does not count.
+        state.remember_pick("export", dest.clone());
+        assert_eq!(audit_export_to(&state, &f, "csv", &dest).unwrap_err().code, "input.path_not_chosen");
+        state.remember_pick("audit-export", dest.clone());
+        assert_eq!(audit_export_to(&state, &f, "xml", &dest).unwrap_err().code, "input.invalid");
+        audit_export_to(&state, &f, "csv", &dest).unwrap();
+        let bytes = std::fs::read(&dest).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "BOM");
+        assert!(String::from_utf8(bytes).unwrap().contains(";Created;Folder;Ordner;"));
+        let json = dir.path().join("audit.json");
+        state.remember_pick("audit-export", json.clone());
+        audit_export_to(&state, &f, "json", &json).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn policy_below_minimum_is_invalid() {
+        let (_d, state, _) = open();
+        let mut svc = state.svc();
+        assert_eq!(svc.audit_policy_plan(89, 50_000).unwrap_err().code, "input.invalid");
+        assert_eq!(svc.audit_policy_plan(730, 999).unwrap_err().code, "input.invalid");
+        assert_eq!(policy_answer(&mut svc, 89, 50_000, false, true).unwrap_err().code, "input.invalid");
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730, "unchanged");
+    }
+
+    #[test]
+    fn lowering_policy_requires_confirmation_and_is_logged() {
+        let (_d, state, path) = open();
+        let mut svc = state.svc();
+        let dto = svc.audit_policy_get().unwrap();
+        assert_eq!((dto.max_age_days, dto.max_entries, dto.min_age_days, dto.min_entries), (730, 50_000, 90, 1000));
+        // Raising or keeping needs no question.
+        assert_eq!(svc.audit_policy_plan(730, 50_000).unwrap(), None);
+        assert_eq!(svc.audit_policy_plan(1000, 60_000).unwrap(), None);
+        // Lowering names how many entries would go now (none yet).
+        assert!(crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 Einträge") && crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 entries"));
+        assert_eq!(svc.audit_policy_plan(365, 50_000).unwrap(), Some(0));
+        let file_before = std::fs::read(&path).unwrap();
+        assert_eq!(policy_answer(&mut svc, 365, 50_000, true, false).unwrap_err().code, "audit.cancelled");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before, "declined: nothing written");
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730);
+        assert!(!svc.vault_status().unsaved);
+
+        policy_answer(&mut svc, 365, 50_000, true, true).unwrap();
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 365);
+        let log = UnlockedVault::open(&path, "master").unwrap().data.audit;
+        let e = log.last().unwrap();
+        assert_eq!((e.action, e.kind), (AuditAction::PolicyChanged, AuditKind::Vault));
+        let f: Vec<_> = e.fields.iter().map(|f| (f.field.as_str(), f.old.as_deref(), f.new.as_deref())).collect();
+        assert_eq!(f, vec![("maxAgeDays", Some("730"), Some("365"))]);
+        // The same values again: nothing to save, nothing logged.
+        let n = log.len();
+        policy_answer(&mut svc, 365, 50_000, false, false).unwrap();
+        assert_eq!(UnlockedVault::open(&path, "master").unwrap().data.audit.len(), n);
     }
 }
