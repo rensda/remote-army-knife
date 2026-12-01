@@ -20,3 +20,16 @@ test("setMenuLanguage calls the set_menu_language command", async () => {
   await api.setMenuLanguage("de");
   expect(invoke).toHaveBeenLastCalledWith("set_menu_language", { lang: "de" });
 });
+
+test("folderSave sends the icon, treeSetCollapsed the ids", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { api } = await import("./api");
+  await api.folderSave("f1", null, "Racks", "rack");
+  expect(invoke).toHaveBeenLastCalledWith("folder_save", { id: "f1", parentId: null, name: "Racks", icon: "rack" });
+  await api.treeSetCollapsed(["f1", "__favorites__"]);
+  expect(invoke).toHaveBeenLastCalledWith("tree_set_collapsed", { ids: ["f1", "__favorites__"] });
+  await api.changesList();
+  expect(invoke).toHaveBeenLastCalledWith("changes_list", undefined);
+  await api.treeCollapsed();
+  expect(invoke).toHaveBeenLastCalledWith("tree_collapsed", undefined);
+});

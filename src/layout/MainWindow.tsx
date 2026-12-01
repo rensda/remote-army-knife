@@ -440,7 +440,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
                 onMoveSession={(id, folderId) => run(() => api.sessionMove(id, folderId))}
                 onMoveFolder={(id, parentId) => {
                   const f = folder(id);
-                  if (f) run(() => api.folderSave(id, parentId, f.name));
+                  if (f) run(() => api.folderSave(id, parentId, f.name, f.icon));
                 }}
               />
             </div>
@@ -487,7 +487,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         <FolderDialog
           title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
           initial={dialog.name}
-          onSubmit={(name) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name)).then(() => {})}
+          onSubmit={(name) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name, (dialog.id && folder(dialog.id)?.icon) || null)).then(() => {})}
           onClose={() => setDialog(null)}
         />
       )}

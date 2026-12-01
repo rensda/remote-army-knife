@@ -286,8 +286,8 @@ function twoOfEach() {
     status: { unlocked: true, path: "v", name: "v", recovery: null },
     tree: {
       folders: [
-        { id: "f1", parentId: null, name: "Eins" },
-        { id: "f2", parentId: null, name: "Zwei" },
+        { id: "f1", parentId: null, name: "Eins", icon: null },
+        { id: "f2", parentId: null, name: "Zwei", icon: null },
       ],
       sessions: [
         { id: "s1", folderId: null, name: "Alpha", protocol: "ssh", host: "a", port: 22, username: "u", favorite: false, authKind: "password" },

@@ -161,6 +161,25 @@ pub struct FolderDto {
     pub id: String,
     pub parent_id: Option<String>,
     pub name: String,
+    /// Icon key chosen in the UI; unknown keys are kept as they are.
+    pub icon: Option<String>,
+}
+
+/// One entry of the vault's change log, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDto {
+    pub id: String,
+    pub at_ms: i64,
+    pub who: String,
+    /// "session", "folder", "credential", "known_host" or "vault".
+    pub record: String,
+    pub record_id: String,
+    pub name: String,
+    /// "created", "changed", "moved", "deleted" or "restored".
+    pub action: String,
+    /// Names of the changed fields (never values).
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

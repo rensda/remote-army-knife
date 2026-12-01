@@ -142,6 +142,10 @@ pub struct Settings {
     pub update_check_on_start: bool,
     /// When this PC last asked GitHub (ms since 1970, UTC). Owned by the core.
     pub update_last_check_ms: Option<i64>,
+    /// The folders this user collapsed in the tree: `vault_id` → folder ids (and the
+    /// favorites group's `"__favorites__"`). Only for team vaults; never in the shared file.
+    #[serde(deserialize_with = "lenient_map")]
+    pub tree_collapsed: HashMap<String, Vec<String>>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -344,6 +348,7 @@ impl Default for Settings {
             binding_baseline: HashSet::new(),
             update_check_on_start: true,
             update_last_check_ms: None,
+            tree_collapsed: HashMap::new(),
         }
     }
 }
@@ -748,6 +753,7 @@ mod tests {
                 "pendingRecovery",
                 "personal",
                 "recentVaults",
+                "treeCollapsed",
                 "updateCheckOnStart",
                 "updateLastCheckMs"
             ]

@@ -1,6 +1,7 @@
 // The only module that talks to the Rust core.
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
+  ChangeEntry,
   TabWindowSpec,
   LogTarget,
   CredentialDto,
@@ -151,8 +152,11 @@ export const api = {
   sessionDuplicate: (id: string) => call<string>("session_duplicate", { id }),
   sessionMove: (id: string, folderId: string | null) =>
     call<void>("session_move", { id, folderId }),
-  folderSave: (id: string | null, parentId: string | null, name: string) =>
-    call<string>("folder_save", { id, parentId, name }),
+  folderSave: (id: string | null, parentId: string | null, name: string, icon: string | null) =>
+    call<string>("folder_save", { id, parentId, name, icon }),
+  changesList: () => call<ChangeEntry[]>("changes_list"),
+  treeCollapsed: () => call<string[]>("tree_collapsed"),
+  treeSetCollapsed: (ids: string[]) => call<void>("tree_set_collapsed", { ids }),
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),

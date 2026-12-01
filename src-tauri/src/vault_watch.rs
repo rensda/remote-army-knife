@@ -142,7 +142,7 @@ mod tests {
         let mut f = fixture();
         let mut pw = None;
         assert_eq!(tick(&f.mine, &mut pw), None, "nothing changed yet");
-        f.theirs.folder_save(None, None, "Neu".into()).unwrap();
+        f.theirs.folder_save(None, None, "Neu".into(), None).unwrap();
         let Some(Event::Refreshed { by, at }) = tick(&f.mine, &mut pw) else { panic!("expected a refresh") };
         assert!(by.is_some() && at > 0);
         assert_eq!(f.mine.lock().unwrap().tree().unwrap().folders.len(), 1);
@@ -168,7 +168,7 @@ mod tests {
         let mut seen = None;
         let path = std::path::PathBuf::from(f.mine.lock().unwrap().vault_status().path.unwrap());
         let older = fs::read(&path).unwrap();
-        f.theirs.folder_save(None, None, "Neu".into()).unwrap();
+        f.theirs.folder_save(None, None, "Neu".into(), None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         let mark = rm_vault::peek(&fs::read(&path).unwrap()).unwrap().revision;
 
@@ -193,7 +193,7 @@ mod tests {
         let mut seen = None;
         let path = std::path::PathBuf::from(f.mine.lock().unwrap().vault_status().path.unwrap());
         let older = fs::read(&path).unwrap();
-        f.theirs.folder_save(None, None, "Neu".into()).unwrap();
+        f.theirs.folder_save(None, None, "Neu".into(), None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         fs::write(&path, &older).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::RolledBack { .. })));
@@ -203,7 +203,7 @@ mod tests {
 
         // The colleague writes back; the poll here takes it over and says so.
         f.theirs.vault_write_back().unwrap();
-        f.theirs.folder_save(None, None, "Danach".into()).unwrap();
+        f.theirs.folder_save(None, None, "Danach".into(), None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         assert_eq!(f.mine.lock().unwrap().tree().unwrap().folders.len(), 2);
         assert!(!f.mine.lock().unwrap().vault_status().unsaved);

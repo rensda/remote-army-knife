@@ -771,8 +771,26 @@ pub fn folder_save(
     id: Option<String>,
     parent_id: Option<String>,
     name: String,
+    icon: Option<String>,
 ) -> Res<String> {
-    saving(&app, &state, |svc| svc.folder_save(id, parent_id, name))
+    saving(&app, &state, |svc| svc.folder_save(id, parent_id, name, icon))
+}
+
+/// The vault's change log, newest first (empty unless it is a team vault).
+#[tauri::command(async)]
+pub fn changes_list(state: State<'_, AppState>) -> Res<Vec<ChangeDto>> {
+    state.svc().changes_list()
+}
+
+/// The folders this user collapsed in the tree (per team vault, this PC only).
+#[tauri::command(async)]
+pub fn tree_collapsed(state: State<'_, AppState>) -> Res<Vec<String>> {
+    state.svc().tree_collapsed()
+}
+
+#[tauri::command(async)]
+pub fn tree_set_collapsed(state: State<'_, AppState>, ids: Vec<String>) -> Res<()> {
+    state.svc().tree_set_collapsed(ids)
 }
 
 #[tauri::command(async)]

@@ -124,6 +124,21 @@ export interface FolderDto {
   id: string;
   parentId: string | null;
   name: string;
+  /** Icon key; unknown keys are kept as they are. */
+  icon: string | null;
+}
+
+/** One entry of the vault's change log (team vaults), newest first. */
+export interface ChangeEntry {
+  id: string;
+  atMs: number;
+  who: string;
+  record: "session" | "folder" | "credential" | "known_host" | "vault";
+  recordId: string;
+  name: string;
+  action: "created" | "changed" | "moved" | "deleted" | "restored";
+  /** Names of the changed fields, never values. */
+  fields: string[];
 }
 
 export interface TreeDto {

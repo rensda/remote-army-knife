@@ -191,6 +191,30 @@ fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
 }
 
 /// Names of the records a merge restored (folders and credentials).
+/// The id of the favorites group in the tree (not a folder of the vault).
+const FAVORITES_GROUP: &str = "__favorites__";
+
+fn record_name(k: RecordKind) -> &'static str {
+    match k {
+        RecordKind::Folder => "folder",
+        RecordKind::Session => "session",
+        RecordKind::Credential => "credential",
+        RecordKind::KnownHost => "known_host",
+        RecordKind::Vault => "vault",
+    }
+}
+
+fn action_name(a: rm_vault::ChangeAction) -> &'static str {
+    use rm_vault::ChangeAction::*;
+    match a {
+        Created => "created",
+        Changed => "changed",
+        Moved => "moved",
+        Deleted => "deleted",
+        Restored => "restored",
+    }
+}
+
 fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<String> {
     restored
         .iter()
@@ -1023,10 +1047,61 @@ impl VaultService {
                     id: f.id.to_string(),
                     parent_id: f.parent.map(|p| p.to_string()),
                     name: f.name.clone(),
+                    icon: f.icon.clone(),
                 })
                 .collect(),
             sessions: d.sessions.iter().map(|s| summary(s, self.personal_of(s))).collect(),
         })
+    }
+
+    /// The vault's change log, newest first (empty unless the vault records one: team vaults).
+    pub fn changes_list(&self) -> Res<Vec<ChangeDto>> {
+        let mut list: Vec<ChangeDto> = self
+            .vault()?
+            .data
+            .changes
+            .iter()
+            .rev() // entries of the same millisecond: the later one first
+            .map(|c| ChangeDto {
+                id: c.id.to_string(),
+                at_ms: c.at_ms,
+                who: c.who.clone(),
+                record: record_name(c.record).to_string(),
+                record_id: c.record_id.to_string(),
+                name: c.name.clone(),
+                action: action_name(c.action).to_string(),
+                fields: c.fields.clone(),
+            })
+            .collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.at_ms));
+        Ok(list)
+    }
+
+    /// The folders this user collapsed in the tree (per team vault, this PC only).
+    pub fn tree_collapsed(&self) -> Res<Vec<String>> {
+        let Some(id) = self.team_id()? else { return Ok(Vec::new()) };
+        Ok(self.settings.tree_collapsed.get(&id.to_string()).cloned().unwrap_or_default())
+    }
+
+    /// Remember the collapsed folders; ids that are no folder of the vault (nor the favorites
+    /// group) are dropped. Without `vault_id` nothing is kept.
+    pub fn tree_set_collapsed(&mut self, ids: Vec<String>) -> Res<()> {
+        let Some(vault_id) = self.team_id()? else { return Ok(()) };
+        let folders = &self.vault()?.data.folders;
+        let mut kept: Vec<String> = Vec::new();
+        for id in ids {
+            let known = id == FAVORITES_GROUP || Uuid::parse_str(&id).is_ok_and(|u| folders.iter().any(|f| f.id == u));
+            if known && !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        let key = vault_id.to_string();
+        if kept.is_empty() {
+            self.settings.tree_collapsed.remove(&key);
+        } else {
+            self.settings.tree_collapsed.insert(key, kept);
+        }
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
     fn session(&self, id: &str) -> Res<&Session> {
@@ -1229,7 +1304,12 @@ impl VaultService {
     }
 
     /// Create (`id = None`) or rename/move a folder.
-    pub fn folder_save(&mut self, id: Option<String>, parent_id: Option<String>, name: String) -> Res<String> {
+    /// `icon` is stored as given (unknown keys too); empty = none, over 32 characters is refused.
+    pub fn folder_save(&mut self, id: Option<String>, parent_id: Option<String>, name: String, icon: Option<String>) -> Res<String> {
+        let icon = icon.filter(|i| !i.is_empty());
+        if icon.as_ref().is_some_and(|i| i.chars().count() > 32) {
+            return Err(CommandError::invalid());
+        }
         let id = opt_id(&id)?;
         let parent = opt_id(&parent_id)?;
         let name = name.trim().to_string();
@@ -1266,11 +1346,12 @@ impl VaultService {
                     .ok_or_else(CommandError::folder_not_found)?;
                 f.name = name;
                 f.parent = parent;
+                f.icon = icon;
                 f.modified_ms = now_ms();
                 me
             }
             None => {
-                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None, icon: None };
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None, icon };
                 let new_id = f.id;
                 self.vault_mut()?.data.folders.push(f);
                 new_id
@@ -2873,9 +2954,9 @@ mod tests {
     #[test]
     fn folder_delete_moves_children_to_parent() {
         let mut f = unlocked();
-        let top = f.svc.folder_save(None, None, "Top".into()).unwrap();
-        let mid = f.svc.folder_save(None, Some(top.clone()), "Mid".into()).unwrap();
-        let low = f.svc.folder_save(None, Some(mid.clone()), "Low".into()).unwrap();
+        let top = f.svc.folder_save(None, None, "Top".into(), None).unwrap();
+        let mid = f.svc.folder_save(None, Some(top.clone()), "Mid".into(), None).unwrap();
+        let low = f.svc.folder_save(None, Some(mid.clone()), "Low".into(), None).unwrap();
         let mut s = input("a", Protocol::Ssh, keep(AuthKind::None));
         s.folder_id = Some(mid.clone());
         let sid = f.svc.session_save(s).unwrap();
@@ -2889,25 +2970,25 @@ mod tests {
     #[test]
     fn folder_cannot_become_its_own_descendant() {
         let mut f = unlocked();
-        let a = f.svc.folder_save(None, None, "A".into()).unwrap();
-        let b = f.svc.folder_save(None, Some(a.clone()), "B".into()).unwrap();
-        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(b), "A".into()).unwrap_err().code, "input.invalid");
-        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(a), "A".into()).unwrap_err().code, "input.invalid");
+        let a = f.svc.folder_save(None, None, "A".into(), None).unwrap();
+        let b = f.svc.folder_save(None, Some(a.clone()), "B".into(), None).unwrap();
+        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(b), "A".into(), None).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(Some(a.clone()), Some(a), "A".into(), None).unwrap_err().code, "input.invalid");
     }
 
     #[test]
     fn folder_save_with_a_cycle_in_the_data_does_not_hang() {
         let mut f = team();
-        let a = parse_id(&f.svc.folder_save(None, None, "A".into()).unwrap()).unwrap();
-        let b = parse_id(&f.svc.folder_save(None, None, "B".into()).unwrap()).unwrap();
-        let c = f.svc.folder_save(None, None, "C".into()).unwrap();
+        let a = parse_id(&f.svc.folder_save(None, None, "A".into(), None).unwrap()).unwrap();
+        let b = parse_id(&f.svc.folder_save(None, None, "B".into(), None).unwrap()).unwrap();
+        let c = f.svc.folder_save(None, None, "C".into(), None).unwrap();
         // Data with a loop (as a merge of crossing moves could write it before the fix).
         for (id, parent) in [(a, b), (b, a)] {
             f.svc.vault_mut().unwrap().data.folders.iter_mut().find(|x| x.id == id).unwrap().parent = Some(parent);
         }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let r = f.svc.folder_save(Some(c), Some(a.to_string()), "C".into());
+            let r = f.svc.folder_save(Some(c), Some(a.to_string()), "C".into(), None);
             let _ = tx.send(r.map_err(|e| e.code));
         });
         let r = rx.recv_timeout(Duration::from_secs(10)).expect("folder_save hangs on a loop");
@@ -2917,7 +2998,7 @@ mod tests {
     #[test]
     fn session_move_and_delete() {
         let mut f = unlocked();
-        let folder = f.svc.folder_save(None, None, "F".into()).unwrap();
+        let folder = f.svc.folder_save(None, None, "F".into(), None).unwrap();
         let id = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
         f.svc.session_move(&id, Some(folder.clone())).unwrap();
         assert_eq!(f.svc.session_get(&id).unwrap().summary.folder_id, Some(folder));
@@ -3316,6 +3397,71 @@ mod tests {
     }
 
     #[test]
+    fn folder_icon_roundtrip_and_unknown_key_kept() {
+        let mut f = unlocked();
+        let a = f.svc.folder_save(None, None, "A".into(), Some("server".into())).unwrap();
+        let b = f.svc.folder_save(None, None, "B".into(), Some("rack".into())).unwrap();
+        let c = f.svc.folder_save(None, None, "C".into(), None).unwrap();
+        let icon = |f: &Fixture, id: &str| f.svc.tree().unwrap().folders.into_iter().find(|x| x.id == id).unwrap().icon;
+        assert_eq!(icon(&f, &a).as_deref(), Some("server"));
+        assert_eq!(icon(&f, &b).as_deref(), Some("rack"), "an unknown key is kept");
+        assert_eq!(icon(&f, &c), None);
+        f.svc.folder_save(Some(a.clone()), None, "A2".into(), Some(String::new())).unwrap();
+        assert_eq!(icon(&f, &a), None, "empty = none");
+    }
+
+    #[test]
+    fn folder_icon_too_long_rejected() {
+        let mut f = unlocked();
+        let ok = "x".repeat(32);
+        f.svc.folder_save(None, None, "A".into(), Some(ok)).unwrap();
+        let err = f.svc.folder_save(None, None, "B".into(), Some("x".repeat(33))).unwrap_err();
+        assert_eq!(err.code, "input.invalid");
+        assert_eq!(f.svc.tree().unwrap().folders.len(), 1, "nothing saved");
+    }
+
+    #[test]
+    fn changes_list_newest_first_without_secrets() {
+        let mut f = team();
+        let c = saved(f.svc.credential_save(cred_input("A", "root", Some("alt"))).unwrap());
+        let mut edit = cred_input("A", "root", Some("geheim-neu"));
+        edit.id = Some(c.clone());
+        saved(f.svc.credential_save(edit).unwrap());
+        let list = f.svc.changes_list().unwrap();
+        let first = &list[0];
+        assert_eq!((first.record.as_str(), first.action.as_str(), first.record_id.as_str()), ("credential", "changed", c.as_str()));
+        assert_eq!(first.fields, ["password"]);
+        assert!(list.windows(2).all(|w| w[0].at_ms >= w[1].at_ms), "newest first");
+        assert!(!serde_json::to_string(&list).unwrap().contains("geheim"), "no values");
+        let json = serde_json::to_value(first).unwrap();
+        assert!(json.get("atMs").is_some() && json.get("recordId").is_some());
+    }
+
+    #[test]
+    fn tree_collapsed_per_vault_and_drops_unknown_ids() {
+        let mut f = team();
+        let f1 = f.svc.folder_save(None, None, "F1".into(), None).unwrap();
+        f.svc.tree_set_collapsed(vec![f1.clone(), "weg".into(), "__favorites__".into(), Uuid::new_v4().to_string()]).unwrap();
+        assert_eq!(f.svc.tree_collapsed().unwrap(), [f1.clone(), "__favorites__".to_string()]);
+        assert_eq!(Settings::load(&f.data_dir).tree_collapsed.len(), 1, "written, under the vault_id");
+        // another vault has its own list
+        let other = f.vault_dir.join("zwei.rmvault");
+        f.svc.vault_create(&other, "master").unwrap();
+        assert!(f.svc.tree_collapsed().unwrap().is_empty());
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.tree_collapsed().unwrap().len(), 2, "kept across reopening");
+    }
+
+    #[test]
+    fn tree_collapsed_without_vault_id_is_empty_and_not_written() {
+        let mut f = unlocked();
+        let f1 = f.svc.folder_save(None, None, "F1".into(), None).unwrap();
+        f.svc.tree_set_collapsed(vec![f1]).unwrap();
+        assert!(f.svc.tree_collapsed().unwrap().is_empty());
+        assert!(Settings::load(&f.data_dir).tree_collapsed.is_empty());
+    }
+
+    #[test]
     fn changing_the_credential_password_changes_every_session() {
         let mut f = unlocked();
         let c = saved(f.svc.credential_save(cred_input("A", "root", Some("alt"))).unwrap());
@@ -3520,7 +3666,7 @@ mod tests {
         let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.io");
         assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
-        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        let folder_err = f.svc.folder_save(None, None, "F".into(), None).unwrap_err();
         assert_eq!(folder_err.code, "vault.io");
         set_readonly(&p, false);
         f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
@@ -3554,7 +3700,7 @@ mod tests {
         let err = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.io");
         assert!(f.svc.tree().unwrap().sessions.is_empty(), "failed change must not linger in memory");
-        let folder_err = f.svc.folder_save(None, None, "F".into()).unwrap_err();
+        let folder_err = f.svc.folder_save(None, None, "F".into(), None).unwrap_err();
         assert_eq!(folder_err.code, "vault.io");
         fs::set_permissions(&f.vault_dir, fs::Permissions::from_mode(0o755)).unwrap();
         f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
@@ -3717,7 +3863,7 @@ mod tests {
     fn apply_refresh_reports_the_writer() {
         let mut f = team();
         let mut b = colleague(&f);
-        b.folder_save(None, None, "Neu".into()).unwrap();
+        b.folder_save(None, None, "Neu".into(), None).unwrap();
         let bytes = fs::read(f.path()).unwrap();
         let out = f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap();
         assert_eq!(out, RefreshOutcome::Updated { by: Some(writer_name()) });
@@ -3728,9 +3874,9 @@ mod tests {
     #[test]
     fn refresh_with_damaged_file_keeps_the_old_state_quietly() {
         let mut f = team();
-        f.svc.folder_save(None, None, "Alt".into()).unwrap();
+        f.svc.folder_save(None, None, "Alt".into(), None).unwrap();
         let mut b = colleague(&f);
-        b.folder_save(None, None, "Neu".into()).unwrap();
+        b.folder_save(None, None, "Neu".into(), None).unwrap();
         let bytes = fs::read(f.path()).unwrap();
         let out = f.svc.apply_refresh(&bytes[..bytes.len() / 2], stamp_of(&f)).unwrap();
         assert_eq!(out, RefreshOutcome::Unchanged);
@@ -3746,7 +3892,7 @@ mod tests {
 
         // an own change that cannot be saved stays in memory: nothing is taken over meanwhile
         let mut b = colleague(&f);
-        b.folder_save(None, None, "Neu".into()).unwrap();
+        b.folder_save(None, None, "Neu".into(), None).unwrap();
         f.svc.vault_mut().unwrap().data.folders.push(Folder {
             id: Uuid::new_v4(),
             parent: None,
@@ -4062,7 +4208,7 @@ mod tests {
         other.data.sessions[0].name = "von kollege".into();
         other.data.sessions[0].modified_ms = shown + 1000;
         other.save().unwrap();
-        f.svc.folder_save(None, None, "F".into()).unwrap(); // any save takes the change over
+        f.svc.folder_save(None, None, "F".into(), None).unwrap(); // any save takes the change over
         let d = f.svc.session_get(&id).unwrap();
         assert_eq!((d.summary.name.as_str(), d.modified_by.as_deref()), ("von kollege", Some("kollege@pc2")));
 
@@ -4085,7 +4231,7 @@ mod tests {
         let id = f.svc.session_save(ssh("web")).unwrap();
         let shown = f.svc.session_get(&id).unwrap().modified_ms;
         colleague(&f).session_delete(&id).unwrap();
-        f.svc.folder_save(None, None, "F".into()).unwrap();
+        f.svc.folder_save(None, None, "F".into(), None).unwrap();
         let mut mine = edited(ssh("web"), &id);
         mine.base_modified_ms = Some(shown);
         assert_eq!(f.svc.session_save(mine).unwrap_err().code, "session.changed_elsewhere");
@@ -4102,7 +4248,7 @@ mod tests {
         other.data.credentials[0].username = "admin".into();
         other.data.credentials[0].modified_ms = shown + 1000;
         other.save().unwrap();
-        f.svc.folder_save(None, None, "F".into()).unwrap();
+        f.svc.folder_save(None, None, "F".into(), None).unwrap();
         assert_eq!(f.svc.credentials_list().unwrap()[0].modified_by.as_deref(), Some("kollege@pc2"));
 
         let mine = |overwrite: bool| {
@@ -4148,7 +4294,7 @@ mod tests {
     #[test]
     fn restored_records_are_reported() {
         let mut f = team();
-        let folder = f.svc.folder_save(None, None, "Server".into()).unwrap();
+        let folder = f.svc.folder_save(None, None, "Server".into(), None).unwrap();
         colleague(&f).folder_delete(&folder).unwrap();
         let mut s = ssh("web");
         s.folder_id = Some(folder.clone()); // made before the deletion arrived here
@@ -4688,9 +4834,9 @@ mod tests {
         b.session_save(ssh("db")).unwrap();
         fine(poll(&mut f.svc, &p));
         // A poll that read the file before an own save finished is no news.
-        b.folder_save(None, None, "B".into()).unwrap();
+        b.folder_save(None, None, "B".into(), None).unwrap();
         let (stale_stamp, stale) = (rm_vault::file_stamp(&p).unwrap(), fs::read(&p).unwrap());
-        f.svc.folder_save(None, None, "A".into()).unwrap(); // merges B's folder
+        f.svc.folder_save(None, None, "A".into(), None).unwrap(); // merges B's folder
         assert_eq!(f.svc.apply_refresh(&stale, stale_stamp).unwrap(), RefreshOutcome::Unchanged);
         fine(poll(&mut b, &p));
         // A merge conflict and its resolution.

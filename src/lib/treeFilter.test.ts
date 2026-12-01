@@ -15,9 +15,9 @@ const s = (id: string, folderId: string | null, name: string, host = "h", userna
 
 const tree: TreeDto = {
   folders: [
-    { id: "top", parentId: null, name: "Kunde Müller" },
-    { id: "sub", parentId: "top", name: "Server" },
-    { id: "other", parentId: null, name: "Zuhause" },
+    { id: "top", parentId: null, name: "Kunde Müller", icon: null },
+    { id: "sub", parentId: "top", name: "Server", icon: null },
+    { id: "other", parentId: null, name: "Zuhause", icon: null },
   ],
   sessions: [
     s("web", "sub", "web01", "web01.example"),
@@ -53,7 +53,7 @@ test("a matching folder name shows the folder and its whole subtree", () => {
 
 test("filterTree handles 2000 sessions under 50ms", () => {
   const big: TreeDto = {
-    folders: Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, parentId: i ? `f${i - 1}` : null, name: `F${i}` })),
+    folders: Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, parentId: i ? `f${i - 1}` : null, name: `F${i}`, icon: null })),
     sessions: Array.from({ length: 2000 }, (_, i) => s(`s${i}`, `f${i % 100}`, `server-${i}`, `10.0.${i % 255}.1`)),
   };
   filterTree(big, "warmup");

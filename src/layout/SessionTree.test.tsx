@@ -24,8 +24,8 @@ function setup() {
   useVault.setState({
     tree: {
       folders: [
-        { id: "f1", parentId: null, name: "Prod" },
-        { id: "f2", parentId: "f1", name: "Web" },
+        { id: "f1", parentId: null, name: "Prod", icon: null },
+        { id: "f2", parentId: "f1", name: "Web", icon: null },
       ],
       sessions: [session("s1", "db01", null)],
     },

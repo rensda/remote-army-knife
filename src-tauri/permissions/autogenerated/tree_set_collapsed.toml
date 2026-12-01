@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tree-set-collapsed"
+description = "Enables the tree_set_collapsed command without any pre-configured scope."
+commands.allow = ["tree_set_collapsed"]
+
+[[permission]]
+identifier = "deny-tree-set-collapsed"
+description = "Denies the tree_set_collapsed command without any pre-configured scope."
+commands.deny = ["tree_set_collapsed"]
