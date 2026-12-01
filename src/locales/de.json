@@ -124,6 +124,11 @@
       "download_failed": "Der Download ist fehlgeschlagen.",
       "checksum": "Die heruntergeladene Datei ist beschädigt (Prüfsumme stimmt nicht). Sie wurde nicht gestartet.",
       "launch_failed": "Das Installationsprogramm konnte nicht gestartet werden."
+    },
+    "import": {
+      "cancelled": "Import abgebrochen.",
+      "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
+      "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
     }
   },
   "welcome": {
@@ -200,7 +205,11 @@
     "restore_backup": "Aus Sicherung wiederherstellen…",
     "check_updates": "Nach Updates suchen…",
     "audit": "Änderungsprotokoll…",
-    "folder_style": "Symbol und Farbe…"
+    "folder_style": "Symbol und Farbe…",
+    "export_sessions": "Sitzungsliste exportieren…",
+    "import_sessions": "Sitzungsliste importieren…",
+    "export_folder": "Diesen Ordner exportieren…",
+    "import_into_folder": "In diesen Ordner importieren…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -725,5 +734,74 @@
     "title": "Neues Tresor-Format",
     "text": "Dieser Tresor wird für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
     "hint": "Nein oder später: Die Änderung wird nicht gespeichert, bis Sie umstellen. Beim nächsten Speichern werden Sie erneut gefragt."
+  },
+  "import": {
+    "export_title": "Sitzungsliste exportieren",
+    "import_title": "Sitzungsliste importieren",
+    "export_hint": "Die Datei enthält keine Passwörter, aber Hostnamen, Adressen, Benutzernamen und Notizen – sie ist eine Karte Ihres Netzwerks.",
+    "export_scope_all": "Exportiert alle Ordner und Sitzungen.",
+    "export_scope_folder": "Exportiert den Ordner „{{name}}“ mit allem, was darin liegt.",
+    "export_button": "Exportieren…",
+    "export_done": "Sitzungsliste exportiert.",
+    "file": "Datei: {{file}}",
+    "scope_folder": "In den Ordner: {{name}}",
+    "scope_all": "In: gesamter Baum",
+    "mode_merge": "Nur hinzufügen und ändern",
+    "mode_sync": "Auch löschen, was in der Datei fehlt",
+    "checking": "Datei wird geprüft…",
+    "count_created": "Neu: {{count}}",
+    "count_changed": "Geändert: {{count}}",
+    "count_deleted": "Gelöscht: {{count}}",
+    "count_unchanged": "Unverändert: {{count}}",
+    "deleted_heading": "Wird gelöscht",
+    "changes_heading": "Änderungen",
+    "warnings_heading": "Warnungen",
+    "errors_heading": "Fehler",
+    "changes_line": "{{name}}: {{fields}}",
+    "line": "Zeile {{line}}: {{message}}",
+    "has_errors": "Die Datei enthält Fehler. Es kann nichts importiert werden, bis sie in der Datei behoben sind.",
+    "apply": "Importieren",
+    "refresh": "Vorschau erneuern",
+    "done": "Import abgeschlossen: {{created}} neu, {{changed}} geändert, {{deleted}} gelöscht.",
+    "field": {
+      "name": "Name",
+      "folder": "Ordner",
+      "protocol": "Protokoll",
+      "host": "Host",
+      "port": "Port",
+      "user": "Benutzer",
+      "login": "Anmeldung",
+      "notes": "Notizen",
+      "icon": "Symbol",
+      "color": "Farbe"
+    },
+    "error": {
+      "doctype": "Dokumenttyp-Deklarationen (DOCTYPE) sind nicht erlaubt.",
+      "too_large": "Die Datei ist zu groß (Grenze 10 MiB).",
+      "not_utf8": "Die Datei ist kein UTF-8-Text.",
+      "syntax": "XML-Syntaxfehler.",
+      "entity": "Unbekannte oder ungültige Entität {{detail}}.",
+      "unknown_element": "Unbekanntes Element „{{detail}}“.",
+      "unknown_attribute": "Unbekanntes Attribut „{{detail}}“.",
+      "duplicate_attribute": "Das Attribut „{{detail}}“ kommt doppelt vor.",
+      "missing_attribute": "Das erforderliche Attribut „{{detail}}“ fehlt.",
+      "bad_value": "Ungültiger Wert: {{detail}}.",
+      "too_many_sessions": "Zu viele Sitzungen (Grenze {{detail}}).",
+      "too_many_folders": "Zu viele Ordner (Grenze {{detail}}).",
+      "too_deep": "Die Ordner sind zu tief verschachtelt (Grenze {{detail}}).",
+      "credential_and_auth": "„{{detail}}“ nennt Zugangsdaten und legt zugleich die Anmeldeart fest; bitte nur eines davon angeben.",
+      "duplicate_id": "Die ID {{detail}} wird doppelt verwendet.",
+      "auth_protocol": "„{{detail}}“: Diese Anmeldeart passt nicht zum Protokoll.",
+      "options_protocol": "„{{detail}}“: Die vorhandenen Protokolloptionen passen nicht zum neuen Protokoll.",
+      "scope": "Die Datei ist kein Export dieses Ordners.",
+      "folder_cycle": "Der Ordner „{{detail}}“ läge sonst in sich selbst.",
+      "credential_missing": "„{{detail}}“: Die genannten Zugangsdaten existieren nicht.",
+      "credential_ambiguous": "„{{detail}}“: Mehrere Zugangsdaten tragen diesen Namen.",
+      "secret_not_settable": "„{{detail}}“: Ein Passwort oder Schlüssel lässt sich per Import nicht setzen; die Sitzung hat keines gespeichert."
+    },
+    "warning": {
+      "password_removed": "Das gespeicherte Passwort von „{{detail}}“ wird entfernt.",
+      "key_removed": "Der gespeicherte Schlüssel von „{{detail}}“ wird entfernt."
+    }
   }
 }

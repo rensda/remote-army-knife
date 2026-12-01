@@ -124,6 +124,11 @@
       "download_failed": "Le téléchargement a échoué.",
       "checksum": "Le fichier téléchargé est endommagé (somme de contrôle incorrecte). Il n'a pas été lancé.",
       "launch_failed": "Le programme d'installation n'a pas pu être lancé."
+    },
+    "import": {
+      "cancelled": "Importation annulée.",
+      "stale": "Le fichier ou le coffre a changé depuis l’aperçu. Actualisez l’aperçu.",
+      "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez."
     }
   },
   "welcome": {
@@ -200,7 +205,11 @@
     "restore_backup": "Restaurer depuis une sauvegarde…",
     "check_updates": "Rechercher des mises à jour…",
     "audit": "Journal des modifications…",
-    "folder_style": "Icône et couleur…"
+    "folder_style": "Icône et couleur…",
+    "export_sessions": "Exporter la liste des sessions…",
+    "import_sessions": "Importer une liste de sessions…",
+    "export_folder": "Exporter ce dossier…",
+    "import_into_folder": "Importer dans ce dossier…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -725,5 +734,74 @@
     "title": "Nouveau format du coffre",
     "text": "Ce coffre va être converti pour RAK 1.5. Les collègues avec RAK 1.4 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
     "hint": "Non ou plus tard : la modification n’est pas enregistrée tant que vous ne convertissez pas. La question revient à la prochaine sauvegarde."
+  },
+  "import": {
+    "export_title": "Exporter la liste des sessions",
+    "import_title": "Importer une liste de sessions",
+    "export_hint": "Le fichier ne contient aucun mot de passe, mais des noms d’hôte, des adresses, des noms d’utilisateur et des notes : c’est une carte de votre réseau.",
+    "export_scope_all": "Exporte tous les dossiers et toutes les sessions.",
+    "export_scope_folder": "Exporte le dossier « {{name}} » avec tout son contenu.",
+    "export_button": "Exporter…",
+    "export_done": "Liste des sessions exportée.",
+    "file": "Fichier : {{file}}",
+    "scope_folder": "Dans le dossier : {{name}}",
+    "scope_all": "Dans : toute l’arborescence",
+    "mode_merge": "Ajouter et modifier uniquement",
+    "mode_sync": "Supprimer aussi ce qui manque dans le fichier",
+    "checking": "Vérification du fichier…",
+    "count_created": "Nouveaux : {{count}}",
+    "count_changed": "Modifiés : {{count}}",
+    "count_deleted": "Supprimés : {{count}}",
+    "count_unchanged": "Inchangés : {{count}}",
+    "deleted_heading": "Sera supprimé",
+    "changes_heading": "Modifications",
+    "warnings_heading": "Avertissements",
+    "errors_heading": "Erreurs",
+    "changes_line": "{{name}} : {{fields}}",
+    "line": "Ligne {{line}} : {{message}}",
+    "has_errors": "Le fichier contient des erreurs. Rien ne peut être importé tant qu’elles ne sont pas corrigées dans le fichier.",
+    "apply": "Importer",
+    "refresh": "Actualiser l’aperçu",
+    "done": "Importation terminée : {{created}} nouveaux, {{changed}} modifiés, {{deleted}} supprimés.",
+    "field": {
+      "name": "nom",
+      "folder": "dossier",
+      "protocol": "protocole",
+      "host": "hôte",
+      "port": "port",
+      "user": "utilisateur",
+      "login": "connexion",
+      "notes": "notes",
+      "icon": "icône",
+      "color": "couleur"
+    },
+    "error": {
+      "doctype": "Les déclarations de type de document (DOCTYPE) ne sont pas autorisées.",
+      "too_large": "Le fichier est trop volumineux (limite 10 Mio).",
+      "not_utf8": "Le fichier n’est pas du texte UTF-8.",
+      "syntax": "Erreur de syntaxe XML.",
+      "entity": "Entité inconnue ou invalide {{detail}}.",
+      "unknown_element": "Élément inconnu « {{detail}} ».",
+      "unknown_attribute": "Attribut inconnu « {{detail}} ».",
+      "duplicate_attribute": "L’attribut « {{detail}} » apparaît deux fois.",
+      "missing_attribute": "L’attribut obligatoire « {{detail}} » est absent.",
+      "bad_value": "Valeur non valide : {{detail}}.",
+      "too_many_sessions": "Trop de sessions (limite {{detail}}).",
+      "too_many_folders": "Trop de dossiers (limite {{detail}}).",
+      "too_deep": "Les dossiers sont imbriqués trop profondément (limite {{detail}}).",
+      "credential_and_auth": "« {{detail}} » nomme des identifiants et définit aussi le type de connexion ; n’indiquez qu’un des deux.",
+      "duplicate_id": "L’identifiant {{detail}} est utilisé deux fois.",
+      "auth_protocol": "« {{detail}} » : ce type de connexion ne convient pas au protocole.",
+      "options_protocol": "« {{detail}} » : les options de protocole existantes ne conviennent pas au nouveau protocole.",
+      "scope": "Le fichier n’est pas un export de ce dossier.",
+      "folder_cycle": "Le dossier « {{detail}} » se retrouverait dans lui-même.",
+      "credential_missing": "« {{detail}} » : les identifiants indiqués n’existent pas.",
+      "credential_ambiguous": "« {{detail}} » : plusieurs identifiants portent ce nom.",
+      "secret_not_settable": "« {{detail}} » : un mot de passe ou une clé ne peut pas être défini par importation ; la session n’en a pas d’enregistré."
+    },
+    "warning": {
+      "password_removed": "Le mot de passe enregistré de « {{detail}} » sera supprimé.",
+      "key_removed": "La clé enregistrée de « {{detail}} » sera supprimée."
+    }
   }
 }

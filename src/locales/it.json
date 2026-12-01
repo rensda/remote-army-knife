@@ -124,6 +124,11 @@
       "download_failed": "Il download non è riuscito.",
       "checksum": "Il file scaricato è danneggiato (checksum non corrispondente). Non è stato avviato.",
       "launch_failed": "Non è stato possibile avviare il programma di installazione."
+    },
+    "import": {
+      "cancelled": "Importazione annullata.",
+      "stale": "Il file o il vault sono cambiati dopo l’anteprima. Aggiornare l’anteprima.",
+      "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare."
     }
   },
   "welcome": {
@@ -200,7 +205,11 @@
     "restore_backup": "Ripristina da backup…",
     "check_updates": "Cerca aggiornamenti…",
     "audit": "Registro delle modifiche…",
-    "folder_style": "Icona e colore…"
+    "folder_style": "Icona e colore…",
+    "export_sessions": "Esporta elenco sessioni…",
+    "import_sessions": "Importa elenco sessioni…",
+    "export_folder": "Esporta questa cartella…",
+    "import_into_folder": "Importa in questa cartella…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -725,5 +734,74 @@
     "title": "Nuovo formato della cassaforte",
     "text": "Questa cassaforte verrà convertita per RAK 1.5. I colleghi con RAK 1.4 o precedente non potranno più aprirla finché non aggiornano.",
     "hint": "No o più tardi: la modifica non viene salvata finché non converti. Al prossimo salvataggio viene richiesto di nuovo."
+  },
+  "import": {
+    "export_title": "Esporta elenco sessioni",
+    "import_title": "Importa elenco sessioni",
+    "export_hint": "Il file non contiene password, ma nomi host, indirizzi, nomi utente e note: è una mappa della vostra rete.",
+    "export_scope_all": "Esporta tutte le cartelle e le sessioni.",
+    "export_scope_folder": "Esporta la cartella «{{name}}» con tutto il suo contenuto.",
+    "export_button": "Esporta…",
+    "export_done": "Elenco sessioni esportato.",
+    "file": "File: {{file}}",
+    "scope_folder": "Nella cartella: {{name}}",
+    "scope_all": "In: intero albero",
+    "mode_merge": "Solo aggiungere e modificare",
+    "mode_sync": "Elimina anche ciò che manca nel file",
+    "checking": "Verifica del file…",
+    "count_created": "Nuove: {{count}}",
+    "count_changed": "Modificate: {{count}}",
+    "count_deleted": "Eliminate: {{count}}",
+    "count_unchanged": "Invariate: {{count}}",
+    "deleted_heading": "Verrà eliminato",
+    "changes_heading": "Modifiche",
+    "warnings_heading": "Avvisi",
+    "errors_heading": "Errori",
+    "changes_line": "{{name}}: {{fields}}",
+    "line": "Riga {{line}}: {{message}}",
+    "has_errors": "Il file contiene errori. Non si può importare nulla finché non vengono corretti nel file.",
+    "apply": "Importa",
+    "refresh": "Aggiorna anteprima",
+    "done": "Importazione completata: {{created}} nuove, {{changed}} modificate, {{deleted}} eliminate.",
+    "field": {
+      "name": "nome",
+      "folder": "cartella",
+      "protocol": "protocollo",
+      "host": "host",
+      "port": "porta",
+      "user": "utente",
+      "login": "accesso",
+      "notes": "note",
+      "icon": "icona",
+      "color": "colore"
+    },
+    "error": {
+      "doctype": "Le dichiarazioni del tipo di documento (DOCTYPE) non sono consentite.",
+      "too_large": "Il file è troppo grande (limite 10 MiB).",
+      "not_utf8": "Il file non è testo UTF-8.",
+      "syntax": "Errore di sintassi XML.",
+      "entity": "Entità sconosciuta o non valida {{detail}}.",
+      "unknown_element": "Elemento sconosciuto «{{detail}}».",
+      "unknown_attribute": "Attributo sconosciuto «{{detail}}».",
+      "duplicate_attribute": "L’attributo «{{detail}}» compare due volte.",
+      "missing_attribute": "Manca l’attributo obbligatorio «{{detail}}».",
+      "bad_value": "Valore non valido: {{detail}}.",
+      "too_many_sessions": "Troppe sessioni (limite {{detail}}).",
+      "too_many_folders": "Troppe cartelle (limite {{detail}}).",
+      "too_deep": "Le cartelle sono annidate troppo in profondità (limite {{detail}}).",
+      "credential_and_auth": "«{{detail}}» indica delle credenziali e imposta anche il tipo di accesso; indicare solo uno dei due.",
+      "duplicate_id": "L’id {{detail}} è usato due volte.",
+      "auth_protocol": "«{{detail}}»: questo tipo di accesso non è adatto al protocollo.",
+      "options_protocol": "«{{detail}}»: le opzioni di protocollo esistenti non sono adatte al nuovo protocollo.",
+      "scope": "Il file non è un’esportazione di questa cartella.",
+      "folder_cycle": "La cartella «{{detail}}» finirebbe dentro se stessa.",
+      "credential_missing": "«{{detail}}»: le credenziali indicate non esistono.",
+      "credential_ambiguous": "«{{detail}}»: più credenziali hanno questo nome.",
+      "secret_not_settable": "«{{detail}}»: una password o una chiave non può essere impostata con l’importazione; la sessione non ne ha salvate."
+    },
+    "warning": {
+      "password_removed": "La password salvata di «{{detail}}» verrà rimossa.",
+      "key_removed": "La chiave salvata di «{{detail}}» verrà rimossa."
+    }
   }
 }

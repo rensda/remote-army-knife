@@ -5,6 +5,9 @@ import type {
   AuditEntry,
   AuditFilter,
   AuditPolicy,
+  ImportMode,
+  ImportPreview,
+  ImportResult,
   LogTarget,
   CredentialDto,
   CredentialInput,
@@ -120,7 +123,10 @@ export const api = {
   vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
   /** The core opens the file dialogs; only paths chosen there work in the commands that take one. */
   vaultPickExisting: () => call<string | null>("vault_pick_existing"),
-  vaultPickNew: (purpose: "create" | "export" | "copy" | "audit-export", defaultName: string) =>
+  vaultPickNew: (
+    purpose: "create" | "export" | "copy" | "audit-export" | "sessions-export" | "sessions-import",
+    defaultName: string,
+  ) =>
     call<string | null>("vault_pick_new", { purpose, defaultName }),
   vaultReload: (password: string) => call<void>("vault_reload", { password }),
   vaultSave: () => call<void>("vault_save"),
@@ -134,6 +140,13 @@ export const api = {
   /** `dest` only from the core picker with purpose "audit-export". */
   auditExport: (filter: AuditFilter, format: "csv" | "json", dest: string) =>
     call<void>("audit_export", { filter, format, dest }),
+  /** `dest` only from the core picker with purpose "sessions-export"; `folderId` null: the whole tree. */
+  sessionsExport: (dest: string, folderId: string | null) => call<void>("sessions_export", { dest, folderId }),
+  /** `path` only from the core picker with purpose "sessions-import". */
+  sessionsImportPreview: (path: string, mode: ImportMode, scopeFolderId: string | null) =>
+    call<ImportPreview>("sessions_import_preview", { path, mode, scopeFolderId }),
+  /** Asks natively when it deletes or removes secrets; declined: error `import.cancelled`. */
+  sessionsImportApply: (token: string) => call<ImportResult>("sessions_import_apply", { token }),
   auditPolicyGet: () => call<AuditPolicy>("audit_policy_get"),
   /** Lowering asks natively in the core; declined: error `audit.cancelled`. */
   auditPolicySet: (maxAgeDays: number, maxEntries: number) => call<void>("audit_policy_set", { maxAgeDays, maxEntries }),

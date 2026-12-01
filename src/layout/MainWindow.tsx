@@ -16,12 +16,13 @@ import type { UpdateCheck } from "../types";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import AuditLogDialog from "../dialogs/AuditLogDialog";
+import ImportDialog, { ExportSessionsDialog } from "../dialogs/ImportDialog";
 import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
-import { pickExistingVault, pickNewVaultLocation, vaultName } from "../lib/vaultFiles";
+import { pickExistingVault, pickNewVaultLocation, pickSessionsImport, vaultName } from "../lib/vaultFiles";
 import { useTabs } from "../stores/tabs";
 import { saveProblemOf, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
@@ -56,6 +57,8 @@ type Dialog =
   | { kind: "changepw" }
   | { kind: "restore" }
   | { kind: "audit" }
+  | { kind: "exportSessions"; folder: { id: string; name: string } | null }
+  | { kind: "importSessions"; path: string; folderId: string | null; folderName: string | null }
   | { kind: "knownhosts" }
   | { kind: "credentials" }
   | null;
@@ -263,6 +266,12 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     }
   };
 
+  /** The core opens the file dialog; a cancelled pick opens nothing. */
+  const importSessions = async (folder: { id: string; name: string } | null) => {
+    const path = await pickSessionsImport();
+    if (path) setDialog({ kind: "importSessions", path, folderId: folder?.id ?? null, folderName: folder?.name ?? null });
+  };
+
   const openVault = async () => {
     const p = await pickExistingVault();
     if (p) onOpenVault(p);
@@ -279,6 +288,16 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         {
           label: t("menu.restore_backup"),
           onSelect: () => setDialog({ kind: "restore" }),
+          disabled: locked || !status.unlocked,
+        },
+        {
+          label: t("menu.export_sessions"),
+          onSelect: () => setDialog({ kind: "exportSessions", folder: null }),
+          disabled: locked || !status.unlocked,
+        },
+        {
+          label: t("menu.import_sessions"),
+          onSelect: () => void importSessions(null),
           disabled: locked || !status.unlocked,
         },
         {
@@ -348,6 +367,15 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.new_folder"), onSelect: () => setDialog({ kind: "folder", id: null, parentId: sel.id, name: "" }) },
         { label: t("menu.rename"), onSelect: () => editItem(sel), separatorBefore: true },
         { label: t("menu.folder_style"), onSelect: () => setDialog({ kind: "folderStyle", id: sel.id }) },
+        {
+          label: t("menu.export_folder"),
+          onSelect: () => setDialog({ kind: "exportSessions", folder: { id: sel.id, name: (folder(sel.id)?.name ?? "") } }),
+          separatorBefore: true,
+        },
+        {
+          label: t("menu.import_into_folder"),
+          onSelect: () => void importSessions({ id: sel.id, name: (folder(sel.id)?.name ?? "") }),
+        },
         { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true },
       ];
     } else {
@@ -577,6 +605,15 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "audit" && <AuditLogDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "exportSessions" && <ExportSessionsDialog folder={dialog.folder} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "importSessions" && (
+        <ImportDialog
+          path={dialog.path}
+          scopeFolderId={dialog.folderId}
+          scopeName={dialog.folderName}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === "restore" && <RestoreBackupDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (
         <ChangePasswordDialog onClose={() => setDialog(null)} onDone={() => setNotice(t("changepw.done"))} />

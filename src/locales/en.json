@@ -124,6 +124,11 @@
       "download_failed": "The download failed.",
       "checksum": "The downloaded file is damaged (checksum mismatch). It was not started.",
       "launch_failed": "The installer could not be started."
+    },
+    "import": {
+      "cancelled": "Import cancelled.",
+      "stale": "The file or the vault changed since the preview. Refresh the preview.",
+      "unsaved": "A change is still waiting to be saved. Save or resolve it first, then import."
     }
   },
   "welcome": {
@@ -200,7 +205,11 @@
     "restore_backup": "Restore from backup…",
     "check_updates": "Check for updates…",
     "audit": "Change log…",
-    "folder_style": "Icon and colour…"
+    "folder_style": "Icon and colour…",
+    "export_sessions": "Export session list…",
+    "import_sessions": "Import session list…",
+    "export_folder": "Export this folder…",
+    "import_into_folder": "Import into this folder…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -725,5 +734,74 @@
     "title": "New vault format",
     "text": "This vault will be converted for RAK 1.5. Colleagues with RAK 1.4 or older cannot open it afterwards until they update.",
     "hint": "No or later: the change is not saved until you convert. You are asked again with the next save."
+  },
+  "import": {
+    "export_title": "Export session list",
+    "import_title": "Import session list",
+    "export_hint": "The file contains no passwords, but host names, addresses, user names and notes – it is a map of your network.",
+    "export_scope_all": "Exports all folders and sessions.",
+    "export_scope_folder": "Exports the folder “{{name}}” with everything in it.",
+    "export_button": "Export…",
+    "export_done": "Session list exported.",
+    "file": "File: {{file}}",
+    "scope_folder": "Into folder: {{name}}",
+    "scope_all": "Into: whole tree",
+    "mode_merge": "Only add and change",
+    "mode_sync": "Also delete what is missing from the file",
+    "checking": "Checking file…",
+    "count_created": "New: {{count}}",
+    "count_changed": "Changed: {{count}}",
+    "count_deleted": "Deleted: {{count}}",
+    "count_unchanged": "Unchanged: {{count}}",
+    "deleted_heading": "Will be deleted",
+    "changes_heading": "Changes",
+    "warnings_heading": "Warnings",
+    "errors_heading": "Errors",
+    "changes_line": "{{name}}: {{fields}}",
+    "line": "Line {{line}}: {{message}}",
+    "has_errors": "The file has errors. Nothing can be imported until they are fixed in the file.",
+    "apply": "Import",
+    "refresh": "Refresh preview",
+    "done": "Import finished: {{created}} new, {{changed}} changed, {{deleted}} deleted.",
+    "field": {
+      "name": "name",
+      "folder": "folder",
+      "protocol": "protocol",
+      "host": "host",
+      "port": "port",
+      "user": "user",
+      "login": "login",
+      "notes": "notes",
+      "icon": "icon",
+      "color": "colour"
+    },
+    "error": {
+      "doctype": "Document type declarations (DOCTYPE) are not allowed.",
+      "too_large": "The file is too large (limit 10 MiB).",
+      "not_utf8": "The file is not UTF-8 text.",
+      "syntax": "XML syntax error.",
+      "entity": "Unknown or invalid entity {{detail}}.",
+      "unknown_element": "Unknown element “{{detail}}”.",
+      "unknown_attribute": "Unknown attribute “{{detail}}”.",
+      "duplicate_attribute": "Attribute “{{detail}}” appears twice.",
+      "missing_attribute": "Required attribute “{{detail}}” is missing.",
+      "bad_value": "Invalid value: {{detail}}.",
+      "too_many_sessions": "Too many sessions (limit {{detail}}).",
+      "too_many_folders": "Too many folders (limit {{detail}}).",
+      "too_deep": "Folders are nested too deeply (limit {{detail}}).",
+      "credential_and_auth": "“{{detail}}” names a credential and also sets a login type; use only one.",
+      "duplicate_id": "The id {{detail}} is used twice.",
+      "auth_protocol": "“{{detail}}”: this login type does not fit the protocol.",
+      "options_protocol": "“{{detail}}”: the existing protocol options do not fit the new protocol.",
+      "scope": "The file is not an export of this folder.",
+      "folder_cycle": "Folder “{{detail}}” would end up inside itself.",
+      "credential_missing": "“{{detail}}”: the named credential does not exist.",
+      "credential_ambiguous": "“{{detail}}”: several credentials have this name.",
+      "secret_not_settable": "“{{detail}}”: a password or key cannot be set by import; the session has none stored."
+    },
+    "warning": {
+      "password_removed": "The stored password of “{{detail}}” will be removed.",
+      "key_removed": "The stored key of “{{detail}}” will be removed."
+    }
   }
 }

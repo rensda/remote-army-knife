@@ -124,6 +124,11 @@
       "download_failed": "La descarga ha fallado.",
       "checksum": "El archivo descargado está dañado (la suma de comprobación no coincide). No se ha iniciado.",
       "launch_failed": "No se pudo iniciar el instalador."
+    },
+    "import": {
+      "cancelled": "Importación cancelada.",
+      "stale": "El archivo o la bóveda han cambiado desde la vista previa. Actualice la vista previa.",
+      "unsaved": "Hay un cambio pendiente de guardar. Guárdelo o resuélvalo primero y luego importe."
     }
   },
   "welcome": {
@@ -200,7 +205,11 @@
     "restore_backup": "Restaurar desde copia de seguridad…",
     "check_updates": "Buscar actualizaciones…",
     "audit": "Registro de cambios…",
-    "folder_style": "Icono y color…"
+    "folder_style": "Icono y color…",
+    "export_sessions": "Exportar lista de sesiones…",
+    "import_sessions": "Importar lista de sesiones…",
+    "export_folder": "Exportar esta carpeta…",
+    "import_into_folder": "Importar en esta carpeta…"
   },
   "tree": {
     "search_placeholder": "Buscar o user@host …",
@@ -725,5 +734,74 @@
     "title": "Nuevo formato de la bóveda",
     "text": "Esta bóveda se convertirá para RAK 1.5. Los compañeros con RAK 1.4 o anterior ya no podrán abrirla hasta que actualicen.",
     "hint": "No o más tarde: el cambio no se guarda hasta que convierta. Se le preguntará de nuevo en el próximo guardado."
+  },
+  "import": {
+    "export_title": "Exportar lista de sesiones",
+    "import_title": "Importar lista de sesiones",
+    "export_hint": "El archivo no contiene contraseñas, pero sí nombres de host, direcciones, nombres de usuario y notas: es un mapa de su red.",
+    "export_scope_all": "Exporta todas las carpetas y sesiones.",
+    "export_scope_folder": "Exporta la carpeta «{{name}}» con todo su contenido.",
+    "export_button": "Exportar…",
+    "export_done": "Lista de sesiones exportada.",
+    "file": "Archivo: {{file}}",
+    "scope_folder": "En la carpeta: {{name}}",
+    "scope_all": "En: todo el árbol",
+    "mode_merge": "Solo añadir y modificar",
+    "mode_sync": "Eliminar también lo que falta en el archivo",
+    "checking": "Comprobando el archivo…",
+    "count_created": "Nuevas: {{count}}",
+    "count_changed": "Modificadas: {{count}}",
+    "count_deleted": "Eliminadas: {{count}}",
+    "count_unchanged": "Sin cambios: {{count}}",
+    "deleted_heading": "Se eliminará",
+    "changes_heading": "Cambios",
+    "warnings_heading": "Advertencias",
+    "errors_heading": "Errores",
+    "changes_line": "{{name}}: {{fields}}",
+    "line": "Línea {{line}}: {{message}}",
+    "has_errors": "El archivo contiene errores. No se puede importar nada hasta que se corrijan en el archivo.",
+    "apply": "Importar",
+    "refresh": "Actualizar vista previa",
+    "done": "Importación terminada: {{created}} nuevas, {{changed}} modificadas, {{deleted}} eliminadas.",
+    "field": {
+      "name": "nombre",
+      "folder": "carpeta",
+      "protocol": "protocolo",
+      "host": "host",
+      "port": "puerto",
+      "user": "usuario",
+      "login": "inicio de sesión",
+      "notes": "notas",
+      "icon": "icono",
+      "color": "color"
+    },
+    "error": {
+      "doctype": "No se permiten declaraciones de tipo de documento (DOCTYPE).",
+      "too_large": "El archivo es demasiado grande (límite 10 MiB).",
+      "not_utf8": "El archivo no es texto UTF-8.",
+      "syntax": "Error de sintaxis XML.",
+      "entity": "Entidad desconocida o no válida {{detail}}.",
+      "unknown_element": "Elemento desconocido «{{detail}}».",
+      "unknown_attribute": "Atributo desconocido «{{detail}}».",
+      "duplicate_attribute": "El atributo «{{detail}}» aparece dos veces.",
+      "missing_attribute": "Falta el atributo obligatorio «{{detail}}».",
+      "bad_value": "Valor no válido: {{detail}}.",
+      "too_many_sessions": "Demasiadas sesiones (límite {{detail}}).",
+      "too_many_folders": "Demasiadas carpetas (límite {{detail}}).",
+      "too_deep": "Las carpetas están anidadas demasiado profundamente (límite {{detail}}).",
+      "credential_and_auth": "«{{detail}}» indica unas credenciales y también define el tipo de inicio de sesión; indique solo una de las dos cosas.",
+      "duplicate_id": "El id {{detail}} se usa dos veces.",
+      "auth_protocol": "«{{detail}}»: este tipo de inicio de sesión no corresponde al protocolo.",
+      "options_protocol": "«{{detail}}»: las opciones de protocolo existentes no corresponden al nuevo protocolo.",
+      "scope": "El archivo no es una exportación de esta carpeta.",
+      "folder_cycle": "La carpeta «{{detail}}» quedaría dentro de sí misma.",
+      "credential_missing": "«{{detail}}»: las credenciales indicadas no existen.",
+      "credential_ambiguous": "«{{detail}}»: varias credenciales tienen este nombre.",
+      "secret_not_settable": "«{{detail}}»: la importación no puede establecer una contraseña o clave; la sesión no tiene ninguna guardada."
+    },
+    "warning": {
+      "password_removed": "Se eliminará la contraseña guardada de «{{detail}}».",
+      "key_removed": "Se eliminará la clave guardada de «{{detail}}»."
+    }
   }
 }

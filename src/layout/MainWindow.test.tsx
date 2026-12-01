@@ -33,6 +33,10 @@ vi.mock("../api", async (orig) => {
       vaultExport: vi.fn(async () => {}),
       sessionSave: vi.fn(),
       vaultRestoreCancel: vi.fn(async () => {}),
+      sessionsExport: vi.fn(async () => {}),
+      sessionsImportPreview: vi.fn(async () => ({
+        created: 1, changed: 0, deleted: [], unchanged: 0, changes: [], warnings: [], errors: [], token: "t",
+      })),
     },
   };
 });
@@ -316,6 +320,33 @@ test("context_menu_rename_uses_the_right_clicked_folder", async () => {
   await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
   expect(await screen.findByDisplayValue("Zwei")).toBeInTheDocument();
   expect(screen.queryByDisplayValue("Eins")).not.toBeInTheDocument();
+});
+
+test("folder context menu exports that folder", async () => {
+  twoOfEach();
+  fireEvent.click(screen.getByText(/Eins/));
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Export this folder…" }));
+  expect(await screen.findByRole("dialog", { name: "Export session list" })).toBeInTheDocument();
+  vi.mocked(api.vaultPickNew).mockResolvedValue("D:/x/Zwei.xml");
+  await userEvent.click(screen.getByRole("button", { name: "Export…" }));
+  const f = useVault.getState().tree.folders.find((x) => x.name === "Zwei")!;
+  await waitFor(() => expect(api.vaultPickNew).toHaveBeenCalledWith("sessions-export", "Zwei.xml"));
+  expect(api.sessionsExport).toHaveBeenCalledWith("D:/x/Zwei.xml", f.id);
+});
+
+test("folder context menu imports into that folder; the File menu imports into the whole tree", async () => {
+  twoOfEach();
+  vi.mocked(api.vaultPickNew).mockResolvedValue("D:/x/in.xml");
+  fireEvent.contextMenu(screen.getByText(/Zwei/));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Import into this folder…" }));
+  const f = useVault.getState().tree.folders.find((x) => x.name === "Zwei")!;
+  await waitFor(() => expect(api.sessionsImportPreview).toHaveBeenLastCalledWith("D:/x/in.xml", "merge", f.id));
+  expect(api.vaultPickNew).toHaveBeenCalledWith("sessions-import", "");
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Import session list…" }));
+  await waitFor(() => expect(api.sessionsImportPreview).toHaveBeenLastCalledWith("D:/x/in.xml", "merge", null));
 });
 
 test("context_menu_delete_names_the_right_clicked_folder", async () => {

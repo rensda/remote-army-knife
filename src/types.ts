@@ -485,3 +485,38 @@ export type VncInput =
   | { type: "key"; keysym: number; scancode: number; down: boolean }
   | { type: "releaseAll" }
   | { type: "ctrlAltDel" };
+
+/** How an import treats what the file does not mention (`sessions_import_preview`). */
+export type ImportMode = "merge" | "sync";
+
+/** A warning or error of an import: `key` is a translation key (`import.error.*`, `import.warning.*`). */
+export interface ImportNote {
+  line: number;
+  key: string;
+  detail: string;
+}
+
+/** One session or folder an import changes, with the fields it changes. */
+export interface ImportChange {
+  line: number;
+  name: string;
+  fields: string[];
+}
+
+/** What an import would do. `deleted`: names (folders end in `/`). Any error: `token` is empty. */
+export interface ImportPreview {
+  created: number;
+  changed: number;
+  deleted: string[];
+  unchanged: number;
+  changes: ImportChange[];
+  warnings: ImportNote[];
+  errors: ImportNote[];
+  token: string;
+}
+
+export interface ImportResult {
+  created: number;
+  changed: number;
+  deleted: number;
+}

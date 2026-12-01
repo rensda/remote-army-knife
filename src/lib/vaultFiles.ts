@@ -9,7 +9,7 @@ export function pickExistingVault(): Promise<string | null> {
 
 /** `purpose`: what the file is for; the chosen path works for that purpose only. */
 export function pickNewVaultLocation(
-  purpose: "create" | "export" | "copy" | "audit-export",
+  purpose: "create" | "export" | "copy" | "audit-export" | "sessions-export",
   defaultName = "connections.rmvault",
 ): Promise<string | null> {
   return api.vaultPickNew(purpose, defaultName);
@@ -19,4 +19,15 @@ export function pickNewVaultLocation(
 export function vaultName(path: string): string {
   const base = path.split(/[\\/]/).pop() ?? path;
   return base.replace(/\.rmvault$/i, "");
+}
+
+/** Default file name of a folder export: the folder name without characters a file name cannot hold. */
+export function folderExportName(folderName: string): string {
+  const clean = folderName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/, "");
+  return `${clean || "ordner"}.xml`;
+}
+
+/** The core's open dialog for a session list file; null when cancelled. */
+export function pickSessionsImport(): Promise<string | null> {
+  return api.vaultPickNew("sessions-import", "");
 }
