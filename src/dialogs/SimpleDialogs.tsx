@@ -105,6 +105,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [language, setLanguage] = useState<string>(settings?.language ?? "");
   const [autolock, setAutolock] = useState<number>(settings?.autolockMinutes ?? 0);
   const [copyOnSelect, setCopyOnSelect] = useState(settings?.copyOnSelect ?? true);
+  const [updateOnStart, setUpdateOnStart] = useState(settings?.updateCheckOnStart ?? true);
   if (!settings) return null;
 
   const save = async () => {
@@ -113,6 +114,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       language: language || null,
       autolockMinutes: autolock || null,
       copyOnSelect,
+      updateCheckOnStart: updateOnStart,
     });
     await i18n.changeLanguage(detectLanguage(navigator.language, language || null));
     document.documentElement.lang = i18n.language;
@@ -146,6 +148,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <label className="check">
         <input type="checkbox" checked={copyOnSelect} onChange={(e) => setCopyOnSelect(e.target.checked)} />
         <span>{t("settings.copy_on_select")}</span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={updateOnStart} onChange={(e) => setUpdateOnStart(e.target.checked)} />
+        <span>{t("settings.update_on_start")}</span>
       </label>
       <div className="actions">
         <button onClick={onClose}>{t("common.cancel")}</button>

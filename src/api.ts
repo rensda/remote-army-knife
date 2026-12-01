@@ -28,6 +28,7 @@ import type {
   VaultStatus,
   TargetChange,
   TargetDto,
+  UpdateCheck,
 } from "./types";
 
 /** `vault.rolled_back`: the file's revision, the newest revision this PC saw, and whether the
@@ -286,6 +287,11 @@ export const api = {
   filesDownload: (tabId: string, paths: string[]) => call<number | null>("files_download", { tabId, paths }),
   filesCancel: (tabId: string, transferId: number) => call<void>("files_cancel", { tabId, transferId }),
   filesClose: (tabId: string) => call<void>("files_close", { tabId }),
+
+  updateCheck: (manual: boolean) => call<UpdateCheck>("update_check", { manual }),
+  updateInstall: () => call<void>("update_install"),
+  updateCancel: () => call<void>("update_cancel"),
+  updateOpenPage: () => call<void>("update_open_page"),
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),

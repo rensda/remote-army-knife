@@ -9,6 +9,9 @@ import {
   FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
+import UpdateDialog from "../dialogs/UpdateDialog";
+import { useUpdate } from "../stores/update";
+import type { UpdateCheck } from "../types";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
@@ -46,6 +49,7 @@ type Dialog =
   | { kind: "confirm"; text: string; onConfirm: () => void }
   | { kind: "settings" }
   | { kind: "about" }
+  | { kind: "update"; initial?: UpdateCheck }
   | { kind: "changepw" }
   | { kind: "restore" }
   | { kind: "knownhosts" }
@@ -287,7 +291,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
     },
-    { key: "help", items: [{ label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) }] },
+    {
+      key: "help",
+      items: [
+        { label: t("menu.check_updates"), onSelect: () => setDialog({ kind: "update" }) },
+        { label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) },
+      ],
+    },
   ];
 
   const openContextMenu = (sel: Selection, x: number, y: number) => {
@@ -459,7 +469,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           </div>
         </main>
       </div>
-      <StatusBar onChangePassword={() => setDialog({ kind: "changepw" })} />
+      <StatusBar
+        onChangePassword={() => setDialog({ kind: "changepw" })}
+        onShowUpdate={() => setDialog({ kind: "update", initial: useUpdate.getState().available ?? undefined })}
+      />
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {editing && (
@@ -483,6 +496,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       )}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "update" && <UpdateDialog initial={dialog.initial} onClose={() => setDialog(null)} />}
       <PromptLayer
         tab={active}
         locked={locked}

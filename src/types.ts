@@ -300,6 +300,30 @@ export interface Settings {
   pendingRecovery?: string | null;
   autolockMinutes: number | null;
   copyOnSelect: boolean;
+  /** Check for a new version shortly after the start (default on; absent = on). */
+  updateCheckOnStart?: boolean;
+  /** Owned by the core: unix ms of the last start check. Sent back unchanged. */
+  updateLastCheckMs?: number | null;
+}
+
+/** Result of `update_check` and payload of the `update-available` event (src-tauri/src/update). */
+export interface UpdateCheck {
+  status: "upToDate" | "available" | "invalid" | "error";
+  /** The running version. */
+  current: string;
+  version?: string | null;
+  /** Release date of the new version (from the signed manifest). */
+  released?: string | null;
+  /** Plain text from the signed manifest; never HTML or Markdown. */
+  notes?: string | null;
+  /** `install`: the core can install it; `link`: only the release page can be opened. */
+  action?: "install" | "link" | null;
+}
+
+/** Payload of the `update-progress` event. */
+export interface UpdateProgress {
+  received: number;
+  total: number;
 }
 
 // ----- file tabs (src-tauri/src/files) ---------------------------------------------------

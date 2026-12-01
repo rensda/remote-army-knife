@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
 import { useTabs } from "../stores/tabs";
+import { useUpdate } from "../stores/update";
 import { useVault } from "../stores/vault";
 
 const POLL_MS = 30_000;
@@ -20,8 +21,11 @@ function useBriefly<T>(value: T | null): T | null {
   return value !== expired ? value : null;
 }
 
-/** `onChangePassword`: opens the change-password dialog; without it the weak-password hint is not shown. */
-export default function StatusBar({ onChangePassword }: { onChangePassword?: () => void }) {
+/**
+ * `onChangePassword`: opens the change-password dialog; without it the weak-password hint is not shown.
+ * `onShowUpdate`: opens the update dialog; without it the update hint is not shown.
+ */
+export default function StatusBar({ onChangePassword, onShowUpdate }: { onChangePassword?: () => void; onShowUpdate?: () => void }) {
   const { t, i18n } = useTranslation();
   const { status } = useVault();
   const refreshed = useBriefly(useVault((s) => s.lastRefresh));
@@ -33,6 +37,7 @@ export default function StatusBar({ onChangePassword }: { onChangePassword?: () 
   // The file is older than the mark and "Später entscheiden" was chosen: saving stays blocked.
   const rollback = useVault((s) => s.rollback);
   const dismissWeakPassword = useVault((s) => s.dismissWeakPassword);
+  const updateAvailable = useUpdate((s) => s.available);
   const [savingAgain, setSavingAgain] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const rolledBackPending = rollback !== null && status.unsaved === true && !problemOpen;
@@ -187,6 +192,14 @@ export default function StatusBar({ onChangePassword }: { onChangePassword?: () 
           </button>
           <button className="statusbar-action" onClick={dismissWeakPassword}>
             {t("status.weak_dismiss")}
+          </button>
+        </>
+      )}
+      {updateAvailable && onShowUpdate && (
+        <>
+          <span>{t("update.hint", { version: updateAvailable.version ?? "" })}</span>
+          <button className="statusbar-action" onClick={onShowUpdate}>
+            {t("update.hint_show")}
           </button>
         </>
       )}

@@ -114,6 +114,15 @@
     },
     "credential": {
       "changed_elsewhere": "Der Eintrag wurde inzwischen anderswo geändert."
+    },
+    "update": {
+      "not_checked": "Es wurde noch nicht nach Updates gesucht. Bitte suchen Sie zuerst.",
+      "busy": "Ein Update läuft bereits.",
+      "no_asset": "Für diesen PC gibt es keine passende Update-Datei.",
+      "cancelled": "Das Update wurde abgebrochen.",
+      "download_failed": "Der Download ist fehlgeschlagen.",
+      "checksum": "Die heruntergeladene Datei ist beschädigt (Prüfsumme stimmt nicht). Sie wurde nicht gestartet.",
+      "launch_failed": "Das Installationsprogramm konnte nicht gestartet werden."
     }
   },
   "welcome": {
@@ -187,7 +196,8 @@
     "credentials": "Anmeldedaten…",
     "connect_new_window": "In neuem Fenster verbinden",
     "connect_here": "In diesem Fenster verbinden",
-    "restore_backup": "Aus Sicherung wiederherstellen…"
+    "restore_backup": "Aus Sicherung wiederherstellen…",
+    "check_updates": "Nach Updates suchen…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -238,7 +248,8 @@
     "autolock": "Nach Inaktivität automatisch sperren",
     "autolock_never": "Nie",
     "minutes": "{{count}} Minuten",
-    "copy_on_select": "Markierten Terminal-Text automatisch kopieren"
+    "copy_on_select": "Markierten Terminal-Text automatisch kopieren",
+    "update_on_start": "Beim Start nach Updates suchen. RAK fragt dazu GitHub nach der neuesten Version; dabei sieht GitHub Ihre IP-Adresse."
   },
   "about": {
     "title": "Über Remote Army Knife",
@@ -593,5 +604,22 @@
     "secret_credential_unnamed": "zentraler Eintrag",
     "tunnel": "über Tunnel „{{name}}“",
     "never_connected": "noch nie von diesem PC verbunden"
+  },
+  "update": {
+    "title": "Nach Updates suchen",
+    "checking": "Suche nach Updates…",
+    "up_to_date": "RAK ist aktuell (Version {{version}}).",
+    "available": "Version {{version}} vom {{date}}",
+    "install": "Jetzt installieren",
+    "open_page": "Download-Seite öffnen",
+    "later": "Später",
+    "retry": "Erneut versuchen",
+    "error": "Keine Verbindung zu GitHub.",
+    "invalid": "Die neue Version konnte nicht geprüft werden.",
+    "downloading": "Lade herunter… {{percent}} %",
+    "cancel": "Abbrechen",
+    "hint": "Version {{version}} verfügbar",
+    "hint_show": "Ansehen",
+    "notes": "Neuerungen"
   }
 }

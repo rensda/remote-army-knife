@@ -9,6 +9,7 @@ import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
 import { useTabs } from "./stores/tabs";
+import { listenForUpdateEvents } from "./stores/update";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "./stores/vault";
 import type { LockHolder } from "./types";
 
@@ -25,7 +26,7 @@ export default function App() {
     refresh().catch(() => {});
     loadSettings().catch(() => {});
     const stopTracking = installActivityTracking();
-    const subs = [listenForAutoLock(), listenForVaultEvents()];
+    const subs = [listenForAutoLock(), listenForVaultEvents(), listenForUpdateEvents()];
     return () => {
       stopTracking();
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));

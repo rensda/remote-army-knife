@@ -1088,3 +1088,20 @@ body.dragging * {
 .about-feedback .selectable {
   user-select: text;
 }
+
+/* ---------- update dialog ---------- */
+.update-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 8px;
+  font: inherit;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.modal progress {
+  width: 100%;
+}

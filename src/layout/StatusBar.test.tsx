@@ -145,3 +145,20 @@ test("no_hint_without_the_flag_or_without_a_way_to_change", () => {
   render(<StatusBar onChangePassword={() => {}} />);
   expect(screen.queryByText(/master password is weak/)).not.toBeInTheDocument();
 });
+
+test("status_bar_hint_on_update_available", async () => {
+  const { useUpdate } = await import("../stores/update");
+  const open = vi.fn();
+  useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
+  useUpdate.setState({ available: null, progress: null });
+  render(<StatusBar onShowUpdate={open} />);
+  expect(screen.queryByText("Version 1.4.0 available")).not.toBeInTheDocument();
+  act(() =>
+    useUpdate.setState({
+      available: { status: "available", current: "1.3.0", version: "1.4.0", released: "2026-12-01", notes: null, action: "install" },
+    }),
+  );
+  expect(screen.getByText("Version 1.4.0 available")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "View" }));
+  expect(open).toHaveBeenCalledTimes(1);
+});

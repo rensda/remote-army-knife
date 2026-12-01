@@ -114,6 +114,15 @@
     },
     "credential": {
       "changed_elsewhere": "Nel frattempo la voce è stata modificata altrove."
+    },
+    "update": {
+      "not_checked": "Non è ancora stata eseguita alcuna ricerca di aggiornamenti. La esegua prima.",
+      "busy": "Un aggiornamento è già in corso.",
+      "no_asset": "Non esiste alcun file di aggiornamento adatto a questo PC.",
+      "cancelled": "L'aggiornamento è stato annullato.",
+      "download_failed": "Il download non è riuscito.",
+      "checksum": "Il file scaricato è danneggiato (checksum non corrispondente). Non è stato avviato.",
+      "launch_failed": "Non è stato possibile avviare il programma di installazione."
     }
   },
   "welcome": {
@@ -187,7 +196,8 @@
     "credentials": "Credenziali…",
     "connect_new_window": "Connetti in una nuova finestra",
     "connect_here": "Connetti in questa finestra",
-    "restore_backup": "Ripristina da backup…"
+    "restore_backup": "Ripristina da backup…",
+    "check_updates": "Cerca aggiornamenti…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -238,7 +248,8 @@
     "autolock": "Blocca automaticamente dopo inattività",
     "autolock_never": "Mai",
     "minutes": "{{count}} minuti",
-    "copy_on_select": "Copia automaticamente il testo selezionato nel terminale"
+    "copy_on_select": "Copia automaticamente il testo selezionato nel terminale",
+    "update_on_start": "Cerca aggiornamenti all'avvio. RAK chiede a GitHub l'ultima versione; GitHub vede il suo indirizzo IP."
   },
   "about": {
     "title": "Informazioni su Remote Army Knife",
@@ -593,5 +604,22 @@
     "secret_credential_unnamed": "voce centrale",
     "tunnel": "tramite il tunnel «{{name}}»",
     "never_connected": "mai connessa da questo PC"
+  },
+  "update": {
+    "title": "Cerca aggiornamenti",
+    "checking": "Ricerca di aggiornamenti…",
+    "up_to_date": "RAK è aggiornato (versione {{version}}).",
+    "available": "Versione {{version}} del {{date}}",
+    "install": "Installa ora",
+    "open_page": "Apri la pagina di download",
+    "later": "Più tardi",
+    "retry": "Riprova",
+    "error": "Impossibile connettersi a GitHub.",
+    "invalid": "Non è stato possibile verificare la nuova versione.",
+    "downloading": "Download in corso… {{percent}} %",
+    "cancel": "Annulla",
+    "hint": "Versione {{version}} disponibile",
+    "hint_show": "Mostra",
+    "notes": "Novità"
   }
 }

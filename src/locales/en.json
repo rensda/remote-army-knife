@@ -114,6 +114,15 @@
     },
     "credential": {
       "changed_elsewhere": "The entry was changed elsewhere in the meantime."
+    },
+    "update": {
+      "not_checked": "No update check has been made yet. Please check first.",
+      "busy": "An update is already running.",
+      "no_asset": "There is no matching update file for this PC.",
+      "cancelled": "The update was cancelled.",
+      "download_failed": "The download failed.",
+      "checksum": "The downloaded file is damaged (checksum mismatch). It was not started.",
+      "launch_failed": "The installer could not be started."
     }
   },
   "welcome": {
@@ -187,7 +196,8 @@
     "credentials": "Credentials…",
     "connect_new_window": "Connect in new window",
     "connect_here": "Connect in this window",
-    "restore_backup": "Restore from backup…"
+    "restore_backup": "Restore from backup…",
+    "check_updates": "Check for updates…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -238,7 +248,8 @@
     "autolock": "Lock automatically after inactivity",
     "autolock_never": "Never",
     "minutes": "{{count}} minutes",
-    "copy_on_select": "Copy selected terminal text automatically"
+    "copy_on_select": "Copy selected terminal text automatically",
+    "update_on_start": "Check for updates on start. RAK asks GitHub for the latest version; GitHub sees your IP address."
   },
   "about": {
     "title": "About Remote Army Knife",
@@ -593,5 +604,22 @@
     "secret_credential_unnamed": "central entry",
     "tunnel": "via tunnel “{{name}}”",
     "never_connected": "never connected from this PC"
+  },
+  "update": {
+    "title": "Check for updates",
+    "checking": "Checking for updates…",
+    "up_to_date": "RAK is up to date (version {{version}}).",
+    "available": "Version {{version}} from {{date}}",
+    "install": "Install now",
+    "open_page": "Open download page",
+    "later": "Later",
+    "retry": "Try again",
+    "error": "Could not connect to GitHub.",
+    "invalid": "The new version could not be verified.",
+    "downloading": "Downloading… {{percent}} %",
+    "cancel": "Cancel",
+    "hint": "Version {{version}} available",
+    "hint_show": "View",
+    "notes": "What's new"
   }
 }

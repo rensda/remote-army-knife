@@ -24,6 +24,7 @@ vi.mock("../api", async (orig) => {
       ...real.api,
       autolockRemaining: vi.fn(async () => null),
       credentialsList: vi.fn(async () => []),
+      updateCheck: vi.fn(async () => ({ status: "upToDate", current: "1.3.0", version: null, released: null, notes: null, action: null })),
       credentialMergeCandidates: vi.fn(async () => []),
       openTabWindow: vi.fn(async () => {}),
       sessionSetFavorite: vi.fn(async () => {}),
@@ -324,4 +325,18 @@ test("context_menu_delete_names_the_right_clicked_folder", async () => {
   await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
   expect(await screen.findByText(/Zwei/, { selector: "p" })).toBeInTheDocument();
   expect(screen.queryByText(/Eins/, { selector: "p" })).not.toBeInTheDocument();
+});
+
+test("help_menu_opens_the_update_dialog_and_checks_manually", async () => {
+  useVault.setState({
+    status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
+    tree: { folders: [], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Help" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Check for updates…" }));
+  expect(await screen.findByRole("dialog", { name: "Check for updates" })).toBeInTheDocument();
+  expect(api.updateCheck).toHaveBeenCalledWith(true);
+  expect(await screen.findByText("RAK is up to date (version 1.3.0).")).toBeInTheDocument();
 });

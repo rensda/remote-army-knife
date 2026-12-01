@@ -114,6 +114,15 @@
     },
     "credential": {
       "changed_elsewhere": "L’identifiant a été modifié ailleurs entre-temps."
+    },
+    "update": {
+      "not_checked": "Aucune recherche de mise à jour n'a encore été effectuée. Veuillez d'abord en lancer une.",
+      "busy": "Une mise à jour est déjà en cours.",
+      "no_asset": "Il n'existe aucun fichier de mise à jour adapté à ce PC.",
+      "cancelled": "La mise à jour a été annulée.",
+      "download_failed": "Le téléchargement a échoué.",
+      "checksum": "Le fichier téléchargé est endommagé (somme de contrôle incorrecte). Il n'a pas été lancé.",
+      "launch_failed": "Le programme d'installation n'a pas pu être lancé."
     }
   },
   "welcome": {
@@ -187,7 +196,8 @@
     "credentials": "Identifiants…",
     "connect_new_window": "Se connecter dans une nouvelle fenêtre",
     "connect_here": "Se connecter dans cette fenêtre",
-    "restore_backup": "Restaurer depuis une sauvegarde…"
+    "restore_backup": "Restaurer depuis une sauvegarde…",
+    "check_updates": "Rechercher des mises à jour…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -238,7 +248,8 @@
     "autolock": "Verrouiller automatiquement après inactivité",
     "autolock_never": "Jamais",
     "minutes": "{{count}} minutes",
-    "copy_on_select": "Copier automatiquement le texte sélectionné du terminal"
+    "copy_on_select": "Copier automatiquement le texte sélectionné du terminal",
+    "update_on_start": "Rechercher des mises à jour au démarrage. RAK demande à GitHub la dernière version ; GitHub voit alors votre adresse IP."
   },
   "about": {
     "title": "À propos de Remote Army Knife",
@@ -593,5 +604,22 @@
     "secret_credential_unnamed": "entrée centrale",
     "tunnel": "via le tunnel « {{name}} »",
     "never_connected": "jamais connectée depuis ce PC"
+  },
+  "update": {
+    "title": "Rechercher des mises à jour",
+    "checking": "Recherche de mises à jour…",
+    "up_to_date": "RAK est à jour (version {{version}}).",
+    "available": "Version {{version}} du {{date}}",
+    "install": "Installer maintenant",
+    "open_page": "Ouvrir la page de téléchargement",
+    "later": "Plus tard",
+    "retry": "Réessayer",
+    "error": "Impossible de se connecter à GitHub.",
+    "invalid": "La nouvelle version n'a pas pu être vérifiée.",
+    "downloading": "Téléchargement… {{percent}} %",
+    "cancel": "Annuler",
+    "hint": "Version {{version}} disponible",
+    "hint_show": "Afficher",
+    "notes": "Nouveautés"
   }
 }
