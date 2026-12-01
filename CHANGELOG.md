@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 – unreleased
+## 1.4.0 – 2026-12-01
 
 Updates from inside RAK (plan 12). Vaults and settings are unchanged.
 
@@ -30,7 +30,6 @@ Updates from inside RAK (plan 12). Vaults and settings are unchanged.
 ### Documentation
 
 - README: "Updates" (start check, setting, what is sent, verification, portable, coming from 1.3) and "Release signing (maintainers)".
-
 
 ## 1.3.0 – 2026-11-30
 
