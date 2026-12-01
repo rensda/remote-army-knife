@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn change_roundtrips_with_snake_case_names() {
+    fn change_roundtrips_and_record_kind_stays_pascal_case() {
         let c = Change {
             id: Uuid::from_u128(1),
             at_ms: 5,
@@ -581,7 +581,7 @@ mod tests {
             fields: vec!["name".into()],
         };
         let b = rmp_serde::to_vec_named(&c).unwrap();
-        assert!(String::from_utf8_lossy(&b).contains("known_host"));
+        assert!(String::from_utf8_lossy(&b).contains("KnownHost"));
         assert!(String::from_utf8_lossy(&b).contains("restored"));
         assert_eq!(rmp_serde::from_slice::<Change>(&b).unwrap(), c);
     }

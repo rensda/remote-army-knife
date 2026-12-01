@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VERSION};
+use crate::format::{decode, decode_with_dek, encode, new_header, Header};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Writer};
 use crate::writelock::{self, WriteLock};
@@ -411,8 +411,8 @@ impl UnlockedVault {
     ///
     /// Is the file still what we last read or wrote, it is simply replaced. Otherwise
     /// someone else saved meanwhile: a vault without `vault_id` fails with
-    /// [`VaultError::Conflict`] as in 1.1, unless the file has become a team vault (a
-    /// colleague converted it); a team vault is merged record by record with the file and
+    /// [`VaultError::Conflict`] as in 1.1, unless the file's content has become a team
+    /// vault (a colleague converted it; decided from the decoded data, not the version); a team vault is merged record by record with the file and
     /// written, and takes over the file's `vault_id`. Records both sides changed
     /// differently fail with [`VaultError::MergeConflict`] until `picks` decides them;
     /// `data` keeps the own change then. Records new or changed since the last read get `modified_by`. Should
@@ -431,14 +431,18 @@ impl UnlockedVault {
             // Without `vault_id` this is the 1.1 conflict, unless a colleague made the file a
             // team vault meanwhile (rollout day): then it is merged like a team save, and the
             // merge takes over their `vault_id`.
-            let their_header = Header::parse(&previous);
-            if self.data.vault_id.is_none() && !their_header.as_ref().is_ok_and(|h| h.version >= TEAM_VERSION) {
-                return Err(VaultError::Conflict);
-            }
-            if !self.same_key(&their_header?) {
+            let their_header = match Header::parse(&previous) {
+                Ok(h) => h,
+                Err(_) if self.data.vault_id.is_none() => return Err(VaultError::Conflict),
+                Err(e) => return Err(e),
+            };
+            if !self.same_key(&their_header) {
                 return Err(VaultError::PasswordChanged);
             }
             let (their_header, theirs) = decode_with_dek(&previous, &self.dek)?;
+            if self.data.vault_id.is_none() && theirs.vault_id.is_none() {
+                return Err(VaultError::Conflict);
+            }
             let m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
             revision = revision.max(their_header.revision);
             let from = theirs.last_writer.map_or_else(|| UNKNOWN_WRITER.to_string(), |w| w.who);
@@ -447,7 +451,8 @@ impl UnlockedVault {
         }
         let data = merged.as_mut().unwrap_or(&mut self.data);
         data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
-        // Version 3 for a team vault, 2 with central credentials, else 1 (see format.rs).
+        // Version 4 with folder icons or a change list, 3 for a team vault, 2 with central
+        // credentials, else 1 (see format.rs).
         let mut header = self.header.for_data(data)?;
         header.revision = revision + 1;
         let bytes = encode(&header, &self.dek, data)?;
@@ -834,5 +839,18 @@ mod tests {
         v.data.folders.push(folder("a"));
         v.save().unwrap();
         assert_eq!(version_of_file(&p1).0, 1);
+    }
+
+    #[test]
+    fn non_team_vault_with_icon_still_reports_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("plain.rmvault");
+        UnlockedVault::create(&p, "pw", KdfParams::MIN).unwrap();
+        let mut a = UnlockedVault::open(&p, "pw").unwrap();
+        let mut b = UnlockedVault::open(&p, "pw").unwrap();
+        b.data.folders.push(Folder { icon: Some("server".into()), ..folder("b") });
+        b.save().unwrap();
+        a.data.folders.push(Folder { icon: Some("rack".into()), ..folder("a") });
+        assert!(matches!(a.save(), Err(VaultError::Conflict)));
     }
 }

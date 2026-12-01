@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Auth, Change, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum RecordKind {
     Folder,
     Session,
