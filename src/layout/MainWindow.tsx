@@ -6,7 +6,6 @@ import {
   AboutDialog,
   ChangePasswordDialog,
   ConfirmDialog,
-  FolderDialog,
   SettingsDialog,
 } from "../dialogs/SimpleDialogs";
 import UpdateDialog from "../dialogs/UpdateDialog";
@@ -16,6 +15,7 @@ import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
 import SessionEditor from "../dialogs/SessionEditor";
+import VaultFolderDialog from "../dialogs/VaultFolderDialog";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
 import type { QuickTarget } from "../lib/quickConnect";
@@ -509,10 +509,11 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         />
       )}
       {dialog?.kind === "folder" && (
-        <FolderDialog
+        <VaultFolderDialog
           title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
-          initial={dialog.name}
-          onSubmit={(name) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name, (dialog.id && folder(dialog.id)?.icon) || null)).then(() => {})}
+          initialName={dialog.name}
+          initialIcon={(dialog.id && folder(dialog.id)?.icon) || null}
+          onSubmit={(name, icon) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name, icon)).then(() => {})}
           onClose={() => setDialog(null)}
         />
       )}

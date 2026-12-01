@@ -344,6 +344,25 @@
     "rename_title": "Cambiar nombre de la carpeta",
     "name": "Nombre de la carpeta"
   },
+  "folderIcon": {
+    "label": "Icono",
+    "folder": "Carpeta",
+    "server": "Servidor",
+    "network": "Red",
+    "database": "Base de datos",
+    "cloud": "Nube",
+    "building": "Edificio",
+    "home": "Casa",
+    "lab": "Laboratorio",
+    "shield": "Escudo",
+    "star": "Estrella",
+    "customer": "Cliente",
+    "printer": "Impresora",
+    "camera": "Cámara",
+    "phone": "Teléfono",
+    "wifi": "Wi-Fi",
+    "tools": "Herramientas"
+  },
   "confirm": {
     "delete_session": "¿Eliminar la sesión «{{name}}»?",
     "delete_folder": "¿Eliminar la carpeta «{{name}}»? Su contenido sube un nivel."

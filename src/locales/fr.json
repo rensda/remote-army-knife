@@ -344,6 +344,25 @@
     "rename_title": "Renommer le dossier",
     "name": "Nom du dossier"
   },
+  "folderIcon": {
+    "label": "Icône",
+    "folder": "Dossier",
+    "server": "Serveur",
+    "network": "Réseau",
+    "database": "Base de données",
+    "cloud": "Cloud",
+    "building": "Bâtiment",
+    "home": "Maison",
+    "lab": "Labo",
+    "shield": "Bouclier",
+    "star": "Étoile",
+    "customer": "Client",
+    "printer": "Imprimante",
+    "camera": "Caméra",
+    "phone": "Téléphone",
+    "wifi": "Wi-Fi",
+    "tools": "Outils"
+  },
   "confirm": {
     "delete_session": "Supprimer la session « {{name}} » ?",
     "delete_folder": "Supprimer le dossier « {{name}} » ? Son contenu remonte d’un niveau."

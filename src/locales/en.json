@@ -344,6 +344,25 @@
     "rename_title": "Rename folder",
     "name": "Folder name"
   },
+  "folderIcon": {
+    "label": "Icon",
+    "folder": "Folder",
+    "server": "Server",
+    "network": "Network",
+    "database": "Database",
+    "cloud": "Cloud",
+    "building": "Building",
+    "home": "Home",
+    "lab": "Lab",
+    "shield": "Shield",
+    "star": "Star",
+    "customer": "Customer",
+    "printer": "Printer",
+    "camera": "Camera",
+    "phone": "Phone",
+    "wifi": "Wi-Fi",
+    "tools": "Tools"
+  },
   "confirm": {
     "delete_session": "Delete session “{{name}}”?",
     "delete_folder": "Delete folder “{{name}}”? Its contents move up one level."

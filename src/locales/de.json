@@ -344,6 +344,25 @@
     "rename_title": "Ordner umbenennen",
     "name": "Ordnername"
   },
+  "folderIcon": {
+    "label": "Symbol",
+    "folder": "Ordner",
+    "server": "Server",
+    "network": "Netzwerk",
+    "database": "Datenbank",
+    "cloud": "Cloud",
+    "building": "Gebäude",
+    "home": "Haus",
+    "lab": "Labor",
+    "shield": "Schild",
+    "star": "Stern",
+    "customer": "Kunde",
+    "printer": "Drucker",
+    "camera": "Kamera",
+    "phone": "Telefon",
+    "wifi": "WLAN",
+    "tools": "Werkzeug"
+  },
   "confirm": {
     "delete_session": "Sitzung „{{name}}“ löschen?",
     "delete_folder": "Ordner „{{name}}“ löschen? Der Inhalt wandert eine Ebene nach oben."

@@ -344,6 +344,25 @@
     "rename_title": "Rinomina cartella",
     "name": "Nome cartella"
   },
+  "folderIcon": {
+    "label": "Icona",
+    "folder": "Cartella",
+    "server": "Server",
+    "network": "Rete",
+    "database": "Database",
+    "cloud": "Cloud",
+    "building": "Edificio",
+    "home": "Casa",
+    "lab": "Laboratorio",
+    "shield": "Scudo",
+    "star": "Stella",
+    "customer": "Cliente",
+    "printer": "Stampante",
+    "camera": "Fotocamera",
+    "phone": "Telefono",
+    "wifi": "Wi-Fi",
+    "tools": "Strumenti"
+  },
   "confirm": {
     "delete_session": "Eliminare la sessione «{{name}}»?",
     "delete_folder": "Eliminare la cartella «{{name}}»? Il contenuto sale di un livello."
