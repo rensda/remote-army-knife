@@ -60,7 +60,7 @@ fn create_with_a_vault_id_is_a_team_vault_from_the_start() {
     let v = UnlockedVault::create_with(&p, "pw", kdf(), VaultData { vault_id: Some(id), ..VaultData::default() }).unwrap();
     assert_eq!(v.data.vault_id, Some(id));
     let b = fs::read(&p).unwrap();
-    assert_eq!(u16::from_le_bytes([b[8], b[9]]), 3, "format version 3");
+    assert_eq!(u16::from_le_bytes([b[8], b[9]]), 4, "format version 4");
     assert_eq!(files_in(dir.path()), ["test.rmvault"], "written once, no .bak");
     assert_eq!(UnlockedVault::open(&p, "pw").unwrap().data.vault_id, Some(id));
 }
@@ -357,24 +357,24 @@ fn version_byte(p: &Path) -> u16 {
 }
 
 #[test]
-fn credentials_switch_the_file_to_v2_and_back() {
+fn credentials_come_and_go_at_format_4() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
     let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
-    assert_eq!(version_byte(&p), 1);
+    assert_eq!(version_byte(&p), 4);
     v.data.credentials.push(credential("Domain-Admin", "geheim"));
     v.save().unwrap();
-    assert_eq!(version_byte(&p), 2);
+    assert_eq!(version_byte(&p), 4);
     let mut again = UnlockedVault::open(&p, "pw").unwrap();
     assert_eq!(again.data.credentials[0].name, "Domain-Admin");
     again.data.credentials.clear();
     again.save().unwrap();
-    assert_eq!(version_byte(&p), 1);
+    assert_eq!(version_byte(&p), 4);
     assert!(UnlockedVault::open(&p, "pw").unwrap().data.credentials.is_empty());
 }
 
 #[test]
-fn a_session_referring_to_a_credential_also_needs_v2() {
+fn a_session_referring_to_a_credential_is_written_at_format_4() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
     let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
@@ -382,28 +382,28 @@ fn a_session_referring_to_a_credential_also_needs_v2() {
     s.auth = Auth::Credential { id: Uuid::new_v4() };
     v.data.sessions.push(s);
     v.save().unwrap();
-    assert_eq!(version_byte(&p), 2);
+    assert_eq!(version_byte(&p), 4);
     let back = UnlockedVault::open(&p, "pw").unwrap();
     assert!(matches!(back.data.sessions[0].auth, Auth::Credential { .. }));
 }
 
 #[test]
-fn change_password_keeps_both_versions_openable() {
+fn change_password_keeps_the_vault_openable() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
     let mut v = UnlockedVault::create(&p, "alt", kdf()).unwrap();
     v.data.credentials.push(credential("x", "y"));
     v.save().unwrap();
     v.change_password("neu", kdf()).unwrap();
-    assert_eq!(version_byte(&p), 2);
+    assert_eq!(version_byte(&p), 4);
     v.data.credentials.clear();
     v.save().unwrap();
-    assert_eq!(version_byte(&p), 1);
+    assert_eq!(version_byte(&p), 4);
     assert!(UnlockedVault::open(&p, "neu").is_ok());
     assert!(UnlockedVault::open(&p, "alt").is_err());
     v.data.credentials.push(credential("x", "y"));
     v.save().unwrap();
-    assert_eq!(version_byte(&p), 2);
+    assert_eq!(version_byte(&p), 4);
     assert!(UnlockedVault::open(&p, "neu").is_ok());
     assert!(UnlockedVault::open(&p, "alt").is_err());
 }
@@ -423,7 +423,7 @@ fn tampered_version_byte_is_rejected() {
 
 // ----- shared team vault: write lock, merging save, refresh ----------------------------
 
-/// A team vault (`vault_id` set, format version 3) with the sessions S1 and S2, written
+/// A team vault (`vault_id` set, format version 4) with the sessions S1 and S2, written
 /// by `setup@pc0`.
 fn team_vault(dir: &Path) -> (PathBuf, Uuid, Uuid) {
     let p = vault_path(dir);
@@ -434,7 +434,7 @@ fn team_vault(dir: &Path) -> (PathBuf, Uuid, Uuid) {
     let ids = (s1.id, s2.id);
     v.data.sessions.extend([s1, s2]);
     v.save().unwrap();
-    assert_eq!(version_byte(&p), 3);
+    assert_eq!(version_byte(&p), 4);
     (p, ids.0, ids.1)
 }
 
@@ -537,7 +537,7 @@ fn legacy_vault_without_id_still_reports_conflict() {
     let d = on_disk(&p, "pw");
     assert_eq!(d.sessions.len(), 1);
     assert_eq!(d.sessions[0].name, "from-a");
-    assert_eq!(version_byte(&p), 1, "written as in 1.1");
+    assert_eq!(version_byte(&p), 4, "written as format 4");
 }
 
 #[test]
@@ -557,7 +557,7 @@ fn legacy_change_on_a_file_a_colleague_converted_is_merged() {
     a.data.vault_id = Some(team_id);
     find_mut(&mut a, id1).host = "from-a.example".into();
     a.save().unwrap();
-    assert_eq!(version_byte(&p), 3);
+    assert_eq!(version_byte(&p), 4);
     find_mut(&mut c, id2).host = "from-c.example".into();
 
     let out = c.save().unwrap();
@@ -568,7 +568,7 @@ fn legacy_change_on_a_file_a_colleague_converted_is_merged() {
     assert_eq!(d.vault_id, Some(team_id));
     assert_eq!(find(&d, id1).host, "from-a.example");
     assert_eq!(find(&d, id2).host, "from-c.example");
-    assert_eq!(version_byte(&p), 3, "still a team vault");
+    assert_eq!(version_byte(&p), 4, "still a team vault");
 }
 
 #[test]
@@ -1055,7 +1055,7 @@ fn replace_content_keeps_the_vault_id() {
     let (p, _, _) = team_vault(dir.path());
     let mut a = opened_by(&p, "a@pc1");
     let id = a.data.vault_id;
-    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None };
+    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
     let backup = VaultData {
         vault_id: Some(Uuid::new_v4()),
         folders: vec![folder],
@@ -1076,7 +1076,7 @@ fn replace_content_keeps_the_vault_id() {
     assert_eq!(d.vault_id, id);
     assert_eq!(d.sessions[0].name, "from-backup");
     assert_eq!(d.known_hosts[0].host, "web01");
-    assert_eq!(version_byte(&p), 3);
+    assert_eq!(version_byte(&p), 4);
 }
 
 #[test]

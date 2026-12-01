@@ -398,7 +398,7 @@ mod tests {
     use crate::Secret;
 
     fn folder(name: &str) -> Folder {
-        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None }
+        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None, icon: None, color: None }
     }
 
     fn session(name: &str) -> Session {

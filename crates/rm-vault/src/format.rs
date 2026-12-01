@@ -3,7 +3,7 @@
 //! ```text
 //! off  len  field
 //! 0    8    magic          b"RMVAULT\0"
-//! 8    2    version        = 1
+//! 8    2    version        = 1..4 (4 = 1.5: audit log and folder icons)
 //! 10   1    kdf_id         = 1 (Argon2id v1.3)
 //! 11   4    m_cost_kib
 //! 15   4    t_cost
@@ -30,8 +30,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// 1: original format. 2: same layout, used for vaults with central credentials so that
 /// RAK 1.0 (which knows only 1) refuses them instead of dropping data on save.
 /// 3: team vaults (`vault_id` set), so that older versions refuse them.
-pub(crate) const FORMAT_VERSION: u16 = 3;
-/// The format version of team vaults.
+/// 4: 1.5: audit log and folder icons. Every save writes 4, so that 1.4 refuses the file
+/// instead of dropping the new fields.
+pub(crate) const FORMAT_VERSION: u16 = 4;
+/// The format version of team vaults (1.4); files at this version are still recognised
+/// as team files when reading and merging.
 pub(crate) const TEAM_VERSION: u16 = 3;
 const KDF_ARGON2ID: u8 = 1;
 const PREFIX_LEN: usize = 55;
@@ -56,7 +59,7 @@ pub(crate) struct Header {
     pub revision: u64,
     /// Wrap per format version (index = version - 1). The one of `version` is always
     /// present; the others only where the KEK was known (create, open, password change).
-    pub wraps: [Option<Wrap>; 3],
+    pub wraps: [Option<Wrap>; 4],
 }
 
 impl Header {
@@ -64,16 +67,10 @@ impl Header {
         self.wraps[usize::from(self.version) - 1].as_ref().expect("wrap of the header's own version")
     }
 
-    /// The header to write `data` with: version 3 for a team vault, 2 if it uses central
-    /// credentials, else 1.
-    pub(crate) fn for_data(&self, data: &VaultData) -> Result<Header, VaultError> {
-        let version = if data.vault_id.is_some() {
-            TEAM_VERSION
-        } else if data.needs_v2() {
-            2
-        } else {
-            1
-        };
+    /// The header to write `data` with: every save writes version 4 (1.5), for team and
+    /// personal vaults alike.
+    pub(crate) fn for_data(&self, _data: &VaultData) -> Result<Header, VaultError> {
+        let version = FORMAT_VERSION;
         if self.wraps[usize::from(version) - 1].is_none() {
             return Err(VaultError::Corrupt);
         }
@@ -106,7 +103,7 @@ impl Header {
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
-        let mut wraps = [None, None, None];
+        let mut wraps = [None, None, None, None];
         wraps[usize::from(version) - 1] =
             Some(Wrap { nonce: bytes[55..79].try_into().unwrap(), wrapped: bytes[79..127].try_into().unwrap() });
         Ok(Header {
@@ -166,6 +163,7 @@ pub(crate) fn new_header(
         Some(wrap_for(1, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(2, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(3, &kek, &dek, &kdf, &salt)?),
+        Some(wrap_for(4, &kek, &dek, &kdf, &salt)?),
     ];
     Ok((Header { version: 1, kdf, salt, revision: 0, wraps }, dek))
 }
@@ -242,7 +240,7 @@ pub(crate) fn decode(
     dek.copy_from_slice(&dek_vec);
     let (mut header, data) = decode_with_dek(bytes, &dek)?;
     // The KEK is known only now: prepare the wraps of the other versions, so a later save
-    // can switch between 1, 2 and 3 without asking for the password.
+    // can switch between 1 to 4 without asking for the password.
     for other in (1..=FORMAT_VERSION).filter(|v| *v != header.version) {
         header.wraps[usize::from(other) - 1] = Some(wrap_for(other, &kek, &dek, &header.kdf, &header.salt)?);
     }
@@ -379,7 +377,7 @@ mod tests {
             modified_ms: 0,
             modified_by: None,
         });
-        let bytes = encode(&h.for_data(&data).unwrap(), &dek, &data).unwrap();
+        let bytes = encode(&Header { version: 2, ..h.clone() }, &dek, &data).unwrap();
         assert!(matches!(Header::parse_with_max(&bytes, 1), Err(VaultError::UnsupportedVersion(2))));
         assert!(Header::parse(&bytes).is_ok());
     }
@@ -409,8 +407,8 @@ mod tests {
     #[test]
     fn future_version_rejected() {
         let mut b = sealed("pw", &data_with(1));
-        b[8] = 4;
-        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(4))));
+        b[8] = 5;
+        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion( 5))));
     }
 
     fn version_of(bytes: &[u8]) -> u16 {
@@ -424,49 +422,31 @@ mod tests {
     }
 
     #[test]
-    fn v3_written_when_vault_id_is_set() {
+    fn vault_id_round_trips_in_a_v4_file() {
         let (h, dek) = new_header("pw", fast()).unwrap();
         let d = team_data();
         let b = encode(&h.for_data(&d).unwrap(), &dek, &d).unwrap();
-        assert_eq!(version_of(&b), 3);
+        assert_eq!(version_of(&b), 4);
         let (_, _, back) = decode(&b, "pw").unwrap();
         assert_eq!(back.vault_id, d.vault_id);
-    }
-
-    #[test]
-    fn without_vault_id_versions_1_and_2_stay() {
-        let (h, dek) = new_header("pw", fast()).unwrap();
-        let plain = data_with(1);
-        assert_eq!(version_of(&encode(&h.for_data(&plain).unwrap(), &dek, &plain).unwrap()), 1);
-        let mut cred = data_with(1);
-        cred.credentials.push(crate::Credential {
-            id: Uuid::new_v4(),
-            name: "c".into(),
-            username: "u".into(),
-            password: Secret::new("p".into()),
-            notes: String::new(),
-            modified_ms: 0,
-            modified_by: None,
-        });
-        assert_eq!(version_of(&encode(&h.for_data(&cred).unwrap(), &dek, &cred).unwrap()), 2);
     }
 
     #[test]
     fn v3_refused_by_a_reader_that_knows_only_2() {
         let (h, dek) = new_header("pw", fast()).unwrap();
         let d = team_data();
-        let b = encode(&h.for_data(&d).unwrap(), &dek, &d).unwrap();
+        let b = encode(&Header { version: 3, ..h.clone() }, &dek, &d).unwrap();
         assert!(matches!(Header::parse_with_max(&b, 2), Err(VaultError::UnsupportedVersion(3))));
     }
 
     #[test]
-    fn v1_file_opens_and_saves_as_v3_after_vault_id() {
+    fn v1_file_becomes_a_team_vault_at_v4() {
         let old = sealed("pw", &data_with(1));
         assert_eq!(version_of(&old), 1);
         let (h, dek, mut data) = decode(&old, "pw").unwrap();
         data.vault_id = Some(Uuid::from_u128(5));
         let b = encode(&h.for_data(&data).unwrap(), &dek, &data).unwrap();
-        assert_eq!(version_of(&b), 3);
+        assert_eq!(version_of(&b), 4);
         let (_, _, back) = decode(&b, "pw").unwrap();
         assert_eq!(back.vault_id, Some(Uuid::from_u128(5)));
     }
@@ -540,5 +520,73 @@ mod tests {
     fn nfc_and_nfd_passwords_are_equivalent() {
         let b = sealed("M\u{fc}ller", &data_with(1));
         assert!(decode(&b, "Mu\u{308}ller").is_ok());
+    }
+
+    #[test]
+    fn every_save_writes_version_4() {
+        let (h, dek) = new_header("pw", fast()).unwrap();
+        for d in [data_with(1), team_data()] {
+            assert_eq!(h.for_data(&d).unwrap().version, 4);
+            assert_eq!(version_of(&encode(&h.for_data(&d).unwrap(), &dek, &d).unwrap()), 4);
+        }
+    }
+
+    #[test]
+    fn v4_file_is_refused_by_a_version3_reader() {
+        let (h, dek) = new_header("pw", fast()).unwrap();
+        let d = data_with(1);
+        let b = encode(&h.for_data(&d).unwrap(), &dek, &d).unwrap();
+        assert!(matches!(Header::parse_with_max(&b, 3), Err(VaultError::UnsupportedVersion(4))));
+    }
+
+    #[test]
+    fn v1_v2_v3_files_still_open_and_save_as_v4() {
+        let (h, dek) = new_header("pw", fast()).unwrap();
+        for version in 1..=3u16 {
+            let mut d = data_with(1);
+            if version == 3 {
+                d.vault_id = Some(Uuid::from_u128(9));
+            }
+            let old = encode(&Header { version, ..h.clone() }, &dek, &d).unwrap();
+            assert_eq!(version_of(&old), version);
+            let (h2, dek2, data) = decode(&old, "pw").unwrap();
+            assert_eq!(data, d);
+            let b = encode(&h2.for_data(&data).unwrap(), &dek2, &data).unwrap();
+            assert_eq!(version_of(&b), 4);
+            assert_eq!(decode(&b, "pw").unwrap().2, d);
+        }
+    }
+
+    #[test]
+    fn folder_icon_and_color_round_trip_and_unknown_keys_survive() {
+        let mut d = data_with(1);
+        d.folders.push(Folder {
+            id: Uuid::from_u128(3),
+            parent: None,
+            name: "f".into(),
+            modified_ms: 1,
+            modified_by: None,
+            icon: Some("rocket".into()),
+            color: Some("magenta".into()),
+        });
+        let b = sealed("pw", &d);
+        let (_, _, back) = decode(&b, "pw").unwrap();
+        assert_eq!(back.folders[0].icon.as_deref(), Some("rocket"));
+        assert_eq!(back.folders[0].color.as_deref(), Some("magenta"));
+    }
+
+    #[test]
+    fn folder_without_icon_fields_reads_as_none() {
+        #[derive(serde::Serialize)]
+        struct OldFolder {
+            id: Uuid,
+            parent: Option<Uuid>,
+            name: String,
+            modified_ms: i64,
+            modified_by: Option<String>,
+        }
+        let old = OldFolder { id: Uuid::from_u128(1), parent: None, name: "f".into(), modified_ms: 1, modified_by: None };
+        let f: Folder = rmp_serde::from_slice(&rmp_serde::to_vec_named(&old).unwrap()).unwrap();
+        assert_eq!((f.icon, f.color), (None, None));
     }
 }

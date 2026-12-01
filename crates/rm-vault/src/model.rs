@@ -77,7 +77,19 @@ pub struct Folder {
     /// Who changed this entry last (team vaults).
     #[serde(default)]
     pub modified_by: Option<String>,
+    /// Icon key (`FOLDER_ICONS`); an unknown key from a newer version is kept as read.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Colour key (`FOLDER_COLORS`); an unknown key is kept as read.
+    #[serde(default)]
+    pub color: Option<String>,
 }
+
+/// The folder icon keys a new value may use. Absent = `folder`.
+pub const FOLDER_ICONS: [&str; 10] =
+    ["folder", "company", "site", "datacenter", "cloud", "network", "customer", "lab", "security", "home"];
+/// The folder colour keys a new value may use. Absent = no colour.
+pub const FOLDER_COLORS: [&str; 8] = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -1264,7 +1264,7 @@ impl VaultService {
                 me
             }
             None => {
-                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None };
+                let f = Folder { id: Uuid::new_v4(), parent, name, modified_ms: now_ms(), modified_by: None, icon: None, color: None };
                 let new_id = f.id;
                 self.vault_mut()?.data.folders.push(f);
                 new_id
@@ -3034,7 +3034,7 @@ mod tests {
         let p = f.vault_dir.join("main.rmvault");
         // someone else writes the file
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -3126,7 +3126,7 @@ mod tests {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -3636,10 +3636,10 @@ mod tests {
         assert_eq!(f.svc.session_save(edited(ssh("web"), &id)).unwrap_err().code, "vault.upgrade_question");
         assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "the change stays in memory");
         assert!(UnlockedVault::open(&p, "master").unwrap().data.sessions.is_empty(), "nothing written yet");
-        assert_eq!(format_version(&p), 1);
+        assert_eq!(format_version(&p), 4);
 
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 3);
+        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_some());
         assert_eq!(v.data.sessions[0].id.to_string(), id);
@@ -3658,7 +3658,7 @@ mod tests {
         f.svc.vault_open(&p, "master").unwrap();
         assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(false).unwrap();
-        assert_eq!(format_version(&p), 1);
+        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_none());
         assert_eq!(v.data.sessions.len(), 1);
@@ -3666,7 +3666,7 @@ mod tests {
         f.svc.session_save(ssh("db")).unwrap();
         assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None });
+        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
         other.save().unwrap();
         assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.conflict");
         f.svc.vault_reload("master").unwrap();
@@ -3688,7 +3688,7 @@ mod tests {
         f.svc.vault_team_upgrade(false).unwrap(); // "Nein" in one window
         assert!(!f.svc.vault_status().unsaved);
         f.svc.vault_team_upgrade(true).unwrap(); // the other window's dialog still said "Ja"
-        assert_eq!(format_version(&p), 1);
+        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_none());
         assert_eq!(v.data.sessions.len(), 1);
@@ -3696,11 +3696,11 @@ mod tests {
         f.svc.vault_lock();
         f.svc.vault_open(&p, "master").unwrap();
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 1);
+        assert_eq!(format_version(&p), 4);
         // asked, then answered: converted
         assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 3);
+        assert_eq!(format_version(&p), 4);
     }
 
     fn stamp_of(f: &Fixture) -> FileStamp {
@@ -3747,6 +3747,8 @@ mod tests {
             name: "Mein".into(),
             modified_ms: 0,
             modified_by: None,
+            icon: None,
+            color: None,
         });
         f.svc.unsaved = true;
         assert!(f.svc.watch_target().is_none());
@@ -3858,7 +3860,7 @@ mod tests {
     fn new_vault_is_a_team_vault_without_asking() {
         let mut f = fixture();
         f.svc.vault_create(&f.path(), "master").unwrap();
-        assert_eq!(format_version(&f.path()), 3, "team format from the start");
+        assert_eq!(format_version(&f.path()), 4, "team vault from the start");
         assert!(UnlockedVault::open(&f.path(), "master").unwrap().data.vault_id.is_some());
         let id = f.svc.session_save(ssh("web")).unwrap();
         assert_eq!(UnlockedVault::open(&f.path(), "master").unwrap().data.sessions.len(), 1);

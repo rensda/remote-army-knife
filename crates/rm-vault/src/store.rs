@@ -379,6 +379,18 @@ impl UnlockedVault {
         Ok(on_disk)
     }
 
+    /// Whether the file on disk is a team vault: version 3 (1.4) says so itself; from version 4
+    /// on every file has the same version, so the payload says (readable only with our key).
+    fn their_file_is_team(&self, bytes: &[u8], header: &Result<Header, VaultError>) -> bool {
+        match header {
+            Ok(h) if h.version == TEAM_VERSION => true,
+            Ok(h) if h.version > TEAM_VERSION => {
+                self.same_key(h) && decode_with_dek(bytes, &self.dek).is_ok_and(|(_, d)| d.vault_id.is_some())
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a file header uses this vault's data key. Salt and KDF parameters change
     /// with every new key (password change), so they identify it.
     fn same_key(&self, h: &Header) -> bool {
@@ -432,7 +444,7 @@ impl UnlockedVault {
             // team vault meanwhile (rollout day): then it is merged like a team save, and the
             // merge takes over their `vault_id`.
             let their_header = Header::parse(&previous);
-            if self.data.vault_id.is_none() && !their_header.as_ref().is_ok_and(|h| h.version >= TEAM_VERSION) {
+            if self.data.vault_id.is_none() && !self.their_file_is_team(&previous, &their_header) {
                 return Err(VaultError::Conflict);
             }
             if !self.same_key(&their_header?) {
@@ -666,7 +678,7 @@ mod tests {
     }
 
     fn folder(name: &str) -> Folder {
-        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None }
+        Folder { id: Uuid::new_v4(), parent: None, name: name.into(), modified_ms: 1, modified_by: None, icon: None, color: None }
     }
 
     fn names(d: &VaultData) -> Vec<String> {
