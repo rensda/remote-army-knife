@@ -24,7 +24,7 @@ Folder tree, change log and XML import/export (plan 13). **The vault format chan
 - Hash chain inside the encrypted vault. Each PC remembers the newest entry it has seen and warns (dialog and status bar) if one it saw was rewritten or deleted; "Hinweis gesehen" (native confirmation) acknowledges it for this PC.
 - Retention: 730 days and 50,000 entries by default, at least 90 days and 1,000 entries; lowering asks in a window of RAK and is logged ("Aufbewahrung…").
 - Limits: `user@PC` is self-reported; someone with the master password can forge new entries or fake a plausible pruning. Detected is deleting or rewriting entries this PC already saw.
-- Measured with 50,000 entries and 2,000 sessions: file size and save time in `docs/superpowers/spikes/2026-12-01-plan13-acceptance.md`.
+- Measured with a full log (50,000 entries) and 2,000 sessions: the vault file is about 16.5 MiB and one save takes about 0.17 s on a local disk (details in `docs/superpowers/spikes/2026-12-01-plan13-acceptance.md`). On a network share each save transfers that file.
 
 ### XML import and export
 

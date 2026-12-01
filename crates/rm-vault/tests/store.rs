@@ -1480,10 +1480,11 @@ fn audit_size_and_save_time() {
     use rm_vault::audit::{chain, AuditAction, AuditKind, FieldChange, PendingEntry};
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
-    let mut v = UnlockedVault::create(&p, "pw", KdfParams::DEFAULT).unwrap();
+    let mut data = VaultData::default();
     for i in 0..2_000 {
-        v.data.sessions.push(session(&format!("server-{i:04}")));
+        data.sessions.push(session(&format!("server-{i:04}")));
     }
+    let start = now_ms() - 5 * 86_400_000;
     let mut log = Vec::new();
     for i in 0..50_000u64 {
         let pending = PendingEntry {
@@ -1497,13 +1498,17 @@ fn audit_size_and_save_time() {
             ],
             note: None,
         };
-        chain(&mut log, vec![pending], "user@PC", 1_700_000_000_000 + i as i64);
+        chain(&mut log, vec![pending], "user@PC", start + i as i64);
     }
-    v.data.audit = log;
+    data.audit = log;
+    let mut v = UnlockedVault::create_with(&p, "pw", KdfParams::DEFAULT, data).unwrap();
     let t = std::time::Instant::now();
+    v.data.sessions[0].notes = "first".into();
     v.save().unwrap();
     let first = t.elapsed();
     let size = fs::metadata(&p).unwrap().len();
+    let count = UnlockedVault::open(&p, "pw").unwrap().data.audit.len();
+    assert!(count >= 50_000, "audit log was shrunk: {count}");
     let mut times = Vec::new();
     for i in 0..5 {
         v.data.sessions[0].notes = format!("change {i}");
@@ -1512,6 +1517,6 @@ fn audit_size_and_save_time() {
         times.push(t.elapsed());
     }
     let max = times.iter().max().unwrap();
-    println!("AUDIT-MEASURE: entries=50000 sessions=2000 file_bytes={size} ({:.2} MiB) first_save={first:?} later_saves={times:?} max={max:?}", size as f64 / 1_048_576.0);
+    println!("AUDIT-MEASURE: audit_entries_on_disk={count} sessions=2000 file_bytes={size} ({:.2} MiB) first_save={first:?} later_saves={times:?} max={max:?}", size as f64 / 1_048_576.0);
     assert!(*max < Duration::from_secs(2) && first < Duration::from_secs(2), "a save takes more than 2 s");
 }
