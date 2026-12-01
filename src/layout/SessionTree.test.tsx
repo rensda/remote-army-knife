@@ -119,3 +119,100 @@ test("unknown icon key renders default folder icon", () => {
   expect(icon).toHaveAttribute("data-icon", "folder");
   expect(icon?.className).toBe("folder-icon");
 });
+
+// ---- Favorites folder ----
+
+const fav = (id: string, name: string, folderId: string | null): SessionSummary => ({
+  ...session(id, name, folderId),
+  favorite: true,
+});
+
+function setupFav(sessions: SessionSummary[], settings: Partial<import("../types").Settings> = {}) {
+  const saveSettings = vi.fn(async () => {});
+  useVault.setState({
+    tree: { folders: [{ id: "f1", parentId: null, name: "Prod" }], sessions },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true, ...settings },
+    saveSettings,
+  });
+  const props = {
+    searchRef: createRef<HTMLInputElement>(),
+    selection: null,
+    onSelect: vi.fn(),
+    onConnect: vi.fn(),
+    onQuickConnect: vi.fn(),
+    onContextMenu: vi.fn(),
+    onMoveSession: vi.fn(),
+    onMoveFolder: vi.fn(),
+    onFavorite: vi.fn(),
+  };
+  const view = render(<SessionTree {...props} />);
+  return { props, saveSettings, ...view };
+}
+
+test("Favorites folder lists favourites on top, hidden when there are none", () => {
+  const none = setupFav([session("s1", "db01", null)]);
+  expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+  none.unmount();
+  setupFav([session("s1", "aaa", null), fav("s2", "zzz", "f1")]);
+  const rows = screen.getAllByRole("treeitem");
+  expect(rows[0]).toHaveTextContent("Favorites");
+  expect(rows[0]).toHaveAttribute("data-drop", "favorites");
+  expect(rows[1]).toHaveTextContent("zzz");
+  expect(screen.getAllByText("zzz")).toHaveLength(2); // also at its real place
+});
+
+test("Favorites folder has no folder context menu and collapse is saved", () => {
+  const { props, saveSettings } = setupFav([fav("s2", "zzz", null)]);
+  fireEvent.contextMenu(screen.getByText("Favorites"));
+  expect(props.onContextMenu).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Favorites").closest("[role=treeitem]")!.querySelector(".twisty")!);
+  expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ favoritesCollapsed: true }));
+  expect(screen.getAllByText("zzz")).toHaveLength(1);
+});
+
+test("Favorites starts collapsed from settings", () => {
+  setupFav([fav("s2", "zzz", null)], { favoritesCollapsed: true });
+  expect(screen.getAllByText("zzz")).toHaveLength(1);
+});
+
+test("a favourite row in Favorites connects on double click and opens the session menu", () => {
+  const { props } = setupFav([fav("s2", "zzz", "f1")], { favoritesCollapsed: false });
+  const row = screen.getAllByText("zzz")[0];
+  fireEvent.doubleClick(row);
+  expect(props.onConnect).toHaveBeenCalledWith("s2");
+  fireEvent.contextMenu(row);
+  expect(props.onContextMenu).toHaveBeenCalledWith({ kind: "session", id: "s2" }, expect.any(Number), expect.any(Number));
+});
+
+test("dropping a session on Favorites marks it favourite", () => {
+  const { props } = setupFav([session("s1", "db01", null), fav("s9", "other", null)]);
+  drag(screen.getByText("db01"), screen.getByText("Favorites"));
+  expect(props.onFavorite).toHaveBeenCalledWith("s1");
+  expect(props.onMoveSession).not.toHaveBeenCalled();
+});
+
+test("dropping from Favorites onto Favorites or elsewhere does not move the session", () => {
+  const { props } = setupFav([fav("s2", "zzz", null)]);
+  const fromFav = screen.getAllByText("zzz")[0];
+  drag(fromFav, screen.getByText("Favorites"));
+  drag(fromFav, screen.getByText("Prod"));
+  drag(fromFav, screen.getByRole("tree"));
+  expect(props.onMoveSession).not.toHaveBeenCalled();
+  expect(props.onFavorite).not.toHaveBeenCalled();
+});
+
+test("a folder dropped on Favorites does nothing", () => {
+  const { props } = setupFav([fav("s2", "zzz", null)]);
+  drag(screen.getByText("Prod"), screen.getByText("Favorites"));
+  expect(props.onMoveFolder).not.toHaveBeenCalled();
+});
+
+test("search filters the Favorites folder too", () => {
+  setupFav([fav("s2", "zzz", "f1"), fav("s3", "qqq", null)]);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zzz" } });
+  expect(screen.getByText("Favorites")).toBeInTheDocument();
+  expect(screen.queryByText("qqq")).not.toBeInTheDocument();
+  expect(screen.getAllByText("zzz")).toHaveLength(2);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nomatch" } });
+  expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+});

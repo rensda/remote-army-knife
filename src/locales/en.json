@@ -206,7 +206,10 @@
     "search_placeholder": "Search or user@host …",
     "empty": "No sessions yet. Use Session → New session.",
     "no_results": "No matches. Press Enter to connect to “{{query}}”.",
-    "root": "Top level"
+    "root": "Top level",
+    "favorites": "Favorites",
+    "sidebar_toggle": "Show or hide sidebar ({{keys}})",
+    "sidebar_keys": "Ctrl+Shift+B"
   },
   "tabs": {
     "not_implemented": "{{protocol}} connections are not available in this version yet.",

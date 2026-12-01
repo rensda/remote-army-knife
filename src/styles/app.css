@@ -1176,3 +1176,39 @@ table.audit-table td {
   border-radius: 50%;
   background: currentColor;
 }
+
+.fav-icon {
+  color: #eab308;
+}
+
+/* Top row: the sidebar button stays put whether the sidebar is shown or not. */
+.main-top {
+  display: flex;
+  flex: none;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.main-top .tabbar {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+
+.sidebar-toggle {
+  flex: none;
+  width: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sidebar-toggle:hover,
+.sidebar-toggle[aria-pressed="true"] {
+  color: var(--text, inherit);
+}

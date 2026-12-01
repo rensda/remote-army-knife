@@ -34,7 +34,7 @@ import MenuBar, { type MenuDef } from "./MenuBar";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
-import { primaryMod, shortcutLabel } from "../lib/platform";
+import { isMac, primaryMod, shortcutLabel } from "../lib/platform";
 
 interface Props {
   onNewVault: () => void;
@@ -80,7 +80,7 @@ function newTabId(): string {
 
 export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
   const { t } = useTranslation();
-  const { tree, status, lock, mutate } = useVault();
+  const { tree, status, lock, mutate, settings, saveSettings } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -89,7 +89,25 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const [dialog, setDialog] = useState<Dialog>(null);
   const [editing, setEditing] = useState<EditTarget>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebar, setSidebarState] = useState(settings?.sidebarVisible !== false);
+  // The settings may arrive after the first render (loaded at the start).
+  useEffect(() => setSidebarState(settings?.sidebarVisible !== false), [settings?.sidebarVisible]);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const sidebarRef = useRef(sidebar);
+  sidebarRef.current = sidebar;
+  /** Show or hide the sidebar and remember it in the local settings. */
+  const setSidebar = useCallback(
+    (v: boolean | ((old: boolean) => boolean)) => {
+      const next = typeof v === "function" ? v(sidebarRef.current) : v;
+      if (next === sidebarRef.current) return;
+      sidebarRef.current = next;
+      setSidebarState(next);
+      const cur = settingsRef.current;
+      if (cur) void saveSettings({ ...cur, sidebarVisible: next }).catch(() => {});
+    },
+    [saveSettings],
+  );
   const [width, setWidth] = useState(loadSidebarWidth);
 
   const run = useCallback(
@@ -367,7 +385,12 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       }
       if (!primaryMod(e)) return;
       const k = e.key.toLowerCase();
-      if (k === "l") {
+      if (k === "b") {
+        // Ctrl/⌘+Shift+B only: terminals use plain Ctrl+B (tmux prefix).
+        if (!e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        setSidebar((v) => !v);
+      } else if (k === "l") {
         e.preventDefault();
         lock();
       } else if (k === "t") {
@@ -381,7 +404,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lock, locked]);
+  }, [lock, locked, setSidebar]);
 
   // Sidebar resize.
   const startResize = (e: React.MouseEvent) => {
@@ -405,6 +428,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+
+  const sidebarToggleTitle = t("tree.sidebar_toggle", {
+    keys: isMac() ? "⌘⇧B" : t("tree.sidebar_keys"),
+  });
 
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
   // Questions of the active tab (host key, login), oldest first.
@@ -436,6 +463,29 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           </button>
         </div>
       )}
+      <div className="main-top">
+        <button
+          className="sidebar-toggle"
+          type="button"
+          aria-label={sidebarToggleTitle}
+          title={sidebarToggleTitle}
+          aria-pressed={sidebar}
+          onClick={() => setSidebar((v) => !v)}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+            <path d="M6 2.5v11" />
+            {sidebar && <path d="M2.5 4.5h2.5M2.5 6.5h2.5M2.5 8.5h2.5" strokeWidth="1" />}
+          </svg>
+        </button>
+        <TabBar
+          onTabContextMenu={openTabMenu}
+          onNewTab={() => {
+            setSidebar(true);
+            setTimeout(() => searchRef.current?.focus());
+          }}
+        />
+      </div>
       <div className="main-body">
         {sidebar && (
           <>
@@ -448,6 +498,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
                 onQuickConnect={quickConnect}
                 onContextMenu={openContextMenu}
                 onMoveSession={(id, folderId) => run(() => api.sessionMove(id, folderId))}
+                onFavorite={(id) => {
+                  if (!session(id)?.favorite) void run(() => api.sessionSetFavorite(id, true));
+                }}
                 onMoveFolder={(id, parentId) => {
                   const f = folder(id);
                   if (f) run(() => api.folderSave(id, parentId, f.name, f.icon ?? null, f.color ?? null));
@@ -458,13 +511,6 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           </>
         )}
         <main className="tab-area">
-          <TabBar
-            onTabContextMenu={openTabMenu}
-            onNewTab={() => {
-              setSidebar(true);
-              setTimeout(() => searchRef.current?.focus());
-            }}
-          />
           <div className="tab-content">
             {/* All tabs stay mounted so their connections keep running; only the active one is visible. */}
             {tabs.tabs.map((tb) => {

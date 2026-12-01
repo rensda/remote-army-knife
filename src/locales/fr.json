@@ -206,7 +206,10 @@
     "search_placeholder": "Rechercher ou user@host …",
     "empty": "Aucune session. Utilisez Session → Nouvelle session.",
     "no_results": "Aucun résultat. Appuyez sur Entrée pour vous connecter à « {{query}} ».",
-    "root": "Niveau supérieur"
+    "root": "Niveau supérieur",
+    "favorites": "Favoris",
+    "sidebar_toggle": "Afficher ou masquer la barre latérale ({{keys}})",
+    "sidebar_keys": "Ctrl+Maj+B"
   },
   "tabs": {
     "not_implemented": "Les connexions {{protocol}} ne sont pas encore disponibles dans cette version.",

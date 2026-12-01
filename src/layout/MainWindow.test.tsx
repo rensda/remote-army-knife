@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import MainWindow from "./MainWindow";
@@ -371,4 +371,55 @@ test("the folder dialog offers icon and colour and keeps the stored keys when un
   await userEvent.click(within(dlg).getByRole("button", { name: "OK" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith("f2", null, "Zwei", "future-icon", "blue"));
   save.mockRestore();
+});
+
+// ---- sidebar toggle button ----
+
+function sidebarSetup(settings: Partial<import("../types").Settings> = {}) {
+  const saveSettings = vi.fn(async () => {});
+  useTabs.setState({ tabs: [], activeId: null });
+  useVault.setState({
+    status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
+    tree: { folders: [], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true, ...settings },
+    saveSettings,
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  return saveSettings;
+}
+
+const toggleButton = () => screen.getByRole("button", { name: /Show or hide sidebar/ });
+
+test("sidebar button stays at the same screen position when hidden and shown", async () => {
+  sidebarSetup();
+  const btn = toggleButton();
+  expect(btn).toHaveAttribute("title", "Show or hide sidebar (Ctrl+Shift+B)");
+  expect(btn.closest(".sidebar-wrap")).toBeNull();
+  expect(document.querySelector(".sidebar")).not.toBeNull();
+  await userEvent.click(btn);
+  expect(document.querySelector(".sidebar")).toBeNull();
+  expect(toggleButton()).toBe(btn); // same element, same place in the layout
+  expect(btn.parentElement?.firstElementChild).toBe(btn);
+  await userEvent.click(btn);
+  expect(document.querySelector(".sidebar")).not.toBeNull();
+  expect(toggleButton()).toBe(btn);
+});
+
+test("Ctrl+Shift+B toggles the sidebar and Ctrl+B does not", () => {
+  sidebarSetup();
+  fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+  expect(document.querySelector(".sidebar")).not.toBeNull();
+  fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true });
+  expect(document.querySelector(".sidebar")).toBeNull();
+  fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true });
+  expect(document.querySelector(".sidebar")).not.toBeNull();
+});
+
+test("sidebar state is saved and restored from settings", async () => {
+  const save = sidebarSetup();
+  await userEvent.click(toggleButton());
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ sidebarVisible: false }));
+  cleanup();
+  sidebarSetup({ sidebarVisible: false });
+  expect(document.querySelector(".sidebar")).toBeNull();
 });

@@ -206,7 +206,10 @@
     "search_placeholder": "Suchen oder user@host …",
     "empty": "Noch keine Sitzungen. Sitzung → Neue Sitzung.",
     "no_results": "Keine Treffer. Enter verbindet mit „{{query}}“.",
-    "root": "Oberste Ebene"
+    "root": "Oberste Ebene",
+    "favorites": "Favoriten",
+    "sidebar_toggle": "Seitenleiste ein-/ausblenden ({{keys}})",
+    "sidebar_keys": "Strg+Umschalt+B"
   },
   "tabs": {
     "not_implemented": "{{protocol}}-Verbindungen sind in dieser Version noch nicht verfügbar.",

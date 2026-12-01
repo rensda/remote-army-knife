@@ -148,6 +148,10 @@ pub struct Settings {
     pub update_check_on_start: bool,
     /// When this PC last asked GitHub (ms since 1970, UTC). Owned by the core.
     pub update_last_check_ms: Option<i64>,
+    /// The sidebar (session tree) is shown. Default on.
+    pub sidebar_visible: bool,
+    /// The virtual "Favorites" folder at the top of the tree is collapsed. Default off.
+    pub favorites_collapsed: bool,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -375,6 +379,8 @@ impl Default for Settings {
             binding_baseline: HashSet::new(),
             update_check_on_start: true,
             update_last_check_ms: None,
+            sidebar_visible: true,
+            favorites_collapsed: false,
         }
     }
 }
@@ -728,6 +734,25 @@ mod tests {
     }
 
     #[test]
+    fn settings_default_sidebar_visible_true() {
+        let d = Settings::default();
+        assert!(d.sidebar_visible);
+        assert!(!d.favorites_collapsed);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), br#"{"language":"de"}"#).unwrap();
+        let s = Settings::load(dir.path());
+        assert_eq!(s.language.as_deref(), Some("de"));
+        assert!(s.sidebar_visible, "a file without the field loads with the default");
+        assert!(!s.favorites_collapsed);
+        let off = Settings { sidebar_visible: false, favorites_collapsed: true, ..Settings::default() };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["sidebarVisible"], false);
+        assert_eq!(v["favoritesCollapsed"], true);
+        off.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()), off);
+    }
+
+    #[test]
     fn settings_default_check_on_start_is_true() {
         assert!(Settings::default().update_check_on_start);
         assert_eq!(Settings::default().update_last_check_ms, None);
@@ -791,11 +816,13 @@ mod tests {
                 "autolockMinutes",
                 "bindingBaseline",
                 "copyOnSelect",
+                "favoritesCollapsed",
                 "language",
                 "marks",
                 "pendingRecovery",
                 "personal",
                 "recentVaults",
+                "sidebarVisible",
                 "updateCheckOnStart",
                 "updateLastCheckMs"
             ]
@@ -978,7 +1005,7 @@ mod tests {
         s.personal_session_mut(vault, session).font_size = Some(18);
         s.save(dir.path()).unwrap();
         let json = fs::read_to_string(dir.path().join("settings.json")).unwrap();
-        assert!(json.contains("\"fontSize\": 18") && !json.contains("favorite"), "{json}");
+        assert!(json.contains("\"fontSize\": 18") && !json.contains("\"favorite\""), "{json}");
         let loaded = Settings::load(dir.path());
         assert_eq!(loaded.personal_session(vault, session).and_then(|p| p.font_size), Some(18));
         assert_eq!(loaded.personal_session(Uuid::new_v4(), session), None, "another vault");

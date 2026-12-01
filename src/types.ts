@@ -372,6 +372,10 @@ export interface Settings {
   updateCheckOnStart?: boolean;
   /** Owned by the core: unix ms of the last start check. Sent back unchanged. */
   updateLastCheckMs?: number | null;
+  /** The sidebar is shown (default on; absent = on). */
+  sidebarVisible?: boolean;
+  /** The virtual Favorites folder is collapsed (default off). */
+  favoritesCollapsed?: boolean;
 }
 
 /** Result of `update_check` and payload of the `update-available` event (src-tauri/src/update). */

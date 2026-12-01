@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { usePointerDrag } from "../lib/pointerDrag";
 import { filterTree } from "../lib/treeFilter";
@@ -18,9 +18,22 @@ interface Props {
   onContextMenu: (s: Selection, x: number, y: number) => void;
   onMoveSession: (sessionId: string, folderId: string | null) => void;
   onMoveFolder: (folderId: string, parentId: string | null) => void;
+  /** A session was dropped on the Favorites folder: mark it favourite. */
+  onFavorite?: (sessionId: string) => void;
 }
 
-type DragItem = { kind: "session" | "folder"; id: string };
+type DragItem = { kind: "session" | "folder"; id: string; fromFavorites?: boolean };
+
+/** Key of the virtual Favorites folder (never a vault id). */
+const FAVORITES = "__favorites";
+
+function StarIcon() {
+  return (
+    <svg className="folder-icon fav-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor">
+      <path d="M8 1.5l2 4.3 4.5.5-3.3 3.1.9 4.6L8 11.7 3.9 14l.9-4.6L1.5 6.3l4.5-.5z" />
+    </svg>
+  );
+}
 
 /** `data-drop` of a tree drop target → folder id (`null` = top level, `undefined` = not ours). */
 function folderOfDrop(target: HTMLElement): string | null | undefined {
@@ -37,7 +50,11 @@ export default function SessionTree(props: Props) {
   const { t } = useTranslation();
   const tree = useVault((s) => s.tree);
   const [query, setQuery] = useState("");
+  const settings = useVault((s) => s.settings);
+  const saveSettings = useVault((s) => s.saveSettings);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [favCollapsed, setFavCollapsed] = useState(settings?.favoritesCollapsed ?? false);
+  useEffect(() => setFavCollapsed(settings?.favoritesCollapsed ?? false), [settings?.favoritesCollapsed]);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -74,8 +91,20 @@ export default function SessionTree(props: Props) {
       return n;
     });
 
+  const toggleFavorites = () => {
+    const next = !favCollapsed;
+    setFavCollapsed(next);
+    if (settings) void saveSettings({ ...settings, favoritesCollapsed: next }).catch(() => {});
+  };
+
   const dragItem = usePointerDrag<DragItem>({
-    onDrop: ({ kind, id }, target) => {
+    onDrop: ({ kind, id, fromFavorites }, target) => {
+      // The Favorites folder is virtual: a drop on it marks a session, a drag out of it moves nothing.
+      if (target.dataset.drop === "favorites") {
+        if (kind === "session" && !fromFavorites) props.onFavorite?.(id);
+        return;
+      }
+      if (fromFavorites) return;
       const folderId = folderOfDrop(target);
       if (folderId === undefined) return;
       if (kind === "session") props.onMoveSession(id, folderId);
@@ -83,7 +112,7 @@ export default function SessionTree(props: Props) {
     },
     onOver: (target) => {
       const f = target ? folderOfDrop(target) : undefined;
-      setDropTarget(f === undefined ? null : (f ?? "__root"));
+      setDropTarget(target?.dataset.drop === "favorites" ? FAVORITES : f === undefined ? null : (f ?? "__root"));
     },
   });
 
@@ -131,33 +160,68 @@ export default function SessionTree(props: Props) {
     }
     for (const s of sessionsByFolder.get(parentId) ?? []) {
       if (!visible.sessionIds.has(s.id)) continue;
-      out.push(
-        <div
-          key={`s-${s.id}`}
-          role="treeitem"
-          aria-selected={isSelected("session", s.id)}
-          className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
-          style={{ paddingLeft: 20 + depth * 14 }}
-          title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
-          {...dragItem({ kind: "session", id: s.id })}
-          onClick={() => props.onSelect({ kind: "session", id: s.id })}
-          onDoubleClick={() => props.onConnect(s.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            props.onSelect({ kind: "session", id: s.id });
-            props.onContextMenu({ kind: "session", id: s.id }, e.clientX, e.clientY);
-          }}
-        >
-          <span className={`badge ${s.protocol}`}>{PROTOCOL_BADGE[s.protocol]}</span>
-          <span className="tree-label">{s.name}</span>
-          {s.favorite && <span className="star">★</span>}
-        </div>,
-      );
+      out.push(sessionRow(s, depth, false));
     }
     return out;
   };
 
-  const rows = renderLevel(null, 0);
+  const sessionRow = (s: SessionSummary, depth: number, fromFavorites: boolean) => (
+    <div
+      key={`${fromFavorites ? "fs" : "s"}-${s.id}`}
+      role="treeitem"
+      aria-selected={isSelected("session", s.id)}
+      className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
+      style={{ paddingLeft: 20 + depth * 14 }}
+      title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
+      {...dragItem({ kind: "session", id: s.id, fromFavorites })}
+      onClick={() => props.onSelect({ kind: "session", id: s.id })}
+      onDoubleClick={() => props.onConnect(s.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        props.onSelect({ kind: "session", id: s.id });
+        props.onContextMenu({ kind: "session", id: s.id }, e.clientX, e.clientY);
+      }}
+    >
+      <span className={`badge ${s.protocol}`}>{PROTOCOL_BADGE[s.protocol]}</span>
+      <span className="tree-label">{s.name}</span>
+      {s.favorite && <span className="star">★</span>}
+    </div>
+  );
+
+  // The virtual Favorites folder: only with at least one (matching) favourite, always on top.
+  const favorites = tree.sessions.filter((s) => s.favorite && visible.sessionIds.has(s.id)).sort(byName);
+  const favOpen = filtering || !favCollapsed;
+  const favRows: React.ReactNode[] =
+    favorites.length === 0
+      ? []
+      : [
+          <div
+            key={FAVORITES}
+            role="treeitem"
+            aria-expanded={favOpen}
+            className={`tree-row folder${dropTarget === FAVORITES ? " drop" : ""}`}
+            style={{ paddingLeft: 6 }}
+            data-drop="favorites"
+            onDoubleClick={toggleFavorites}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              className="twisty"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavorites();
+              }}
+            >
+              {favOpen ? "▾" : "▸"}
+            </button>
+            <StarIcon />
+            <span className="tree-label">{t("tree.favorites")}</span>
+          </div>,
+          ...(favOpen ? favorites.map((s) => sessionRow(s, 1, true)) : []),
+        ];
+
+  const rows = [...favRows, ...renderLevel(null, 0)];
   const quick = filtering && visible.sessionIds.size === 0 ? parseQuickConnect(query) : null;
 
   return (

@@ -206,7 +206,10 @@
     "search_placeholder": "Cerca o user@host …",
     "empty": "Nessuna sessione. Usa Sessione → Nuova sessione.",
     "no_results": "Nessun risultato. Premi Invio per connetterti a «{{query}}».",
-    "root": "Livello principale"
+    "root": "Livello principale",
+    "favorites": "Preferiti",
+    "sidebar_toggle": "Mostra o nascondi la barra laterale ({{keys}})",
+    "sidebar_keys": "Ctrl+Maiusc+B"
   },
   "tabs": {
     "not_implemented": "Le connessioni {{protocol}} non sono ancora disponibili in questa versione.",
