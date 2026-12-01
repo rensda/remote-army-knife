@@ -2,7 +2,9 @@
 # Checks a release folder made by release-macos.sh:
 #  - RAK_<v>_universal.dmg, sbom-rust-macos.cdx.json and SHA256SUMS-macos.txt exist;
 #  - SHA256SUMS-macos.txt lists every other file, and every hash matches;
-#  - the app inside the DMG is ad-hoc signed and universal (x86_64 + arm64).
+#  - the app inside the DMG is ad-hoc signed and universal (x86_64 + arm64);
+#  - its signature has the Hardened Runtime and no weakening entitlement
+#    (check-macos-signature.sh).
 # Usage: verify-release-macos.sh <folder> [--skip-dmg-checks]
 # Exit code 0 = all good, 1 = at least one problem (each one is printed).
 set -u
@@ -65,6 +67,9 @@ if [ "$skip_dmg" -eq 0 ] && [ -n "$dmg" ]; then
       add "no .app inside the DMG"
     else
       if ! codesign -dv "$app" 2>&1 | grep -q "Signature=adhoc"; then add "app is not ad-hoc signed"; fi
+      while IFS= read -r line; do
+        [[ "$line" == PROBLEM:\ * ]] && add "${line#PROBLEM: }"
+      done < <(bash "$(dirname "$0")/check-macos-signature.sh" "$app")
       bin="$app/Contents/MacOS/RAK"
       if [ ! -f "$bin" ]; then
         add "binary missing: Contents/MacOS/RAK"

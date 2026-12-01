@@ -21,9 +21,16 @@ Updates from inside RAK (plan 12). Vaults and settings are unchanged.
 - `release-macos.sh` prints `DMG SHA-256: <hash>  RAK_<v>_universal.dmg` at the end, for that comparison.
 - **Test build:** the cargo feature `update-test` uses a local test server (`scripts/update-test-server.mjs`) and worthless test keys, and marks the window title and About dialog with "TEST-BUILD (Updates)". `release.ps1` and `release-macos.sh` refuse to build when anything mentions `update-test` or `RAK_UPDATE_TEST_URL` is set.
 
+### Security (macOS)
+
+- **Hardened Runtime is required:** the app was already signed with it (Tauri's default), so the dynamic loader ignores `DYLD_*` variables and only loads libraries signed like the app. The setting is now explicit, and the release check refuses a DMG whose app lacks it or has an entitlement that weakens it again (debugger access, `DYLD_*` variables, foreign libraries, unsigned or JIT memory).
+- **Loader variables removed at start:** `DYLD_*` and `__XPC_*` variables are removed from RAK's environment, so they reach neither processes RAK starts nor WebKit's helper processes. This is the macOS counterpart to removing `WEBVIEW2_*` on Windows.
+- Checked, nothing to change: user settings (`defaults`, command-line arguments) do not switch on WebKit's developer tools or Web Inspector in RAK. The release build never enables them, and the app has no debugger entitlement.
+
 ### Documentation
 
 - README: "Updates" (start check, setting, what is sent, verification, portable, coming from 1.3) and "Release signing (maintainers)".
+
 
 ## 1.3.0 – 2026-11-30
 
