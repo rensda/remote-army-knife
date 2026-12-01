@@ -17,6 +17,10 @@ pub const MAX_SESSIONS: usize = 20_000;
 pub const MAX_FOLDERS: usize = 5_000;
 /// Folder nesting: a top-level folder has depth 1.
 pub const MAX_DEPTH: usize = 32;
+/// Open elements of any kind: the root, [`MAX_DEPTH`] folders and a session with an end
+/// tag. One more start tag (e.g. nested unknown elements) stops the reader with `too_deep`,
+/// so a file of `<x><x><x>…` cannot grow the stack.
+const MAX_NESTING: usize = MAX_DEPTH + 2;
 /// Errors collected before the reader stops.
 pub const MAX_ERRORS: usize = 50;
 
@@ -195,7 +199,8 @@ const SESSION_ATTRS: &[&str] = &["id", "name", "protocol", "host", "port", "user
 struct Stop;
 
 enum Frame {
-    Folder(XFolder),
+    /// Boxed: keeps every frame small (unknown nesting is bounded too, see `MAX_NESTING`).
+    Folder(Box<XFolder>),
     /// A `<session>` written with an end tag: nothing may be inside.
     Session,
     /// Inside an unknown element (already reported): its content is skipped.
@@ -467,6 +472,9 @@ impl<'s> Parser<'s> {
         if self.done.is_some() {
             return Err(self.fatal(line, "syntax", short(name)));
         }
+        if !empty && self.stack.len() >= MAX_NESTING {
+            return Err(self.fatal(line, "too_deep", MAX_DEPTH.to_string()));
+        }
         match self.stack.last() {
             None => {
                 if name != ROOT {
@@ -476,7 +484,7 @@ impl<'s> Parser<'s> {
                 if empty {
                     self.done = Some(root);
                 } else {
-                    self.stack.push(Frame::Folder(root));
+                    self.stack.push(Frame::Folder(Box::new(root)));
                 }
             }
             Some(Frame::Folder(_)) => match name {
@@ -492,7 +500,7 @@ impl<'s> Parser<'s> {
                     if empty {
                         self.close_folder(f);
                     } else {
-                        self.stack.push(Frame::Folder(f));
+                        self.stack.push(Frame::Folder(Box::new(f)));
                     }
                 }
                 "session" => {
@@ -552,7 +560,7 @@ impl<'s> Parser<'s> {
                 Event::Start(e) => self.element(&e, false, pos)?,
                 Event::Empty(e) => self.element(&e, true, pos)?,
                 Event::End(_) => match self.stack.pop() {
-                    Some(Frame::Folder(f)) => self.close_folder(f),
+                    Some(Frame::Folder(f)) => self.close_folder(*f),
                     Some(Frame::Session | Frame::Unknown) => {}
                     None => return Err(self.fatal(self.line_at(pos), "syntax", "</>")),
                 },
@@ -822,6 +830,28 @@ mod tests {
             let e = errors(&doc(&format!("<session name=\"a{r}\" protocol=\"ssh\" host=\"h\"/>\n")));
             assert!(has(&e, 3, "entity"), "{r}: {e:?}");
         }
+    }
+
+    #[test]
+    fn deep_unknown_nesting_stops_early() {
+        let n = 1_000_000;
+        for prefix in ["", "<session name=\"a\" protocol=\"ssh\" host=\"h\">", "<folder name=\"f\"><foo>"] {
+            let xml = doc(&format!("{prefix}{}", "<x>".repeat(n)));
+            let start = std::time::Instant::now();
+            let mut p = Parser::new(&xml);
+            assert!(p.run().is_err());
+            assert!(p.stack.len() <= MAX_NESTING, "{prefix}: {}", p.stack.len());
+            assert!(p.errors.iter().any(|e| e.message_key == "import.error.too_deep"), "{prefix}: {:?}", p.errors);
+            assert!(p.errors.len() <= 2, "{prefix}: {:?}", p.errors);
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        }
+        // the deepest legal file still has room for a session with an end tag
+        let deep = doc(&format!(
+            "{}<session name=\"a\" protocol=\"ssh\" host=\"h\"></session>{}\n",
+            "<folder name=\"f\">".repeat(MAX_DEPTH),
+            "</folder>".repeat(MAX_DEPTH)
+        ));
+        ok(&deep);
     }
 
     #[test]
