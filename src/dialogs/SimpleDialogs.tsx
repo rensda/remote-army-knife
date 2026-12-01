@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import QrCode from "../components/QrCode";
 import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact";
@@ -163,16 +164,28 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+const APP_NAME = "RAK – Remote Army Knife";
+
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [version, setVersion] = useState("");
+  // The core sets the window title; a test build (update-test) adds "TEST-BUILD (Updates)".
+  const [name, setName] = useState(APP_NAME);
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("?"));
+    try {
+      getCurrentWindow()
+        .title()
+        .then((title) => title.startsWith(APP_NAME) && setName(title))
+        .catch(() => {});
+    } catch {
+      // no window API (tests without a mock)
+    }
   }, []);
   return (
     <Modal title={t("about.title")} onClose={onClose} width={440}>
       <p>
-        <strong>RAK – Remote Army Knife</strong>
+        <strong>{name}</strong>
       </p>
       <p>{t("about.version", { version })}</p>
       <p className="muted">{t("about.license")}</p>

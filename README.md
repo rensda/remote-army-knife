@@ -6,7 +6,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 
 - Windows (MSI installer or portable ZIP) and macOS (universal DMG, Apple silicon and Intel); the architecture is ready for Linux
 - UI languages: English, Deutsch, Français, Español, Italiano
-- No telemetry, no account, no cloud
+- No telemetry, no account, no cloud (the optional update check only asks GitHub for the latest version)
 
 ## Features
 
@@ -54,7 +54,7 @@ Every release provides:
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.3.0_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.4.0_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
@@ -71,7 +71,7 @@ The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an App
 Check the download against `SHA256SUMS-macos.txt` first:
 
 ```sh
-shasum -a 256 RAK_1.3.0_universal.dmg
+shasum -a 256 RAK_1.4.0_universal.dmg
 ```
 
 Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
@@ -86,6 +86,35 @@ macOS also asks once for access to the Documents folder (session recordings go t
 `~/Documents/RAK/Logs`) and to network volumes (a team vault under `/Volumes/…`). Allow both if you use
 them. With ad-hoc signing macOS does not recognize a new version as the same app, so after an
 update it may ask again.
+
+## Updates
+
+From version 1.4 RAK can update itself.
+
+- **Check on start:** about 10 seconds after the start RAK asks GitHub in the background for the
+  latest release, at most once every 12 hours. If there is a newer version, the status bar shows
+  "Version … available" with "View". Nothing pops up, and errors stay silent. You can also check by
+  hand: Help → "Check for updates…".
+- **Setting:** "Check for updates on start" in the Settings (on by default). Switch it off and
+  RAK only checks when you ask it to.
+- **What is sent:** a normal HTTPS request to GitHub (`api.github.com`, and `github.com` and its
+  download servers), with the user agent `RAK-Updater/<version>`. No cookie, no login, no user or computer
+  name, nothing from your vault or settings. Like any website, GitHub sees your IP address.
+- **Verification:** RAK only offers a release whose file list (`update-manifest.json`) is signed with
+  the release key, whose public half is built into RAK. The secret key is never on GitHub, so a
+  taken-over GitHub account cannot ship an update. The version in the signed list must be newer
+  than the running one (no downgrade), and every downloaded file must match its size and SHA-256
+  from the list, otherwise it is deleted and nothing is started. A release that cannot be verified
+  is reported as "The new version could not be verified." and never installed.
+- **Install:** "Install now" asks once more in a window of RAK itself. On Windows RAK then downloads
+  the MSI in your UI language, starts the installer (Windows asks for administrator rights as
+  usual), locks the vault, closes all connections and quits. Unsaved changes end up in the recovery
+  copy, as with every lock. On macOS RAK opens the downloaded DMG in Finder and quits; drag Remote
+  Army Knife to Applications as usual.
+- **Portable version:** RAK only shows the new version and opens the download page; it never
+  replaces the files next to `RAK.exe`.
+- **Coming from 1.3:** RAK 1.3 and older have no updater. Install 1.4 once by hand; from then on
+  RAK offers the next versions itself.
 
 ## Team vault on a network drive
 
@@ -143,6 +172,26 @@ npm run dev           # run the app
 npm run check         # all tests, licences, advisories, clippy, type check
 npm run release:mac   # universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
+
+### Release signing (maintainers)
+
+Every release carries `update-manifest.json` and `update-manifest.json.sig`. Without them RAK does
+not offer the release. The signing key stays on the maintainer's Windows PC; it is never in CI or
+on GitHub.
+
+1. Build Windows (`npm run release`) and macOS (`npm run release:mac`, on the Mac). The Mac script
+   ends with a line `DMG SHA-256: <hash>  RAK_<v>_universal.dmg`; note the hash.
+2. Copy the Mac folder `dist-release/<v>-macos/` to the Windows PC, preferably over the local network.
+3. Run `npm run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
+   shows the DMG's SHA-256 and signs only if you answer "ja" because it equals the hash the Mac
+   showed. Then it asks for the key password and writes the manifest and its signature to
+   `dist-release/<v>/`. `--windows-only` signs without the Mac files (emergency only).
+4. Publish the GitHub release with all files, including the manifest and the signature.
+
+The reserve key is a second encrypted key file on two USB sticks, with its own password kept on
+paper apart from the sticks. If the release key is lost or stolen, an update signed with the
+reserve key (`--key <stick>\reserve.enc`) brings in a new key pair. Both release scripts refuse to
+build with the test feature `update-test`.
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
 

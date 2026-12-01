@@ -86,11 +86,17 @@ fn decode<const N: usize>(field: &str, text: &str) -> Result<[u8; N]> {
 
 impl KeyFile {
     pub fn create(name: &str, password: &str, kdf: Kdf) -> Result<KeyFile> {
+        let seed = Zeroizing::new(random::<32>()?);
+        Self::create_from_seed(name, password, kdf, &seed)
+    }
+
+    /// Encrypt the given seed. Only `create` (random seed) and the test-key generator
+    /// below call this; there is no way to pass a seed from the command line.
+    fn create_from_seed(name: &str, password: &str, kdf: Kdf, seed: &[u8; 32]) -> Result<KeyFile> {
         if !KEY_NAMES.contains(&name) {
             bail!("key name must be `release` or `reserve`");
         }
-        let seed = Zeroizing::new(random::<32>()?);
-        let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+        let public = SigningKey::from_bytes(seed).verifying_key().to_bytes();
         let salt = random::<16>()?;
         let nonce = random::<24>()?;
         let key = derive(password, &salt, &kdf)?;
@@ -181,6 +187,35 @@ impl KeyFile {
 mod tests {
     use super::*;
 
+    /// Password of the committed, worthless test key files in `testdata/`.
+    const TEST_KEY_PASSWORD: &str = "test-only-not-secret";
+    /// File, key name and seed of the test keys; the `update-test` build embeds their
+    /// public keys (`rm_update::keys` with that feature).
+    const TEST_KEYS: [(&str, &str, [u8; 32]); 2] = [
+        ("test-release.key.json", "release", [0x11; 32]),
+        ("test-reserve.key.json", "reserve", [0x22; 32]),
+    ];
+    /// A light KDF cost keeps the tests quick; these keys protect nothing.
+    const TEST_KEY_KDF: Kdf = Kdf {
+        m_kib: 1024,
+        t: 1,
+        p: 1,
+    };
+
+    /// Writes `testdata/test-*.key.json` (refuses to overwrite). Run once by hand:
+    /// `cargo test -p rak-sign -- --ignored write_test_key_files`
+    #[test]
+    #[ignore = "generator for the committed test key files"]
+    fn write_test_key_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        for (file, name, seed) in TEST_KEYS {
+            KeyFile::create_from_seed(name, TEST_KEY_PASSWORD, TEST_KEY_KDF, &seed)
+                .unwrap()
+                .save_new(&dir.join(file))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn default_cost_is_valid_and_hostile_costs_are_not() {
         assert!(Kdf::DEFAULT.validate().is_ok());
@@ -210,6 +245,25 @@ mod tests {
             },
         ] {
             assert!(bad.validate().is_err());
+        }
+    }
+
+    /// The committed test key files (worthless, password `test-only-not-secret`) hold the
+    /// seeds `[0x11; 32]` and `[0x22; 32]`, whose public keys the `update-test` build embeds.
+    #[test]
+    fn committed_test_keys_match_the_update_test_seeds() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        for (file, name, seed) in TEST_KEYS {
+            let kf = KeyFile::load(&dir.join(file)).unwrap();
+            assert_eq!(kf.name, name);
+            let want = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+            assert_eq!(kf.public_bytes().unwrap(), want, "{file}");
+            assert_eq!(
+                kf.unlock(TEST_KEY_PASSWORD).unwrap().to_bytes(),
+                seed,
+                "{file}"
+            );
+            assert!(kf.unlock("wrong password").is_err());
         }
     }
 }

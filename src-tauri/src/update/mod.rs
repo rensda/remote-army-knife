@@ -524,11 +524,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(crate::service::VaultService::new(dir.path().to_path_buf(), None));
         assert!(state.svc().settings_get().update_last_check_ms.is_none());
-        let c = run_check_with(&state, &good_fetch(), &test_keys(), true).await;
-        // The running build is 1.3.0 (workspace version); the fake offers 1.4.0.
+        // This check runs against the real package version, so the fake offers the next major.
+        let newer = format!("{}.0.0", running_version().major + 1);
+        let m = manifest(&newer);
+        let f = FakeFetch::default()
+            .with(&latest(), Ok(release(&format!("v{newer}"), &all_assets())))
+            .with(&dl(MANIFEST_NAME), Ok(m.clone()))
+            .with(&dl(SIG_NAME), Ok(sign(&m, 0x11)));
+        let c = run_check_with(&state, &f, &test_keys(), true).await;
         assert_eq!(c.status, CheckStatus::Available);
         let kept = state.update.lock().unwrap().checked.clone().unwrap();
-        assert_eq!(kept.manifest.version, "1.4.0");
+        assert_eq!(kept.manifest.version, newer);
         let last = state.svc().settings_get().update_last_check_ms.unwrap();
         assert!(last > 0);
         assert_eq!(crate::settings::Settings::load(dir.path()).update_last_check_ms, Some(last), "saved");

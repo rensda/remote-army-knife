@@ -136,6 +136,17 @@ pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[Pat
         .collect()
 }
 
+/// The main window's title. A test build (`update-test`: local update server, test keys)
+/// says so, so it is never mistaken for a release; the About dialog shows this title too.
+pub fn window_title() -> String {
+    const NAME: &str = "RAK – Remote Army Knife";
+    if cfg!(feature = "update-test") {
+        format!("{NAME} – TEST-BUILD (Updates)")
+    } else {
+        NAME.to_string()
+    }
+}
+
 pub fn run() {
     scrub_environment();
     platform::require_webview2();
@@ -253,7 +264,7 @@ pub fn run() {
             // their paths (see `on_window_event`). The UI uses pointer events for its own
             // drag & drop, because this handler disables HTML5 drag & drop on Windows.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("RAK – Remote Army Knife")
+                .title(window_title())
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
@@ -400,5 +411,25 @@ mod environment_tests {
         assert_eq!(super::webview2_vars_to_remove(&user, &roots).len(), 1);
         let prefix = vec![v("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\Program FilesX\\wv2")];
         assert_eq!(super::webview2_vars_to_remove(&prefix, &roots).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn title_names_the_app() {
+        assert!(super::window_title().starts_with("RAK – Remote Army Knife"));
+    }
+
+    #[cfg(feature = "update-test")]
+    #[test]
+    fn test_build_title_has_marker() {
+        assert_eq!(super::window_title(), "RAK – Remote Army Knife – TEST-BUILD (Updates)");
+    }
+
+    #[cfg(not(feature = "update-test"))]
+    #[test]
+    fn release_title_has_no_marker() {
+        assert_eq!(super::window_title(), "RAK – Remote Army Knife");
     }
 }

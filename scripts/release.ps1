@@ -5,8 +5,25 @@
 #   SHA256SUMS.txt (sha256sum format)
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli.
 # Run: npm run release   (or: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1) [-AllowDirty]
-param([switch]$AllowDirty)
+param(
+    [switch]$AllowDirty,
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
+)
 $ErrorActionPreference = "Stop"
+
+# A test build (feature update-test: local http update server, test keys) must never become
+# a release. Checked before anything else runs.
+$why = @()
+if ($env:RAK_UPDATE_TEST_URL) { $why += "RAK_UPDATE_TEST_URL is set" }
+if ($env:CARGO_FEATURES -match "update-test") { $why += "CARGO_FEATURES mentions update-test" }
+Get-ChildItem env: | Where-Object { $_.Name -like "TAURI_*" -and $_.Value -match "update-test" } |
+    ForEach-Object { $why += "$($_.Name) mentions update-test" }
+if (($Rest -join " ") -match "update-test") { $why += "an argument mentions update-test" }
+if ($why) {
+    [Console]::Error.WriteLine("refusing to build a release with update-test: $($why -join '; ')")
+    exit 1
+}
+if ($Rest) { throw "unknown argument(s): $($Rest -join ' ')" }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $root
 

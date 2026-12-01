@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.0 – unreleased
+
+Updates from inside RAK (plan 12). Vaults and settings are unchanged.
+
+> **Coming from 1.3:** RAK 1.3 has no updater, so 1.4.0 is installed by hand once on every PC and Mac. The first update RAK offers itself is 1.4.1.
+
+### Updates
+
+- **Check for updates:** Help → "Check for updates…" asks GitHub for the latest release. The dialog shows "RAK is up to date (version …)", or the new version with its date and what's new, with "Install now" (or "Open download page") and "Later".
+- **Check on start:** about 10 seconds after the start, in the background and at most once every 12 hours. A newer version shows as "Version … available" with "View" in the status bar; nothing pops up, and errors stay silent. It can be switched off in the Settings ("Check for updates on start"; on by default).
+- **What is sent:** a normal HTTPS request to GitHub with the user agent `RAK-Updater/<version>`. No cookie, no login, no user or computer name. GitHub sees the IP address, like for any website. Only GitHub hosts are contacted, at most 5 redirects, each checked.
+- **Signed releases only:** each release carries a file list, `update-manifest.json`, with the size and SHA-256 of every file and the release notes, signed with an Ed25519 release key that never leaves the maintainer's PC. RAK verifies it against the two public keys built in (release and reserve). A newer release without a valid signature is reported as "The new version could not be verified." and never installed. The signed version must equal the release tag and be newer than the running one (no downgrade). The notes shown come from the signed list, not from the GitHub page.
+- **Install:** "Install now" confirms in a window of RAK itself. RAK downloads the file (at most 200 MiB) into a fresh temporary folder, with progress and "Cancel", and checks size and SHA-256; a mismatch deletes the file and starts nothing. On Windows it starts the MSI in the UI language (else English); Windows asks for administrator rights as usual. The file stays locked against changes until the installer has it. RAK then locks the vault (unsaved changes go to the recovery copy), closes all connections and quits. On macOS RAK opens the DMG in Finder and quits; drag Remote Army Knife to Applications.
+- **Portable version:** shows the new version and opens the download page only.
+
+### Release process
+
+- **`rak-sign`** (`tools/rak-sign`): creates the encrypted signing keys (Argon2id + XChaCha20-Poly1305; passwords only from the terminal), builds and signs `update-manifest.json` from `dist-release/<v>/` and `dist-release/<v>-macos/` (`npm run release:sign -- <v>`), and verifies a release folder. Before signing it shows the DMG's SHA-256 and signs only after "ja", so a DMG swapped on the way from the Mac is never signed.
+- `release-macos.sh` prints `DMG SHA-256: <hash>  RAK_<v>_universal.dmg` at the end, for that comparison.
+- **Test build:** the cargo feature `update-test` uses a local test server (`scripts/update-test-server.mjs`) and worthless test keys, and marks the window title and About dialog with "TEST-BUILD (Updates)". `release.ps1` and `release-macos.sh` refuse to build when anything mentions `update-test` or `RAK_UPDATE_TEST_URL` is set.
+
+### Documentation
+
+- README: "Updates" (start check, setting, what is sent, verification, portable, coming from 1.3) and "Release signing (maintainers)".
+
 ## 1.3.0 – 2026-11-30
 
 Security hardening (plan 10). Existing vaults of every format still open; there is no new file format.

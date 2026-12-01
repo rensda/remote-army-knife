@@ -7,6 +7,23 @@
 # and the rust targets aarch64-apple-darwin and x86_64-apple-darwin.
 # Run: npm run release:mac   (or: bash scripts/release-macos.sh) [--allow-dirty]
 set -euo pipefail
+
+# A test build (feature update-test: local http update server, test keys) must never become
+# a release. Checked before anything else runs.
+why=""
+[ -n "${RAK_UPDATE_TEST_URL:-}" ] && why="$why RAK_UPDATE_TEST_URL is set;"
+case "${CARGO_FEATURES:-}" in *update-test*) why="$why CARGO_FEATURES mentions update-test;" ;; esac
+for name in $(compgen -e); do
+  case "$name" in TAURI_*)
+    case "${!name:-}" in *update-test*) why="$why $name mentions update-test;" ;; esac ;;
+  esac
+done
+case " $* " in *update-test*) why="$why an argument mentions update-test;" ;; esac
+if [ -n "$why" ]; then
+  echo "refusing to build a release with update-test:$why" >&2
+  exit 1
+fi
+
 cd "$(dirname "$0")/.."
 root="$PWD"
 
@@ -56,3 +73,6 @@ echo "==> verify"
 bash scripts/verify-release-macos.sh "$out"
 echo "done:"
 ls -l "$out"
+# For the comparison before signing on the Windows PC (rak-sign shows the same hash).
+echo
+echo "DMG SHA-256: $(shasum -a 256 "$out/RAK_${version}_universal.dmg" | cut -d' ' -f1)  RAK_${version}_universal.dmg"

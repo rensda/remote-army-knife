@@ -6,6 +6,8 @@ import { AboutDialog } from "./SimpleDialogs";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "1.1.0") }));
+const { windowTitle } = vi.hoisted(() => ({ windowTitle: vi.fn(async () => "RAK – Remote Army Knife") }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ title: windowTitle }) }));
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -24,4 +26,17 @@ test("feature_request_opens_a_mail_with_the_version", async () => {
   expect(openUrl).toHaveBeenCalledWith(
     "mailto:rene@leitner.live?subject=RAK%20Feature%20Request&body=RAK%201.1.0%0A%0A",
   );
+});
+
+test("test_build_shows_its_marker", async () => {
+  windowTitle.mockResolvedValueOnce("RAK – Remote Army Knife – TEST-BUILD (Updates)");
+  render(<AboutDialog onClose={() => {}} />);
+  expect(await screen.findByText("RAK – Remote Army Knife – TEST-BUILD (Updates)")).toBeInTheDocument();
+});
+
+test("release_build_shows_the_plain_name", async () => {
+  render(<AboutDialog onClose={() => {}} />);
+  await screen.findByText("Version 1.1.0");
+  expect(screen.getByText("RAK – Remote Army Knife")).toBeInTheDocument();
+  expect(screen.queryByText(/TEST-BUILD/)).not.toBeInTheDocument();
 });

@@ -8,6 +8,7 @@
     "core:event:allow-unlisten",
     "core:app:allow-version",
     "core:window:allow-close",
+    "core:window:allow-title",
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
     "allow-vault-status",
