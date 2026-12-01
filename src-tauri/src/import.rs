@@ -17,6 +17,21 @@ use rm_vault::{Auth, Folder, Protocol, Session, SessionOptions, Uuid, VaultData}
 use crate::dto::{ImportChangeDto, ImportMode, ImportNoteDto, ImportPreviewDto};
 use crate::sessions_xml::{self, ImportDoc, XAuth, XFolder, XSession};
 
+/// What applying an import does that the core asks about natively first (project rule:
+/// steps that delete or weaken): the records it deletes and the sessions that lose a stored
+/// password or key (names, in file order).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmation {
+    pub deleted: Vec<String>,
+    pub secrets_removed: Vec<String>,
+}
+
+impl Confirmation {
+    pub fn is_empty(&self) -> bool {
+        self.deleted.is_empty() && self.secrets_removed.is_empty()
+    }
+}
+
 /// The outcome of planning an import.
 pub struct Plan {
     /// The new state, `None` when the preview has errors (nothing may be applied).
@@ -25,6 +40,20 @@ pub struct Plan {
     pub preview: ImportPreviewDto,
     /// Existing sessions whose target (host, port, protocol) the import changes.
     pub retargeted: Vec<Uuid>,
+    /// Every record the import creates, changes or deletes: only their audit entries carry
+    /// the note "import".
+    pub touched: HashSet<Uuid>,
+}
+
+impl Plan {
+    /// What the native question before applying names (empty: no question).
+    pub fn confirmation(&self) -> Confirmation {
+        let secret = |n: &&ImportNoteDto| n.key == "import.warning.password_removed" || n.key == "import.warning.key_removed";
+        Confirmation {
+            deleted: self.preview.deleted.clone(),
+            secrets_removed: self.preview.warnings.iter().filter(secret).map(|n| n.detail.clone()).collect(),
+        }
+    }
 }
 
 /// Plans importing the file `bytes` into `current`. `scope`: the folder a folder export was
@@ -35,7 +64,8 @@ pub fn plan(current: &VaultData, bytes: &[u8], mode: ImportMode, scope: Option<U
         Ok(doc) => doc,
         Err(errors) => {
             let errors = errors.into_iter().map(|e| ImportNoteDto { line: e.line, key: e.message_key, detail: e.detail }).collect();
-            return Plan { data: None, preview: ImportPreviewDto { errors, ..ImportPreviewDto::default() }, retargeted: Vec::new() };
+            let preview = ImportPreviewDto { errors, ..ImportPreviewDto::default() };
+            return Plan { data: None, preview, retargeted: Vec::new(), touched: HashSet::new() };
         }
     };
     let mut p = Planner::new(current, now);
@@ -45,7 +75,7 @@ pub fn plan(current: &VaultData, bytes: &[u8], mode: ImportMode, scope: Option<U
     p.preview.warnings.sort_by_key(|n| n.line);
     p.preview.changes.sort_by_key(|n| n.line);
     let data = p.preview.errors.is_empty().then_some(p.new);
-    Plan { data, preview: p.preview, retargeted: p.retargeted }
+    Plan { data, preview: p.preview, retargeted: p.retargeted, touched: p.touched }
 }
 
 struct Planner<'a> {
@@ -55,6 +85,7 @@ struct Planner<'a> {
     now: i64,
     preview: ImportPreviewDto,
     retargeted: Vec<Uuid>,
+    touched: HashSet<Uuid>,
     cur_folders: HashMap<Uuid, usize>,
     cur_sessions: HashMap<Uuid, usize>,
     new_folders: HashMap<Uuid, usize>,
@@ -115,6 +146,7 @@ impl<'a> Planner<'a> {
             now,
             preview: ImportPreviewDto::default(),
             retargeted: Vec::new(),
+            touched: HashSet::new(),
             new_folders: cur_folders.clone(),
             new_sessions: cur_sessions.clone(),
             cur_folders,
@@ -278,6 +310,7 @@ impl<'a> Planner<'a> {
                         ..o.clone()
                     };
                     self.new.folders[self.new_folders[&o.id]] = f;
+                    self.touched.insert(o.id);
                     self.changed(xf.line, format!("{}/", xf.name), &fields);
                 }
                 o.id
@@ -296,6 +329,7 @@ impl<'a> Planner<'a> {
                 self.new_folders.insert(id, self.new.folders.len());
                 self.new.folders.push(f);
                 self.claimed_folders.insert(id);
+                self.touched.insert(id);
                 self.preview.created += 1;
                 id
             }
@@ -384,6 +418,7 @@ impl<'a> Planner<'a> {
             };
             self.new_sessions.insert(s.id, self.new.sessions.len());
             self.claimed_sessions.insert(s.id);
+            self.touched.insert(s.id);
             self.new.sessions.push(s);
             self.preview.created += 1;
             return;
@@ -438,6 +473,7 @@ impl<'a> Planner<'a> {
             ..o.clone()
         };
         self.new.sessions[self.new_sessions[&o.id]] = s;
+        self.touched.insert(o.id);
         self.changed(xs.line, xs.name.clone(), &fields);
     }
 
@@ -460,6 +496,7 @@ impl<'a> Planner<'a> {
         let mut deleted: Vec<String> =
             self.cur.sessions.iter().filter(|s| gone.contains(&s.id)).map(|s| s.name.clone()).collect();
         self.new.sessions.retain(|s| !gone.contains(&s.id));
+        self.touched.extend(gone.iter().copied());
         let mut candidates: HashSet<Uuid> = folders.into_iter().filter(|f| !self.claimed_folders.contains(f)).collect();
         let mut removed = HashSet::new();
         loop {
@@ -481,6 +518,7 @@ impl<'a> Planner<'a> {
         }
         deleted.extend(self.cur.folders.iter().filter(|f| removed.contains(&f.id)).map(|f| format!("{}/", f.name)));
         self.new.folders.retain(|f| !removed.contains(&f.id));
+        self.touched.extend(removed.iter().copied());
         self.preview.deleted = deleted;
     }
 }

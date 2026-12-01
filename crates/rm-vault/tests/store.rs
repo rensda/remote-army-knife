@@ -1289,9 +1289,10 @@ fn note_applies_to_one_write_only() {
     let dir = tempfile::tempdir().unwrap();
     let (p, s1, s2) = team_vault(dir.path());
     let mut a = opened_by(&p, "a@pc1");
-    a.set_change_note(Some("import".into()));
+    let s3 = session("s3");
+    a.set_change_note(Some("import".into()), [s1, s3.id].into());
     find_mut(&mut a, s1).host = "one.example".into();
-    a.data.sessions.push(session("s3"));
+    a.data.sessions.push(s3);
     a.push_event(event(AuditAction::Imported, Some("1 new, 1 changed")));
     a.save().unwrap();
     find_mut(&mut a, s2).host = "two.example".into();
@@ -1312,6 +1313,32 @@ fn note_applies_to_one_write_only() {
 }
 
 #[test]
+fn note_applies_only_to_the_named_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    a.set_change_note(Some("import".into()), [s1].into());
+    find_mut(&mut a, s1).host = "one.example".into();
+    // a change by hand in the same write: no note
+    find_mut(&mut a, s2).host = "two.example".into();
+    a.push_event(event(AuditAction::Imported, None));
+    assert!(a.has_pending_events());
+    a.save().unwrap();
+    assert!(!a.has_pending_events());
+    let d = on_disk(&p, "pw");
+    let notes: Vec<(Option<Uuid>, Option<&str>)> =
+        entries_by(&d, "a@pc1").iter().filter(|e| e.action == AuditAction::Changed).map(|e| (e.record, e.note.as_deref())).collect();
+    assert_eq!(notes, [(Some(s1), Some("import")), (Some(s2), None)]);
+    // `None` clears it before any write
+    a.set_change_note(Some("import".into()), [s1].into());
+    a.set_change_note(None, Default::default());
+    find_mut(&mut a, s1).host = "three.example".into();
+    a.save().unwrap();
+    let d = on_disk(&p, "pw");
+    assert_eq!(entries_by(&d, "a@pc1").last().unwrap().note, None);
+}
+
+#[test]
 fn pending_events_wait_for_a_successful_write() {
     let dir = tempfile::tempdir().unwrap();
     let (p, s1, _) = team_vault(dir.path());
@@ -1320,7 +1347,7 @@ fn pending_events_wait_for_a_successful_write() {
     find_mut(&mut a, s1).name = "from-a".into();
     a.save().unwrap();
     find_mut(&mut b, s1).name = "from-b".into();
-    b.set_change_note(Some("import".into()));
+    b.set_change_note(Some("import".into()), [s1].into());
     b.push_event(event(AuditAction::Imported, None));
     assert!(matches!(b.save(), Err(VaultError::MergeConflict(_))));
     assert!(b.data.audit.iter().all(|e| e.who != "b@pc2"), "nothing chained in memory");

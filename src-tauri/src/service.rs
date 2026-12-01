@@ -896,24 +896,33 @@ impl VaultService {
         Ok(plan)
     }
 
-    /// What applying the preview `token` would delete (names), checked like the apply.
-    pub fn sessions_import_deletions(&self, token: &str, bytes: &[u8]) -> Res<Vec<String>> {
-        Ok(self.import_replan(token, bytes)?.preview.deleted)
+    /// What applying the preview `token` deletes or removes (names), for the native
+    /// question; checked like the apply.
+    pub fn sessions_import_confirmation(&self, token: &str, bytes: &[u8]) -> Res<crate::import::Confirmation> {
+        Ok(self.import_replan(token, bytes)?.confirmation())
     }
 
     /// Applies the preview `token` to the file `bytes` (read again): the in-memory state
     /// becomes the planned one and is saved like any change (merge, conflicts, format-4
     /// question). Every entry of this write is noted "import", plus an `Imported` summary.
-    /// Deletions need `confirmed` to name exactly them (the command asked natively). No
+    /// Deleting records or removing stored passwords and keys needs `confirmed` to name
+    /// exactly them (the command asked natively). Unsaved own changes or queued vault events
+    /// are `import.unsaved`: nothing is applied, so the note "import" can only ever go to
+    /// the records the import changes (later hand edits get none). No
     /// target is confirmed (spec 10.6): a changed or new target with a stored secret asks on
     /// connect. A failed save that keeps no change undoes all of it, summary and note
     /// included; a change that waits (question, conflict, busy) keeps them for its save.
-    pub fn sessions_import_apply(&mut self, token: &str, bytes: &[u8], confirmed: &[String]) -> Res<ImportResultDto> {
+    pub fn sessions_import_apply(&mut self, token: &str, bytes: &[u8], confirmed: &crate::import::Confirmation) -> Res<ImportResultDto> {
         let plan = self.import_replan(token, bytes)?;
-        let preview = &plan.preview;
-        if !preview.deleted.is_empty() && preview.deleted != confirmed {
+        let needed = plan.confirmation();
+        if !needed.is_empty() && needed != *confirmed {
             return Err(CommandError::invalid());
         }
+        let v = self.vault()?;
+        if self.unsaved || v.has_own_change() || v.has_pending_events() {
+            return Err(CommandError::new("import.unsaved"));
+        }
+        let preview = &plan.preview;
         let result = ImportResultDto {
             created: preview.created,
             changed: preview.changed,
@@ -926,7 +935,7 @@ impl VaultService {
         self.import_pending = None;
         let v = self.vault_mut()?;
         v.data = data;
-        v.set_change_note(Some("import".into()));
+        v.set_change_note(Some("import".into()), plan.touched.clone());
         v.push_event(PendingEntry {
             action: AuditAction::Imported,
             kind: AuditKind::Vault,
@@ -945,7 +954,7 @@ impl VaultService {
             if let Some(v) = self.vault.as_mut() {
                 v.data = before;
                 v.retract_last_event();
-                v.set_change_note(None);
+                v.set_change_note(None, Default::default());
             }
         } else if let Some(vault_id) = team {
             // A new target: the Telnet warning comes again, as after an editor save.

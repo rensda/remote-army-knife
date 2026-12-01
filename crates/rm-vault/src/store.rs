@@ -1,5 +1,6 @@
 //! Loading and saving a vault file safely.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -12,7 +13,7 @@ use zeroize::Zeroizing;
 use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VERSION};
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
-use crate::model::{now_ms, Writer};
+use crate::model::{now_ms, Uuid, Writer};
 use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
 
@@ -40,8 +41,9 @@ pub struct UnlockedVault {
     floor: Option<Floor>,
     /// Vault-level audit events waiting for the next successful write.
     events: Vec<PendingEntry>,
-    /// Copied into every own-change entry of the next successful write.
-    change_note: Option<String>,
+    /// Copied into the own-change entries of the next successful write whose record is in
+    /// the set (see [`UnlockedVault::set_change_note`]).
+    change_note: Option<(String, HashSet<Uuid>)>,
     pub data: VaultData,
 }
 
@@ -471,10 +473,17 @@ impl UnlockedVault {
         self.events.pop()
     }
 
-    /// A note (e.g. `"import"`) for every own-change entry of the next successful write;
-    /// cleared by it.
-    pub fn set_change_note(&mut self, note: Option<String>) {
-        self.change_note = note;
+    /// A note (e.g. `"import"`) for the own-change entries of the next successful write
+    /// whose record is one of `records`, and for no other: a change made by hand while the
+    /// noted one waits for its save is logged without it. Cleared by that write; `None`
+    /// clears it now.
+    pub fn set_change_note(&mut self, note: Option<String>, records: HashSet<Uuid>) {
+        self.change_note = note.map(|n| (n, records));
+    }
+
+    /// Whether vault-level audit events wait for the next successful write.
+    pub fn has_pending_events(&self) -> bool {
+        !self.events.is_empty()
     }
 
     /// Append this PC's entries to `data.audit` (the log as it will be written: the file's,
@@ -485,8 +494,8 @@ impl UnlockedVault {
     /// the file is written ([`Self::written`]).
     fn seal_audit(&self, data: &mut VaultData, now: i64, extra: Vec<PendingEntry>) {
         let mut entries = audit::own_changes(&self.base, data, &self.data);
-        if let Some(note) = &self.change_note {
-            for e in &mut entries {
+        if let Some((note, records)) = &self.change_note {
+            for e in entries.iter_mut().filter(|e| e.record.is_some_and(|r| records.contains(&r))) {
                 e.note = Some(note.clone());
             }
         }

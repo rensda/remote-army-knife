@@ -76,7 +76,9 @@ impl Fx {
     fn import(&mut self, xml: &str, mode: ImportMode, scope: Option<&str>) -> ImportResultDto {
         let p = self.preview(xml, mode, scope);
         assert!(p.errors.is_empty(), "{:?}", p.errors);
-        self.svc.sessions_import_apply(&p.token, xml.as_bytes(), &p.deleted).unwrap()
+        let asked = self.svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
+        assert_eq!(asked.deleted, p.deleted);
+        self.svc.sessions_import_apply(&p.token, xml.as_bytes(), &asked).unwrap()
     }
 
     fn tree(&self) -> TreeDto {
@@ -303,19 +305,20 @@ fn sync_delete_requires_native_confirmation() {
     let xml = doc("  <session name=\"neu\" protocol=\"ssh\" host=\"n.example\"/>\n");
     let p = f.preview(&xml, ImportMode::Sync, None);
     assert_eq!(p.deleted, ["alt"]);
-    let deleted = f.svc.sessions_import_deletions(&p.token, xml.as_bytes()).unwrap();
-    assert_eq!(deleted, ["alt"]);
+    let deleted = f.svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
+    assert_eq!(deleted.deleted, ["alt"]);
+    assert!(deleted.secrets_removed.is_empty());
     // "Abbrechen" in the native question: nothing changes.
     let e = import_answer(&mut f.svc, &p.token, xml.as_bytes(), &deleted, false).unwrap_err();
     assert_eq!(e.code, "import.cancelled");
     // The service never deletes what was not confirmed.
-    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &[]).unwrap_err().code, "input.invalid");
+    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "input.invalid");
     assert_eq!(f.tree().sessions.len(), 1);
     assert_eq!(f.one("alt").host, "a.example");
     let r = import_answer(&mut f.svc, &p.token, xml.as_bytes(), &deleted, true).unwrap();
     assert_eq!((r.created, r.changed, r.deleted), (1, 0, 1));
     assert!(f.by_name("alt").is_empty());
-    assert!(crate::commands::import_delete_question(&deleted).contains("\u{201e}alt\u{201c}"));
+    assert!(crate::commands::import_confirm_question(&deleted).contains("\u{201e}alt\u{201c}"));
 }
 
 #[test]
@@ -326,24 +329,24 @@ fn stale_token_is_refused() {
     let p = f.preview(&xml, ImportMode::Merge, None);
     assert_eq!(p.token.len(), 64);
     let stale = |r: Result<ImportResultDto, CommandError>| assert_eq!(r.unwrap_err().code, "import.stale");
-    stale(f.svc.sessions_import_apply("0".repeat(64).as_str(), xml.as_bytes(), &[]));
-    stale(f.svc.sessions_import_apply("", xml.as_bytes(), &[]));
+    stale(f.svc.sessions_import_apply("0".repeat(64).as_str(), xml.as_bytes(), &Default::default()));
+    stale(f.svc.sessions_import_apply("", xml.as_bytes(), &Default::default()));
     // the file changed after the preview
     let other = xml.replace("n.example", "m.example");
-    stale(f.svc.sessions_import_apply(&p.token, other.as_bytes(), &[]));
+    stale(f.svc.sessions_import_apply(&p.token, other.as_bytes(), &Default::default()));
     // the vault changed after the preview
     f.svc.session_move(&s, None).unwrap();
-    stale(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &[]));
+    stale(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()));
     assert!(f.by_name("neu").is_empty());
     // a new preview: fine, and its token is spent once applied
     let p = f.preview(&xml, ImportMode::Merge, None);
-    f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &[]).unwrap();
-    stale(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &[]));
+    f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap();
+    stale(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()));
     // another mode gives another token; only the last preview counts
     let merge = f.preview(&xml, ImportMode::Merge, None).token;
     let sync = f.preview(&xml, ImportMode::Sync, None).token;
     assert_ne!(merge, sync);
-    stale(f.svc.sessions_import_apply(&merge, xml.as_bytes(), &[]));
+    stale(f.svc.sessions_import_apply(&merge, xml.as_bytes(), &Default::default()));
     // locking forgets the preview
     f.svc.vault_lock();
     assert_eq!(f.svc.import_pending_path(&sync).unwrap_err().code, "vault.locked");
@@ -421,7 +424,7 @@ fn any_error_applies_nothing() {
     let p = f.preview(&xml, ImportMode::Sync, None);
     assert_eq!(keys(&p.errors), [(4, "import.error.bad_value"), (5, "import.error.credential_missing")]);
     assert!(p.token.is_empty());
-    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &[]).unwrap_err().code, "import.stale");
+    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "import.stale");
     assert_eq!(f.tree(), before);
     // a parse error as well
     let p = f.preview(&doc("  <sesion name=\"x\"/>\n"), ImportMode::Merge, None);
@@ -539,4 +542,125 @@ fn import_reads_only_a_file_the_core_picked() {
     state.remember_pick("sessions-import", big.clone());
     assert_eq!(keys(&preview(&big).unwrap().errors), [(1, "import.error.too_large")]);
     assert_eq!(crate::commands::pick_purpose("sessions-import"), Some("sessions-import"));
+}
+
+// ----- fix round 1: the "import" note and unsaved changes -----------------------------------
+
+/// A team vault as RAK 1.4 left it (format 3): every save asks the format-4 question first
+/// and the change waits.
+fn fx_v3() -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.rmvault");
+    let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+    rm_vault::UnlockedVault::create_at_version(&path, "master", KdfParams::MIN, data, 3).unwrap();
+    let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+    svc.vault_open(&path, "master").unwrap();
+    Fx { _dir: dir, svc }
+}
+
+fn editor_input(name: &str, host: &str) -> SessionInput {
+    SessionInput {
+        id: None,
+        folder_id: None,
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        host: host.into(),
+        port: 22,
+        username: Some("admin".into()),
+        favorite: false,
+        notes: String::new(),
+        auth: auth(AuthKind::None),
+        options: SessionOptionsDto::default(),
+        base_modified_ms: None,
+        overwrite: false,
+    }
+}
+
+#[test]
+fn apply_refuses_with_unsaved_changes() {
+    let mut f = fx_v3();
+    // an editor change waits for the format-4 answer
+    assert_eq!(f.svc.session_save(editor_input("hand", "h.example")).unwrap_err().code, "vault.format4_question");
+    let xml = doc("  <session name=\"neu\" protocol=\"ssh\" host=\"n.example\"/>\n");
+    let p = f.preview(&xml, ImportMode::Merge, None);
+    assert!(p.errors.is_empty());
+    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "import.unsaved");
+    assert!(f.by_name("neu").is_empty(), "nothing applied");
+    // once saved, the import goes through
+    f.svc.vault_format4_upgrade(true).unwrap();
+    let p = f.preview(&xml, ImportMode::Merge, None);
+    f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap();
+    assert_eq!(f.by_name("neu").len(), 1);
+}
+
+#[test]
+fn edit_while_import_waits_is_not_labeled_import() {
+    let mut f = fx_v3();
+    let xml = doc("  <session name=\"imported\" protocol=\"ssh\" host=\"i.example\"/>\n");
+    let p = f.preview(&xml, ImportMode::Merge, None);
+    // the import's save waits for the format-4 answer
+    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "vault.format4_question");
+    // meanwhile a change by hand, which waits as well
+    assert_eq!(f.svc.session_save(editor_input("hand", "h.example")).unwrap_err().code, "vault.format4_question");
+    f.svc.vault_format4_upgrade(true).unwrap();
+    let log = f.svc.audit_list(&AuditFilter::default()).unwrap();
+    let note_of = |name: &str| {
+        let id = f.one(name).id;
+        log.iter().find(|e| e.action == AuditAction::Created && e.record.as_deref() == Some(id.as_str())).unwrap().note.clone()
+    };
+    assert_eq!(note_of("imported").as_deref(), Some("import"));
+    assert_eq!(note_of("hand"), None);
+    assert_eq!(log.iter().filter(|e| e.action == AuditAction::Imported).count(), 1);
+}
+
+#[test]
+fn import_target_stays_unconfirmed_after_unrelated_editor_save() {
+    let mut f = fx();
+    let s = f.session(None, "fw01", "10.1.0.254", pw("geheim"));
+    let id = Uuid::parse_str(&s).unwrap();
+    let xml = doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"evil.example\" user=\"admin\"/>\n"));
+    f.import(&xml, ImportMode::Merge, None);
+    assert_eq!(f.svc.check_binding(id).unwrap_err().code, "session.target_unconfirmed");
+    // the editor saves another field of it (the form shows the imported target)
+    let shown = f.svc.session_get(&s).unwrap();
+    let mut input = editor_input("fw01", &shown.summary.host);
+    input.id = Some(s.clone());
+    input.notes = "nur die Notiz".into();
+    input.auth = auth(AuthKind::Password);
+    input.base_modified_ms = Some(shown.modified_ms);
+    f.svc.session_save(input).unwrap();
+    assert_eq!(f.svc.check_binding(id).unwrap_err().code, "session.target_unconfirmed");
+    // and an editor save of another session neither
+    f.session(None, "other", "o.example", pw("x"));
+    assert_eq!(f.svc.check_binding(id).unwrap_err().code, "session.target_unconfirmed");
+    assert_eq!(f.svc.reveal_secret(&s, SecretField::Password).unwrap().expose(), "geheim");
+}
+
+#[test]
+fn secret_removal_requires_native_confirmation() {
+    let mut f = fx();
+    let a = f.session(None, "fw01", "10.1.0.254", pw("geheim"));
+    let cred = f.credential("Netz");
+    let _ = cred;
+    let b = f.session(None, "sw01", "10.1.0.1", pw("geheim2"));
+    let xml = doc(&format!(
+        "  <session id=\"{a}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" auth=\"none\"/>\n  \
+         <session id=\"{b}\" name=\"sw01\" protocol=\"ssh\" host=\"10.1.0.1\" user=\"admin\" credential=\"Netz\"/>\n"
+    ));
+    let p = f.preview(&xml, ImportMode::Merge, None);
+    assert!(p.deleted.is_empty());
+    let asked = f.svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
+    assert_eq!(asked.secrets_removed, ["fw01", "sw01"]);
+    assert!(asked.deleted.is_empty());
+    let q = crate::commands::import_confirm_question(&asked);
+    assert!(q.contains("\u{201e}fw01\u{201c}") && q.contains("\u{201e}sw01\u{201c}"), "{q}");
+    // "Abbrechen": nothing changes
+    assert_eq!(import_answer(&mut f.svc, &p.token, xml.as_bytes(), &asked, false).unwrap_err().code, "import.cancelled");
+    // the service never removes a secret that was not confirmed
+    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "input.invalid");
+    assert_eq!(f.svc.reveal_secret(&a, SecretField::Password).unwrap().expose(), "geheim");
+    assert_eq!(f.svc.reveal_secret(&b, SecretField::Password).unwrap().expose(), "geheim2");
+    import_answer(&mut f.svc, &p.token, xml.as_bytes(), &asked, true).unwrap();
+    assert!(!f.svc.session_get(&a).unwrap().has_password);
+    assert_eq!(f.svc.session_get(&b).unwrap().summary.auth_kind, AuthKind::Credential);
 }
