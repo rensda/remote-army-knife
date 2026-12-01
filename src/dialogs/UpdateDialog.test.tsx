@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
-import UpdateDialog from "./UpdateDialog";
+import UpdateDialog, { releasedText } from "./UpdateDialog";
 import { SettingsDialog } from "./SimpleDialogs";
 import { api, ApiError } from "../api";
 import { listenForUpdateEvents, useUpdate } from "../stores/update";
@@ -148,4 +148,18 @@ test("setting_toggles_start_check", async () => {
   await userEvent.click(box);
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(api.settingsSet).toHaveBeenCalledWith(expect.objectContaining({ updateCheckOnStart: false, updateLastCheckMs: 5 }));
+});
+
+test("release_date_is_the_same_day_west_of_utc", () => {
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  try {
+    // UTC midnight of this day is still the 14th in Los Angeles.
+    expect(new Date("2026-12-15").getDate()).toBe(14);
+    expect(releasedText("2026-12-15", "en-US")).toBe("12/15/2026");
+    expect(releasedText("2026-12-15", "de")).toBe("15.12.2026");
+    expect(releasedText(null, "en")).toBe("");
+    expect(releasedText("not a date", "en")).toBe("not a date");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

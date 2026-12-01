@@ -1,3 +1,9 @@
+// A test build trusts the public, worthless test keys. Only debug builds may have them,
+// so a release build can never include them, not even through RUSTFLAGS
+// `--cfg feature="update-test"`. Test it with `cargo test` (debug), not `--release`.
+#[cfg(all(feature = "update-test", not(debug_assertions)))]
+compile_error!("update-test builds must be debug builds; release builds never include the test keys");
+
 pub mod autolock;
 pub mod clipboard;
 pub mod commands;

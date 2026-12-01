@@ -217,6 +217,13 @@ Zur Quarantäne auf dem Mac (meine Wahl): RAK setzt an der geladenen DMG kein Qu
 | Gestohlener Release-Schlüssel | Passwortschutz; Wechsel über den Reserve-Schlüssel; ein Rest bleibt |
 | Zurückhalten von Updates („freeze“) | Nicht erkennbar; ein Rest bleibt |
 
+**Grenzen (bleiben bewusst offen):**
+
+- Portable-Nutzer folgen der Release-Seite und laden ein Zip, das RAK nicht prüft; auch die `SHA256SUMS`, mit denen sie vergleichen könnten, liegen auf GitHub.
+- Ein übernommenes GitHub-Konto kann Releases zurückhalten, löschen oder ein älteres als „latest“ markieren („freeze“), aber RAK nichts installieren lassen.
+- Zwischen dem Start des Installers (`msiexec` unter Windows, `open` am Mac) und dem Lesen der Datei gibt es ein kurzes Fenster, in dem ein anderes Programm desselben Benutzers sie tauschen könnte. Am Mac gibt es keine Dateisperre und kein Quarantäne-Flag.
+- Wer die Release-Schlüsseldatei samt Passwort stiehlt, kann Updates signieren; der Reserve-Schlüssel dient dazu, ihn zu ersetzen.
+
 ### Test-Build für die Abnahme von Hand (meine Wahl)
 
 Repository-Adresse und öffentliche Schlüssel sind fest eingebaut. Ein Test-Release im echten Repository würde allen fünf PCs als „latest“ angeboten. Darum gibt es einen Test-Schalter:

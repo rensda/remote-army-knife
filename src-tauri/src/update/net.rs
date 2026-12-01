@@ -328,4 +328,61 @@ mod tests {
         assert_eq!(f.get(&format!("{base}/n"), 100).await, Err(NetError::Status(404)));
         assert_eq!(f.get("https://evil.example/x", 100).await, Err(NetError::Refused));
     }
+
+    /// Redirects `/0` -> `/1` -> ... -> `/last`, which answers 200. Counts the requests.
+    #[cfg(feature = "update-test")]
+    async fn serve_chain(last: usize) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let i: usize = req.split_whitespace().nth(1).and_then(|p| p.trim_start_matches('/').parse().ok()).unwrap_or(0);
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let reply = if i >= last {
+                        "HTTP/1.1 200 OK
+Content-Length: 2
+Connection: close
+
+ok".to_string()
+                    } else {
+                        format!("HTTP/1.1 302 Found
+Location: http://{addr}/{}
+Content-Length: 0
+Connection: close
+
+", i + 1)
+                    };
+                    let _ = s.write_all(reply.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), hits)
+    }
+
+    #[cfg(feature = "update-test")]
+    #[tokio::test]
+    async fn http_fetch_refuses_a_redirect_chain_longer_than_the_maximum() {
+        use std::sync::atomic::Ordering;
+        let f = HttpFetch::new().unwrap();
+        // The longest allowed chain: MAX_REDIRECTS redirects, then the answer.
+        let (base, hits) = serve_chain(MAX_REDIRECTS).await;
+        assert_eq!(f.get(&format!("{base}/0"), 100).await.unwrap(), b"ok");
+        assert_eq!(hits.load(Ordering::SeqCst), MAX_REDIRECTS + 1);
+        // One redirect more is refused at the last hop, and the client stops following.
+        let (base, hits) = serve_chain(MAX_REDIRECTS + 1).await;
+        assert_eq!(f.get(&format!("{base}/0"), 100).await, Err(NetError::Refused));
+        assert_eq!(hits.load(Ordering::SeqCst), MAX_REDIRECTS + 1);
+        let no = AtomicBool::new(false);
+        let (base, _) = serve_chain(MAX_REDIRECTS + 1).await;
+        assert_eq!(f.download(&format!("{base}/0"), 100, &no, &mut |_: &[u8]| true).await, Err(NetError::Refused));
+    }
 }

@@ -102,7 +102,7 @@ From version 1.4 RAK can update itself.
   name, nothing from your vault or settings. Like any website, GitHub sees your IP address.
 - **Verification:** RAK only offers a release whose file list (`update-manifest.json`) is signed with
   the release key, whose public half is built into RAK. The secret key is never on GitHub, so a
-  taken-over GitHub account cannot ship an update. The version in the signed list must be newer
+  taken-over GitHub account cannot ship an update that RAK installs. The version in the signed list must be newer
   than the running one (no downgrade), and every downloaded file must match its size and SHA-256
   from the list, otherwise it is deleted and nothing is started. A release that cannot be verified
   is reported as "The new version could not be verified." and never installed.
@@ -115,6 +115,16 @@ From version 1.4 RAK can update itself.
   replaces the files next to `RAK.exe`.
 - **Coming from 1.3:** RAK 1.3 and older have no updater. Install 1.4 once by hand; from then on
   RAK offers the next versions itself.
+- **Limits:**
+  - Portable users follow the release page and download a zip that RAK does not verify. The
+    `SHA256SUMS` they could check against is also hosted on GitHub.
+  - A taken-over GitHub account can withhold or delete releases, or mark an older one as latest
+    ("freeze"), but it cannot make RAK install anything.
+  - Between starting the installer (`msiexec` on Windows, `open` on macOS) and the installer reading
+    the file there is a short window in which another program running as the same user could swap
+    the file. On macOS there is no file lock and no quarantine flag.
+  - Anyone who steals the release key file and its password can sign updates. The reserve key is
+    for replacing the release key.
 
 ## Team vault on a network drive
 

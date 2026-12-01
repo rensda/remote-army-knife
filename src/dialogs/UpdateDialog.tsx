@@ -6,6 +6,18 @@ import { errorKey } from "../i18n";
 import { useUpdate } from "../stores/update";
 import type { UpdateCheck } from "../types";
 
+/**
+ * The release date as the signed manifest gives it ("YYYY-MM-DD", a calendar day without a
+ * time zone), shown as that same day. `new Date("2026-12-15")` would be UTC midnight, which
+ * is the day before in every time zone west of UTC. Anything else is parsed as a timestamp.
+ */
+export function releasedText(released: string | null | undefined, locale: string): string {
+  if (!released) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(released);
+  const date = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(released);
+  return Number.isNaN(date.getTime()) ? released : date.toLocaleDateString(locale);
+}
+
 type Phase = { kind: "checking" } | { kind: "result"; check: UpdateCheck } | { kind: "failed" };
 
 /**
@@ -80,8 +92,7 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
     );
   } else {
     const c = phase.check;
-    const date = c.released ? new Date(c.released) : null;
-    const dateText = date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString(i18n.language) : (c.released ?? "");
+    const dateText = releasedText(c.released, i18n.language);
     body = (
       <>
         <p>

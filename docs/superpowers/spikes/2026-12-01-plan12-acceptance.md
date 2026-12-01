@@ -17,7 +17,7 @@
 
 ## Testschlüssel (wertlos)
 
-`tools/rak-sign/testdata/test-release.key.json` und `test-reserve.key.json` sind **absichtlich öffentliche, wertlose Testschlüssel**. Passwort: `test-only-not-secret`. Sie enthalten die Seeds `[0x11; 32]` (release) und `[0x22; 32]` (reserve). Nur ein Build mit `--features update-test` vertraut ihnen. Ein normaler Build kennt sie nicht, und ein Release-Skript baut kein `update-test`. Die KDF-Kosten sind absichtlich klein (1 MiB, 1 Durchlauf), damit die Tests schnell sind; echte Schlüssel erzeugt `rak-sign keygen` immer mit 64 MiB und 3 Durchläufen.
+`tools/rak-sign/testdata/test-release.key.json` und `test-reserve.key.json` sind **absichtlich öffentliche, wertlose Testschlüssel**. Passwort: `test-only-not-secret`. Sie enthalten die Seeds `[0x11; 32]` (release) und `[0x22; 32]` (reserve). Nur ein Build mit `--features update-test` vertraut ihnen. RAK selbst baut mit `update-test` nur als Debug-Build (`--debug`); ein Release-Build mit dem Feature bricht per `compile_error!` in `src-tauri/src/lib.rs` ab. `rak-sign` darf mit `--release` und `rm-update/update-test` gebaut werden, der Schutz sitzt nur in `src-tauri`. Ein normaler Build kennt sie nicht, und ein Release-Skript baut kein `update-test`. Die KDF-Kosten sind absichtlich klein (1 MiB, 1 Durchlauf), damit die Tests schnell sind; echte Schlüssel erzeugt `rak-sign keygen` immer mit 64 MiB und 3 Durchläufen.
 
 Neu erzeugen (nur falls nötig; vorhandene Dateien werden nicht überschrieben):
 

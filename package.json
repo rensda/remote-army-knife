@@ -10,7 +10,7 @@
     "dev": "cargo tauri dev",
     "build": "cargo tauri build",
     "test": "vitest run",
-    "check": "cargo clippy --workspace --all-targets --features remote-manager/fuzzing -- -D warnings && cargo test --workspace --release && cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke && cargo deny check && cargo audit --deny warnings && npm audit --omit=dev --audit-level=moderate && vitest run && tsc --noEmit && npm run test:scripts",
+    "check": "cargo clippy --workspace --all-targets --features remote-manager/fuzzing -- -D warnings && cargo test --workspace --release && cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke && cargo test -p rm-update --features update-test && cargo test -p remote-manager --features update-test --lib -- update title && cargo deny check && cargo audit --deny warnings && npm audit --omit=dev --audit-level=moderate && vitest run && tsc --noEmit && npm run test:scripts",
     "test:scripts": "node scripts/test-scripts.mjs",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "release:mac": "bash scripts/release-macos.sh",
