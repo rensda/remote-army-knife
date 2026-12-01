@@ -196,6 +196,7 @@ Passwörter, private Schlüssel, Passphrasen, Inhalte zentraler Zugangsdaten (nu
 - **Wirkung auf bestehende Sitzungen:** Attribute in der Datei überschreiben die Werte. Fehlende optionale Attribute bedeuten den Standard, nicht „unverändert“ – außer bei den Optionen (10.3) und bei der Anmeldung (unten). **Meine Entscheidung**, damit die Datei das zeigt, was nachher gilt.
 - **Anmeldung** (meine Entscheidung; Leitlinie: ein Import löscht ein Geheimnis nur, wenn die Datei es ausdrücklich verlangt):
   - Der Export schreibt immer genau eines: `credential="Name"` bei zentralen Zugangsdaten, sonst `auth="…"` (`none`, `agent`, `password`, `key`).
+    - Ausnahme: Verweist eine Sitzung auf einen Zugangsdaten-Eintrag, den es nicht mehr gibt, schreibt der Export keines von beiden, damit ein Re-Import den Verweis nicht löscht.
   - `credential` und `auth` zusammen an einer Sitzung: **Fehler**.
   - `credential="Name"` → zentraler Eintrag dieses Namens. Gibt es ihn nicht oder mehrfach, ist das ein Fehler in der Vorschau.
   - **Weder `auth` noch `credential`:** bei einer bestehenden Sitzung bleibt die Anmeldung **unverändert** (samt gespeichertem Geheimnis bzw. Verweis). Bei einer neuen Sitzung: `none`.

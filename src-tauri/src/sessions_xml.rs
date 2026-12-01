@@ -11,9 +11,13 @@ use rm_vault::{Auth, Folder, Protocol, Session, Uuid, VaultData};
 
 /// Escapes an attribute value: the five predefined entities, tab, CR and LF as character
 /// references so that every element stays on one line. Other control characters are not
-/// allowed in XML 1.0 and are dropped.
+/// allowed in XML 1.0 and are dropped (the Char rule: C0 controls except tab, LF, CR, and
+/// U+FFFE/U+FFFF; DEL and C1 stay), so the file is always well-formed.
 fn attr(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n')).collect();
+    let clean: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'))
+        .collect();
     quick_xml::escape::escape(clean.as_str()).replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
 }
 
@@ -127,14 +131,15 @@ impl Emitter<'_> {
         if let Some(user) = s.username.as_deref().filter(|u| !u.is_empty()) {
             let _ = write!(self.out, " user=\"{}\"", attr(user));
         }
-        // Only the credential's name; an entry that no longer exists counts as "none".
+        // Only the credential's name.
         let auth = match &s.auth {
             Auth::Credential { id } => match self.data.credential(*id) {
                 Some(c) => {
                     let _ = write!(self.out, " credential=\"{}\"", attr(&c.name));
                     None
                 }
-                None => Some("none"),
+                // A dangling link: neither attribute, so a re-import keeps the login as it is.
+                None => None,
             },
             Auth::None => Some("none"),
             Auth::Password { .. } => Some("password"),
@@ -303,6 +308,24 @@ mod tests {
         assert!(xml.contains("name=\"a&quot;b\""));
         assert_eq!(xml.lines().count(), 4, "one element per line");
         assert!(!xml.contains('\u{1}'));
+    }
+
+    #[test]
+    fn dangling_credential_writes_neither_attribute() {
+        let mut d = VaultData::default();
+        d.sessions = vec![session(1, None, "x", Protocol::Ssh, "h", 22, None, Auth::Credential { id: id(0xdead) })];
+        let xml = emit(&d, None);
+        assert!(!xml.contains("auth=") && !xml.contains("credential="), "{xml}");
+    }
+
+    #[test]
+    fn xml_char_rule_is_followed() {
+        let mut d = VaultData::default();
+        let mut s = session(1, None, "n", Protocol::Ssh, "h", 22, None, Auth::None);
+        s.notes = "a\u{1}b\u{7f}c\u{85}d\u{fffe}e\u{ffff}f".into();
+        d.sessions = vec![s];
+        let xml = emit(&d, None);
+        assert!(xml.contains("notes=\"ab\u{7f}c\u{85}def\""), "{xml:?}");
     }
 
     #[test]
