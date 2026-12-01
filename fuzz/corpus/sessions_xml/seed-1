@@ -1,0 +1,6 @@
+﻿<?xml version="1.0"?>
+<rak-sessions version="1">
+  <folder name="a" icon="site">
+    <folder name="b"><session name="x" protocol="rdp" host="h" port="3389" notes="&#10;&amp;&#x1F600;"></session></folder>
+  </folder>
+</rak-sessions>

@@ -110,13 +110,14 @@ fn run(name: &str, seeds: &[Vec<u8>], target: fn(&[u8])) {
 #[ignore]
 fn export_seeds() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/corpus");
-    let sets: [(&str, Vec<Vec<u8>>); 6] = [
+    let sets: [(&str, Vec<Vec<u8>>); 7] = [
         ("vault_header", rm_vault::fuzz::seeds_header()),
         ("vault_payload", rm_vault::fuzz::seeds_payload()),
         ("telnet", fuzz::seeds_telnet()),
         ("rfb_messages", fuzz::seeds_rfb()),
         ("zrle", fuzz::seeds_zrle()),
         ("scp_listing", fuzz::seeds_scp_listing()),
+        ("sessions_xml", fuzz::seeds_sessions_xml()),
     ];
     for (name, seeds) in sets {
         let dir = root.join(name);
@@ -155,4 +156,9 @@ fn fuzz_zrle() {
 #[test]
 fn fuzz_scp_listing() {
     run("scp_listing", &fuzz::seeds_scp_listing(), fuzz::scp_listing);
+}
+
+#[test]
+fn fuzz_sessions_xml() {
+    run("sessions_xml", &fuzz::seeds_sessions_xml(), fuzz::sessions_xml);
 }

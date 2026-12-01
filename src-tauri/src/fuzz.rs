@@ -1,5 +1,6 @@
 //! Fuzzing entry points (feature `fuzzing`) for the parsers that read data from servers:
-//! Telnet, RFB (VNC) messages, ZRLE rectangles and the SCP `ls` listing. Each function
+//! Telnet, RFB (VNC) messages, ZRLE rectangles and the SCP `ls` listing; and for the session
+//! list XML a colleague or a text editor writes. Each function
 //! must only ever return; a panic, endless loop or unbounded allocation is a finding.
 
 use std::hint::black_box;
@@ -84,6 +85,11 @@ pub fn zrle(data: &[u8]) {
     let _ = black_box(&fb);
 }
 
+/// A session list file as a colleague or a text editor could write it (spec 10.7).
+pub fn sessions_xml(data: &[u8]) {
+    let _ = black_box(crate::sessions_xml::parse(data));
+}
+
 /// An `ls -lan` listing as an SCP server could send it.
 pub fn scp_listing(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
@@ -128,6 +134,17 @@ pub fn seeds_zrle() -> Vec<Vec<u8>> {
     vec![raw_tile, solid, palette, plain_rle, palette_rle, low, vec![0, 0, 16, 16, 0, 0x78, 0x9c, 3, 0]]
 }
 
+pub fn seeds_sessions_xml() -> Vec<Vec<u8>> {
+    let notepad = "\u{FEFF}<?xml version=\"1.0\"?>\r\n<rak-sessions version=\"1\">\r\n  <folder name=\"a\" icon=\"site\">\r\n    \
+                   <folder name=\"b\"><session name=\"x\" protocol=\"rdp\" host=\"h\" port=\"3389\" notes=\"&#10;&amp;&#x1F600;\"></session></folder>\r\n  \
+                   </folder>\r\n</rak-sessions>\r\n";
+    vec![
+        include_bytes!("../tests/fixtures/sessions-export.xml").to_vec(),
+        notepad.as_bytes().to_vec(),
+        b"<rak-sessions version=\"1\"><session name=\"&lol;\" prot=\"ssh\"/><!-- c --></rak-sessions>".to_vec(),
+    ]
+}
+
 pub fn seeds_scp_listing() -> Vec<Vec<u8>> {
     vec![
         b"total 8\ndrwxr-xr-x  2 0 0 4096 Nov 29 10:00 .\n-rw-r--r--  1 1000 1000 12 Jan  1  2025 a b.txt\nlrwxrwxrwx 1 0 0 4 Nov 29 10:00 l -> /etc\n".to_vec(),
@@ -157,5 +174,10 @@ mod tests {
         seeds_rfb().iter().for_each(|s| rfb(s));
         seeds_zrle().iter().for_each(|s| zrle(s));
         seeds_scp_listing().iter().for_each(|s| scp_listing(s));
+        seeds_sessions_xml().iter().for_each(|s| sessions_xml(s));
+        // the first two seeds are valid, so mutations start from files that parse
+        for s in &seeds_sessions_xml()[..2] {
+            crate::sessions_xml::parse(s).expect("seed parses");
+        }
     }
 }

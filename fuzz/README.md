@@ -10,6 +10,7 @@ Fuzz targets for the parsers that read untrusted data (spec 8):
 | `rfb_messages` | RFB (VNC) handshake parsers and server message stream |
 | `zrle` | ZRLE rectangles incl. the zlib stream kept across rectangles |
 | `scp_listing` | the `ls -lan` parser used for SCP listings |
+| `sessions_xml` | the strict session list XML reader (`sessions_xml::parse`) |
 
 The entry points live behind the `fuzzing` feature (`src-tauri/src/fuzz.rs`,
 `crates/rm-vault/src/fuzz.rs`) and are never part of a release build.

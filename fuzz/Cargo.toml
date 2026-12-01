@@ -68,3 +68,10 @@ path = "fuzz_targets/scp_listing.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sessions_xml"
+path = "fuzz_targets/sessions_xml.rs"
+test = false
+doc = false
+bench = false

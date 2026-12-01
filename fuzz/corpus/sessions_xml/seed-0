@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rak-sessions version="1">
+  <folder id="00000000-0000-0000-0000-0000000000f4" name="alpha" icon="future-icon"/>
+  <folder id="00000000-0000-0000-0000-0000000000f1" name="Kunden" icon="customer" color="blue">
+    <folder id="00000000-0000-0000-0000-0000000000f3" name="Site 2">
+      <session id="00000000-0000-0000-0000-000000000004" name="agent" protocol="sftp" host="a.example" port="22" auth="agent"/>
+    </folder>
+    <folder id="00000000-0000-0000-0000-0000000000f2" name="Site 10" icon="datacenter">
+      <session id="00000000-0000-0000-0000-000000000003" name="Router" protocol="telnet" host="10.0.0.1" port="23" user="root" auth="key"/>
+    </folder>
+    <session id="00000000-0000-0000-0000-000000000001" name="Web &amp; Co" protocol="ssh" host="web.example" port="22" user="admin" credential="Admin &lt;Prod&gt;" notes="Zeile 1&#10;Zeile &quot;2&quot; &apos;x&apos;"/>
+  </folder>
+  <session id="00000000-0000-0000-0000-000000000002" name="app" protocol="rdp" host="app.example" port="3389" auth="password"/>
+  <session id="00000000-0000-0000-0000-000000000005" name="VNC 9" protocol="vnc" host="v.example" port="5900" auth="none"/>
+  <session id="00000000-0000-0000-0000-000000000006" name="VNC 10" protocol="vnc" host="v.example" port="5900" auth="none"/>
+</rak-sessions>

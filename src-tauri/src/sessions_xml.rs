@@ -1,5 +1,5 @@
-//! The session tree as an XML file (plan 13): export now, import in a later task. The file
-//! carries structure and connection data only; passwords, keys, passphrases, credential
+//! The session tree as an XML file (plan 13): [`emit`] writes it, [`parse`] (submodule
+//! `parse`) reads it strictly. The file carries structure and connection data only; passwords, keys, passphrases, credential
 //! contents (only the credential's name), known hosts, favourites and options never leave
 //! the vault.
 
@@ -8,6 +8,9 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use rm_vault::{Auth, Folder, Protocol, Session, Uuid, VaultData};
+
+mod parse;
+pub use parse::{parse, ImportDoc, ParseError, XAuth, XFolder, XSession, MAX_BYTES, MAX_DEPTH, MAX_ERRORS, MAX_FOLDERS, MAX_SESSIONS};
 
 /// Escapes an attribute value: the five predefined entities, tab, CR and LF as character
 /// references so that every element stays on one line. Other control characters are not
@@ -352,6 +355,91 @@ mod tests {
         sessions_export_to(&state, None, &dest).unwrap();
         let xml = std::fs::read_to_string(&dest).unwrap();
         assert!(xml.starts_with("<?xml") && xml.contains("<rak-sessions version=\"1\">"));
+    }
+
+    /// One line per folder and session, as the file can describe them.
+    fn describe_vault(d: &VaultData) -> Vec<String> {
+        let mut out: Vec<String> = d
+            .folders
+            .iter()
+            .map(|f| format!("F {} in={:?} {:?} {:?} {:?}", f.id, f.parent, f.name, f.icon, f.color))
+            .collect();
+        for s in &d.sessions {
+            let login = match &s.auth {
+                Auth::Credential { id } => d.credential(*id).map_or("-".to_string(), |c| format!("credential={}", c.name)),
+                Auth::None => "auth=none".into(),
+                Auth::Agent => "auth=agent".into(),
+                Auth::Password { .. } => "auth=password".into(),
+                Auth::Key { .. } => "auth=key".into(),
+            };
+            out.push(format!(
+                "S {} in={:?} {:?} {} {:?} {} {:?} {login} {:?}",
+                s.id,
+                s.folder,
+                s.name,
+                protocol_key(s.protocol),
+                s.host,
+                s.port,
+                s.username,
+                s.notes
+            ));
+        }
+        out.sort();
+        out
+    }
+
+    fn describe_doc(doc: &ImportDoc) -> Vec<String> {
+        fn walk(f: &XFolder, parent: Option<Uuid>, out: &mut Vec<String>) {
+            for s in &f.sessions {
+                let login = match (&s.credential, s.auth) {
+                    (Some(c), None) => format!("credential={c}"),
+                    (None, Some(a)) => format!("auth={}", format!("{a:?}").to_lowercase()),
+                    (None, None) => "-".into(),
+                    (Some(_), Some(_)) => unreachable!("rejected by the parser"),
+                };
+                out.push(format!(
+                    "S {} in={parent:?} {:?} {} {:?} {} {:?} {login} {:?}",
+                    s.id.unwrap(),
+                    s.name,
+                    protocol_key(s.protocol),
+                    s.host,
+                    s.port.unwrap(),
+                    s.user,
+                    s.notes
+                ));
+            }
+            for c in &f.children {
+                out.push(format!("F {} in={parent:?} {:?} {:?} {:?}", c.id.unwrap(), c.name, c.icon, c.color));
+                walk(c, c.id, out);
+            }
+        }
+        let mut out = Vec::new();
+        let (root, top) = doc.folders.split_first().unwrap();
+        assert_eq!((root.name.as_str(), root.id, root.children.len()), ("", None, 0));
+        walk(root, None, &mut out);
+        for f in top {
+            out.push(format!("F {} in=None {:?} {:?} {:?}", f.id.unwrap(), f.name, f.icon, f.color));
+            walk(f, f.id, &mut out);
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn parses_the_exported_golden_file_round_trip() {
+        let golden = include_bytes!("../tests/fixtures/sessions-export.xml");
+        assert_eq!(describe_doc(&parse(golden).unwrap()), describe_vault(&sample()));
+        // plus what the golden file lacks: a dangling credential link, control characters,
+        // CR LF / tab in notes, DEL and C1 characters
+        let mut d = sample();
+        let mut odd = session(7, Some(0xf3), "odd", Protocol::Ssh, "o.example", 2222, None, Auth::Credential { id: id(0xdead) });
+        odd.notes = "l1\r\nl2\ttab <&> 'q' \"d\" \u{7f}\u{9f}".into();
+        d.sessions.push(odd);
+        let xml = emit(&d, None);
+        assert_eq!(describe_doc(&parse(xml.as_bytes()).unwrap()), describe_vault(&d));
+        // a folder export reads back as that subtree
+        let sub = parse(emit(&sample(), Some(id(0xf1))).as_bytes()).unwrap();
+        assert_eq!((sub.folders.len(), sub.folders[1].id, sub.folders[1].children.len()), (2, Some(id(0xf1)), 2));
     }
 
     #[test]
