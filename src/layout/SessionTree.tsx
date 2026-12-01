@@ -95,7 +95,7 @@ export default function SessionTree(props: Props) {
   const isSelected = (kind: "session" | "folder", id: string) =>
     props.selection?.kind === kind && props.selection.id === id;
 
-  const sessionRow = (s: SessionSummary, key: string, paddingLeft: number) => (
+  const sessionRow = (s: SessionSummary, key: string, paddingLeft: number, draggable = true) => (
     <div
       key={key}
       role="treeitem"
@@ -103,7 +103,7 @@ export default function SessionTree(props: Props) {
       className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
       style={{ paddingLeft }}
       title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
-      {...dragItem({ kind: "session", id: s.id })}
+      {...(draggable ? dragItem({ kind: "session", id: s.id }) : {})}
       onClick={() => props.onSelect({ kind: "session", id: s.id })}
       onDoubleClick={() => props.onConnect(s.id)}
       onContextMenu={(e) => {
@@ -144,7 +144,7 @@ export default function SessionTree(props: Props) {
         <span className="tree-label">★ {t("tree.favorites")}</span>
       </div>
     );
-    return [group, ...(open ? favs.map((s) => sessionRow(s, `fs-${s.id}`, 20)) : [])];
+    return [group, ...(open ? favs.map((s) => sessionRow(s, `fs-${s.id}`, 20, false)) : [])];
   };
 
   const renderLevel = (parentId: string | null, depth: number): React.ReactNode[] => {

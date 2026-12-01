@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import MainWindow from "./MainWindow";
@@ -32,6 +32,8 @@ vi.mock("../api", async (orig) => {
       vaultPickNew: vi.fn(),
       vaultExport: vi.fn(async () => {}),
       sessionSave: vi.fn(),
+      treeCollapsed: vi.fn(async (): Promise<string[]> => []),
+      treeSetCollapsed: vi.fn(async () => {}),
       vaultRestoreCancel: vi.fn(async () => {}),
     },
   };
@@ -339,4 +341,63 @@ test("help_menu_opens_the_update_dialog_and_checks_manually", async () => {
   expect(await screen.findByRole("dialog", { name: "Check for updates" })).toBeInTheDocument();
   expect(api.updateCheck).toHaveBeenCalledWith(true);
   expect(await screen.findByText("RAK is up to date (version 1.3.0).")).toBeInTheDocument();
+});
+
+describe("collapsed state wiring", () => {
+  const tree = {
+    folders: [{ id: "f1", parentId: null, name: "Prod", icon: null }],
+    sessions: [],
+  };
+  const unlock = (path: string) =>
+    useVault.setState({
+      status: { unlocked: true, path, name: "x", recovery: null },
+      tree,
+      settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+    });
+  const toggle = () => fireEvent.doubleClick(screen.getByText("Prod"));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.treeCollapsed).mockReset().mockResolvedValue([]);
+    vi.mocked(api.treeSetCollapsed).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  test("loads the collapsed ids after unlock", async () => {
+    vi.mocked(api.treeCollapsed).mockResolvedValue(["f1"]);
+    unlock("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("treeitem", { name: /Prod/ })).toHaveAttribute("aria-expanded", "false"));
+    expect(api.treeCollapsed).toHaveBeenCalled();
+  });
+
+  test("two toggles within 300 ms save once with the final set", async () => {
+    unlock("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await waitFor(() => expect(api.treeCollapsed).toHaveBeenCalled());
+    toggle();
+    act(() => void vi.advanceTimersByTime(100));
+    toggle();
+    toggle();
+    expect(api.treeSetCollapsed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(300));
+    expect(api.treeSetCollapsed).toHaveBeenCalledTimes(1);
+    expect(api.treeSetCollapsed).toHaveBeenCalledWith(["f1"]);
+  });
+
+  test("a vault switch clears old ids and drops a pending save", async () => {
+    vi.mocked(api.treeCollapsed).mockResolvedValueOnce([]);
+    unlock("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await waitFor(() => expect(api.treeCollapsed).toHaveBeenCalledTimes(1));
+    toggle();
+    expect(screen.getByRole("treeitem", { name: /Prod/ })).toHaveAttribute("aria-expanded", "false");
+    let resolve: (ids: string[]) => void = () => {};
+    vi.mocked(api.treeCollapsed).mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    act(() => unlock("b.rmvault"));
+    expect(screen.getByRole("treeitem", { name: /Prod/ })).toHaveAttribute("aria-expanded", "true");
+    act(() => void vi.advanceTimersByTime(500));
+    expect(api.treeSetCollapsed).not.toHaveBeenCalled();
+    await act(async () => resolve([]));
+  });
 });

@@ -140,3 +140,11 @@ test("folder row shows its icon, unknown key falls back to folder", () => {
   expect(container.querySelector('[data-icon="folder"]')).not.toBeNull();
   expect(container.querySelector('[data-icon="rack"]')).toBeNull();
 });
+
+test("a session in the favorites group cannot be dragged onto a folder", () => {
+  const p = setup({ sessions: [fav("s2", "alpha", null)] });
+  drag(screen.getAllByText("alpha")[0], screen.getByText("Prod"));
+  expect(p.onMoveSession).not.toHaveBeenCalled();
+  drag(screen.getAllByText("alpha")[1], screen.getByText("Prod"));
+  expect(p.onMoveSession).toHaveBeenCalledWith("s2", "f1");
+});
