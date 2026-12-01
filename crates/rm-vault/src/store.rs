@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::changelog;
 use crate::format::{decode, decode_with_dek, encode, new_header, Header};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
-use crate::model::{now_ms, Writer};
+use crate::model::{now_ms, Uuid, Writer};
 use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
 
@@ -33,7 +33,9 @@ pub struct UnlockedVault {
     base: VaultData,
     /// After [`Self::replace_content_from`]: the replaced content, against which the change
     /// list is computed (so the replacement does not log every record), until the next write.
-    log_base: Option<VaultData>,
+    /// Valid only while `data.changes` still holds the `Restored` entry with this id (a caller
+    /// that puts `data` back to an earlier state drops it).
+    log_base: Option<(Uuid, VaultData)>,
     /// `Benutzer@Rechner`, for `modified_by`, `last_writer` and the write lock.
     writer: String,
     /// Size and modification time of the file as last read or written by us.
@@ -403,7 +405,9 @@ impl UnlockedVault {
     /// what makes a vault format version 4).
     fn log_changes(&mut self) {
         if self.data.vault_id.is_some() {
-            changelog::record(self.log_base.as_ref().unwrap_or(&self.base), &mut self.data, &self.writer, now_ms());
+            let restored = self.log_base.as_ref().filter(|(id, _)| self.data.changes.iter().any(|c| c.id == *id));
+            let reference = restored.map_or(&self.base, |(_, d)| d);
+            changelog::record(reference, &mut self.data, &self.writer, now_ms());
         }
     }
 
@@ -532,6 +536,7 @@ impl UnlockedVault {
         self.loaded_hash = hash;
         self.stamp = Some(stamp);
         self.base = data.clone();
+        self.log_base = None;
         self.data = data;
         Ok(Refreshed::Updated { by: self.data.last_writer.clone() })
     }
@@ -556,6 +561,7 @@ impl UnlockedVault {
         let m = merge(&self.base, &self.data, &theirs, &Picks::new()).map_err(|c| merge_conflict(c, &theirs))?;
         self.data = m.data;
         self.base = theirs;
+        self.log_base = None;
         self.loaded_hash = sha256(&bytes);
         self.stamp = stamp;
         Ok(())
@@ -593,20 +599,15 @@ impl UnlockedVault {
     /// "Aus Sicherung wiederherstellen": sessions, folders, central credentials and known
     /// hosts become those of `backup`. The vault keeps its own `vault_id` (and key); nothing
     /// is written yet.
-    pub fn replace_content(&mut self, backup: VaultData) {
-        self.replace_content_from(backup, "");
-    }
-
-    /// [`Self::replace_content`] that also adds a `Restored` entry to the change list, named
-    /// `name` (the backup's file name). The replaced records get no entries of their own.
+    /// Adds a `Restored` entry to the change list, named `name` (the backup's file name). The replaced records get no entries of their own.
     pub fn replace_content_from(&mut self, backup: VaultData, name: &str) {
         let VaultData { folders, sessions, known_hosts, credentials, .. } = backup;
         self.data.folders = folders;
         self.data.sessions = sessions;
         self.data.known_hosts = known_hosts;
         self.data.credentials = credentials;
-        changelog::restored(&mut self.data, &self.writer, now_ms(), name);
-        self.log_base = Some(self.data.clone());
+        let id = changelog::restored(&mut self.data, &self.writer, now_ms(), name);
+        self.log_base = Some((id, self.data.clone()));
     }
 
     /// Write the current state (encrypted with the same key) to a new file.
@@ -973,5 +974,52 @@ mod tests {
         a.data.sessions[0].host = "x".into();
         a.save().unwrap();
         assert_eq!(a.data.changes.len(), 3);
+    }
+
+    fn backup_content() -> VaultData {
+        VaultData { sessions: vec![web("b1"), web("b2"), web("b3")], folders: vec![folder("f1")], ..VaultData::default() }
+    }
+
+    #[test]
+    fn rolled_back_restore_logs_only_the_next_own_change() {
+        use crate::model::ChangeAction;
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.sessions.push(web("alt"));
+        a.save().unwrap();
+        let before = a.data.clone();
+        a.replace_content_from(backup_content(), "sicherung");
+        a.data = before; // what the service does when the write failed
+        a.data.sessions[0].notes = "n".into();
+        a.save().unwrap();
+        let d = opened_by(&p, "c@pc3").data;
+        assert_eq!(d.changes.len(), 2, "{:?}", d.changes);
+        let last = d.changes.last().unwrap();
+        assert_eq!((last.action, last.name.as_str(), last.fields.clone()), (ChangeAction::Changed, "alt", vec!["notes".to_string()]));
+    }
+
+    #[test]
+    fn refresh_after_rolled_back_restore_does_not_log_foreign_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.sessions.push(web("alt"));
+        a.save().unwrap();
+        let before = a.data.clone();
+        a.replace_content_from(backup_content(), "sicherung");
+        a.data = before;
+        let mut b = opened_by(&p, "b@pc2");
+        b.data.folders.push(folder("von-b"));
+        b.save().unwrap();
+        let bytes = fs::read(&p).unwrap();
+        let stamp = file_stamp(&p).unwrap();
+        assert!(matches!(a.refresh_from(&bytes, stamp).unwrap(), Refreshed::Updated { .. }));
+        a.data.sessions[0].notes = "n".into();
+        a.save().unwrap();
+        let d = opened_by(&p, "c@pc3").data;
+        let own: Vec<_> = d.changes.iter().filter(|c| c.who == "a@pc1").collect();
+        assert_eq!(own.len(), 2, "creation of alt and the notes change only: {:?}", d.changes);
+        assert_eq!(d.changes.iter().filter(|c| c.name == "von-b").count(), 1);
     }
 }

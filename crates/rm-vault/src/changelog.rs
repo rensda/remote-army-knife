@@ -171,11 +171,14 @@ pub(crate) fn record(base: &VaultData, mine: &mut VaultData, who: &str, at_ms: i
 }
 
 /// Append the entry for a restore from a backup (`name`: the backup's file name).
-pub(crate) fn restored(data: &mut VaultData, who: &str, at_ms: i64, name: &str) {
+pub(crate) fn restored(data: &mut VaultData, who: &str, at_ms: i64, name: &str) -> Uuid {
     let ctx = Ctx { who, at_ms };
     let id = data.vault_id.unwrap_or(Uuid::nil());
-    data.changes.push(entry(&ctx, RecordKind::Vault, id, name.to_string(), ChangeAction::Restored, &[]));
+    let e = entry(&ctx, RecordKind::Vault, id, name.to_string(), ChangeAction::Restored, &[]);
+    let entry_id = e.id;
+    data.changes.push(e);
     cap(&mut data.changes);
+    entry_id
 }
 
 #[cfg(test)]

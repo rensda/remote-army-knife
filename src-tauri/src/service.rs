@@ -105,6 +105,8 @@ pub struct VaultService {
     /// checked), until the user confirms or cancels, picks again, or the vault is locked.
     /// Dropping it wipes its secrets.
     picked_backup: Option<VaultData>,
+    /// File name of the picked backup without extension (for the change list).
+    picked_backup_name: String,
     /// Where the confirmed targets (M5) of the open vault are kept in the settings
     /// ([`binding_scope`]). Set when it is opened; follows the vault only when a change of
     /// its `vault_id` was saved or taken over, never an unsaved one.
@@ -352,6 +354,7 @@ impl VaultService {
             restored: Vec::new(),
             mark_path: None,
             picked_backup: None,
+            picked_backup_name: String::new(),
             bound_scope: None,
         }
     }
@@ -851,6 +854,8 @@ impl VaultService {
             sessions: content.sessions.len(),
         };
         self.picked_backup = Some(content);
+        self.picked_backup_name =
+            backup.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(info)
     }
 
@@ -872,7 +877,8 @@ impl VaultService {
             return Err(CommandError::new("vault.backup_foreign"));
         }
         let before = self.snapshot()?;
-        self.vault_mut()?.replace_content(content);
+        let name = std::mem::take(&mut self.picked_backup_name);
+        self.vault_mut()?.replace_content_from(content, &name);
         self.write_with(|v| v.write_back()).map_err(|(e, kept)| {
             if let (false, Some(v)) = (kept, self.vault.as_mut()) {
                 v.data = before;
@@ -4254,6 +4260,8 @@ mod tests {
         assert_eq!(revision(&f.path()), before + 1);
         let v = UnlockedVault::open(&f.path(), "master").unwrap();
         assert_eq!(v.data.sessions.len(), 1);
+        let last = v.data.changes.last().unwrap();
+        assert_eq!((last.action, last.record, last.name.as_str()), (rm_vault::ChangeAction::Restored, rm_vault::RecordKind::Vault, "sicherung"));
         assert_eq!(f.svc.vault_restore_confirm().unwrap_err().code, "input.invalid", "applied once");
         // Cancelled: nothing to confirm any more.
         f.svc.vault_export(&backup).unwrap();

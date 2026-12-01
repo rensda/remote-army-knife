@@ -1065,7 +1065,7 @@ fn replace_content_keeps_the_vault_id() {
         ..VaultData::default()
     };
 
-    a.replace_content(backup);
+    a.replace_content_from(backup, "sicherung");
 
     assert_eq!(a.data.vault_id, id);
     let names: Vec<&str> = a.data.sessions.iter().map(|s| s.name.as_str()).collect();
