@@ -250,13 +250,21 @@ impl<'s> Parser<'s> {
     /// every character an XML `Char`.
     fn prescan(&mut self) -> Result<(), Stop> {
         let bytes = self.src.as_bytes();
+        // Deliberately the raw bytes, comments included: a `<!DOCTYPE` written inside a
+        // comment is refused as well. Harmless there, but simpler and safer than deciding
+        // where a comment really ends before the XML parser has run.
         let needle = b"<!doctype";
         if let Some(i) = bytes.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)) {
             return Err(self.fatal(self.line_at(i), "doctype", "<!DOCTYPE"));
         }
         let src = self.src;
+        // End of the comment the scan is in: `&` is plain text there (`<!-- Web & Co -->`).
+        let mut comment_end = 0;
         for (i, c) in src.char_indices() {
-            if c == '&' {
+            if i >= comment_end && c == '<' && src[i..].starts_with("<!--") {
+                comment_end = src[i + 4..].find("-->").map_or(src.len(), |e| i + 4 + e + 3);
+            }
+            if c == '&' && i >= comment_end {
                 let rest = &src[i + 1..];
                 match ref_end(rest) {
                     Some(e) if resolve_ref(&rest[..e]).is_some() => {}
@@ -550,6 +558,8 @@ impl<'s> Parser<'s> {
                 },
                 Event::Text(t) if t.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) => {}
                 Event::Eof => break,
+                // anywhere (also before the root and after it): notes for people editing the file
+                Event::Comment(_) => {}
                 _ if skipping => {}
                 Event::Decl(d) if was_first => {
                     let line = self.line_at(pos);
@@ -563,10 +573,9 @@ impl<'s> Parser<'s> {
                     }
                 }
                 Event::DocType(_) => return Err(self.fatal(self.line_at(pos), "doctype", "<!DOCTYPE")),
-                // text, references in text, CDATA, comments and processing instructions
+                // text, references in text, CDATA and processing instructions
                 ev => {
                     let what = match ev {
-                        Event::Comment(_) => "<!-- -->",
                         Event::PI(_) | Event::Decl(_) => "<? ?>",
                         Event::CData(_) => "<![CDATA[",
                         _ => "text",
@@ -792,7 +801,6 @@ mod tests {
         assert!(has(&errors(&doc("<rak-sessions version=\"1\"/>\n")), 3, "unknown_element"));
         assert!(has(&errors("<sessions version=\"1\"/>"), 1, "unknown_element"));
         assert!(has(&errors(&doc("hello\n")), 3, "syntax"));
-        assert!(has(&errors(&doc("<!-- note -->\n")), 3, "syntax"));
         assert!(has(&errors(&doc("<![CDATA[x]]>\n")), 3, "syntax"));
         assert!(has(&errors(&doc("<?pi x?>\n")), 3, "syntax"));
         assert!(has(&errors(&doc("&amp;\n")), 3, "syntax"));
@@ -814,6 +822,22 @@ mod tests {
             let e = errors(&doc(&format!("<session name=\"a{r}\" protocol=\"ssh\" host=\"h\"/>\n")));
             assert!(has(&e, 3, "entity"), "{r}: {e:?}");
         }
+    }
+
+    #[test]
+    fn comments_are_ignored() {
+        let xml = "<?xml version=\"1.0\"?>\n<!-- Kundenliste, Stand Mai -->\n<rak-sessions version=\"1\">\n\
+                   <!-- Web & Co: <session> nur lesen -->\n<folder name=\"f\"><!-- in a folder -->\n\
+                   <session name=\"a\" protocol=\"ssh\" host=\"h\"><!-- in a session --></session>\n</folder>\n\
+                   <!--\n multi\n line\n-->\n<session name=\"b\" protocol=\"ssh\" host=\"h\"/>\n</rak-sessions>\n<!-- end -->\n";
+        let d = ok(xml);
+        assert_eq!((d.folders[1].sessions[0].name.as_str(), d.folders[1].sessions[0].line), ("a", 6));
+        assert_eq!((d.folders[0].sessions[0].name.as_str(), d.folders[0].sessions[0].line), ("b", 12));
+        // an entity outside a comment is still checked, `--` inside one is not well-formed,
+        // and a comment cannot come before the XML declaration
+        assert!(has(&errors(&doc("<!-- & -->\n<session name=\"&x;\" protocol=\"ssh\" host=\"h\"/>\n")), 4, "entity"));
+        assert!(has(&errors(&doc("<!-- a -- b -->\n")), 3, "syntax"));
+        assert!(!errors(&format!("<!-- x -->\n{}", doc(""))).is_empty());
     }
 
     #[test]
