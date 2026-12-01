@@ -1,5 +1,6 @@
 //! Encrypted, portable session vault for RAK – Remote Army Knife.
 
+pub mod audit;
 pub mod error;
 pub(crate) mod format;
 #[cfg(feature = "fuzzing")]

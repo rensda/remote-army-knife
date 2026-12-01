@@ -378,6 +378,8 @@ pub fn merge(
         credentials,
         vault_id: theirs.vault_id.or(mine.vault_id),
         last_writer: mine.last_writer.clone(),
+        audit: mine.audit.clone(),
+        audit_policy: mine.audit_policy.clone(),
     };
     let mut restored = Vec::new();
     // A folder moved back to its place in `theirs` may need a parent restored, and a

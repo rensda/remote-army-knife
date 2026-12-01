@@ -258,6 +258,12 @@ pub struct VaultData {
     /// The last writer of a team vault.
     #[serde(default)]
     pub last_writer: Option<Writer>,
+    /// Hash-chained audit log (empty in vaults written before 1.5).
+    #[serde(default)]
+    pub audit: Vec<crate::audit::AuditEntry>,
+    /// Retention of the audit log; `None` means the defaults.
+    #[serde(default)]
+    pub audit_policy: Option<crate::audit::AuditPolicy>,
 }
 
 impl VaultData {
@@ -282,6 +288,8 @@ impl Default for VaultData {
             credentials: Vec::new(),
             vault_id: None,
             last_writer: None,
+            audit: Vec::new(),
+            audit_policy: None,
         }
     }
 }
