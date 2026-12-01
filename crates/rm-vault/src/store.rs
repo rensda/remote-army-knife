@@ -95,6 +95,12 @@ pub fn peek(bytes: &[u8]) -> Result<Floor, VaultError> {
     Header::parse(bytes).map(|h| Floor::of(&h))
 }
 
+/// Whether the file `bytes` is a team vault still below format 4 (written by RAK 1.4): its
+/// next write converts it, and RAK 1.4 cannot open it then. Told from the header alone.
+pub fn is_old_team_file(bytes: &[u8]) -> bool {
+    matches!(Header::parse(bytes), Ok(h) if h.version == TEAM_VERSION)
+}
+
 /// What a save did besides writing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveOutcome {

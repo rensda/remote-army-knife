@@ -147,13 +147,31 @@ pub fn dialog_host(s: &str) -> String {
 }
 
 /// Text of the question before an older file replaces the team's state (German, English, file).
-pub fn accept_older_question(file: u64, mark: u64, path: &str) -> String {
+pub fn accept_older_question(file: u64, mark: u64, path: &str, format4: bool) -> String {
     let path = dialog_text(path, usize::MAX);
+    // A team vault still at format 3 is converted by the write-back: this one question covers that too.
+    let (de4, en4) = if format4 {
+        (
+            " Dieser Tresor wird dabei für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht \
+             mehr öffnen, bis sie aktualisieren.",
+            " The vault is converted for RAK 1.5 in the process. Colleagues with RAK 1.4 or older cannot open it \
+             afterwards until they update.",
+        )
+    } else {
+        ("", "")
+    };
     format!(
         "Diese Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision {file} statt {mark}). Übernehmen ersetzt \
-         den Stand für das ganze Team.\n\nThis vault file is older than the last known state (revision {file} instead of \
-         {mark}). Taking it over replaces the state for the whole team.\n\n{path}"
+         den Stand für das ganze Team.{de4}\n\nThis vault file is older than the last known state (revision {file} instead of \
+         {mark}). Taking it over replaces the state for the whole team.{en4}\n\n{path}"
     )
+}
+
+/// [`accept_older_question`] for the vault file at `path` as it is now: with the format-4
+/// sentence when it is a team vault below format 4 (RAK 1.4), which the write-back converts.
+pub fn accept_older_question_for(file: u64, mark: u64, path: &Path) -> String {
+    let format4 = std::fs::read(path).is_ok_and(|b| rm_vault::is_old_team_file(&b));
+    accept_older_question(file, mark, &display_path(path), format4)
 }
 
 /// `ms` since the Unix epoch as `YYYY-MM-DD HH:MM UTC` (before the epoch: the epoch).
@@ -481,7 +499,7 @@ pub async fn vault_open_accept_older(
     // No mark: there is nothing to take over.
     let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
     let mark = mark.ok_or_else(CommandError::invalid)?.revision;
-    let question = accept_older_question(expected_revision, mark, &display_path(&path));
+    let question = accept_older_question_for(expected_revision, mark, &path);
     if !native_confirm(&app, question, "Übernehmen", "Abbrechen").await {
         return Ok(None);
     }
@@ -2296,7 +2314,7 @@ mod path_tests {
             confirm_target_question(&TargetChange { by: forged.into(), old: None, new: evil, token: "t".into() }),
             trust_key_question("evil.example\nNeu: SHA256:echt", 22, "SHA256:neu", forged),
             restore_question(&BackupInfo { revision: 3, saved_at_ms: None, by: Some(forged.into()), sessions: 1 }),
-            accept_older_question(1, 2, "C:\\v\\a\u{202E}tluav.rmvault"),
+            accept_older_question(1, 2, "C:\\v\\a\u{202E}tluav.rmvault", true),
             forget_mark_question(Path::new("C:\\v\\a\nNeue Zeile.rmvault")),
         ];
         for q in &questions {
@@ -2315,7 +2333,7 @@ mod path_tests {
             confirm_target_question(&TargetChange { by: forged.into(), old: None, new: evil, token: "t".into() }),
             trust_key_question("evil.example\u{2029}Neu: SHA256:echt", 22, "SHA256:neu", forged),
             restore_question(&BackupInfo { revision: 3, saved_at_ms: None, by: Some(forged.into()), sessions: 1 }),
-            accept_older_question(1, 2, "C:\\v\\a\u{2028}Neue Zeile.rmvault"),
+            accept_older_question(1, 2, "C:\\v\\a\u{2028}Neue Zeile.rmvault", true),
             forget_mark_question(Path::new("C:\\v\\a\u{2029}Neue Zeile.rmvault")),
         ];
         for q in &questions {
@@ -2418,13 +2436,33 @@ mod path_tests {
 
     #[test]
     fn accept_older_question_names_both_revisions_and_the_file() {
-        let q = accept_older_question(4, 7, r"c:\team\rak.rmvault");
+        let q = accept_older_question(4, 7, r"c:\team\rak.rmvault", false);
         assert_eq!(
             q,
             "Diese Tresor-Datei ist älter als der zuletzt gesehene Stand (Revision 4 statt 7). Übernehmen ersetzt den \
              Stand für das ganze Team.\n\nThis vault file is older than the last known state (revision 4 instead of 7). \
              Taking it over replaces the state for the whole team.\n\nc:\\team\\rak.rmvault"
         );
+    }
+
+    #[test]
+    fn accept_older_question_names_the_format4_conversion_of_a_v3_team_file() {
+        const DE: &str = "Dieser Tresor wird dabei für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn \
+                          danach nicht mehr öffnen, bis sie aktualisieren.";
+        const EN: &str = "The vault is converted for RAK 1.5 in the process.";
+        let dir = tempfile::tempdir().unwrap();
+        let team = rm_vault::VaultData { vault_id: Some(rm_vault::Uuid::new_v4()), ..Default::default() };
+        let v3 = dir.path().join("v3.rmvault");
+        rm_vault::UnlockedVault::create_at_version(&v3, "master", rm_vault::KdfParams::MIN, team.clone(), 3).unwrap();
+        let v4 = dir.path().join("v4.rmvault");
+        rm_vault::UnlockedVault::create_with(&v4, "master", rm_vault::KdfParams::MIN, team).unwrap();
+
+        let q = accept_older_question_for(4, 7, &v3);
+        assert!(q.contains(DE) && q.contains(EN), "{q}");
+        assert!(q.find(DE) < q.find("This vault file"), "the German sentence stays in the German part: {q}");
+        let q = accept_older_question_for(4, 7, &v4);
+        assert!(!q.contains("RAK 1.5") && !q.contains(EN), "{q}");
+        assert!(q.contains("Revision 4 statt 7"), "{q}");
     }
 
     #[test]
