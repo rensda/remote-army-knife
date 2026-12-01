@@ -86,7 +86,7 @@ pub struct BackupPick {
 
 /// The purposes `vault_pick_new` serves; `"open"` has its own command.
 pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
-    ["create", "export", "copy", "audit-export"].into_iter().find(|p| *p == purpose)
+    ["create", "export", "copy", "audit-export", "sessions-export"].into_iter().find(|p| *p == purpose)
 }
 
 /// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
@@ -652,6 +652,19 @@ pub fn audit_export_to(state: &AppState, filter: &AuditFilter, format: &str, des
     std::fs::write(dest, bytes).map_err(|_| CommandError::new("vault.io"))
 }
 
+/// Writes the session tree (or the subtree of folder `folder_id`) as XML to `dest`, a path
+/// from the core's own "sessions-export" dialog. No secrets are in the file.
+pub fn sessions_export_to(state: &AppState, folder_id: Option<&str>, dest: &Path) -> Res<()> {
+    state.check_path("sessions-export", dest)?;
+    let xml = state.svc().sessions_export_xml(folder_id)?;
+    std::fs::write(dest, xml).map_err(|_| CommandError::new("vault.io"))
+}
+
+#[tauri::command(async)]
+pub fn sessions_export(state: State<'_, AppState>, dest: PathBuf, folder_id: Option<String>) -> Res<()> {
+    sessions_export_to(&state, folder_id.as_deref(), &dest)
+}
+
 #[tauri::command(async)]
 pub fn audit_export(state: State<'_, AppState>, filter: AuditFilter, format: String, dest: PathBuf) -> Res<()> {
     audit_export_to(&state, &filter, &format, &dest)
@@ -804,7 +817,11 @@ pub async fn vault_pick_new(
     let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().set_file_name(suggested_file_name(&default_name));
-    dialog = if purpose == "audit-export" { dialog.add_filter("CSV / JSON", &["csv", "json"]) } else { dialog.add_filter("RAK vault", &["rmvault"]) };
+    dialog = match purpose {
+        "audit-export" => dialog.add_filter("CSV / JSON", &["csv", "json"]),
+        "sessions-export" => dialog.add_filter("XML", &["xml"]),
+        _ => dialog.add_filter("RAK vault", &["rmvault"]),
+    };
     if let Some(w) = main_window(&app) {
         dialog = dialog.set_parent(&w);
     }
@@ -2306,6 +2323,7 @@ mod path_tests {
         assert_eq!(pick_purpose("export"), Some("export"));
         assert_eq!(pick_purpose("copy"), Some("copy"));
         assert_eq!(pick_purpose("audit-export"), Some("audit-export"));
+        assert_eq!(pick_purpose("sessions-export"), Some("sessions-export"));
         assert_eq!(pick_purpose("open"), None, "open has its own command");
         assert_eq!(pick_purpose(""), None);
     }

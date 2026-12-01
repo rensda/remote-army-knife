@@ -1,0 +1,340 @@
+//! The session tree as an XML file (plan 13): export now, import in a later task. The file
+//! carries structure and connection data only; passwords, keys, passphrases, credential
+//! contents (only the credential's name), known hosts, favourites and options never leave
+//! the vault.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use rm_vault::{Auth, Folder, Protocol, Session, Uuid, VaultData};
+
+/// Escapes an attribute value: the five predefined entities, tab, CR and LF as character
+/// references so that every element stays on one line. Other control characters are not
+/// allowed in XML 1.0 and are dropped.
+fn attr(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n')).collect();
+    quick_xml::escape::escape(clean.as_str()).replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
+}
+
+/// Case-insensitive, digit-aware order of two names, as the tree sorts them (the UI uses
+/// `localeCompare` with base sensitivity and numeric collation). Not a full Unicode
+/// collation: letters compare by their lowercase code point.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+    fn digits(it: &mut Chars<'_>) -> String {
+        let mut s = String::new();
+        while let Some(&ch) = it.peek().filter(|c| c.is_ascii_digit()) {
+            s.push(ch);
+            it.next();
+        }
+        s
+    }
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let (m, n) = (digits(&mut x), digits(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let ord = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(c), Some(d)) => {
+                // Digits sort before letters, like in the collation.
+                let ord = match (c.is_ascii_digit(), d.is_ascii_digit()) {
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    _ => c.cmp(&d),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+fn protocol_key(p: Protocol) -> &'static str {
+    match p {
+        Protocol::Ssh => "ssh",
+        Protocol::Telnet => "telnet",
+        Protocol::Sftp => "sftp",
+        Protocol::Rdp => "rdp",
+        Protocol::Vnc => "vnc",
+    }
+}
+
+struct Emitter<'a> {
+    data: &'a VaultData,
+    out: String,
+    seen: HashSet<Uuid>,
+}
+
+impl Emitter<'_> {
+    fn folder(&mut self, f: &Folder, depth: usize) {
+        if !self.seen.insert(f.id) {
+            return; // a parent loop in a damaged vault
+        }
+        let pad = "  ".repeat(depth);
+        let _ = write!(self.out, "{pad}<folder id=\"{}\" name=\"{}\"", f.id, attr(&f.name));
+        if let Some(icon) = f.icon.as_deref().filter(|s| !s.is_empty()) {
+            let _ = write!(self.out, " icon=\"{}\"", attr(icon));
+        }
+        if let Some(color) = f.color.as_deref().filter(|s| !s.is_empty()) {
+            let _ = write!(self.out, " color=\"{}\"", attr(color));
+        }
+        let mut folders: Vec<&Folder> = self.data.folders.iter().filter(|c| c.parent == Some(f.id)).collect();
+        let mut sessions: Vec<&Session> = self.data.sessions.iter().filter(|s| s.folder == Some(f.id)).collect();
+        if folders.is_empty() && sessions.is_empty() {
+            self.out.push_str("/>\n");
+            return;
+        }
+        self.out.push_str(">\n");
+        self.children(&mut folders, &mut sessions, depth + 1);
+        let _ = writeln!(self.out, "{pad}</folder>");
+    }
+
+    fn children(&mut self, folders: &mut [&Folder], sessions: &mut [&Session], depth: usize) {
+        folders.sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.cmp(&b.id)));
+        sessions.sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.cmp(&b.id)));
+        for f in folders.iter() {
+            self.folder(f, depth);
+        }
+        for s in sessions.iter() {
+            self.session(s, depth);
+        }
+    }
+
+    fn session(&mut self, s: &Session, depth: usize) {
+        let pad = "  ".repeat(depth);
+        let _ = write!(
+            self.out,
+            "{pad}<session id=\"{}\" name=\"{}\" protocol=\"{}\" host=\"{}\" port=\"{}\"",
+            s.id,
+            attr(&s.name),
+            protocol_key(s.protocol),
+            attr(&s.host),
+            s.port
+        );
+        if let Some(user) = s.username.as_deref().filter(|u| !u.is_empty()) {
+            let _ = write!(self.out, " user=\"{}\"", attr(user));
+        }
+        // Only the credential's name; an entry that no longer exists counts as "none".
+        let auth = match &s.auth {
+            Auth::Credential { id } => match self.data.credential(*id) {
+                Some(c) => {
+                    let _ = write!(self.out, " credential=\"{}\"", attr(&c.name));
+                    None
+                }
+                None => Some("none"),
+            },
+            Auth::None => Some("none"),
+            Auth::Password { .. } => Some("password"),
+            Auth::Key { .. } => Some("key"),
+            Auth::Agent => Some("agent"),
+        };
+        if let Some(a) = auth {
+            let _ = write!(self.out, " auth=\"{a}\"");
+        }
+        if !s.notes.is_empty() {
+            let _ = write!(self.out, " notes=\"{}\"", attr(&s.notes));
+        }
+        self.out.push_str("/>\n");
+    }
+}
+
+/// The whole tree as XML, or, with `root`, the folder `root` with everything below it.
+/// Folders come before sessions, both sorted like the tree (case-insensitive, numbers by
+/// value). A folder or session whose parent folder does not exist counts as top level.
+pub fn emit(data: &VaultData, root: Option<Uuid>) -> String {
+    let mut e = Emitter { data, out: String::new(), seen: HashSet::new() };
+    e.out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rak-sessions version=\"1\">\n");
+    let exists = |id: Uuid| data.folders.iter().any(|f| f.id == id);
+    match root {
+        Some(r) => {
+            if let Some(f) = data.folders.iter().find(|f| f.id == r) {
+                e.folder(f, 1);
+            }
+        }
+        None => {
+            let mut folders: Vec<&Folder> = data.folders.iter().filter(|f| f.parent.is_none_or(|p| !exists(p))).collect();
+            let mut sessions: Vec<&Session> = data.sessions.iter().filter(|s| s.folder.is_none_or(|p| !exists(p))).collect();
+            e.children(&mut folders, &mut sessions, 1);
+        }
+    }
+    e.out.push_str("</rak-sessions>\n");
+    e.out
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+    use crate::commands::{sessions_export_to, AppState};
+    use crate::service::VaultService;
+    use rm_vault::{Credential, KdfParams, KnownHost, Secret, SessionOptions, TrustKind};
+
+    fn id(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000000-0000-0000-0000-{n:012x}")).unwrap()
+    }
+
+    fn folder(n: u32, parent: Option<u32>, name: &str, icon: Option<&str>, color: Option<&str>) -> Folder {
+        Folder {
+            id: id(n),
+            parent: parent.map(id),
+            name: name.into(),
+            modified_ms: 1,
+            modified_by: None,
+            icon: icon.map(Into::into),
+            color: color.map(Into::into),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn session(n: u32, folder: Option<u32>, name: &str, protocol: Protocol, host: &str, port: u16, user: Option<&str>, auth: Auth) -> Session {
+        Session {
+            id: id(n),
+            folder: folder.map(id),
+            name: name.into(),
+            protocol,
+            host: host.into(),
+            port,
+            username: user.map(Into::into),
+            auth,
+            favorite: true,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: 1,
+            modified_by: None,
+        }
+    }
+
+    fn secret(s: &str) -> Secret {
+        Secret::new(s.into())
+    }
+
+    /// The vault of the golden file.
+    fn sample() -> VaultData {
+        let mut d = VaultData::default();
+        d.folders = vec![
+            folder(0xf1, None, "Kunden", Some("customer"), Some("blue")),
+            folder(0xf2, Some(0xf1), "Site 10", Some("datacenter"), None),
+            folder(0xf3, Some(0xf1), "Site 2", None, None),
+            folder(0xf4, None, "alpha", Some("future-icon"), None),
+        ];
+        d.credentials = vec![Credential {
+            id: id(0xc1),
+            name: "Admin <Prod>".into(),
+            username: "cred-user".into(),
+            password: secret("cred-secret-pw"),
+            notes: String::new(),
+            modified_ms: 1,
+            modified_by: None,
+        }];
+        let mut web = session(1, Some(0xf1), "Web & Co", Protocol::Ssh, "web.example", 22, Some("admin"), Auth::Credential { id: id(0xc1) });
+        web.notes = "Zeile 1\nZeile \"2\" 'x'".into();
+        d.sessions = vec![
+            web,
+            session(2, None, "app", Protocol::Rdp, "app.example", 3389, None, Auth::Password { password: secret("app-secret-pw") }),
+            session(3, Some(0xf2), "Router", Protocol::Telnet, "10.0.0.1", 23, Some("root"), Auth::Key { private_key: secret("PRIVATE-KEY-BODY"), passphrase: Some(secret("key-passphrase")) }),
+            session(4, Some(0xf3), "agent", Protocol::Sftp, "a.example", 22, None, Auth::Agent),
+            session(6, None, "VNC 10", Protocol::Vnc, "v.example", 5900, None, Auth::None),
+            session(5, None, "VNC 9", Protocol::Vnc, "v.example", 5900, None, Auth::None),
+        ];
+        d.known_hosts = vec![KnownHost {
+            id: id(0xe1),
+            host: "web.example".into(),
+            port: 22,
+            kind: TrustKind::SshHostKey,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:fingerprintfingerprint".into(),
+            added_ms: 1,
+            modified_by: None,
+        }];
+        d
+    }
+
+    #[test]
+    fn export_never_contains_secret_values() {
+        let xml = emit(&sample(), None);
+        for secret in ["app-secret-pw", "PRIVATE-KEY-BODY", "key-passphrase", "cred-secret-pw", "cred-user", "fingerprintfingerprint", "SHA256", "ssh-ed25519", "favorite"] {
+            assert!(!xml.contains(secret), "{secret} leaked");
+        }
+        assert!(xml.contains("credential=\"Admin &lt;Prod&gt;\""));
+    }
+
+    #[test]
+    fn export_matches_golden_file() {
+        let golden = include_str!("../tests/fixtures/sessions-export.xml").replace("\r\n", "\n");
+        assert_eq!(emit(&sample(), None), golden);
+    }
+
+    #[test]
+    fn folder_export_contains_only_that_subtree() {
+        let xml = emit(&sample(), Some(id(0xf2)));
+        assert_eq!(
+            xml,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rak-sessions version=\"1\">\n  \
+             <folder id=\"00000000-0000-0000-0000-0000000000f2\" name=\"Site 10\" icon=\"datacenter\">\n    \
+             <session id=\"00000000-0000-0000-0000-000000000003\" name=\"Router\" protocol=\"telnet\" host=\"10.0.0.1\" port=\"23\" user=\"root\" auth=\"key\"/>\n  \
+             </folder>\n</rak-sessions>\n"
+        );
+        let parent = emit(&sample(), Some(id(0xf1)));
+        assert!(parent.contains("Kunden") && parent.contains("Site 2") && parent.contains("Web &amp; Co"));
+        assert!(!parent.contains("alpha") && !parent.contains("VNC") && !parent.contains("\"app\""));
+    }
+
+    #[test]
+    fn notes_with_newlines_and_quotes_escape() {
+        let mut d = VaultData::default();
+        let mut s = session(1, None, "a\"b", Protocol::Ssh, "h", 22, None, Auth::None);
+        s.notes = "l1\r\nl2\ttab <&> 'q' \"d\"\u{1}".into();
+        d.sessions = vec![s];
+        let xml = emit(&d, None);
+        assert!(xml.contains("notes=\"l1&#13;&#10;l2&#9;tab &lt;&amp;&gt; &apos;q&apos; &quot;d&quot;\""), "{xml}");
+        assert!(xml.contains("name=\"a&quot;b\""));
+        assert_eq!(xml.lines().count(), 4, "one element per line");
+        assert!(!xml.contains('\u{1}'));
+    }
+
+    #[test]
+    fn unknown_icon_key_is_written_unchanged() {
+        let mut d = VaultData::default();
+        d.folders = vec![folder(1, None, "x", Some("zukunft-2030"), Some("neon"))];
+        let xml = emit(&d, None);
+        assert!(xml.contains("icon=\"zukunft-2030\" color=\"neon\"/>"), "{xml}");
+    }
+
+    #[test]
+    fn export_refuses_unpicked_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.svc().vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let dest = dir.path().join("sitzungen.xml");
+        assert_eq!(sessions_export_to(&state, None, &dest).unwrap_err().code, "input.path_not_chosen");
+        assert!(!dest.exists());
+        // A path picked for another purpose does not count.
+        state.remember_pick("audit-export", dest.clone());
+        assert_eq!(sessions_export_to(&state, None, &dest).unwrap_err().code, "input.path_not_chosen");
+        state.remember_pick("sessions-export", dest.clone());
+        assert_eq!(sessions_export_to(&state, Some("not-an-id"), &dest).unwrap_err().code, "input.invalid");
+        sessions_export_to(&state, None, &dest).unwrap();
+        let xml = std::fs::read_to_string(&dest).unwrap();
+        assert!(xml.starts_with("<?xml") && xml.contains("<rak-sessions version=\"1\">"));
+    }
+
+    #[test]
+    fn natural_order_is_case_insensitive_and_numeric() {
+        let mut v = vec!["b", "Site 10", "site 2", "A", "a1", "a01x", "10", "9"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["9", "10", "A", "a1", "a01x", "b", "site 2", "Site 10"]);
+    }
+}

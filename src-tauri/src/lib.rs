@@ -19,6 +19,7 @@ pub mod platform;
 pub mod prompts;
 pub mod rdp;
 pub mod service;
+pub mod sessions_xml;
 pub mod settings;
 pub mod ssh;
 pub mod telnet;
@@ -202,6 +203,7 @@ pub fn run() {
             commands::audit_list,
             commands::audit_who,
             commands::audit_export,
+            commands::sessions_export,
             commands::audit_policy_get,
             commands::audit_policy_set,
             commands::vault_reopen,

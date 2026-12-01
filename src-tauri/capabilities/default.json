@@ -29,6 +29,7 @@
     "allow-audit-list",
     "allow-audit-who",
     "allow-audit-export",
+    "allow-sessions-export",
     "allow-audit-policy-get",
     "allow-audit-policy-set",
     "allow-vault-reopen",

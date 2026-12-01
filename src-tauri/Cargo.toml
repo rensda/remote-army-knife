@@ -51,6 +51,8 @@ flate2 = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 rm-update = { path = "../crates/rm-update" }
 semver = "1"
+# XML export/import of the session tree (plan 13); already in Cargo.lock via another crate.
+quick-xml = "0.42"
 # Update check: rustls with the OS certificate store (rustls-platform-verifier) and ring as
 # the crypto provider (already used by russh/IronRDP; no aws-lc). No cookies.
 # `system-proxy`: the Windows/macOS proxy settings, besides HTTPS_PROXY.

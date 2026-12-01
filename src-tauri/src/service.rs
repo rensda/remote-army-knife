@@ -784,6 +784,16 @@ impl VaultService {
         Ok(audit_cmd::list(&self.vault()?.base().audit, filter))
     }
 
+    /// The session tree as XML, or the subtree of folder `folder_id` (no secrets; plan 13).
+    pub fn sessions_export_xml(&self, folder_id: Option<&str>) -> Res<String> {
+        let root = folder_id.map(parse_id).transpose()?;
+        let data = &self.vault()?.data;
+        if root.is_some_and(|r| !data.folders.iter().any(|f| f.id == r)) {
+            return Err(CommandError::invalid());
+        }
+        Ok(crate::sessions_xml::emit(data, root))
+    }
+
     /// The distinct writers in the log, for the filter.
     pub fn audit_who(&self) -> Res<Vec<String>> {
         Ok(audit_cmd::who(&self.vault()?.base().audit))
