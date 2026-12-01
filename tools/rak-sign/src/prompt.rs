@@ -27,10 +27,7 @@ impl Prompt for TerminalPrompt {
 }
 
 pub fn is_yes(answer: &str) -> bool {
-    matches!(
-        answer.trim().to_lowercase().as_str(),
-        "ja" | "j" | "yes" | "y"
-    )
+    matches!(answer.trim().to_lowercase().as_str(), "ja")
 }
 
 /// Scripted prompt for tests.
@@ -69,10 +66,13 @@ mod tests {
 
     #[test]
     fn only_explicit_yes_counts() {
-        for y in ["ja", " JA\n", "j", "yes", "Y"] {
+        for y in [
+            "ja", " JA
+", "Ja",
+        ] {
             assert!(is_yes(y), "{y}");
         }
-        for n in ["", "nein", "n", "jaa", "ok"] {
+        for n in ["", "nein", "n", "jaa", "ok", "y", "yes", "j", "Y"] {
             assert!(!is_yes(n), "{n}");
         }
     }
