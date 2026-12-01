@@ -1,5 +1,6 @@
 //! Loading and saving a vault file safely.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -101,6 +102,14 @@ pub struct SaveOutcome {
     /// Deleted records the merge brought back because something still refers to them, and
     /// folders it moved back because crossing moves made a loop.
     pub restored: Vec<(RecordKind, String)>,
+    /// This save wrote format version 4 over a file of an older version: older RAK versions
+    /// can no longer open the vault (told once in the status bar).
+    pub became_v4: bool,
+}
+
+/// Whether writing `header` over the file `previous` switches it to format version 4.
+fn became_v4(previous: &[u8], header: &Header) -> bool {
+    header.version == 4 && Header::parse(previous).is_ok_and(|h| h.version < 4)
 }
 
 /// Result of [`UnlockedVault::refresh_from`].
@@ -462,10 +471,13 @@ impl UnlockedVault {
             if self.data.vault_id.is_none() && theirs.vault_id.is_none() {
                 return Err(VaultError::Conflict);
             }
-            let m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
+            let mut m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
+            let known: HashSet<Uuid> = self.base.changes.iter().map(|c| c.id).collect();
+            let pending: HashSet<Uuid> = self.data.changes.iter().map(|c| c.id).filter(|id| !known.contains(id)).collect();
+            changelog::drop_overruled(&mut m.data, &self.data, &pending, picks);
             revision = revision.max(their_header.revision);
             let from = theirs.last_writer.map_or_else(|| UNKNOWN_WRITER.to_string(), |w| w.who);
-            outcome = SaveOutcome { merged_from: Some(from), restored: m.restored };
+            outcome = SaveOutcome { merged_from: Some(from), restored: m.restored, ..SaveOutcome::default() };
             merged = Some(m.data);
         }
         let data = merged.as_mut().unwrap_or(&mut self.data);
@@ -474,6 +486,7 @@ impl UnlockedVault {
         // credentials, else 1 (see format.rs).
         let mut header = self.header.for_data(data)?;
         header.revision = revision + 1;
+        outcome.became_v4 = became_v4(&previous, &header);
         let bytes = encode(&header, &self.dek, data)?;
         write_atomic(&bak_path(&self.path), &previous)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
@@ -590,24 +603,30 @@ impl UnlockedVault {
         self.data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
         let mut header = self.header.for_data(&self.data)?;
         header.revision = floor.revision.max(theirs.revision).saturating_add(1);
+        let outcome = SaveOutcome { became_v4: became_v4(&previous, &header), ..SaveOutcome::default() };
         let bytes = encode(&header, &self.dek, &self.data)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
         self.written(header, &bytes);
-        Ok(SaveOutcome::default())
+        Ok(outcome)
     }
 
     /// "Aus Sicherung wiederherstellen": sessions, folders, central credentials and known
     /// hosts become those of `backup`. The vault keeps its own `vault_id` (and key); nothing
     /// is written yet.
-    /// Adds a `Restored` entry to the change list, named `name` (the backup's file name). The replaced records get no entries of their own.
+    /// A team vault gets a `Restored` entry in its change list, named `name` (the backup's
+    /// file name); the replaced records get no entries of their own.
     pub fn replace_content_from(&mut self, backup: VaultData, name: &str) {
         let VaultData { folders, sessions, known_hosts, credentials, .. } = backup;
         self.data.folders = folders;
         self.data.sessions = sessions;
         self.data.known_hosts = known_hosts;
         self.data.credentials = credentials;
-        let id = changelog::restored(&mut self.data, &self.writer, now_ms(), name);
-        self.log_base = Some((id, self.data.clone()));
+        // Only team vaults keep a change list (it makes the file version 4); a personal
+        // vault keeps its format.
+        if self.data.vault_id.is_some() {
+            let id = changelog::restored(&mut self.data, &self.writer, now_ms(), name);
+            self.log_base = Some((id, self.data.clone()));
+        }
     }
 
     /// Write the current state (encrypted with the same key) to a new file.
@@ -831,6 +850,47 @@ mod tests {
     }
 
     #[test]
+    fn save_reports_the_switch_to_version_4_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // team vault: version 3 → 4 with the first logged change
+        let p = team(dir.path());
+        let mut v = opened_by(&p, "a@pc1");
+        v.save().unwrap();
+        assert!(!v.save().unwrap().became_v4, "nothing changed: still version 3");
+        v.data.folders.push(folder("a"));
+        assert!(v.save().unwrap().became_v4);
+        assert_eq!(version_of_file(&p).0, 4);
+        v.data.folders.push(folder("b"));
+        assert!(!v.save().unwrap().became_v4, "already version 4");
+        // a colleague merging onto the version-4 file is told nothing
+        let mut b = opened_by(&p, "b@pc2");
+        v.data.folders.push(folder("c"));
+        v.save().unwrap();
+        b.data.folders.push(folder("d"));
+        let out = b.save().unwrap();
+        assert!(out.merged_from.is_some());
+        assert!(!out.became_v4);
+
+        // non-team vault: version 1 → 4 with a folder icon
+        let p1 = dir.path().join("plain.rmvault");
+        UnlockedVault::create(&p1, "pw", KdfParams::MIN).unwrap();
+        let mut v = opened_by(&p1, "a@pc1");
+        v.data.folders.push(folder("x"));
+        assert!(!v.save().unwrap().became_v4);
+        v.data.folders[0].icon = Some("server".into());
+        assert!(v.save().unwrap().became_v4);
+        assert_eq!(version_of_file(&p1).0, 4);
+        v.data.folders[0].name = "y".into();
+        assert!(!v.save().unwrap().became_v4);
+        // and through a write-back
+        let p2 = dir.path().join("plain2.rmvault");
+        UnlockedVault::create(&p2, "pw", KdfParams::MIN).unwrap();
+        let mut v = opened_by(&p2, "a@pc1");
+        v.data.folders.push(Folder { icon: Some("rack".into()), ..folder("z") });
+        assert!(v.write_back().unwrap().became_v4);
+    }
+
+    #[test]
     fn change_list_makes_version_4_and_password_change_keeps_it_openable() {
         let dir = tempfile::tempdir().unwrap();
         let p = team(dir.path());
@@ -863,6 +923,46 @@ mod tests {
         let mut v = UnlockedVault::open(&p1, "pw").unwrap();
         v.save().unwrap();
         assert_eq!(version_of_file(&p1).0, 1);
+        // a non-team vault logs no changes (R6): an ordinary change keeps version 1
+        v.data.folders.push(folder("neu"));
+        v.save().unwrap();
+        assert_eq!(version_of_file(&p1).0, 1);
+        assert!(UnlockedVault::open(&p1, "pw").unwrap().data.changes.is_empty());
+    }
+
+    #[test]
+    fn restore_on_non_team_vault_keeps_old_version_and_logs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("plain.rmvault");
+        UnlockedVault::create(&p, "pw", KdfParams::MIN).unwrap();
+        let mut v = opened_by(&p, "a@pc1");
+        v.replace_content_from(backup_content(), "sicherung");
+        assert!(v.data.changes.is_empty());
+        v.write_back().unwrap();
+        assert_eq!(version_of_file(&p).0, 1);
+        let d = opened_by(&p, "c@pc3").data;
+        assert!(d.changes.is_empty(), "{:?}", d.changes);
+        assert_eq!(d.sessions.len(), 3);
+
+        // with central credentials it stays version 2
+        let mut v = opened_by(&p, "a@pc1");
+        let cred = crate::model::Credential {
+            id: Uuid::new_v4(),
+            name: "c".into(),
+            username: "u".into(),
+            password: crate::Secret::new("pw".into()),
+            notes: String::new(),
+            modified_ms: 1,
+            modified_by: None,
+        };
+        v.data.credentials.push(cred);
+        v.save().unwrap();
+        assert_eq!(version_of_file(&p).0, 2);
+        let backup = VaultData { credentials: v.data.credentials.clone(), ..backup_content() };
+        v.replace_content_from(backup, "sicherung");
+        v.write_back().unwrap();
+        assert_eq!(version_of_file(&p).0, 2);
+        assert!(opened_by(&p, "c@pc3").data.changes.is_empty());
     }
 
     #[test]

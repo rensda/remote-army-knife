@@ -31,6 +31,10 @@ pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// RAK 1.0 (which knows only 1) refuses them instead of dropping data on save.
 /// 3: team vaults (`vault_id` set), so that older versions refuse them.
 /// 4: folder icons or a change list, so that RAK 1.4 (knows up to 3) refuses them.
+///
+/// `Change.record` (`RecordKind`) and `Change.action` (`ChangeAction`) are stored as strict
+/// enums: a version that does not know a variant cannot decode the vault at all. Adding a
+/// `RecordKind` or `ChangeAction` variant therefore requires a new format version.
 pub(crate) const FORMAT_VERSION: u16 = 4;
 /// The format version of team vaults.
 pub(crate) const TEAM_VERSION: u16 = 3;

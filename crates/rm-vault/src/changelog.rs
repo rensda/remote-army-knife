@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::merge::{index, Record, RecordKind};
+use crate::merge::{index, Picks, Record, RecordKind, Side};
 use crate::model::{Auth, Change, ChangeAction, Credential, Folder, KnownHost, Session, Uuid, VaultData};
 
 /// The change list keeps at most this many entries; the oldest fall off first.
@@ -170,7 +170,39 @@ pub(crate) fn record(base: &VaultData, mine: &mut VaultData, who: &str, at_ms: i
     cap(&mut mine.changes);
 }
 
+/// Records of one kind where `picks` chose the other side and the merged result is not the
+/// own version: (kind, id).
+fn overruled_kind<T: Record>(mine: &[T], merged: &[T], id: fn(&T) -> Uuid, picks: &Picks, out: &mut HashSet<(RecordKind, Uuid)>) {
+    let (m_map, r_map) = (index(mine), index(merged));
+    for ((kind, key), side) in picks {
+        if *kind != T::KIND || *side != Side::Theirs {
+            continue;
+        }
+        let (m, r) = (m_map.get(key).copied(), r_map.get(key).copied());
+        if m.map(Record::normalized) != r.map(Record::normalized) {
+            if let Some(x) = m.or(r) {
+                out.insert((T::KIND, id(x)));
+            }
+        }
+    }
+}
+
+/// After a merge: drop the own entries of this save (`pending`: their ids) for records
+/// whose conflict was resolved with the other side's version, so the log does not name
+/// the own writer for a change that was thrown away.
+pub(crate) fn drop_overruled(merged: &mut VaultData, mine: &VaultData, pending: &HashSet<Uuid>, picks: &Picks) {
+    let mut gone = HashSet::new();
+    overruled_kind(&mine.folders, &merged.folders, |f| f.id, picks, &mut gone);
+    overruled_kind(&mine.sessions, &merged.sessions, |s| s.id, picks, &mut gone);
+    overruled_kind(&mine.credentials, &merged.credentials, |c| c.id, picks, &mut gone);
+    overruled_kind(&mine.known_hosts, &merged.known_hosts, |h| h.id, picks, &mut gone);
+    if !gone.is_empty() {
+        merged.changes.retain(|c| !(pending.contains(&c.id) && gone.contains(&(c.record, c.record_id))));
+    }
+}
+
 /// Append the entry for a restore from a backup (`name`: the backup's file name).
+/// Team vaults only (the caller checks `vault_id`; the list makes a vault version 4).
 pub(crate) fn restored(data: &mut VaultData, who: &str, at_ms: i64, name: &str) -> Uuid {
     let ctx = Ctx { who, at_ms };
     let id = data.vault_id.unwrap_or(Uuid::nil());

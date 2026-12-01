@@ -504,6 +504,28 @@ fn same_session_changed_twice_is_a_merge_conflict() {
 }
 
 #[test]
+fn resolved_conflict_keeps_an_own_log_entry_only_for_mine() {
+    for (side, expected) in [(Side::Theirs, 0), (Side::Mine, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, s1, _) = team_vault(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        let mut b = opened_by(&p, "b@pc2");
+        find_mut(&mut a, s1).host = "a.example".into();
+        find_mut(&mut b, s1).host = "b.example".into();
+        a.save().unwrap();
+        assert!(matches!(b.save(), Err(VaultError::MergeConflict(_))));
+        b.save_with(&Picks::from([((RecordKind::Session, s1.to_string()), side)])).unwrap();
+        let d = on_disk(&p, "pw");
+        let own = |who: &str| {
+            d.changes.iter().filter(|c| c.who == who && c.record_id == s1 && c.action == ChangeAction::Changed).count()
+        };
+        assert_eq!(own("b@pc2"), expected, "{side:?}: {:?}", d.changes);
+        assert_eq!(own("a@pc1"), 1, "{side:?}");
+        assert_eq!(b.data.changes, d.changes);
+    }
+}
+
+#[test]
 fn conflict_with_a_deletion_names_the_last_writer() {
     let dir = tempfile::tempdir().unwrap();
     let (p, s1, _) = team_vault(dir.path());
