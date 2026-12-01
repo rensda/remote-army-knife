@@ -3639,7 +3639,7 @@ mod tests {
         assert_eq!(format_version(&p), 1);
 
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 3);
+        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_some());
         assert_eq!(v.data.sessions[0].id.to_string(), id);
@@ -3700,7 +3700,7 @@ mod tests {
         // asked, then answered: converted
         assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 3);
+        assert_eq!(format_version(&p), 4);
     }
 
     fn stamp_of(f: &Fixture) -> FileStamp {

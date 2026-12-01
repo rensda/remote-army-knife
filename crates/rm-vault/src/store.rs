@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::changelog;
 use crate::format::{decode, decode_with_dek, encode, new_header, Header};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Writer};
@@ -30,6 +31,9 @@ pub struct UnlockedVault {
     loaded_hash: [u8; 32],
     /// The content of the file as last read or written by us: the base of a merge.
     base: VaultData,
+    /// After [`Self::replace_content_from`]: the replaced content, against which the change
+    /// list is computed (so the replacement does not log every record), until the next write.
+    log_base: Option<VaultData>,
     /// `Benutzer@Rechner`, for `modified_by`, `last_writer` and the write lock.
     writer: String,
     /// Size and modification time of the file as last read or written by us.
@@ -257,6 +261,7 @@ impl UnlockedVault {
             dek,
             loaded_hash: sha256(bytes),
             base: data.clone(),
+            log_base: None,
             writer: UNKNOWN_WRITER.into(),
             stamp,
             floor: None,
@@ -394,11 +399,20 @@ impl UnlockedVault {
         }
     }
 
+    /// Add the own change since `base` to the change list (team vaults only; the list is
+    /// what makes a vault format version 4).
+    fn log_changes(&mut self) {
+        if self.data.vault_id.is_some() {
+            changelog::record(self.log_base.as_ref().unwrap_or(&self.base), &mut self.data, &self.writer, now_ms());
+        }
+    }
+
     /// Memory in step with the file just written (still under the write lock).
     fn written(&mut self, header: Header, bytes: &[u8]) {
         self.header = header;
         self.loaded_hash = sha256(bytes);
         self.base = self.data.clone();
+        self.log_base = None;
         self.stamp = file_stamp(&self.path).ok();
     }
 
@@ -424,6 +438,7 @@ impl UnlockedVault {
         let previous = self.read_file()?;
         self.refuse_below_floor(&previous)?;
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
+        self.log_changes();
         let mut outcome = SaveOutcome::default();
         let mut revision = self.header.revision;
         let mut merged = None;
@@ -565,6 +580,7 @@ impl UnlockedVault {
             return self.save();
         }
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
+        self.log_changes();
         self.data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now_ms() });
         let mut header = self.header.for_data(&self.data)?;
         header.revision = floor.revision.max(theirs.revision).saturating_add(1);
@@ -578,11 +594,19 @@ impl UnlockedVault {
     /// hosts become those of `backup`. The vault keeps its own `vault_id` (and key); nothing
     /// is written yet.
     pub fn replace_content(&mut self, backup: VaultData) {
+        self.replace_content_from(backup, "");
+    }
+
+    /// [`Self::replace_content`] that also adds a `Restored` entry to the change list, named
+    /// `name` (the backup's file name). The replaced records get no entries of their own.
+    pub fn replace_content_from(&mut self, backup: VaultData, name: &str) {
         let VaultData { folders, sessions, known_hosts, credentials, .. } = backup;
         self.data.folders = folders;
         self.data.sessions = sessions;
         self.data.known_hosts = known_hosts;
         self.data.credentials = credentials;
+        changelog::restored(&mut self.data, &self.writer, now_ms(), name);
+        self.log_base = Some(self.data.clone());
     }
 
     /// Write the current state (encrypted with the same key) to a new file.
@@ -827,16 +851,15 @@ mod tests {
 
     #[test]
     fn vault_without_icons_and_changes_keeps_old_version() {
+        // a save without any change logs nothing, so the format stays
         let dir = tempfile::tempdir().unwrap();
         let p = team(dir.path());
         let mut v = UnlockedVault::open(&p, "pw").unwrap();
-        v.data.folders.push(folder("a"));
         v.save().unwrap();
         assert_eq!(version_of_file(&p).0, 3);
         let p1 = dir.path().join("plain.rmvault");
         UnlockedVault::create(&p1, "pw", KdfParams::MIN).unwrap();
         let mut v = UnlockedVault::open(&p1, "pw").unwrap();
-        v.data.folders.push(folder("a"));
         v.save().unwrap();
         assert_eq!(version_of_file(&p1).0, 1);
     }
@@ -852,5 +875,103 @@ mod tests {
         b.save().unwrap();
         a.data.folders.push(Folder { icon: Some("rack".into()), ..folder("a") });
         assert!(matches!(a.save(), Err(VaultError::Conflict)));
+    }
+
+    fn web(name: &str) -> crate::model::Session {
+        use crate::model::{Auth, Protocol, SessionOptions};
+        crate::model::Session {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: name.into(),
+            protocol: Protocol::Ssh,
+            host: format!("{name}.example"),
+            port: 22,
+            username: None,
+            auth: Auth::None,
+            favorite: false,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: 1,
+            modified_by: None,
+        }
+    }
+
+    #[test]
+    fn concurrent_saves_keep_each_change_once() {
+        use crate::model::ChangeAction;
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let (w1, w2) = (web("web01"), web("web02"));
+        let mut seed = opened_by(&p, "seed@pc0");
+        seed.data.sessions = vec![w1.clone(), w2.clone()];
+        seed.save().unwrap();
+
+        let mut a = opened_by(&p, "a@pc1");
+        let mut b = opened_by(&p, "b@pc2");
+        a.data.sessions[0].host = "neu.example".into();
+        a.save().unwrap();
+        b.data.sessions[1].notes = "wichtig".into();
+        let out = b.save().unwrap();
+        assert_eq!(out.merged_from.as_deref(), Some("a@pc1"));
+
+        let d = opened_by(&p, "c@pc3").data;
+        let of = |id: Uuid| d.changes.iter().filter(|c| c.record_id == id && c.action == ChangeAction::Changed).collect::<Vec<_>>();
+        assert_eq!(of(w1.id).len(), 1);
+        assert_eq!(of(w1.id)[0].fields, ["host"]);
+        assert_eq!(of(w2.id).len(), 1);
+        assert_eq!(of(w2.id)[0].fields, ["notes"]);
+        let ids: std::collections::HashSet<_> = d.changes.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), d.changes.len());
+        assert_eq!(d.changes.len(), 4, "two creations by seed, two changes");
+    }
+
+    #[test]
+    fn failed_save_does_not_log_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.folders.push(folder("x"));
+        let before = fs::read(&p).unwrap();
+        fs::write(writelock::writing_path(&p), "b@pc2\n42\n2\n").unwrap();
+        assert!(a.save().is_err());
+        fs::remove_file(writelock::writing_path(&p)).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), before);
+        a.save().unwrap();
+        assert_eq!(opened_by(&p, "c@pc3").data.changes.len(), 1);
+    }
+
+    #[test]
+    fn restore_from_backup_adds_restored_entry_and_keeps_log() {
+        use crate::model::ChangeAction;
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.sessions.push(web("alt"));
+        a.save().unwrap();
+        let vault_id = a.data.vault_id;
+        let older = a.data.changes.clone();
+        assert_eq!(older.len(), 1);
+
+        let backup = VaultData {
+            folders: vec![folder("f1"), folder("f2")],
+            sessions: vec![web("b1"), web("b2"), web("b3")],
+            ..VaultData::default()
+        };
+        a.replace_content_from(backup, "tresor-2026-11-01");
+        a.write_back().unwrap();
+
+        let d = opened_by(&p, "c@pc3").data;
+        assert_eq!(d.changes.len(), 2, "no entries for the replaced content: {:?}", d.changes);
+        assert_eq!(d.changes[0], older[0]);
+        let last = d.changes.last().unwrap();
+        assert_eq!((last.action, last.record, Some(last.record_id)), (ChangeAction::Restored, RecordKind::Vault, vault_id));
+        assert_eq!(last.name, "tresor-2026-11-01");
+        assert_eq!(d.sessions.len(), 3);
+
+        // a normal change afterwards is logged against the restored content
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.sessions[0].host = "x".into();
+        a.save().unwrap();
+        assert_eq!(a.data.changes.len(), 3);
     }
 }

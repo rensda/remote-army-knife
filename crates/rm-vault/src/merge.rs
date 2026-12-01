@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Auth, Change, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
+use crate::changelog;
+use crate::model::{Auth, Credential, Folder, KnownHost, Session, TrustKind, Uuid, VaultData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RecordKind {
@@ -57,7 +58,7 @@ pub struct Merged {
     pub restored: Vec<(RecordKind, String)>,
 }
 
-trait Record: Clone + PartialEq {
+pub(crate) trait Record: Clone + PartialEq {
     const KIND: RecordKind;
     fn key(&self) -> String;
     fn name(&self) -> String;
@@ -147,7 +148,7 @@ impl Record for KnownHost {
     }
 }
 
-fn index<T: Record>(list: &[T]) -> HashMap<String, &T> {
+pub(crate) fn index<T: Record>(list: &[T]) -> HashMap<String, &T> {
     let mut map = HashMap::new();
     for r in list {
         map.entry(r.key()).or_insert(r);
@@ -380,7 +381,7 @@ pub fn merge(
         credentials,
         vault_id: theirs.vault_id.or(mine.vault_id),
         last_writer: mine.last_writer.clone(),
-        changes: merge_changes(&mine.changes, &theirs.changes),
+        changes: changelog::union(&mine.changes, &theirs.changes),
     };
     let mut restored = Vec::new();
     // A folder moved back to its place in `theirs` may need a parent restored, and a
@@ -392,14 +393,6 @@ pub fn merge(
         }
     }
     Ok(Merged { data, restored })
-}
-
-/// The change list is append-only: both sides' entries, once each, oldest first.
-fn merge_changes(mine: &[Change], theirs: &[Change]) -> Vec<Change> {
-    let mut all = mine.to_vec();
-    all.extend(theirs.iter().filter(|c| !mine.iter().any(|m| m.id == c.id)).cloned());
-    all.sort_by_key(|c| c.at_ms);
-    all
 }
 
 #[cfg(test)]
