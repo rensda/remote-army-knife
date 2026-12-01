@@ -20,6 +20,8 @@ const COMMANDS: &[&str] = &[
     "audit_who",
     "audit_export",
     "sessions_export",
+    "sessions_import_preview",
+    "sessions_import_apply",
     "audit_policy_get",
     "audit_policy_set",
     "vault_reopen",

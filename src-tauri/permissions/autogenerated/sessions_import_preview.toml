@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sessions-import-preview"
+description = "Enables the sessions_import_preview command without any pre-configured scope."
+commands.allow = ["sessions_import_preview"]
+
+[[permission]]
+identifier = "deny-sessions-import-preview"
+description = "Denies the sessions_import_preview command without any pre-configured scope."
+commands.deny = ["sessions_import_preview"]

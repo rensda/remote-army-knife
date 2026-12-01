@@ -86,7 +86,7 @@ pub struct BackupPick {
 
 /// The purposes `vault_pick_new` serves; `"open"` has its own command.
 pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
-    ["create", "export", "copy", "audit-export", "sessions-export"].into_iter().find(|p| *p == purpose)
+    ["create", "export", "copy", "audit-export", "sessions-export", "sessions-import"].into_iter().find(|p| *p == purpose)
 }
 
 /// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
@@ -665,6 +665,83 @@ pub fn sessions_export(state: State<'_, AppState>, dest: PathBuf, folder_id: Opt
     sessions_export_to(&state, folder_id.as_deref(), &dest)
 }
 
+/// The session list at `path` (a file from the core's own "sessions-import" dialog), at most
+/// one byte more than the parser accepts (it reports the size).
+pub fn read_import_file(state: &AppState, path: &Path) -> Res<Vec<u8>> {
+    use std::io::Read;
+    state.check_path("sessions-import", path)?;
+    let io = |_| CommandError::new("vault.io");
+    let file = std::fs::File::open(path).map_err(io)?;
+    let mut bytes = Vec::new();
+    file.take(crate::sessions_xml::MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(io)?;
+    Ok(bytes)
+}
+
+pub fn sessions_import_preview_from(state: &AppState, path: &Path, mode: ImportMode, scope_folder_id: Option<&str>) -> Res<ImportPreviewDto> {
+    let bytes = read_import_file(state, path)?;
+    state.svc().sessions_import_preview(path, &bytes, mode, scope_folder_id)
+}
+
+/// What importing the session list at `path` would change (plan 13); nothing changes yet.
+/// `scope_folder_id`: the folder a folder export was made of (the file must hold exactly it).
+#[tauri::command(async)]
+pub fn sessions_import_preview(state: State<'_, AppState>, path: PathBuf, mode: ImportMode, scope_folder_id: Option<String>) -> Res<ImportPreviewDto> {
+    sessions_import_preview_from(&state, &path, mode, scope_folder_id.as_deref())
+}
+
+/// How many names of records to be deleted the native question lists.
+const IMPORT_DELETE_NAMES: usize = 5;
+
+/// Text of the core's own question before an import deletes records (German, English).
+pub fn import_delete_question(names: &[String]) -> String {
+    let n = names.len();
+    let mut list: Vec<String> = names.iter().take(IMPORT_DELETE_NAMES).map(|s| format!("„{}“", dialog_text(s, DIALOG_NAME_MAX))).collect();
+    if n > IMPORT_DELETE_NAMES {
+        list.push("…".into());
+    }
+    let list = list.join(", ");
+    format!(
+        "Der Import löscht {n} Einträge, die in der Datei fehlen: {list}. Das lässt sich nur über eine Sicherung rückgängig machen.\n\n\
+         The import deletes {n} entries missing from the file: {list}. Only a backup can undo this."
+    )
+}
+
+/// The user's answer to [`import_delete_question`] (asked only when `deleted` is not empty):
+/// "Abbrechen" is `import.cancelled`, nothing changes. Otherwise the import is applied.
+pub fn import_answer(svc: &mut VaultService, token: &str, bytes: &[u8], deleted: &[String], confirmed: bool) -> Res<ImportResultDto> {
+    if !deleted.is_empty() && !confirmed {
+        return Err(CommandError::new("import.cancelled"));
+    }
+    svc.sessions_import_apply(token, bytes, deleted)
+}
+
+/// Applies the import preview `token` (plan 13). The file is read again; another file or
+/// vault state than the preview saw is `import.stale`. Deleting asks in a native dialog of
+/// the core first, with the count and the first names; "Abbrechen": `import.cancelled`.
+#[tauri::command]
+pub async fn sessions_import_apply(app: AppHandle, token: String) -> Res<ImportResultDto> {
+    let handle = app.clone();
+    let check = token.clone();
+    // File and share access off the async workers.
+    let (bytes, deleted) = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        let path = state.svc().import_pending_path(&check)?;
+        let bytes = read_import_file(&state, &path)?;
+        let deleted = state.svc().sessions_import_deletions(&check, &bytes)?;
+        Ok::<_, CommandError>((bytes, deleted))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    let confirmed = deleted.is_empty() || native_confirm(&app, import_delete_question(&deleted), "Löschen", "Abbrechen").await;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        saving(&handle, &state, |svc| import_answer(svc, &token, &bytes, &deleted, confirmed))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?
+}
+
 #[tauri::command(async)]
 pub fn audit_export(state: State<'_, AppState>, filter: AuditFilter, format: String, dest: PathBuf) -> Res<()> {
     audit_export_to(&state, &filter, &format, &dest)
@@ -816,6 +893,19 @@ pub async fn vault_pick_new(
 ) -> Res<Option<String>> {
     let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
+    if purpose == "sessions-import" {
+        // An existing file to read: an open dialog.
+        let mut dialog = app.dialog().file().add_filter("XML", &["xml"]);
+        if let Some(w) = main_window(&app) {
+            dialog = dialog.set_parent(&w);
+        }
+        dialog.pick_file(move |r| {
+            let _ = tx.send(r);
+        });
+        let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+        state.remember_pick(purpose, path.clone());
+        return Ok(Some(path.to_string_lossy().into_owned()));
+    }
     let mut dialog = app.dialog().file().set_file_name(suggested_file_name(&default_name));
     dialog = match purpose {
         "audit-export" => dialog.add_filter("CSV / JSON", &["csv", "json"]),

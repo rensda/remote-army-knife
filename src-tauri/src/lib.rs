@@ -14,6 +14,7 @@ pub mod files;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub mod hostkeys;
+pub mod import;
 pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
@@ -204,6 +205,8 @@ pub fn run() {
             commands::audit_who,
             commands::audit_export,
             commands::sessions_export,
+            commands::sessions_import_preview,
+            commands::sessions_import_apply,
             commands::audit_policy_get,
             commands::audit_policy_set,
             commands::vault_reopen,

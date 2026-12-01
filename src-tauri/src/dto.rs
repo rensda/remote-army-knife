@@ -609,3 +609,58 @@ pub struct AuditPolicyDto {
     pub modified_ms: i64,
     pub modified_by: Option<String>,
 }
+
+/// How an XML import treats what the file lacks (plan 13): `"merge"` keeps it, `"sync"`
+/// deletes the sessions and empty folders missing from the file within its scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportMode {
+    Merge,
+    Sync,
+}
+
+/// A problem or warning of an import preview: `line` in the file (1-based), `key` an i18n
+/// key (`import.error.*`, `import.warning.*`), `detail` the element, value or session name
+/// it concerns, untranslated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportNoteDto {
+    pub line: u32,
+    pub key: String,
+    pub detail: String,
+}
+
+/// One session or folder an import changes, with the fields it changes (`name`, `folder`,
+/// `protocol`, `host`, `port`, `user`, `login`, `notes`, `icon`, `color`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportChangeDto {
+    pub line: u32,
+    pub name: String,
+    pub fields: Vec<String>,
+}
+
+/// What an import would do (sessions and folders counted together). `deleted`: names of the
+/// records `sync` deletes (folders end in `/`). Any `errors`: nothing can be applied and
+/// `token` is empty. Otherwise `sessions_import_apply` takes `token`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewDto {
+    pub created: u32,
+    pub changed: u32,
+    pub deleted: Vec<String>,
+    pub unchanged: u32,
+    pub changes: Vec<ImportChangeDto>,
+    pub warnings: Vec<ImportNoteDto>,
+    pub errors: Vec<ImportNoteDto>,
+    pub token: String,
+}
+
+/// What an applied import did (sessions and folders counted together).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResultDto {
+    pub created: u32,
+    pub changed: u32,
+    pub deleted: u32,
+}

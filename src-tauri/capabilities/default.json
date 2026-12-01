@@ -30,6 +30,8 @@
     "allow-audit-who",
     "allow-audit-export",
     "allow-sessions-export",
+    "allow-sessions-import-preview",
+    "allow-sessions-import-apply",
     "allow-audit-policy-get",
     "allow-audit-policy-set",
     "allow-vault-reopen",
