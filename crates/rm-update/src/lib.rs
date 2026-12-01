@@ -336,11 +336,26 @@ mod tests {
 
     #[cfg(not(feature = "update-test"))]
     #[test]
-    fn default_build_embedded_keys_reject_everything() {
-        assert_eq!(keys::embedded(), [[0u8; 32]; 2]);
+    fn release_build_embeds_the_real_keys() {
+        let [release, reserve] = keys::embedded();
+        let b64 = |k: &[u8; 32]| base64::engine::general_purpose::STANDARD.encode(k);
+        // The values rak-sign keygen printed on 2026-12-01.
+        assert_eq!(b64(&release), "ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=");
+        assert_eq!(b64(&reserve), "zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw=");
+        assert_ne!(release, reserve);
+        for k in [release, reserve] {
+            assert_ne!(k, [0u8; 32]);
+            let vk = VerifyingKey::from_bytes(&k).expect("valid curve point");
+            assert!(!vk.is_weak(), "small-order key");
+        }
+    }
+
+    #[cfg(not(feature = "update-test"))]
+    #[test]
+    fn release_build_rejects_test_and_forged_signatures() {
         let json = manifest_json("1.4.0");
-        let good = sign_manifest(json.as_bytes(), &key_a());
-        for sig in [good, forged_zero_key_sig()] {
+        let test_key_sig = sign_manifest(json.as_bytes(), &key_a());
+        for sig in [test_key_sig, forged_zero_key_sig()] {
             assert_eq!(
                 verify_manifest(
                     json.as_bytes(),

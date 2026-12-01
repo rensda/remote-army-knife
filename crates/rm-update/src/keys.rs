@@ -1,16 +1,26 @@
 //! Embedded release public keys.
 //!
-//! PLACEHOLDER: without the `update-test` feature both keys are all-zero. An
-//! all-zero key never verifies anything (see `verify_manifest`), so a build
-//! without real keys can never accept an update. The real release and reserve
-//! public keys are filled in later, before the first updater release.
+//! Release builds embed the two real Ed25519 public keys made with
+//! `rak-sign keygen` (2026-12-01). Their secret halves never enter the
+//! repository: the release key lives encrypted on the release PC, the reserve
+//! key encrypted offline with its own password. A manifest is accepted if
+//! either key signed it. The `update-test` feature swaps in the throw-away
+//! test keys below; release scripts refuse that feature.
 
 /// Primary release signing key (public half).
+/// Base64: `ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=`
 #[cfg(not(feature = "update-test"))]
-pub const RELEASE: [u8; 32] = [0; 32];
-/// Reserve signing key (public half).
+pub const RELEASE: [u8; 32] = [
+    1, 17, 182, 14, 8, 250, 128, 113, 65, 101, 155, 97, 222, 34, 57, 77, 64, 189, 81, 115, 42, 96,
+    58, 65, 107, 40, 133, 222, 16, 170, 188, 5,
+];
+/// Reserve signing key (public half), for when the release key is lost or stolen.
+/// Base64: `zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw=`
 #[cfg(not(feature = "update-test"))]
-pub const RESERVE: [u8; 32] = [0; 32];
+pub const RESERVE: [u8; 32] = [
+    205, 34, 23, 127, 69, 255, 240, 37, 231, 227, 98, 100, 85, 247, 61, 17, 174, 195, 85, 216, 125,
+    195, 208, 98, 190, 102, 72, 107, 84, 17, 200, 236,
+];
 
 /// Public key of the test signing key with seed `[0x11; 32]`.
 #[cfg(feature = "update-test")]

@@ -198,9 +198,9 @@ on GitHub.
    `dist-release/<v>/`. `--windows-only` signs without the Mac files (emergency only).
 4. Publish the GitHub release with all files, including the manifest and the signature.
 
-The reserve key is a second encrypted key file on two USB sticks, with its own password kept on
-paper apart from the sticks. If the release key is lost or stolen, an update signed with the
-reserve key (`--key <stick>\reserve.enc`) brings in a new key pair. Both release scripts refuse to
+The reserve key is a second encrypted key file kept offline from the release PC (in cloud storage),
+with its own long password kept on paper. If the release key is lost or stolen, an update signed
+with the reserve key (`--key <path>\rak-reserve-key.enc`) brings in a new key pair. Both release scripts refuse to
 build with the test feature `update-test`.
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).

@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(dmg.sha256, f.dmg_sha);
         assert_eq!(dmg.size, 9);
         assert!(bytes.ends_with(b"\n"));
-        // the verify subcommand uses the embedded keys; these are placeholders here
+        // the verify subcommand uses the embedded release keys, not the test keys signed with here
         assert!(verify(&f.out(), "v9.9.9").is_err());
     }
 

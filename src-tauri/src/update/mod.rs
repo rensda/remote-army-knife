@@ -583,10 +583,9 @@ mod tests {
         assert_eq!(serde_json::to_value(UpdateAction::Link).unwrap(), "link");
     }
 
-    /// Release builds must carry the real public keys. Fails until Task 7 fills them in.
+    /// Release builds must carry the real public keys, never the all-zero placeholders.
     #[cfg(not(feature = "update-test"))]
     #[test]
-    #[ignore = "real keys come in Task 7"]
     fn placeholder_keys_fail_outside_test_builds() {
         assert!(rm_update::keys::embedded().iter().all(|k| k != &[0u8; 32]));
     }

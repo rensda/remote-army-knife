@@ -14,7 +14,7 @@
 | `npm run test:scripts`: Schutz der Release-Skripte | ✔ `release.ps1` (Windows) und `release-macos.sh` (macOS, unter Windows mit Git Bash) brechen sofort ab mit „refusing to build a release with update-test“, wenn `RAK_UPDATE_TEST_URL` gesetzt ist, `CARGO_FEATURES` oder eine `TAURI_*`-Variable `update-test` enthält oder ein Argument `update-test` nennt. Ein Lauf ohne diese Angaben wird nicht vom Schutz gestoppt. Jeder Fall läuft als Kopie des Skripts in einem leeren Temp-Ordner (ohne Repo), damit auch ein fehlender Schutz nichts baut. |
 | `npm run test:scripts`: Testserver (`scripts/test-update-test-server.mjs`) | ✔ Release-JSON mit Tag aus `update-manifest.json`, `html_url` auf github.com, alle Dateien als Assets mit `http://127.0.0.1:<port>/download/<name>`; `/download/<name>` liefert die Bytes; unbekannter Name, `..%2F…` und fremde Pfade geben 404. |
 | `cargo test -p rak-sign` | ✔ `committed_test_keys_match_the_update_test_seeds`: Die beiden Testschlüssel-Dateien öffnen sich mit `test-only-not-secret` und enthalten die Seeds `[0x11; 32]` und `[0x22; 32]`, deren öffentliche Schlüssel der Test-Build einbaut. |
-| `placeholder_keys_fail_outside_test_builds` | ⏸ bis Task 7 `#[ignore]`. Danach lässt er `npm run check` und damit jedes Release-Skript scheitern, solange die Platzhalter-Schlüssel (alles 0) eingebaut sind. |
+| `placeholder_keys_fail_outside_test_builds` | ✔ seit Task 7 aktiv (kein `#[ignore]` mehr): Er lässt `npm run check` und damit jedes Release-Skript scheitern, sobald Platzhalter-Schlüssel (alles 0) eingebaut wären. Dazu prüft `release_build_embeds_the_real_keys` in `rm-update` die beiden echten Schlüssel gegen die von `keygen` ausgegebenen Base64-Werte. |
 
 ## Testschlüssel (wertlos)
 
@@ -128,7 +128,11 @@ Gleicher Ablauf am MacBook. Der Testserver muss auf dem Rechner laufen, auf dem 
 
 ## Echte Schlüssel (Task 7)
 
-Offen. Task 7 erzeugt den Release-Schlüssel (`%USERPROFILE%\.rak-release\update-key.enc`, Passwort im Passwort-Manager) und den Reserve-Schlüssel (zwei USB-Sticks, eigenes Passwort auf Papier, getrennt von den Sticks), baut die beiden öffentlichen Schlüssel in `crates/rm-update/src/keys.rs` ein und nimmt bei `placeholder_keys_fail_outside_test_builds` das `#[ignore]` weg. Danach baut kein Release mehr mit Platzhalter-Schlüsseln.
+✔ 2026-12-01, Windows-PC. René hat beide Passwörter selbst im Terminal eingegeben; sie sind nie durch Claude gegangen.
+
+- **Release-Schlüssel:** `%USERPROFILE%\.rak-release\update-key.enc`, Passwort im Passwort-Manager. Öffentlich: `ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=`.
+- **Reserve-Schlüssel:** Änderung gegenüber der Spec (Entscheidung René): Er liegt in René's Cloud-Speicher statt auf zwei USB-Sticks, weiterhin nur verschlüsselt und mit eigenem, langem Passwort auf Papier (nicht im Passwort-Manager). Erzeugt in einem eigenen Ordner außerhalb des Sync-Ordners; René lädt die Datei selbst hoch, danach wird die lokale Kopie gelöscht. Öffentlich: `zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw=`.
+- Beide in `crates/rm-update/src/keys.rs` eingebaut; `placeholder_keys_fail_outside_test_builds` ist aktiv.
 
 ## Erster echter Rollout
 
