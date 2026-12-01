@@ -86,6 +86,27 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
     crate::terminal_log::LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
 }
 
+/// The OS display language as a UI language (`en`, `de`, `fr`, `es`, `it`), as the UI
+/// derives it from the WebView's language when no language is saved. Windows: the user's
+/// display language; elsewhere `en` (the macOS menu does the same).
+pub fn os_language() -> &'static str {
+    #[cfg(windows)]
+    return lang_for_langid(windows::ui_langid());
+    #[cfg(not(windows))]
+    "en"
+}
+
+/// Windows LANGID → UI language; unknown languages are English.
+pub fn lang_for_langid(id: u16) -> &'static str {
+    match id & 0x3FF {
+        0x07 => "de",
+        0x0C => "fr",
+        0x0A => "es",
+        0x10 => "it",
+        _ => "en",
+    }
+}
+
 /// Show a clear message and quit when the WebView2 Runtime is missing (Windows only).
 pub fn require_webview2() {
     #[cfg(windows)]
@@ -195,6 +216,18 @@ mod layout_tests {
             assert_eq!(klid_for_input_source(&format!("{p}{name}")), *klid, "{name}");
         }
         assert_eq!(klid_for_input_source(""), 0);
+    }
+
+    #[test]
+    fn windows_display_language_maps_to_a_ui_language() {
+        assert_eq!(lang_for_langid(0x0407), "de");
+        assert_eq!(lang_for_langid(0x0C07), "de", "Austrian German");
+        assert_eq!(lang_for_langid(0x040C), "fr");
+        assert_eq!(lang_for_langid(0x0C0A), "es");
+        assert_eq!(lang_for_langid(0x0410), "it");
+        assert_eq!(lang_for_langid(0x0409), "en");
+        assert_eq!(lang_for_langid(0x0411), "en", "Japanese: not translated");
+        assert!(["en", "de", "fr", "es", "it"].contains(&os_language()));
     }
 
     #[test]

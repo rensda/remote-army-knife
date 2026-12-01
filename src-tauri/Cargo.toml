@@ -49,6 +49,13 @@ tracing = "0.1"
 des = { version = "0.9", features = ["zeroize"] }
 flate2 = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+rm-update = { path = "../crates/rm-update" }
+semver = "1"
+# Update check: rustls with the OS certificate store (rustls-platform-verifier) and ring as
+# the crypto provider (already used by russh/IronRDP; no aws-lc). No cookies.
+# `system-proxy`: the Windows/macOS proxy settings, besides HTTPS_PROXY.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -87,6 +94,7 @@ core-foundation = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1.92"
+ed25519-dalek = "3"
 rm-vault = { path = "../crates/rm-vault" }
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
@@ -116,3 +124,5 @@ harness = false
 [features]
 # Fuzz entry points (src/fuzz.rs, rm_vault::fuzz) for cargo-fuzz and tests/fuzz_smoke.rs.
 fuzzing = ["rm-vault/fuzzing"]
+# Test builds only: the test signing keys and a local http update server on 127.0.0.1.
+update-test = ["rm-update/update-test"]

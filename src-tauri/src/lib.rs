@@ -17,6 +17,7 @@ pub mod ssh;
 pub mod telnet;
 pub mod terminal_log;
 pub mod text;
+pub mod update;
 pub mod vault_watch;
 pub mod vnc;
 
@@ -143,6 +144,7 @@ pub fn run() {
     let state = AppState::new(VaultService::new(paths.data_dir.clone(), None));
     *state.log_dir.lock().unwrap_or_else(|e| e.into_inner()) = paths.log_dir.clone();
     *state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths.webview_dir.clone());
+    state.portable.store(paths.portable, std::sync::atomic::Ordering::Relaxed);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -240,6 +242,7 @@ pub fn run() {
             commands::session_confirm_target,
             commands::session_trust_key,
             commands::set_menu_language,
+            commands::update_check,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -265,6 +268,8 @@ pub fn run() {
             }
             autolock::spawn(app.handle().clone());
             vault_watch::spawn(app.handle().clone());
+            // In the background, about 10 s after the start; never delays the window.
+            update::spawn_start_check(app.handle().clone());
             Ok(())
         })
         .on_menu_event(|app, event| {

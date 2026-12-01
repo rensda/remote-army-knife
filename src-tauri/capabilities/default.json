@@ -101,6 +101,7 @@
     "allow-session-ack-insecure",
     "allow-session-confirm-target",
     "allow-session-trust-key",
+    "allow-update-check",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]

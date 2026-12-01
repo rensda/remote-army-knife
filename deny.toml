@@ -25,6 +25,11 @@ allow = [
   # Boost: permissive, no copyleft (used by clipboard-win via arboard).
   "BSL-1.0",
 ]
+exceptions = [
+  # Mozilla's root certificates as data; permissive, no copyleft. Only the Android/wasm
+  # builds of rustls-platform-verifier (via reqwest) use it, not the Windows or macOS app.
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 multiple-versions = "warn"

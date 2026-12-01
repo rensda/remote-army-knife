@@ -138,6 +138,10 @@ pub struct Settings {
     /// or another one at a known path, is never taken over again. Owned by the core.
     #[serde(deserialize_with = "lenient_strings")]
     pub binding_baseline: HashSet<String>,
+    /// Ask GitHub for a newer release about 10 s after the start (at most every 12 hours).
+    pub update_check_on_start: bool,
+    /// When this PC last asked GitHub (ms since 1970, UTC). Owned by the core.
+    pub update_last_check_ms: Option<i64>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -338,6 +342,8 @@ impl Default for Settings {
             personal: HashMap::new(),
             marks: HashMap::new(),
             binding_baseline: HashSet::new(),
+            update_check_on_start: true,
+            update_last_check_ms: None,
         }
     }
 }
@@ -675,6 +681,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_default_check_on_start_is_true() {
+        assert!(Settings::default().update_check_on_start);
+        assert_eq!(Settings::default().update_last_check_ms, None);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), br#"{"language":"de","autolockMinutes":5}"#).unwrap();
+        let s = Settings::load(dir.path());
+        assert_eq!(s.language.as_deref(), Some("de"), "the old file was read");
+        assert!(s.update_check_on_start);
+        assert_eq!(s.update_last_check_ms, None);
+        let off = Settings { update_check_on_start: false, update_last_check_ms: Some(1_800_000_000_000), ..Settings::default() };
+        let v = serde_json::to_value(&off).unwrap();
+        assert_eq!(v["updateCheckOnStart"], false);
+        assert_eq!(v["updateLastCheckMs"], 1_800_000_000_000_i64);
+        off.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()), off);
+    }
+
+    #[test]
     fn save_and_load_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings { language: Some("de".into()), autolock_minutes: None, ..Settings::default() };
@@ -715,7 +739,18 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["autolockMinutes", "bindingBaseline", "copyOnSelect", "language", "marks", "pendingRecovery", "personal", "recentVaults"]
+            [
+                "autolockMinutes",
+                "bindingBaseline",
+                "copyOnSelect",
+                "language",
+                "marks",
+                "pendingRecovery",
+                "personal",
+                "recentVaults",
+                "updateCheckOnStart",
+                "updateLastCheckMs"
+            ]
         );
     }
 

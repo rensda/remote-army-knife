@@ -2304,9 +2304,18 @@ impl VaultService {
         settings.marks = self.settings.marks.clone();
         // What this PC confirmed (M5) is the core's alone, as are the targets in `personal`.
         settings.binding_baseline = self.settings.binding_baseline.clone();
+        // When the core last asked GitHub; the UI only switches the start check on or off.
+        settings.update_last_check_ms = self.settings.update_last_check_ms;
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
+    }
+
+    /// Remember when the core last asked GitHub for updates (ms since 1970). A failed save
+    /// only means the next start checks again.
+    pub fn note_update_check(&mut self, now_ms: i64) {
+        self.settings.update_last_check_ms = Some(now_ms);
+        let _ = self.settings.save(&self.data_dir);
     }
 }
 
@@ -3042,6 +3051,18 @@ mod tests {
         assert_eq!(s.language.as_deref(), Some("fr"));
         assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
+    }
+
+    #[test]
+    fn the_time_of_the_last_update_check_belongs_to_the_core() {
+        let mut f = unlocked();
+        f.svc.note_update_check(1_800_000_000_000);
+        assert_eq!(Settings::load(&f.data_dir).update_last_check_ms, Some(1_800_000_000_000));
+        let stale = Settings { update_last_check_ms: None, update_check_on_start: false, ..f.svc.settings_get() };
+        f.svc.settings_set(stale).unwrap();
+        let s = f.svc.settings_get();
+        assert_eq!(s.update_last_check_ms, Some(1_800_000_000_000), "a UI copy does not reset it");
+        assert!(!s.update_check_on_start, "the switch is the user's");
     }
 
     #[test]

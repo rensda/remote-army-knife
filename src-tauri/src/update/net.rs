@@ -1,0 +1,236 @@
+//! Network rules of the updater: HTTPS only, a fixed list of GitHub hosts, at most 5
+//! redirects (each checked against the list), short timeouts, a fixed User-Agent without
+//! user or computer names, no cookies and no GitHub login.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+/// The only hosts the updater talks to. `objects.githubusercontent.com` and
+/// `release-assets.githubusercontent.com` are where release downloads redirect to
+/// (checked against GitHub in December 2026: `release-assets.…`; `objects.…` is the
+/// older target).
+pub const HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+pub const MAX_REDIRECTS: usize = 5;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Total time for one API request (release JSON, manifest, signature).
+const API_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetError {
+    /// The URL or a redirect leaves the allowed hosts, or is not HTTPS.
+    Refused,
+    /// The answer is larger than the limit of the request.
+    TooLarge,
+    /// The server answered with a non-success status.
+    Status(u16),
+    /// No connection, timeout, TLS failure, broken transfer.
+    Network,
+}
+
+/// One GET of at most `limit` bytes. `HttpFetch` in the app, a fake in tests.
+#[async_trait]
+pub trait Fetch: Send + Sync {
+    async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, NetError>;
+}
+
+/// May the updater send a request to `url`? HTTPS on the default port to one of
+/// [`HOSTS`], without user info. Test builds (`update-test`) also allow plain HTTP to
+/// `127.0.0.1`, for a local test server.
+pub fn allowed(url: &reqwest::Url) -> bool {
+    let no_user = url.username().is_empty() && url.password().is_none();
+    #[cfg(feature = "update-test")]
+    if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && no_user {
+        return true;
+    }
+    // `port()` is `None` for the scheme's default port, also when written out (`:443`).
+    url.scheme() == "https"
+        && url.port().is_none()
+        && no_user
+        && url.host_str().is_some_and(|h| HOSTS.contains(&h))
+}
+
+/// `RAK-Updater/<version>`.
+pub fn user_agent() -> String {
+    format!("RAK-Updater/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The real client: reqwest with rustls (ring, OS certificate store).
+pub struct HttpFetch {
+    client: reqwest::Client,
+}
+
+impl HttpFetch {
+    /// Client for API calls (release JSON, manifest, signature): 20 s in total.
+    pub fn new() -> Result<HttpFetch, NetError> {
+        // reqwest is built without its own crypto provider (no aws-lc); use ring, which
+        // russh and IronRDP use already. Installing fails harmlessly if one is set.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+        let policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if !allowed(attempt.url()) {
+                attempt.error("redirect leaves the allowed hosts")
+            } else {
+                attempt.follow()
+            }
+        });
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent())
+            .redirect(policy)
+            .referer(false)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(API_TIMEOUT)
+            .https_only(cfg!(not(feature = "update-test")))
+            .build()
+            .map_err(|_| NetError::Network)?;
+        Ok(HttpFetch { client })
+    }
+}
+
+fn net_error(e: reqwest::Error) -> NetError {
+    if e.is_redirect() {
+        NetError::Refused
+    } else {
+        NetError::Network
+    }
+}
+
+#[async_trait]
+impl Fetch for HttpFetch {
+    async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
+        let url = reqwest::Url::parse(url).map_err(|_| NetError::Refused)?;
+        if !allowed(&url) {
+            return Err(NetError::Refused);
+        }
+        let mut req = self.client.get(url.clone());
+        if url.host_str() == Some("api.github.com") {
+            req = req
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+        }
+        let mut resp = req.send().await.map_err(net_error)?;
+        if !resp.status().is_success() {
+            return Err(NetError::Status(resp.status().as_u16()));
+        }
+        if resp.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(NetError::TooLarge);
+        }
+        // Read in pieces and stop as soon as the answer passes the limit.
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(net_error)? {
+            if body.len() + chunk.len() > limit {
+                return Err(NetError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(s: &str) -> bool {
+        allowed(&reqwest::Url::parse(s).unwrap())
+    }
+
+    #[test]
+    fn only_allowed_https_hosts() {
+        for h in HOSTS {
+            assert!(ok(&format!("https://{h}/x")), "{h}");
+        }
+        assert!(ok("https://api.github.com:443/repos"), "the default port written out");
+        assert!(!ok("http://api.github.com/repos"));
+        assert!(!ok("https://evil.example/x"));
+        assert!(!ok("https://github.com.evil.example/x"));
+        assert!(!ok("https://api.github.com:8443/x"));
+        assert!(!ok("https://user@github.com/x"));
+        assert!(!ok("ftp://github.com/x"));
+        #[cfg(feature = "update-test")]
+        assert!(ok("http://127.0.0.1:8787/repos/x"));
+        #[cfg(not(feature = "update-test"))]
+        assert!(!ok("http://127.0.0.1:8787/repos/x"));
+        assert!(!ok("http://localhost:8787/repos/x"));
+    }
+
+    #[test]
+    fn user_agent_names_only_the_updater_and_version() {
+        assert_eq!(user_agent(), format!("RAK-Updater/{}", env!("CARGO_PKG_VERSION")));
+    }
+
+    /// Needs the internet: TLS (ring + OS certificate store), User-Agent and host rules
+    /// against the real GitHub API. Run with `-- --ignored live_github`.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn live_github_api_answers_over_tls() {
+        let f = HttpFetch::new().unwrap();
+        let body = f.get("https://api.github.com/repos/rust-lang/rust/releases/latest", 1024 * 1024).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["tag_name"].is_string());
+        // A release download redirects to GitHub's asset host, which must be on the list.
+        let sums = f.get("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_checksums.txt", 64 * 1024).await.unwrap();
+        assert!(!sums.is_empty());
+    }
+
+    /// A tiny HTTP/1.1 server on 127.0.0.1 that answers every request with `reply`.
+    #[cfg(feature = "update-test")]
+    async fn serve(reply: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s.write_all(&reply).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[cfg(feature = "update-test")]
+    #[tokio::test]
+    async fn http_fetch_reads_within_the_limit_and_refuses_more() {
+        let body = vec![b'a'; 1000];
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend_from_slice(&body);
+        let base = serve(reply).await;
+        let f = HttpFetch::new().unwrap();
+        assert_eq!(f.get(&format!("{base}/a"), 1000).await.unwrap(), body);
+        assert_eq!(f.get(&format!("{base}/a"), 999).await, Err(NetError::TooLarge));
+    }
+
+    #[cfg(feature = "update-test")]
+    #[tokio::test]
+    async fn http_fetch_stops_a_body_without_length_past_the_limit() {
+        let mut reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend(std::iter::repeat_n(b'b', 5000));
+        let base = serve(reply).await;
+        let f = HttpFetch::new().unwrap();
+        assert_eq!(f.get(&format!("{base}/b"), 4096).await, Err(NetError::TooLarge));
+    }
+
+    #[cfg(feature = "update-test")]
+    #[tokio::test]
+    async fn http_fetch_refuses_redirects_off_the_list_and_error_statuses() {
+        let base = serve(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
+        let f = HttpFetch::new().unwrap();
+        assert_eq!(f.get(&format!("{base}/r"), 100).await, Err(NetError::Refused));
+        let base = serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
+        assert_eq!(f.get(&format!("{base}/n"), 100).await, Err(NetError::Status(404)));
+        assert_eq!(f.get("https://evil.example/x", 100).await, Err(NetError::Refused));
+    }
+}

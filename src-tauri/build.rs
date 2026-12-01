@@ -92,6 +92,7 @@ const COMMANDS: &[&str] = &[
     "session_ack_insecure",
     "session_confirm_target",
     "session_trust_key",
+    "update_check",
 ];
 
 fn main() {

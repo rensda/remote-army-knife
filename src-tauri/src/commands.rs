@@ -69,6 +69,10 @@ pub struct AppState {
     pub picked_backup: Mutex<Option<BackupPick>>,
     /// Numbers the backup picks of this run ([`BackupPick::serial`]).
     pub backup_picks: std::sync::atomic::AtomicU64,
+    /// Portable build (`portable.flag`; set from `AppPaths` at start): updates are link only.
+    pub portable: std::sync::atomic::AtomicBool,
+    /// The last verified update check; the installation uses exactly this.
+    pub update: Mutex<crate::update::UpdateState>,
 }
 
 /// A backup picked for "Aus Sicherung wiederherstellen": what `vault_restore_pick` returned,
@@ -344,6 +348,8 @@ impl AppState {
             picked: Mutex::new(std::collections::HashMap::new()),
             picked_backup: Mutex::new(None),
             backup_picks: std::sync::atomic::AtomicU64::new(0),
+            portable: std::sync::atomic::AtomicBool::new(false),
+            update: Mutex::new(Default::default()),
         }
     }
 
@@ -955,6 +961,30 @@ pub fn set_menu_language(app: AppHandle, lang: String) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, lang);
+}
+
+// ----- Updates --------------------------------------------------------------------------
+
+/// Ask GitHub for a newer, signed release and remember the verified result for the
+/// installation. `manual == false` (start check) reports failures as "up to date". Never
+/// fails: errors are a status of the result.
+#[tauri::command]
+pub async fn update_check(state: State<'_, AppState>, manual: bool) -> Res<crate::update::UpdateCheck> {
+    let result = match crate::update::net::HttpFetch::new() {
+        Ok(fetch) => crate::update::run_check(&state, &fetch, manual).await,
+        Err(_) => crate::update::for_caller(
+            crate::update::UpdateCheck {
+                status: crate::update::CheckStatus::Error,
+                current: crate::update::running_version().to_string(),
+                version: None,
+                released: None,
+                notes: None,
+                action: None,
+            },
+            manual,
+        ),
+    };
+    Ok(result)
 }
 
 // ----- SSH ------------------------------------------------------------------------------

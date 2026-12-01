@@ -149,6 +149,12 @@ pub fn loader_version() -> Option<String> {
     (!version.is_null()).then(|| webview2_com::take_pwstr(version))
 }
 
+/// The user's display language (LANGID).
+pub fn ui_langid() -> u16 {
+    // SAFETY: no arguments, returns a LANGID.
+    unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() }
+}
+
 /// Missing WebView2 Runtime: explain it in the user's language, offer the download page,
 /// and quit with exit code 1 instead of crashing or showing an empty window.
 pub fn require_webview2() {
