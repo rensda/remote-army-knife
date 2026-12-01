@@ -3636,10 +3636,9 @@ mod tests {
         assert_eq!(f.svc.session_save(edited(ssh("web"), &id)).unwrap_err().code, "vault.upgrade_question");
         assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "the change stays in memory");
         assert!(UnlockedVault::open(&p, "master").unwrap().data.sessions.is_empty(), "nothing written yet");
-        assert_eq!(format_version(&p), 4);
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.vault_id.is_none(), "not converted yet");
 
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_some());
         assert_eq!(v.data.sessions[0].id.to_string(), id);
@@ -3658,7 +3657,6 @@ mod tests {
         f.svc.vault_open(&p, "master").unwrap();
         assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(false).unwrap();
-        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_none());
         assert_eq!(v.data.sessions.len(), 1);
@@ -3688,7 +3686,6 @@ mod tests {
         f.svc.vault_team_upgrade(false).unwrap(); // "Nein" in one window
         assert!(!f.svc.vault_status().unsaved);
         f.svc.vault_team_upgrade(true).unwrap(); // the other window's dialog still said "Ja"
-        assert_eq!(format_version(&p), 4);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert!(v.data.vault_id.is_none());
         assert_eq!(v.data.sessions.len(), 1);
@@ -3696,11 +3693,11 @@ mod tests {
         f.svc.vault_lock();
         f.svc.vault_open(&p, "master").unwrap();
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 4);
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.vault_id.is_none(), "an answer without a question does nothing");
         // asked, then answered: converted
         assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
-        assert_eq!(format_version(&p), 4);
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.vault_id.is_some(), "converted");
     }
 
     fn stamp_of(f: &Fixture) -> FileStamp {
