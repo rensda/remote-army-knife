@@ -1471,3 +1471,47 @@ fn favourite_toggle_is_not_logged() {
     a.save().unwrap();
     assert!(entries_by(&on_disk(&p, "pw"), "a@pc1").is_empty());
 }
+
+/// Measurement for the docs (plan 13): file size and save time of a vault with a full
+/// audit log. Run explicitly: `cargo test -p rm-vault --release --test store audit_size_and_save_time -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn audit_size_and_save_time() {
+    use rm_vault::audit::{chain, AuditAction, AuditKind, FieldChange, PendingEntry};
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", KdfParams::DEFAULT).unwrap();
+    for i in 0..2_000 {
+        v.data.sessions.push(session(&format!("server-{i:04}")));
+    }
+    let mut log = Vec::new();
+    for i in 0..50_000u64 {
+        let pending = PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: Some(Uuid::new_v4()),
+            name: format!("server-{:04}", i % 2_000),
+            fields: vec![
+                FieldChange { field: "host".into(), old: Some(format!("old-{i}.example")), new: Some(format!("new-{i}.example")), secret: false },
+                FieldChange::secret("password"),
+            ],
+            note: None,
+        };
+        chain(&mut log, vec![pending], "user@PC", 1_700_000_000_000 + i as i64);
+    }
+    v.data.audit = log;
+    let t = std::time::Instant::now();
+    v.save().unwrap();
+    let first = t.elapsed();
+    let size = fs::metadata(&p).unwrap().len();
+    let mut times = Vec::new();
+    for i in 0..5 {
+        v.data.sessions[0].notes = format!("change {i}");
+        let t = std::time::Instant::now();
+        v.save().unwrap();
+        times.push(t.elapsed());
+    }
+    let max = times.iter().max().unwrap();
+    println!("AUDIT-MEASURE: entries=50000 sessions=2000 file_bytes={size} ({:.2} MiB) first_save={first:?} later_saves={times:?} max={max:?}", size as f64 / 1_048_576.0);
+    assert!(*max < Duration::from_secs(2) && first < Duration::from_secs(2), "a save takes more than 2 s");
+}

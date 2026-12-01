@@ -140,6 +140,92 @@ Several people can open the same vault from a shared folder (SMB share or mapped
 - **Rollback protection (RAK 1.3):** each PC remembers the newest state of the vault it has seen. If the file on the share is older (an old copy put back, a restored snapshot), RAK does not take it over and does not merge with it. You can write your own state back ("Meinen Stand zurückschreiben"), or restore a backup on purpose (File → "Aus Sicherung wiederherstellen…"). A file that uses an earlier master password is not opened at all. The only way past that is deliberate: "Gemerkten Stand dieser Datei vergessen" (forget the remembered state of this file), which RAK confirms in a window of its own. Use it only if the file was replaced legitimately. This only takes full effect once everyone in the team runs RAK 1.3; RAK 1.2 does not check.
 - **Confirmations from RAK itself:** five steps ask in a window of RAK's core, not in the page: forgetting a remembered state, opening an older file, restoring a backup, trusting a changed SSH host key, and sending a stored password to a target a colleague created or changed. A compromised page cannot do these five alone. It can still do what the page offers anyway: show or copy a stored password, edit a session (a target you change in the editor counts as confirmed, so a page can also confirm a colleague's target by saving twice), write your state back after a rollback, and accept a changed RDP certificate or an unknown host key. Saving a colleague's session in the editor confirms nothing unless you change its target.
 
+## Sidebar
+
+- A button at the left of the tab row hides and shows the session tree. It is always in the same place, whether the sidebar is open or closed. Keyboard: Ctrl+Shift+B (⌘⇧B on macOS). The View menu entry still works.
+- While a terminal, RDP or VNC tab has the keyboard focus, the shortcut does not act (same as Ctrl+L, Ctrl+T and Ctrl+W). The button always works.
+- RAK remembers whether the sidebar was open and starts the way you left it.
+
+## Favorites
+
+- A "Favoriten" folder at the top of the tree lists the sessions you marked as favourites. It appears only when you have at least one. The real tree below does not change.
+- Favourites are personal (your local settings), so the folder is too. Drag a session onto the folder to make it a favourite; remove a favourite via the context menu as before.
+
+## Folder icons
+
+- Each folder can have one of 10 icons (folder, company, site, data centre, cloud, network, customer, lab, security, home) and one of 8 colours (red, orange, yellow, green, teal, blue, purple, gray) or none.
+- Right-click a folder and choose "Symbol und Farbe…", or use the same choice in the folder dialog.
+- Icons and colours are stored in the vault, so the whole team sees the same. If two people change the same folder differently, the normal conflict dialog appears.
+
+## Change log (audit)
+
+File → "Änderungsprotokoll…" shows who changed what in the vault, and when.
+
+- **What is recorded:** creating, changing, deleting and moving folders, sessions, credentials and known hosts; and vault events (master password changed, restore from backup, "Meinen Stand zurückschreiben", switch to format 4, import, pruning of the log, "Hinweis gesehen"). A change lists the names of the changed fields and, for harmless fields, old → new (for example `host`). Passwords, keys and passphrases only appear as "changed", never with a value, hash or length.
+- **Not recorded:** favourites, reading, unlocking, exports. Changes you took over from a colleague are not logged again; each entry comes from the PC that made the change.
+- **Dialog:** columns for time, user@PC, action, kind, name and fields; filters for user, period and session; export of the filtered list as CSV or JSON.
+- **Retention:** by default 730 days and 50,000 entries; older entries are pruned, and the pruning is logged. "Aufbewahrung…" in the dialog changes this; the minimum is 90 days and 1,000 entries. Lowering a limit asks in a window of RAK itself and is logged.
+- **Integrity check:** the entries form a hash chain inside the encrypted vault. Each PC remembers the newest entry it has seen. If an entry this PC already saw is rewritten or deleted, the dialog and the status bar show a warning. The remembered mark does not move until you press "Hinweis gesehen" (confirmed in a window of RAK itself), which writes a "check acknowledged" entry. Each PC acknowledges for itself.
+- **Honest limits:**
+  - `user@PC` is self-reported by each RAK. It is not an identity check.
+  - Anyone with the master password can forge new entries, or fake a plausible pruning (at least 1,000 entries remaining, or only history older than 90 days). What the check detects is deleting or rewriting entries that this PC has already seen.
+  - It is a tool for traceability in a team that trusts each other, not proof in a dispute.
+
+## Import and export (XML)
+
+File → "Sitzungsliste exportieren…" writes the session tree as a readable XML file; "Sitzungsliste importieren…" reads one back. A folder's context menu has "Diesen Ordner exportieren…" and "In diesen Ordner importieren…" for one subtree. This lets you build large structures in a text editor such as Notepad and bring them in at once.
+
+- **Never in the file:** passwords, keys, passphrases, the contents of credentials (only the credential's name), known hosts, fingerprints, favourites, personal settings. The export is still a map of your network (host names, addresses, user names), so RAK shows a hint. Keep the file safe.
+- **Preview first:** before anything changes, RAK shows how many sessions are new, changed, to be deleted and unchanged, plus errors with their line numbers. With errors, nothing is imported (all or nothing).
+- **Two modes:** "merge" (the default) adds and changes; what is missing from the file stays. "Sync" also deletes sessions and empty folders in the imported scope that are missing from the file (for a folder import, only inside that folder). Deleting asks again in a window of RAK itself, with the count and the first names. The same window appears when an import would remove stored passwords or keys.
+- **An import never confirms a target.** If it changes host, port, protocol or user of a session with a stored secret (or its credential), or adds a session with `credential`, RAK asks at the next connect, as it does for a colleague's change. This stops a crafted file from redirecting a stored admin password.
+- If a change is still waiting to be saved, the import is refused (`import.unsaved`). Save first.
+
+### Format reference
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<rak-sessions version="1">
+  <folder id="..." name="Customer A" icon="company" color="blue">
+    <folder name="Site Vienna" icon="site">
+      <session name="core-sw01" protocol="ssh" host="10.1.0.1" port="22" user="admin" credential="Network-Admin"/>
+      <session name="fw01" protocol="ssh" host="10.1.0.254" user="admin" auth="password"/>
+      <session name="dc01" protocol="rdp" host="dc01.customer-a.local"/>
+    </folder>
+  </folder>
+  <!-- comments are allowed -->
+  <session name="Test lab" protocol="vnc" host="192.0.2.10" notes="view only"/>
+</rak-sessions>
+```
+
+| Element | Attribute | Meaning |
+|---------|-----------|---------|
+| `rak-sessions` | `version` | Root element, must be `1`. |
+| `folder` | `id` | Optional, written by the export. Matches exactly this folder, even if renamed or moved. |
+| | `name` | Required. |
+| | `icon`, `color` | Optional keys from the lists above. Missing = default. |
+| `session` | `id` | Optional, written by the export. |
+| | `name`, `protocol`, `host` | Required. `protocol` is `ssh`, `telnet`, `sftp`, `rdp` or `vnc`. |
+| | `port` | 1 to 65535. Missing = the protocol's default. |
+| | `user` | Optional. |
+| | `credential` | Name of a central credential in the vault. It must exist exactly once. |
+| | `auth` | `none`, `agent`, `password` or `key`. Not together with `credential`. |
+| | `notes` | Optional. |
+
+- **Matching:** with `id`, exactly that record. Without it, folder path plus name: if exactly one session of that name is there, it is meant, otherwise a new one is created. An `id` the vault does not know counts as no `id`.
+- **Login:** neither `credential` nor `auth` leaves the login of an existing session unchanged (a new session gets `none`). `auth="password"` or `"key"` only keeps a secret that already exists in that session. A file cannot set one, so otherwise it is an error ("enter it in RAK"). `auth="agent"` or `"none"` set that kind; if that removes a stored password or key, the preview says so.
+- **Session options** (font size, RDP resolution, tunnels and so on) are not in the file. Existing sessions keep them; new sessions get the defaults.
+- **Strict reading:** UTF-8 with or without BOM; no `<!DOCTYPE`, only the five predefined entities; at most 10 MiB, 20,000 sessions, 5,000 folders and depth 32. Unknown elements and attributes are errors with a line number, so a typo like `prot="ssh"` does not pass silently. Comments (`<!-- -->`) are allowed.
+
+## Upgrading the team to 1.5
+
+RAK 1.5 writes vault format 4, which holds folder icons and colours and the change log. Every save in 1.5 writes format 4, for team and personal vaults alike.
+
+- **Update everyone in the team to 1.5 first** („Alle im Team zuerst auf 1.5 aktualisieren“). RAK 1.4 and older cannot open a format-4 vault. They show "This vault was created by a newer version of Remote Army Knife. Please update." (in German: „Dieser Tresor wurde mit einer neueren Version von Remote Army Knife erstellt. Bitte aktualisieren.“).
+- A team vault still below format 4 asks once before the first 1.5 save. The same question comes before writing your state back, restoring a backup or changing the master password, and the confirmation for opening an older file mentions it. If you decline, nothing is written and the change waits (shown as unsaved in the status bar). RAK 1.5 never writes an older format that would lose icons or log entries.
+- RAK 1.5 still opens vaults of format 1 to 3.
+- RAK 1.4 can fetch 1.5 itself with Help → "Check for updates…". Earlier versions are installed by hand once.
+
 ## Security model in short
 
 - The vault is the only place where secrets are stored, always encrypted. A test checks that no

@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.5.0 – unreleased
+
+Folder tree, change log and XML import/export (plan 13). **The vault format changes to 4: update everyone in the team to 1.5 first.**
+
+> **Team upgrade:** every save in 1.5 writes format 4 (team and personal vaults). RAK 1.4 and older then refuse the vault with "This vault was created by a newer version of Remote Army Knife. Please update." RAK 1.5 opens formats 1 to 3. A team vault below format 4 asks once before the first save (also before writing your state back, restoring a backup or changing the master password); if you decline, nothing is written and the change waits.
+
+### Sidebar
+
+- A button at the left of the tab row shows and hides the session tree; Ctrl+Shift+B (⌘⇧B on macOS) does the same. The shortcut does not act while a terminal, RDP or VNC tab has the keyboard focus (like Ctrl+L, Ctrl+T, Ctrl+W); the button always works. RAK remembers the state.
+
+### Favorites folder
+
+- A personal "Favoriten" folder at the top of the tree lists your favourites, shown when there is at least one. Dropping a session on it makes it a favourite.
+
+### Folder icons and colours
+
+- 10 icons and 8 colours per folder, stored in the vault and shared with the team. Right-click a folder → "Symbol und Farbe…" or use the folder dialog. Unknown values from a later version are kept on save.
+
+### Change log
+
+- File → "Änderungsprotokoll…": who changed what and when (folders, sessions, credentials, known hosts and vault events), with filters and CSV/JSON export. Secrets appear only as "changed".
+- Hash chain inside the encrypted vault. Each PC remembers the newest entry it has seen and warns (dialog and status bar) if one it saw was rewritten or deleted; "Hinweis gesehen" (native confirmation) acknowledges it for this PC.
+- Retention: 730 days and 50,000 entries by default, at least 90 days and 1,000 entries; lowering asks in a window of RAK and is logged ("Aufbewahrung…").
+- Limits: `user@PC` is self-reported; someone with the master password can forge new entries or fake a plausible pruning. Detected is deleting or rewriting entries this PC already saw.
+- Measured with 50,000 entries and 2,000 sessions: file size and save time in `docs/superpowers/spikes/2026-12-01-plan13-acceptance.md`.
+
+### XML import and export
+
+- File → "Sitzungsliste exportieren/importieren…", and "Diesen Ordner exportieren…" / "In diesen Ordner importieren…" in the folder menu. Preview with line-numbered errors, two modes (merge, or sync that also deletes what the file lacks, after a native confirmation; the confirmation also appears when stored passwords or keys would be removed).
+- No secrets in the file, but it is a map of the network (RAK shows a hint). Strict reader: no DOCTYPE, limits 10 MiB / 20,000 sessions / 5,000 folders / depth 32, unknown attributes are errors.
+- An import never confirms a target: the next connect asks, as for a colleague's change.
+
+### Changed
+
+- The question before sending stored credentials to a new target now says "Zugangsdaten" instead of "Passwort" (it covers keys and central credentials too).
+
+### Notes
+
+- The French, Spanish, Italian and English texts of the new strings were written without a native-speaker check.
+
 ## 1.4.0 – 2026-12-01
 
 Updates from inside RAK (plan 12). Vaults and settings are unchanged.
