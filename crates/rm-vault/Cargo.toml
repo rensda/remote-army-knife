@@ -23,3 +23,5 @@ tempfile = "3"
 [features]
 # Entry points for cargo-fuzz and the fuzz smoke test; never enabled in a release build.
 fuzzing = []
+# Helpers for tests in other crates (old format versions); never in a release build.
+test-util = []

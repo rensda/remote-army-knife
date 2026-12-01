@@ -24,6 +24,8 @@
     "allow-vault-conflicts",
     "allow-vault-resolve",
     "allow-vault-team-upgrade",
+    "allow-vault-format4-upgrade",
+    "allow-audit-acknowledge",
     "allow-vault-reopen",
     "allow-vault-problem-cleared",
     "allow-vault-open-accept-older",

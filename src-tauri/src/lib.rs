@@ -196,6 +196,8 @@ pub fn run() {
             commands::vault_conflicts,
             commands::vault_resolve,
             commands::vault_team_upgrade,
+            commands::vault_format4_upgrade,
+            commands::audit_acknowledge,
             commands::vault_reopen,
             commands::vault_problem_cleared,
             commands::vault_open_accept_older,

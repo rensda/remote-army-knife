@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vault-format4-upgrade"
+description = "Enables the vault_format4_upgrade command without any pre-configured scope."
+commands.allow = ["vault_format4_upgrade"]
+
+[[permission]]
+identifier = "deny-vault-format4-upgrade"
+description = "Denies the vault_format4_upgrade command without any pre-configured scope."
+commands.deny = ["vault_format4_upgrade"]

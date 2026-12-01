@@ -388,8 +388,14 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
 /// write lock busy, merge conflict, master password changed, file put back below the
 /// high-water mark): code and `who`.
 pub fn kept_change_problem(e: &CommandError) -> Option<(String, Option<String>)> {
-    const WAITING: [&str; 5] =
-        ["vault.upgrade_question", "vault.busy", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"];
+    const WAITING: [&str; 6] = [
+        "vault.upgrade_question",
+        "vault.format4_question",
+        "vault.busy",
+        "vault.merge_conflict",
+        "vault.password_changed",
+        "vault.rolled_back",
+    ];
     WAITING.contains(&e.code.as_str()).then(|| (e.code.clone(), e.who.clone()))
 }
 
@@ -542,6 +548,59 @@ pub fn vault_resolve(app: AppHandle, state: State<'_, AppState>, picks: Vec<Pick
 #[tauri::command(async)]
 pub fn vault_team_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bool) -> Res<()> {
     saving(&app, &state, |svc| svc.vault_team_upgrade(accept))
+}
+
+/// The answer to `vault.format4_question` (plan 13). No writes nothing; the change waits.
+#[tauri::command(async)]
+pub fn vault_format4_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bool) -> Res<()> {
+    saving(&app, &state, |svc| svc.vault_format4_upgrade(accept))
+}
+
+/// Text of the core's own question before "Hinweis gesehen" after a failed audit check
+/// (`seq`: the entry the check stopped at). German and English, like the other questions.
+pub fn audit_acknowledge_question(warning: &AuditWarningDto) -> String {
+    let seq = warning.seq;
+    let (de, en) = if warning.kind == "broken" {
+        (format!("Das Änderungsprotokoll ist ab Eintrag Nr. {seq} verändert."), format!("The change log was altered from entry no. {seq} on."))
+    } else {
+        (
+            format!("Der zuletzt gesehene Eintrag Nr. {seq} fehlt im Änderungsprotokoll oder wurde verändert."),
+            format!("The last seen entry no. {seq} is missing from the change log or was altered."),
+        )
+    };
+    format!(
+        "{de} Bestätigen vermerkt diesen Befund im Protokoll, und RAK prüft danach ab dem aktuellen Stand.\n\n\
+         {en} Confirming records this finding in the log, and RAK checks from the current state on."
+    )
+}
+
+/// The warning the user confirmed is still the one the vault shows (another window may
+/// have acknowledged it, or a new check changed it meanwhile). Runs under the service lock.
+pub fn acknowledge_if_shown(svc: &mut VaultService, shown: &AuditWarningDto) -> Res<()> {
+    if svc.vault_status().audit_warning.as_ref() != Some(shown) {
+        return Err(CommandError::invalid());
+    }
+    svc.audit_acknowledge()
+}
+
+/// "Hinweis gesehen" after a failed audit check (plan 13). The core asks in a native dialog
+/// of its own first: the acknowledgement moves this PC's chain mark, and a script in the UI
+/// alone must not silence the warning. On "Abbrechen" nothing changes. Without a warning:
+/// `input.invalid`.
+#[tauri::command]
+pub async fn audit_acknowledge(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let shown = state.svc().vault_status().audit_warning.ok_or_else(CommandError::invalid)?;
+    if !native_confirm(&app, audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await {
+        return Ok(());
+    }
+    let handle = app.clone();
+    // Saving can wait for the write lock: off the async workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        saving(&handle, &state, |svc| acknowledge_if_shown(svc, &shown))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?
 }
 
 /// Continue with the master password a colleague set (after `vault.password_changed`).
@@ -2000,7 +2059,7 @@ mod lock_tests {
 
     #[test]
     fn saves_while_connecting_report_the_problems_the_user_must_decide() {
-        for code in ["vault.upgrade_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
+        for code in ["vault.upgrade_question", "vault.format4_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
         }
         let rolled_back = CommandError::from(rm_vault::VaultError::RolledBack { file: 4, mark: 7, other_key: false });
@@ -2294,6 +2353,26 @@ mod path_tests {
              verified the key (e.g. with the server's administrator)."
         );
         assert!(trust_key_question("h", 2222, "SHA256:x", "?").contains("Im Tresor geändert von: ?\n"));
+    }
+
+    #[test]
+    fn audit_acknowledge_question_names_the_entry() {
+        let broken = audit_acknowledge_question(&AuditWarningDto { kind: "broken".into(), seq: 17 });
+        assert!(broken.contains("ab Eintrag Nr. 17") && broken.contains("from entry no. 17"), "{broken}");
+        let missing = audit_acknowledge_question(&AuditWarningDto { kind: "markMissing".into(), seq: 5 });
+        assert!(missing.contains("Eintrag Nr. 5 fehlt") && missing.contains("entry no. 5 is missing"), "{missing}");
+        assert!(missing.contains("Bestätigen vermerkt") && missing.contains("Confirming records"), "{missing}");
+    }
+
+    #[test]
+    fn acknowledge_only_the_warning_the_user_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = VaultService::new(dir.path().join("data"), Some(rm_vault::KdfParams::MIN));
+        svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        // No warning (any more, e.g. acknowledged in another window): nothing is written.
+        let shown = AuditWarningDto { kind: "markMissing".into(), seq: 3 };
+        assert_eq!(acknowledge_if_shown(&mut svc, &shown).unwrap_err().code, "input.invalid");
+        assert!(rm_vault::UnlockedVault::open(&dir.path().join("v.rmvault"), "master").unwrap().data.audit.is_empty());
     }
 
     #[test]

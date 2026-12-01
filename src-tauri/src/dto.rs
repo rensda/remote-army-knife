@@ -349,6 +349,32 @@ pub struct VaultStatus {
     /// A change waits in memory for a save (team-upgrade question, merge conflict, write
     /// lock busy, …); the status bar offers to save it again.
     pub unsaved: bool,
+    /// The audit log's integrity check failed (plan 13): the log was changed or shortened
+    /// since this PC last saw it. Stays until "Hinweis gesehen" (`audit_acknowledge`).
+    #[serde(rename = "auditWarning", skip_serializing_if = "Option::is_none")]
+    pub audit_warning: Option<AuditWarningDto>,
+}
+
+/// What the audit check found: `kind` `"broken"` (the entry `seq` does not match its hash
+/// or its predecessor) or `"markMissing"` (the entry `seq` this PC last saw is gone or
+/// changed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditWarningDto {
+    pub kind: String,
+    pub seq: u64,
+}
+
+impl AuditWarningDto {
+    /// The warning for a check result; `None` when the log is in order.
+    pub fn of(s: rm_vault::audit::ChainStatus) -> Option<Self> {
+        use rm_vault::audit::ChainStatus;
+        match s {
+            ChainStatus::Ok => None,
+            ChainStatus::Broken { at_seq } => Some(AuditWarningDto { kind: "broken".into(), seq: at_seq }),
+            ChainStatus::MarkMissing { mark_seq } => Some(AuditWarningDto { kind: "markMissing".into(), seq: mark_seq }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

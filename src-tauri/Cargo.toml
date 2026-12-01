@@ -96,7 +96,7 @@ core-foundation = "0.10"
 [dev-dependencies]
 async-trait = "0.1.92"
 ed25519-dalek = "3"
-rm-vault = { path = "../crates/rm-vault" }
+rm-vault = { path = "../crates/rm-vault", features = ["test-util"] }
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

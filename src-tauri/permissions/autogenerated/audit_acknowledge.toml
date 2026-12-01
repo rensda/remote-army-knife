@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audit-acknowledge"
+description = "Enables the audit_acknowledge command without any pre-configured scope."
+commands.allow = ["audit_acknowledge"]
+
+[[permission]]
+identifier = "deny-audit-acknowledge"
+description = "Denies the audit_acknowledge command without any pre-configured scope."
+commands.deny = ["audit_acknowledge"]

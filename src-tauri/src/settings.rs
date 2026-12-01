@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rm_vault::audit::ChainMark;
 use rm_vault::{Floor, Protocol, Uuid};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -133,6 +134,11 @@ pub struct Settings {
     /// [`mark_key`]. A file below it was put back and is not taken over. Owned by the core.
     #[serde(deserialize_with = "lenient_map")]
     pub marks: HashMap<String, MarkDto>,
+    /// Audit chain marks (plan 13): the newest audit entry this PC saw of each vault, by
+    /// [`mark_key`]. Moves only when a check of the log passed, or after the user
+    /// acknowledged a failed one. Owned by the core.
+    #[serde(deserialize_with = "lenient_map")]
+    pub audit_marks: HashMap<String, AuditMarkDto>,
     /// The vault files whose sessions this PC took over as confirmed (M5), by [`mark_key`]:
     /// the baseline made on the first open with 1.3. A vault known here by its `vault_id`,
     /// or another one at a known path, is never taken over again. Owned by the core.
@@ -204,6 +210,30 @@ impl MarkDto {
             key[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
         }
         Some(Floor { revision: self.revision, key })
+    }
+}
+
+/// The newest audit entry of a vault seen on this PC (see [`rm_vault::audit::ChainMark`]).
+/// Nothing secret: a sequence number, a hash of a log entry and its time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditMarkDto {
+    pub seq: u64,
+    /// The entry's hash, hex.
+    pub hash: String,
+    pub at_ms: i64,
+}
+
+impl From<ChainMark> for AuditMarkDto {
+    fn from(m: ChainMark) -> Self {
+        AuditMarkDto { seq: m.seq, hash: rm_vault::audit::hex(&m.hash), at_ms: m.at_ms }
+    }
+}
+
+impl AuditMarkDto {
+    /// `None` if the hash is not 64 hex digits (a hand-edited file).
+    pub fn chain_mark(&self) -> Option<ChainMark> {
+        Some(ChainMark { seq: self.seq, hash: rm_vault::audit::unhex(&self.hash)?, at_ms: self.at_ms })
     }
 }
 
@@ -341,6 +371,7 @@ impl Default for Settings {
             pending_recovery: None,
             personal: HashMap::new(),
             marks: HashMap::new(),
+            audit_marks: HashMap::new(),
             binding_baseline: HashSet::new(),
             update_check_on_start: true,
             update_last_check_ms: None,
@@ -421,6 +452,22 @@ impl Settings {
     /// A new vault was created at `canonical`: the marks of what lay there before go.
     pub fn forget_marks_of_path(&mut self, canonical: &str) {
         self.marks.retain(|k, _| path_of(k) != canonical);
+        self.audit_marks.retain(|k, _| path_of(k) != canonical);
+    }
+
+    /// The audit chain mark `key` ([`mark_key`]); `None` without one or if it does not read.
+    pub fn audit_mark(&self, key: &str) -> Option<ChainMark> {
+        self.audit_marks.get(key).and_then(AuditMarkDto::chain_mark)
+    }
+
+    /// Set the audit chain mark `key` to `mark`. Returns whether it changed.
+    pub fn set_audit_mark(&mut self, key: String, mark: ChainMark) -> bool {
+        let dto = AuditMarkDto::from(mark);
+        if self.audit_marks.get(&key) == Some(&dto) {
+            return false;
+        }
+        self.audit_marks.insert(key, dto);
+        true
     }
 
     /// The own values kept for the team vault `from` now belong to `to` (a save merged with
@@ -740,6 +787,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "auditMarks",
                 "autolockMinutes",
                 "bindingBaseline",
                 "copyOnSelect",
@@ -897,6 +945,28 @@ mod tests {
         s.forget_marks_of_path(r"\\server\team\a.rmvault");
         assert_eq!(s.mark_for_path(r"\\server\team\a.rmvault"), None);
         assert!(s.mark_for_path(r"\\server\team\b.rmvault").is_some());
+    }
+
+    #[test]
+    fn audit_marks_round_trip_drop_broken_entries_and_go_with_a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let mark = ChainMark { seq: 9, hash: [0xab; 32], at_ms: 1_700_000_000_000 };
+        let a = mark_key(Some(Uuid::from_u128(1)), r"\\server\team\a.rmvault");
+        assert!(s.set_audit_mark(a.clone(), mark));
+        assert!(!s.set_audit_mark(a.clone(), mark), "unchanged");
+        s.save(dir.path()).unwrap();
+        let mut json: Value = serde_json::from_slice(&fs::read(dir.path().join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(json["auditMarks"][&a], serde_json::json!({ "seq": 9, "hash": "ab".repeat(32), "atMs": 1_700_000_000_000i64 }));
+        json["auditMarks"]["|x"] = serde_json::json!({ "seq": "nine" });
+        json["auditMarks"]["|y"] = serde_json::json!({ "seq": 1, "hash": "zz", "atMs": 0 });
+        fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+        let mut s = Settings::load(dir.path());
+        assert_eq!(s.audit_mark(&a), Some(mark));
+        assert_eq!(s.audit_marks.len(), 2, "an entry that does not read is dropped alone");
+        assert_eq!(s.audit_mark("|y"), None, "a hash that is not hex is no mark");
+        s.forget_marks_of_path(r"\\server\team\a.rmvault");
+        assert_eq!(s.audit_mark(&a), None);
     }
 
     #[test]

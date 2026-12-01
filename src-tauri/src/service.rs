@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, ChainMark, ChainStatus, PendingEntry};
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
@@ -23,6 +24,9 @@ use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
 
 type Res<T> = Result<T, CommandError>;
+
+/// The vault format of RAK 1.5 (audit log, folder icons): RAK 1.4 and older refuse it.
+const FORMAT4: u16 = 4;
 
 /// Delay before an unlock attempt after `failures` wrong passwords in a row:
 /// 0, 250 ms, 500 ms, 1 s, … capped at 8 s.
@@ -94,6 +98,14 @@ pub struct VaultService {
     /// Only then does `vault_team_upgrade` act: an answer from a dialog another window
     /// still shows must not convert the vault after the user said no.
     upgrade_pending: bool,
+    /// The format-4 question is open (the last save returned `vault.format4_question`): like
+    /// `upgrade_pending`, only then does `vault_format4_upgrade` act.
+    format4_pending: bool,
+    /// The user agreed to the format-4 conversion of the open vault: saves no longer ask, also
+    /// while the first one is retried (busy, conflict). Until locked or reloaded.
+    format4_accepted: bool,
+    /// The last audit check of the open vault failed (plan 13); see [`Self::check_audit`].
+    audit_warning: Option<AuditWarningDto>,
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
     /// Deleted records that saves brought back because something still uses them (names),
@@ -109,6 +121,53 @@ pub struct VaultService {
     /// ([`binding_scope`]). Set when it is opened; follows the vault only when a change of
     /// its `vault_id` was saved or taken over, never an unsaved one.
     bound_scope: Option<String>,
+}
+
+/// [`audit::verify`] of `log` against this PC's chain `mark`, except for a break the user
+/// already acknowledged: the file keeps a broken chain for good (it is never repaired), so
+/// a break counts as seen when the log holds a `CheckAcknowledged` entry for exactly that
+/// break, after it and at or before the mark (which the acknowledgement moved past it).
+/// The chain after such a break is still checked, as is the mark.
+fn audit_status(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
+    let mut status = audit::verify(log, mark);
+    while let (ChainStatus::Broken { at_seq }, Some(m)) = (status, mark) {
+        if !break_acknowledged(log, at_seq, m.seq) {
+            break;
+        }
+        status = status_after(log, at_seq, m);
+    }
+    status
+}
+
+/// Whether `log` holds a `CheckAcknowledged` entry for the break at `at_seq`, after it and
+/// at or before `mark_seq`.
+fn break_acknowledged(log: &[AuditEntry], at_seq: u64, mark_seq: u64) -> bool {
+    let value = |e: &AuditEntry, name: &str| e.fields.iter().find(|f| f.field == name).and_then(|f| f.new.clone());
+    log.iter().any(|e| {
+        e.action == AuditAction::CheckAcknowledged
+            && e.seq > at_seq
+            && e.seq <= mark_seq
+            && value(e, "found").as_deref() == Some("broken")
+            && value(e, "found_seq") == Some(at_seq.to_string())
+    })
+}
+
+/// The chain after the (acknowledged) entry `at_seq`: every later entry matches its hash
+/// and follows its predecessor, and `mark` is among them.
+fn status_after(log: &[AuditEntry], at_seq: u64, mark: &ChainMark) -> ChainStatus {
+    let Some(start) = log.iter().position(|e| e.seq == at_seq) else { return ChainStatus::Broken { at_seq } };
+    let mut prev = &log[start];
+    for e in &log[start + 1..] {
+        if e.hash != audit::entry_hash(e) || prev.seq.checked_add(1) != Some(e.seq) || e.prev != prev.hash {
+            return ChainStatus::Broken { at_seq: e.seq };
+        }
+        prev = e;
+    }
+    if log[start + 1..].iter().any(|e| e.seq == mark.seq && e.hash == mark.hash) {
+        ChainStatus::Ok
+    } else {
+        ChainStatus::MarkMissing { mark_seq: mark.seq }
+    }
 }
 
 /// User name of the logged-in OS user (like OpenSSH when no user is given).
@@ -348,6 +407,9 @@ impl VaultService {
             rolled_back: false,
             upgrade_declined: false,
             upgrade_pending: false,
+            format4_pending: false,
+            format4_accepted: false,
+            audit_warning: None,
             conflicts: Vec::new(),
             restored: Vec::new(),
             mark_path: None,
@@ -375,8 +437,10 @@ impl VaultService {
 
     /// Write the in-memory state, with `picks` for records both sides changed. A vault
     /// without `vault_id` is not written before the user answered the team upgrade
-    /// (`vault.upgrade_question`). `Err((error, kept))`: `kept` = the change stays in
-    /// memory and `unsaved` is set (see [`keeps_change`]).
+    /// (`vault.upgrade_question`); a team vault whose file is still below format 4 (RAK 1.4)
+    /// not before the user agreed to the conversion (`vault.format4_question`).
+    /// `Err((error, kept))`: `kept` = the change stays in memory and `unsaved` is set (see
+    /// [`keeps_change`]).
     fn persist(&mut self, picks: &Picks) -> Result<(), (CommandError, bool)> {
         let Some(v) = self.vault.as_mut() else { return Err((CommandError::locked(), false)) };
         if v.data.vault_id.is_none() && !self.upgrade_declined {
@@ -385,7 +449,19 @@ impl VaultService {
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
         self.upgrade_pending = false;
+        if Self::asks_format4(v) && !self.format4_accepted {
+            self.unsaved = true;
+            self.format4_pending = true;
+            return Err((CommandError::new("vault.format4_question"), true));
+        }
+        self.format4_pending = false;
         self.write_with(|v| v.save_with(picks))
+    }
+
+    /// Whether saving `v` needs the format-4 question first: a team vault whose file is
+    /// below version 4, which RAK 1.4 and older still open. Personal vaults convert silently.
+    fn asks_format4(v: &UnlockedVault) -> bool {
+        v.data.vault_id.is_some() && v.file_version() < FORMAT4
     }
 
     /// Run a write of the vault file (`write`: a save, a write-back) and keep the service in
@@ -407,6 +483,7 @@ impl VaultService {
                 self.follow_vault_id(id_before);
                 self.follow_binding_scope();
                 self.raise_mark();
+                self.check_audit();
                 Ok(())
             }
             Err(e) => {
@@ -571,6 +648,97 @@ impl VaultService {
         result
     }
 
+    /// The answer to `vault.format4_question`. Yes: a `FormatUpgraded` entry is queued and
+    /// the waiting change saved (as format 4); later saves of this vault do not ask again. No:
+    /// nothing is written, the change waits (`unsaved`) and the next save asks again; RAK
+    /// never writes a version 3 file. Without an open question (answered already, e.g. in
+    /// another window) nothing happens.
+    pub fn vault_format4_upgrade(&mut self, accept: bool) -> Res<()> {
+        self.vault()?;
+        if !std::mem::take(&mut self.format4_pending) || !accept {
+            return Ok(());
+        }
+        let v = self.vault_mut()?;
+        let from = v.file_version();
+        v.push_event(PendingEntry {
+            action: AuditAction::FormatUpgraded,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![audit::plain("version", Some(from.to_string()), Some(FORMAT4.to_string()))],
+            note: None,
+        });
+        self.format4_accepted = true;
+        self.vault_save()
+    }
+
+    /// Where this PC keeps the audit chain mark of the open vault file: [`mark_key`] of the
+    /// file's `vault_id` (as last read or written) and its path.
+    fn audit_key(&self) -> Option<String> {
+        let (v, path) = (self.vault.as_ref()?, self.mark_path.as_deref()?);
+        Some(mark_key(v.base().vault_id, path))
+    }
+
+    /// Plan 13 (spec 9.4): check the audit log of the file as last read or written against
+    /// this PC's chain mark. In order: the mark moves to the newest entry (the settings are
+    /// written when it changed) and a warning ends. Otherwise `audit_warning` is set and the
+    /// mark stays where it is, until the user acknowledges ([`Self::audit_acknowledge`]).
+    /// After every open, take-over and own write.
+    fn check_audit(&mut self) {
+        let Some(key) = self.audit_key() else { return };
+        let Some(v) = self.vault.as_ref() else { return };
+        let log = &v.base().audit;
+        let status = audit_status(log, self.settings.audit_mark(&key).as_ref());
+        let tip = log.last().map(ChainMark::of);
+        self.audit_warning = AuditWarningDto::of(status);
+        if let (ChainStatus::Ok, Some(tip)) = (status, tip) {
+            if self.settings.set_audit_mark(key, tip) {
+                let _ = self.settings.save(&self.data_dir);
+            }
+        }
+    }
+
+    /// "Hinweis gesehen" after a failed audit check (the command asked natively first): a
+    /// `CheckAcknowledged` entry with the remembered mark and the finding is written, and only
+    /// then the mark moves to the new newest entry. Should the save fail, the entry is taken
+    /// back and the mark stays. Without a warning: `input.invalid`.
+    pub fn audit_acknowledge(&mut self) -> Res<()> {
+        self.vault()?;
+        let found = self.audit_warning.clone().ok_or_else(CommandError::invalid)?;
+        let key = self.audit_key().ok_or_else(CommandError::invalid)?;
+        let remembered = self.settings.audit_mark(&key).map(|m| m.seq.to_string());
+        let was_unsaved = self.unsaved;
+        self.vault_mut()?.push_event(PendingEntry {
+            action: AuditAction::CheckAcknowledged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![
+                audit::plain("mark_seq", None, remembered),
+                audit::plain("found", None, Some(found.kind)),
+                audit::plain("found_seq", None, Some(found.seq.to_string())),
+            ],
+            note: None,
+        });
+        if let Err((e, _)) = self.persist(&Picks::new()) {
+            if let Some(v) = self.vault.as_mut() {
+                v.retract_last_event();
+            }
+            // The acknowledgement alone is no change to keep (a rollback's state still is).
+            if !self.rolled_back {
+                self.unsaved = was_unsaved;
+            }
+            return Err(e);
+        }
+        let key = self.audit_key().ok_or_else(CommandError::invalid)?;
+        if let Some(tip) = self.vault()?.base().audit.last().map(ChainMark::of) {
+            self.settings.set_audit_mark(key, tip);
+            let _ = self.settings.save(&self.data_dir);
+        }
+        self.check_audit();
+        Ok(())
+    }
+
     /// Names of deleted records that saves brought back since the last call, because a
     /// session or folder still uses them.
     pub fn take_restored(&mut self) -> Vec<String> {
@@ -625,8 +793,9 @@ impl VaultService {
                 name: v.path().file_stem().map(|s| s.to_string_lossy().into_owned()),
                 recovery: self.recovery_path(),
                 unsaved: self.unsaved,
+                audit_warning: self.audit_warning.clone(),
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false },
+            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false, audit_warning: None },
         }
     }
 
@@ -646,6 +815,7 @@ impl VaultService {
         self.mark_path = Some(canonical);
         self.raise_mark();
         self.adopt_bindings();
+        self.check_audit();
         self.remember(path);
         Ok(self.vault_status())
     }
@@ -697,6 +867,7 @@ impl VaultService {
         self.install(v);
         self.raise_mark();
         self.adopt_bindings();
+        self.check_audit();
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
         }
@@ -739,6 +910,9 @@ impl VaultService {
         self.rolled_back = false;
         self.upgrade_declined = false;
         self.upgrade_pending = false;
+        self.format4_pending = false;
+        self.format4_accepted = false;
+        self.audit_warning = None;
         self.conflicts.clear();
         self.restored.clear();
         self.mark_path = None;
@@ -781,6 +955,7 @@ impl VaultService {
         if let Err(e) = changed {
             return Err(self.vault_error(e));
         }
+        self.check_audit();
         for c in copies {
             if UnlockedVault::rekey_file(&c, old, new, kdf).is_err() {
                 // Better lose the copy than keep the old password working.
@@ -811,9 +986,13 @@ impl VaultService {
         self.unsaved = false;
         self.rolled_back = false;
         self.upgrade_pending = false;
+        // The queued events went with the old state: a FormatUpgraded entry is asked for again.
+        self.format4_pending = false;
+        self.format4_accepted = false;
         self.conflicts.clear();
         self.follow_binding_scope();
         self.raise_mark();
+        self.check_audit();
         Ok(())
     }
 
@@ -933,6 +1112,7 @@ impl VaultService {
                 self.rolled_back = false;
                 self.follow_binding_scope();
                 self.raise_mark();
+                self.check_audit();
                 RefreshOutcome::Updated { by: by.map(|w| w.who) }
             }
             Ok(Refreshed::Unchanged) if waiting => self.after_rollback(bytes),
@@ -977,7 +1157,7 @@ impl VaultService {
     /// team-upgrade question) ends the wait; any other (busy, put back again, a share
     /// error) is tried again at the next poll.
     fn needs_the_user(code: &str) -> bool {
-        matches!(code, "vault.merge_conflict" | "vault.upgrade_question")
+        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question")
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -992,6 +1172,7 @@ impl VaultService {
         self.follow_vault_id(id_before);
         if reopened.is_ok() {
             self.follow_binding_scope();
+            self.check_audit();
         }
         // The file was checked against the mark (also when the merge conflicts).
         self.raise_mark();
@@ -2310,6 +2491,8 @@ impl VaultService {
         settings.personal = self.settings.personal.clone();
         // High-water marks only rise, and only the core raises them.
         settings.marks = self.settings.marks.clone();
+        // So do the audit chain marks: they move only after a check (plan 13).
+        settings.audit_marks = self.settings.audit_marks.clone();
         // What this PC confirmed (M5) is the core's alone, as are the targets in `personal`.
         settings.binding_baseline = self.settings.binding_baseline.clone();
         // When the core last asked GitHub; the UI only switches the start check on or off.
@@ -5685,5 +5868,225 @@ mod tests {
         reopened(&mut f);
         asked(f.svc.connect_params(&late, 80, 24, false));
         assert!(f.svc.connect_params(&web, 80, 24, false).is_ok());
+    }
+
+    // ----- format 4 and the audit chain mark (plan 13, task 4) ------------------------------
+
+    /// A team vault as RAK 1.4 left it (format version 3), opened by the service.
+    fn team_v3() -> Fixture {
+        let mut f = fixture();
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_at_version(&f.path(), "master", KdfParams::MIN, data, 3).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        f
+    }
+
+    fn file_log(f: &Fixture) -> Vec<rm_vault::audit::AuditEntry> {
+        UnlockedVault::open(&f.path(), "master").unwrap().data.audit
+    }
+
+    /// The audit chain mark this PC keeps for `f`'s vault (the only one in its settings).
+    fn audit_mark(f: &Fixture) -> Option<rm_vault::audit::ChainMark> {
+        assert!(f.svc.settings.audit_marks.len() <= 1, "{:?}", f.svc.settings.audit_marks);
+        f.svc.settings.audit_marks.values().next().and_then(crate::settings::AuditMarkDto::chain_mark)
+    }
+
+    fn tip(f: &Fixture) -> rm_vault::audit::ChainMark {
+        rm_vault::audit::ChainMark::of(file_log(f).last().unwrap())
+    }
+
+    /// Another program with the master password rewrites the vault file's log (`change`),
+    /// keeping the file's revision and key: the poll takes the file over like a save.
+    fn tamper(f: &mut Fixture, change: impl FnOnce(&mut Vec<rm_vault::audit::AuditEntry>)) {
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        change(&mut other.data.audit);
+        let copy = f.vault_dir.join("tampered.rmvault");
+        other.save_as_copy(&copy).unwrap();
+        fs::rename(&copy, f.path()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        assert!(matches!(f.svc.apply_refresh(&bytes, stamp_of(f)).unwrap(), RefreshOutcome::Updated { .. }));
+    }
+
+    fn warning(f: &Fixture) -> Option<(String, u64)> {
+        f.svc.vault_status().audit_warning.map(|w| (w.kind, w.seq))
+    }
+
+    fn field<'a>(e: &'a rm_vault::audit::AuditEntry, name: &str) -> Option<&'a str> {
+        e.fields.iter().find(|x| x.field == name).and_then(|x| x.new.as_deref())
+    }
+
+    #[test]
+    fn team_vault_v3_asks_before_format4() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        assert!(f.svc.vault_status().unsaved);
+        // Every saving entry point asks, as long as the question is not answered.
+        assert_eq!(f.svc.folder_save(None, None, "Ordner".into()).unwrap_err().code, "vault.format4_question");
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.format4_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written before the answer");
+        assert_eq!(format_version(&p), 3);
+
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+        assert!(!f.svc.vault_status().unsaved);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert_eq!((v.data.sessions.len(), v.data.folders.len()), (1, 1), "the waiting changes are written");
+        let upgraded: Vec<_> =
+            v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
+        assert_eq!(upgraded.len(), 1);
+        assert_eq!(upgraded[0].who, writer_name());
+        // Asked once: the vault is at version 4 now.
+        f.svc.session_save(ssh("db")).unwrap();
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
+    }
+
+    #[test]
+    fn declined_format4_writes_nothing_and_keeps_change() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        f.svc.vault_format4_upgrade(false).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), before, "a declined question writes nothing");
+        assert!(f.svc.vault_status().unsaved, "the change waits");
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1);
+        // A stale "Ja" from another window after the "Nein" does nothing.
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), before);
+        // Saving again (status bar) asks again; never a version 3 file.
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.format4_question");
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+        assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 1);
+    }
+
+    #[test]
+    fn personal_vault_converts_without_question() {
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create_at_version(&p, "master", KdfParams::MIN, VaultData::default(), 2).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        f.svc.upgrade_declined = true; // "Nein" to the 1.2 team upgrade: it stays personal
+        f.svc.session_save(ssh("web")).unwrap();
+        assert_eq!(format_version(&p), 4);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        assert!(v.data.vault_id.is_none());
+        assert!(!v.data.audit.iter().any(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded));
+    }
+
+    #[test]
+    fn mark_advances_on_ok_check() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        assert_eq!(audit_mark(&f), Some(tip(&f)), "own save: the mark is the new tip");
+        let mut b = colleague(&f);
+        b.session_save(ssh("db")).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap();
+        assert_eq!(audit_mark(&f), Some(tip(&f)), "taken over: the mark follows the colleague's entry");
+        assert_eq!(warning(&f), None);
+        // Kept in the settings file, and the UI cannot set it.
+        let on_disk = Settings::load(&f.data_dir);
+        assert_eq!(on_disk.audit_marks, f.svc.settings.audit_marks);
+        let mut from_ui = f.svc.settings_get();
+        from_ui.audit_marks.clear();
+        f.svc.settings_set(from_ui).unwrap();
+        assert_eq!(audit_mark(&f), Some(tip(&f)));
+        // Opened again: checked and still in order.
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None);
+    }
+
+    #[test]
+    fn rewritten_log_sets_warning_and_mark_stays() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = audit_mark(&f).unwrap();
+        // The newest entries are cut off: a valid chain, but without what this PC saw.
+        tamper(&mut f, |log| log.truncate(1));
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        assert_eq!(audit_mark(&f), Some(mark), "the mark stays");
+        // Own saves still append to the file's chain; the warning and the mark stay.
+        f.svc.session_save(ssh("mail")).unwrap();
+        assert_eq!(file_log(&f).len(), 2);
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        assert_eq!(audit_mark(&f), Some(mark));
+        // And at the next open.
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        // An entry changed in place breaks the chain there.
+        tamper(&mut f, |log| log[0].name = "anders".into());
+        assert_eq!(warning(&f), Some(("broken".into(), 1)));
+        assert_eq!(audit_mark(&f), Some(mark));
+    }
+
+    #[test]
+    fn acknowledge_logs_and_moves_mark() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = audit_mark(&f).unwrap();
+        tamper(&mut f, |log| log.truncate(1));
+        assert!(warning(&f).is_some());
+
+        f.svc.audit_acknowledge().unwrap();
+        let log = file_log(&f);
+        let ack = log.last().unwrap();
+        assert_eq!(ack.action, rm_vault::audit::AuditAction::CheckAcknowledged);
+        assert_eq!(field(ack, "mark_seq"), Some(mark.seq.to_string().as_str()));
+        assert_eq!(field(ack, "found"), Some("markMissing"));
+        assert_eq!(field(ack, "found_seq"), Some(mark.seq.to_string().as_str()));
+        assert_eq!(audit_mark(&f), Some(tip(&f)), "the mark moved to the new tip");
+        assert_eq!(warning(&f), None);
+        assert!(!f.svc.vault_status().unsaved);
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None, "seen: no warning at the next open");
+
+        // A broken chain stays broken in the file: once acknowledged, that break is not
+        // reported again, but a later one is.
+        tamper(&mut f, |log| log[0].name = "anders".into());
+        assert_eq!(warning(&f), Some(("broken".into(), 1)));
+        f.svc.audit_acknowledge().unwrap();
+        assert_eq!(warning(&f), None);
+        f.svc.session_save(ssh("mail")).unwrap();
+        assert_eq!(warning(&f), None);
+        assert_eq!(audit_mark(&f), Some(tip(&f)));
+        let second_last = file_log(&f)[file_log(&f).len() - 2].seq;
+        tamper(&mut f, |log| {
+            let n = log.len();
+            log[n - 2].name = "auch anders".into();
+        });
+        assert_eq!(warning(&f), Some(("broken".into(), second_last)));
+        // Without a warning there is nothing to acknowledge.
+        f.svc.audit_acknowledge().unwrap();
+        assert_eq!(f.svc.audit_acknowledge().unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn mark_survives_a_restore_on_another_pc() {
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        let backup = f.vault_dir.join("backup.rmvault");
+        fs::copy(f.path(), &backup).unwrap(); // its log ends before what this PC saw next
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = audit_mark(&f).unwrap();
+        let mut b = colleague(&f);
+        b.vault_restore_pick(&backup, "master").unwrap();
+        b.vault_restore_confirm().unwrap();
+        assert_eq!(b.vault_status().audit_warning, None);
+        let bytes = fs::read(f.path()).unwrap();
+        assert!(matches!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Updated { .. }));
+        assert_eq!(f.svc.tree().unwrap().sessions.len(), 1, "restored");
+        assert_eq!(warning(&f), None, "the restore keeps the log: no false alarm");
+        let log = file_log(&f);
+        assert!(log.iter().any(|e| e.seq == mark.seq && e.hash == mark.hash));
+        assert_eq!(log.last().unwrap().action, rm_vault::audit::AuditAction::Restored);
+        assert_eq!(audit_mark(&f), Some(tip(&f)));
     }
 }

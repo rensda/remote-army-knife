@@ -328,6 +328,30 @@ impl UnlockedVault {
         &self.path
     }
 
+    /// The format version of the file as we last read or wrote it (every write makes it
+    /// the current one, 4).
+    pub fn file_version(&self) -> u16 {
+        self.header.version
+    }
+
+    /// Tests: create a vault file at `path` holding `data` in the older format `version`
+    /// (1 to 3), as an earlier RAK left it. Fails if the file already exists.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn create_at_version(
+        path: &Path,
+        password: &str,
+        kdf: KdfParams,
+        data: VaultData,
+        version: u16,
+    ) -> Result<UnlockedVault, VaultError> {
+        let (header, dek) = new_header(password, kdf)?;
+        let header = Header { version, ..header };
+        let bytes = encode(&header, &dek, &data)?;
+        write_new(path, &bytes)?;
+        Ok(Self::loaded(path, header, dek, &bytes, data, file_stamp(path).ok()))
+    }
+
     /// The newest state of this file the caller saw before (its high-water mark, e.g. kept
     /// in the local settings); `None` if there is none.
     pub fn set_floor(&mut self, floor: Option<Floor>) {
@@ -584,6 +608,8 @@ impl UnlockedVault {
         }
         let (their_header, data) = decode_with_dek(bytes, &self.dek)?;
         self.header.revision = their_header.revision;
+        // A colleague's save may have moved the file to another format version.
+        self.header.version = their_header.version;
         self.loaded_hash = hash;
         self.stamp = Some(stamp);
         self.base = data.clone();
@@ -841,5 +867,24 @@ mod tests {
             a.save().unwrap();
             assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a", "from-b"]);
         }
+    }
+
+    #[test]
+    fn file_version_follows_reads_and_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("old.rmvault");
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_at_version(&p, "pw", KdfParams::MIN, data, 3).unwrap();
+        let mut a = opened_by(&p, "a@pc1");
+        let mut b = opened_by(&p, "b@pc2");
+        assert_eq!((a.file_version(), b.file_version()), (3, 3));
+        a.data.folders.push(folder("x"));
+        a.save().unwrap();
+        assert_eq!(a.file_version(), 4, "every write is format 4");
+        // Taken over from a colleague's save: the version of the file read.
+        let bytes = fs::read(&p).unwrap();
+        assert!(matches!(b.refresh_from(&bytes, file_stamp(&p).unwrap()).unwrap(), Refreshed::Updated { .. }));
+        assert_eq!(b.file_version(), 4);
+        assert_eq!(UnlockedVault::open(&p, "pw").unwrap().file_version(), 4);
     }
 }
