@@ -84,10 +84,11 @@ test("no_visible_text_says_remotemanager", () => {
 
 test("shared_vault_texts_are_the_fixed_ones", () => {
   expect(lookup(de, "team.upgrade_text")).toBe(
-    "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.2 und neuer öffnen. Umstellen?",
+    "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.5 und neuer öffnen. Umstellen?",
   );
   expect(lookup(de, "status.refreshed")).toBe("Tresor aktualisiert (von {{who}}, {{time}})");
   expect(lookup(de, "status.restored")).toBe("Wiederhergestellt, weil noch verwendet: {{names}}");
+  expect(lookup(de, "status.format_raised")).toBe("Ältere RAK-Versionen können diesen Tresor danach nicht mehr öffnen.");
   expect(lookup(de, "team.changed_elsewhere")).toBe("{{who}} hat das inzwischen geändert. Ihre Version speichern?");
   expect(lookup(de, "conflict.busy_text")).toMatch(/^Tresor wird gerade von \{\{who\}\} gespeichert/);
 });

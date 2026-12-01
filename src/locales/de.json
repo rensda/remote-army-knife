@@ -236,6 +236,7 @@
     "refreshed": "Tresor aktualisiert (von {{who}}, {{time}})",
     "refreshed_unknown": "Tresor aktualisiert ({{time}})",
     "restored": "Wiederhergestellt, weil noch verwendet: {{names}}",
+    "format_raised": "Ältere RAK-Versionen können diesen Tresor danach nicht mehr öffnen.",
     "pending": "Eine Änderung ist noch nicht gespeichert.",
     "save_again": "Erneut speichern",
     "weak_password": "Das Master-Passwort ist schwach – bitte ändern",
@@ -567,7 +568,7 @@
   },
   "team": {
     "upgrade_title": "Tresor für den Teambetrieb",
-    "upgrade_text": "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.2 und neuer öffnen. Umstellen?",
+    "upgrade_text": "Dieser Tresor wird für den Teambetrieb umgestellt. Danach können ihn nur noch RAK 1.5 und neuer öffnen. Umstellen?",
     "upgrade_hint": "Teambetrieb: Gleichzeitige Änderungen werden zusammengeführt, Favoriten bleiben persönlich. Nein: Diese Änderung wird im bisherigen Format gespeichert, und beim nächsten Öffnen werden Sie erneut gefragt.",
     "merge_title": "Gleichzeitig geändert",
     "merge_text": "Diese Einträge wurden gleichzeitig von Ihnen und von jemand anderem geändert. Wählen Sie, welche Version gilt.",
@@ -653,6 +654,7 @@
     "entry": "Eintrag",
     "fields": "Felder",
     "empty": "Noch keine Änderungen aufgezeichnet.",
+    "team_only": "Das Änderungsprotokoll wird nur für Team-Tresore geführt.",
     "actions": {
       "created": "angelegt",
       "changed": "geändert",

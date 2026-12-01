@@ -20,3 +20,9 @@ test("unknown key and null fall back to folder", () => {
   expect(render(<FolderIcon icon="rack" />).container.querySelector("svg")).toHaveAttribute("data-icon", "folder");
   expect(render(<FolderIcon icon={null} />).container.querySelector("svg")).toHaveAttribute("data-icon", "folder");
 });
+
+test("prototype keys fall back to folder", () => {
+  for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    expect(render(<FolderIcon icon={key} />).container.querySelector("svg")).toHaveAttribute("data-icon", "folder");
+  }
+});

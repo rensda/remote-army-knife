@@ -5,6 +5,8 @@
 Tree and change log (plan 13).
 
 > **Team vaults and RAK 1.4:** team vaults are now written in vault format 4. RAK 1.4 refuses them ("created with a newer version"); the 1.4 updater then offers 1.5, so update first.
+>
+> **Personal vaults and RAK 1.4:** a personal (non-team) vault becomes format 4 as soon as a folder has an icon, and RAK 1.4 then refuses it too. Without folder icons it keeps its format. The first save that switches a vault to format 4 says so in the status bar.
 
 ### Session tree
 
@@ -16,6 +18,7 @@ Tree and change log (plan 13).
 
 - **Extras → "Change log…":** shows who changed what and when (sessions, folders, credentials, known hosts, restores from a backup). Only the names of the changed fields are recorded, never their values. The last 2000 entries are kept.
 - **"History…"** in a session's context menu shows the entries of that session only, deleted ones included.
+- The change log is kept for team vaults only; for a personal vault the dialog says so.
 
 ## 1.4.0 – 2026-12-01
 

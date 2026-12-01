@@ -236,6 +236,7 @@
     "refreshed": "Bóveda actualizada (por {{who}}, {{time}})",
     "refreshed_unknown": "Bóveda actualizada ({{time}})",
     "restored": "Restaurado porque aún se usa: {{names}}",
+    "format_raised": "Las versiones anteriores de RAK ya no pueden abrir esta bóveda.",
     "pending": "Un cambio aún no se ha guardado.",
     "save_again": "Guardar de nuevo",
     "weak_password": "La contraseña maestra es débil: cámbiela, por favor",
@@ -567,7 +568,7 @@
   },
   "team": {
     "upgrade_title": "Bóveda de equipo",
-    "upgrade_text": "Esta bóveda se convertirá para uso en equipo. Después solo RAK 1.2 y versiones posteriores podrán abrirla. ¿Convertir?",
+    "upgrade_text": "Esta bóveda se convertirá para uso en equipo. Después solo RAK 1.5 y versiones posteriores podrán abrirla. ¿Convertir?",
     "upgrade_hint": "Uso en equipo: los cambios simultáneos se combinan y los favoritos siguen siendo personales. No: este cambio se guarda en el formato anterior y se le volverá a preguntar la próxima vez que se abra la bóveda.",
     "merge_title": "Modificado al mismo tiempo",
     "merge_text": "Usted y otra persona modificaron estas entradas al mismo tiempo. Elija qué versión conservar.",
@@ -653,6 +654,7 @@
     "entry": "Entrada",
     "fields": "Campos",
     "empty": "Aún no se han registrado cambios.",
+    "team_only": "El registro de cambios solo se lleva en las bóvedas de equipo.",
     "actions": {
       "created": "creado",
       "changed": "modificado",
@@ -665,7 +667,7 @@
       "folder": "Carpeta",
       "credential": "Credenciales",
       "known_host": "Clave de host",
-      "vault": "Caja fuerte"
+      "vault": "Bóveda"
     },
     "field": {
       "name": "Nombre",

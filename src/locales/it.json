@@ -236,6 +236,7 @@
     "refreshed": "Cassaforte aggiornata (da {{who}}, {{time}})",
     "refreshed_unknown": "Cassaforte aggiornata ({{time}})",
     "restored": "Ripristinato perché ancora in uso: {{names}}",
+    "format_raised": "Le versioni precedenti di RAK non possono più aprire questa cassaforte.",
     "pending": "Una modifica non è ancora stata salvata.",
     "save_again": "Salva di nuovo",
     "weak_password": "La password principale è debole: la modifichi, per favore",
@@ -567,7 +568,7 @@
   },
   "team": {
     "upgrade_title": "Cassaforte del team",
-    "upgrade_text": "Questa cassaforte verrà convertita per l’uso in team. Dopo potranno aprirla solo RAK 1.2 e versioni successive. Convertire?",
+    "upgrade_text": "Questa cassaforte verrà convertita per l’uso in team. Dopo potranno aprirla solo RAK 1.5 e versioni successive. Convertire?",
     "upgrade_hint": "Uso in team: le modifiche contemporanee vengono unite, i preferiti restano personali. No: questa modifica viene salvata nel formato precedente e la domanda verrà riproposta alla prossima apertura della cassaforte.",
     "merge_title": "Modificato contemporaneamente",
     "merge_text": "Queste voci sono state modificate contemporaneamente da te e da qualcun altro. Scegli quale versione tenere.",
@@ -653,6 +654,7 @@
     "entry": "Voce",
     "fields": "Campi",
     "empty": "Nessuna modifica registrata finora.",
+    "team_only": "Il registro delle modifiche viene tenuto solo per le casseforti del team.",
     "actions": {
       "created": "creato",
       "changed": "modificato",

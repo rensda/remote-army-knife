@@ -236,6 +236,7 @@
     "refreshed": "Vault refreshed (by {{who}}, {{time}})",
     "refreshed_unknown": "Vault refreshed ({{time}})",
     "restored": "Restored because still in use: {{names}}",
+    "format_raised": "Older RAK versions can no longer open this vault.",
     "pending": "A change has not been saved yet.",
     "save_again": "Save again",
     "weak_password": "The master password is weak – please change it",
@@ -567,7 +568,7 @@
   },
   "team": {
     "upgrade_title": "Team vault",
-    "upgrade_text": "This vault will be converted for team use. Afterwards only RAK 1.2 and newer can open it. Convert?",
+    "upgrade_text": "This vault will be converted for team use. Afterwards only RAK 1.5 and newer can open it. Convert?",
     "upgrade_hint": "Team use: changes made at the same time are merged, favourites stay personal. No: this change is saved in the previous format, and you will be asked again the next time the vault is opened.",
     "merge_title": "Changed at the same time",
     "merge_text": "These entries were changed by you and by someone else at the same time. Choose which version to keep.",
@@ -653,6 +654,7 @@
     "entry": "Entry",
     "fields": "Fields",
     "empty": "No changes recorded yet.",
+    "team_only": "The change log is kept only for team vaults.",
     "actions": {
       "created": "created",
       "changed": "changed",

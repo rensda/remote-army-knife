@@ -89,7 +89,7 @@ const PATHS: Record<string, ReactNode> = {
 };
 
 export function FolderIcon({ icon }: { icon: string | null }) {
-  const key = icon && icon in PATHS ? icon : "folder";
+  const key = icon && Object.hasOwn(PATHS, icon) ? icon : "folder";
   return (
     <svg
       className="folder-icon"
