@@ -2,6 +2,7 @@
 //! redirects (each checked against the list), short timeouts, a fixed User-Agent without
 //! user or computer names, no cookies and no GitHub login.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,6 +21,12 @@ pub const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Total time for one API request (release JSON, manifest, signature).
 const API_TIMEOUT: Duration = Duration::from_secs(20);
+/// Total time for one installer download (at most 200 MiB).
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// A download that receives nothing for this long has failed.
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a waiting download looks at the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetError {
@@ -31,12 +38,20 @@ pub enum NetError {
     Status(u16),
     /// No connection, timeout, TLS failure, broken transfer.
     Network,
+    /// The download was cancelled, or its receiver stopped it.
+    Stopped,
 }
+
+/// Receives a download piece by piece; `false` stops the transfer ([`NetError::Stopped`]).
+pub type Sink<'a> = dyn FnMut(&[u8]) -> bool + Send + 'a;
 
 /// One GET of at most `limit` bytes. `HttpFetch` in the app, a fake in tests.
 #[async_trait]
 pub trait Fetch: Send + Sync {
     async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, NetError>;
+    /// One streamed GET of at most `limit` bytes, handed to `sink` as it arrives. `cancel`
+    /// stops it also while no data arrives.
+    async fn download(&self, url: &str, limit: u64, cancel: &AtomicBool, sink: &mut Sink<'_>) -> Result<(), NetError>;
 }
 
 /// May the updater send a request to `url`? HTTPS on the default port to one of
@@ -103,13 +118,27 @@ fn net_error(e: reqwest::Error) -> NetError {
     }
 }
 
+/// The URL, if the updater may request it.
+fn checked_url(url: &str) -> Result<reqwest::Url, NetError> {
+    let url = reqwest::Url::parse(url).map_err(|_| NetError::Refused)?;
+    if allowed(&url) {
+        Ok(url)
+    } else {
+        Err(NetError::Refused)
+    }
+}
+
+/// Returns once `cancel` is set.
+async fn cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(CANCEL_POLL).await;
+    }
+}
+
 #[async_trait]
 impl Fetch for HttpFetch {
     async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
-        let url = reqwest::Url::parse(url).map_err(|_| NetError::Refused)?;
-        if !allowed(&url) {
-            return Err(NetError::Refused);
-        }
+        let url = checked_url(url)?;
         let mut req = self.client.get(url.clone());
         if url.host_str() == Some("api.github.com") {
             req = req
@@ -132,6 +161,37 @@ impl Fetch for HttpFetch {
             body.extend_from_slice(&chunk);
         }
         Ok(body)
+    }
+
+    async fn download(&self, url: &str, limit: u64, cancel: &AtomicBool, sink: &mut Sink<'_>) -> Result<(), NetError> {
+        let url = checked_url(url)?;
+        // Same client and redirect rules; only the total time is longer than for the API.
+        let send = self.client.get(url).timeout(DOWNLOAD_TIMEOUT).send();
+        let mut resp = tokio::select! {
+            r = send => r.map_err(net_error)?,
+            () = cancelled(cancel) => return Err(NetError::Stopped),
+        };
+        if !resp.status().is_success() {
+            return Err(NetError::Status(resp.status().as_u16()));
+        }
+        if resp.content_length().is_some_and(|n| n > limit) {
+            return Err(NetError::TooLarge);
+        }
+        let mut received: u64 = 0;
+        loop {
+            let chunk = tokio::select! {
+                c = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()) => c.map_err(|_| NetError::Network)?.map_err(net_error)?,
+                () = cancelled(cancel) => return Err(NetError::Stopped),
+            };
+            let Some(chunk) = chunk else { return Ok(()) };
+            received += chunk.len() as u64;
+            if received > limit {
+                return Err(NetError::TooLarge);
+            }
+            if !sink(&chunk) {
+                return Err(NetError::Stopped);
+            }
+        }
     }
 }
 
@@ -221,6 +281,41 @@ mod tests {
         let base = serve(reply).await;
         let f = HttpFetch::new().unwrap();
         assert_eq!(f.get(&format!("{base}/b"), 4096).await, Err(NetError::TooLarge));
+    }
+
+    #[cfg(feature = "update-test")]
+    #[tokio::test]
+    async fn http_download_streams_within_the_limit_and_stops_on_cancel() {
+        let body = vec![b'd'; 3000];
+        let mut reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend_from_slice(&body);
+        let base = serve(reply).await;
+        let f = HttpFetch::new().unwrap();
+        let no = AtomicBool::new(false);
+        let mut got = Vec::new();
+        f.download(&format!("{base}/d"), 3000, &no, &mut |c: &[u8]| {
+            got.extend_from_slice(c);
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, body);
+        // A body without length past the limit stops.
+        assert_eq!(f.download(&format!("{base}/d"), 2999, &no, &mut |_: &[u8]| true).await, Err(NetError::TooLarge));
+        // The receiver stops it.
+        assert_eq!(f.download(&format!("{base}/d"), 3000, &no, &mut |_: &[u8]| false).await, Err(NetError::Stopped));
+        // Cancelled before anything arrives.
+        let yes = AtomicBool::new(true);
+        assert_eq!(f.download(&format!("{base}/d"), 3000, &yes, &mut |_: &[u8]| true).await, Err(NetError::Stopped));
+        // Same host rules as `get`.
+        assert_eq!(f.download("https://evil.example/x.msi", 3000, &no, &mut |_: &[u8]| true).await, Err(NetError::Refused));
+        let base = serve(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
+        assert_eq!(f.download(&format!("{base}/r"), 3000, &no, &mut |_: &[u8]| true).await, Err(NetError::Refused));
+        // A declared length above the limit is refused before reading.
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend_from_slice(&body);
+        let base = serve(reply).await;
+        assert_eq!(f.download(&format!("{base}/l"), 100, &no, &mut |_: &[u8]| panic!("nothing read")).await, Err(NetError::TooLarge));
     }
 
     #[cfg(feature = "update-test")]

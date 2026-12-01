@@ -93,6 +93,9 @@ const COMMANDS: &[&str] = &[
     "session_confirm_target",
     "session_trust_key",
     "update_check",
+    "update_install",
+    "update_cancel",
+    "update_open_page",
 ];
 
 fn main() {

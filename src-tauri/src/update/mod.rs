@@ -2,6 +2,7 @@
 //! `update-manifest.json`, verify it against the embedded keys and remember the verified
 //! result in [`AppState`]. The UI passes no URL and no path.
 
+pub mod install;
 pub mod net;
 
 use std::sync::atomic::AtomicBool;
@@ -113,7 +114,7 @@ fn url_ok(s: &str) -> bool {
 fn asset_status(e: NetError) -> CheckStatus {
     match e {
         NetError::Refused | NetError::TooLarge | NetError::Status(_) => CheckStatus::Invalid,
-        NetError::Network => CheckStatus::Error,
+        NetError::Network | NetError::Stopped => CheckStatus::Error,
     }
 }
 
@@ -303,6 +304,9 @@ mod tests {
                 return Err(NetError::TooLarge);
             }
             Ok(answer)
+        }
+        async fn download(&self, _: &str, _: u64, _: &AtomicBool, _: &mut net::Sink<'_>) -> Result<(), NetError> {
+            Err(NetError::Status(404))
         }
     }
 

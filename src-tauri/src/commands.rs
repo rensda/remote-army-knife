@@ -987,6 +987,69 @@ pub async fn update_check(state: State<'_, AppState>, manual: bool) -> Res<crate
     Ok(result)
 }
 
+/// The app side of [`crate::update::install::run_install`].
+struct TauriInstallHost {
+    app: AppHandle,
+    /// Bytes at the last `update-progress` event (events at most every 256 KiB).
+    reported: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Serialize)]
+struct UpdateProgress {
+    received: u64,
+    total: u64,
+}
+
+#[async_trait::async_trait]
+impl crate::update::install::InstallHost for TauriInstallHost {
+    async fn confirm(&self, text: String) -> bool {
+        use crate::update::install::{BUTTON_CANCEL, BUTTON_INSTALL};
+        native_confirm(&self.app, text, BUTTON_INSTALL, BUTTON_CANCEL).await
+    }
+
+    fn progress(&self, received: u64, total: u64) {
+        use std::sync::atomic::Ordering;
+        const STEP: u64 = 256 * 1024;
+        let last = self.reported.load(Ordering::Relaxed);
+        if received == total || received >= last + STEP {
+            self.reported.store(received, Ordering::Relaxed);
+            let _ = self.app.emit(crate::update::install::EVENT_PROGRESS, UpdateProgress { received, total });
+        }
+    }
+
+    fn exit(&self) {
+        // `RunEvent::Exit` closes every connection and locks the vault (again).
+        self.app.exit(0);
+    }
+}
+
+/// Install the verified release remembered by `update_check`: native question, download
+/// and check, start the installer, lock the vault, quit. No arguments: the UI names no URL
+/// and no path.
+#[tauri::command]
+pub async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let fetch = crate::update::net::HttpFetch::new().map_err(|_| CommandError::new("update.download_failed"))?;
+    let host = TauriInstallHost { app, reported: Default::default() };
+    let launch = crate::update::install::SystemLaunch;
+    crate::update::install::run_install(&state, &fetch, &launch, &host, &std::env::temp_dir()).await?;
+    Ok(())
+}
+
+/// Stop a running update download; the partial file is deleted.
+#[tauri::command]
+pub fn update_cancel(state: State<'_, AppState>) -> Res<()> {
+    crate::update::install::cancel(&state);
+    Ok(())
+}
+
+/// Open the remembered release page (only on `https://github.com`).
+#[tauri::command]
+pub fn update_open_page(state: State<'_, AppState>) -> Res<()> {
+    let checked = state.update.lock().unwrap_or_else(|e| e.into_inner()).checked.clone();
+    crate::update::install::open_page(checked.as_ref(), &crate::update::install::SystemLaunch)?;
+    Ok(())
+}
+
 // ----- SSH ------------------------------------------------------------------------------
 
 #[derive(Deserialize)]

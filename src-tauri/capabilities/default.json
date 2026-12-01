@@ -102,6 +102,9 @@
     "allow-session-confirm-target",
     "allow-session-trust-key",
     "allow-update-check",
+    "allow-update-install",
+    "allow-update-cancel",
+    "allow-update-open-page",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]

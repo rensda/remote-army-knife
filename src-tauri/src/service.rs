@@ -609,6 +609,12 @@ impl VaultService {
         self.failed_attempts
     }
 
+    /// Tests elsewhere in the crate: pretend a change could not be saved (kept in memory).
+    #[cfg(test)]
+    pub(crate) fn mark_unsaved_for_test(&mut self) {
+        self.unsaved = true;
+    }
+
     // ----- vault lifecycle -------------------------------------------------------------
 
     pub fn vault_status(&self) -> VaultStatus {

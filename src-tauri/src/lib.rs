@@ -243,6 +243,9 @@ pub fn run() {
             commands::session_trust_key,
             commands::set_menu_language,
             commands::update_check,
+            commands::update_install,
+            commands::update_cancel,
+            commands::update_open_page,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
