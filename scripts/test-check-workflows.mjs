@@ -11,7 +11,8 @@ const SHA = "0123456789abcdef0123456789abcdef01234567";
 const COMPLIANT = `name: x
 on:
   push:
-    branches: [main]
+    branches:
+      - main
 permissions:
   contents: read
 jobs:
@@ -69,13 +70,9 @@ const tests = {
     bad('    permissions: "write-all"', "write-outside-allowed-job");
     bad("    permissions: write-all", "write-outside-allowed-job");
     bad("    permissions: read-all", "write-outside-allowed-job");
-    bad("    permissions: { contents: write }", "write-outside-allowed-job");
+    bad("    permissions: { contents: write }", "unsupported-format");
     bad('    permissions:\n      contents: "write"', "unsupported-format");
     bad("    permissions:\n      contents: write", "write-outside-allowed-job");
-    // inline form is accepted only for exactly an allowed right of an allowed job
-    const draft = withPerm("    permissions: { contents: write }", "draft");
-    assert.ok(!rules(draft, "release.yml").includes("write-outside-allowed-job"));
-    assert.ok(rules(withPerm("    permissions: { contents: write, issues: write }", "draft"), "release.yml").includes("write-outside-allowed-job"));
   },
   workflow_policy_rejects_quoted_job_ids_and_odd_indentation() {
     assert.ok(rules(COMPLIANT.replace("  build:", '  "build":')).includes("unsupported-format"));
@@ -85,8 +82,7 @@ const tests = {
   },
   workflow_policy_checks_uses_anywhere_on_the_line() {
     const flow = COMPLIANT.replace("      - run: echo hi", "      - {uses: evil/x@v1}");
-    const r = rules(flow);
-    assert.ok(r.includes("foreign-action") && r.includes("unpinned-uses"));
+    assert.ok(rules(flow).includes("unsupported-format"));
     const quoted = COMPLIANT.replace(`uses: actions/checkout@${SHA}`, `uses: "actions/checkout@${SHA}"`);
     assert.ok(rules(quoted).includes("unsupported-format"));
   },
@@ -103,6 +99,31 @@ const tests = {
   workflow_policy_requires_persist_credentials_under_with() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "        env:\n          persist-credentials: false\n");
     assert.ok(rules(t).includes("checkout-persists-credentials"));
+  },
+  workflow_policy_global_grammar_rejects_odd_keys_and_values() {
+    const bad = (t, why) => assert.ok(rules(t).includes("unsupported-format"), why);
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    bad(COMPLIANT.replace("permissions:\n  contents: read", '"permissions":\n  contents: read'), "quoted permissions key");
+    bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions :\n  contents: read"), "spaced permissions key");
+    bad(withLine(`      - "uses": evil/x@v1`), "quoted uses key");
+    bad(withLine(`      - uses : evil/x@v1`), "spaced uses key");
+    bad(withLine(`      - 'uses' : evil/x@v1`), "quoted uses scalar item");
+    bad(withLine(`      - "run": echo hi`), "quoted run key");
+    bad(withLine("      - run: [a, b]"), "[ value");
+    bad(withLine("      - run: &a echo"), "anchor");
+    bad(withLine("      - run: *a"), "alias");
+    bad(withLine("      - run: !!str x"), "tag");
+    bad(withLine("      - <<: *a"), "merge key");
+    bad(withLine("      - run: echo\ttab"), "tab");
+    bad("---\n" + COMPLIANT, "document marker");
+    bad(COMPLIANT.replace("\njobs:\n  build:", "\njobs: { build: {} }\n  build:"), "flow jobs");
+    bad(COMPLIANT.replace("\njobs:\n", "\njobs: x\n"), "inline jobs value");
+    bad(COMPLIANT.replace("name: x", "name: x\nfoo: bar"), "unknown top-level key");
+    bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions: read-all"), "inline top-level permissions");
+  },
+  workflow_policy_global_grammar_allows_block_scalars_and_quoted_values() {
+    const t = COMPLIANT.replace("      - run: echo hi", '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"');
+    assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
   workflow_policy_cli_fails_without_workflow_files() {
     const dir = mkdtempSync(join(tmpdir(), "rak-wf-"));

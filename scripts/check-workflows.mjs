@@ -31,6 +31,10 @@ export function checkWorkflow(text, file) {
   const out = [];
   const add = (i, rule) => out.push(`${file}:${i + 1}: ${rule}`);
 
+  // Global grammar first: a file the reader cannot fully understand gets no further checks.
+  const grammar = grammarViolations(lines).map((i) => `${file}:${i + 1}: unsupported-format`);
+  if (grammar.length) return grammar;
+
   let section = ""; // current top-level key
   let job = null; // current job id under `jobs:`
   let firstJobLine = true;
@@ -90,7 +94,7 @@ export function checkWorkflow(text, file) {
           permTop = true;
         }
       } else if (inline) {
-        if (!inlineAllowed(inline, ALLOWED_WRITES[name]?.[job] ?? [])) add(i, "write-outside-allowed-job");
+        add(i, "write-outside-allowed-job");
       } else {
         permIndent = ind;
         permTop = false;
@@ -123,11 +127,52 @@ export function checkWorkflow(text, file) {
   return [...new Set(out)];
 }
 
-/** Inline permissions (`{ contents: write }`) pass only as exactly allowed rights of an allowed job. */
-function inlineAllowed(inline, allowed) {
-  const entries = inline.replace(/^\{|\}$/g, "").split(",").map((e) => e.trim().replace(/\s+/g, " "));
-  if (entries.length === 0 || entries.some((e) => !/^[\w-]+: write$/.test(e))) return false;
-  return entries.every((e) => allowed.includes(e));
+const TOP_LEVEL_KEYS = new Set(["name", "on", "permissions", "env", "concurrency", "jobs"]);
+const INLINE_TOP_LEVEL = new Set(["name"]);
+const KEY_LINE = /^( *)(- )?([A-Za-z0-9_.-]+):( .*)?$/;
+const BLOCK_SCALAR = /^[|>][+-]?[0-9]?[+-]?$/;
+
+/**
+ * Strict grammar: every line is a plain `key: value`, a plain list item, a blank/comment line or
+ * the body of a block scalar. Quoted or spaced keys, flow values (`{` `[`), anchors, aliases,
+ * tags, merge keys, documents, tabs and unknown top-level keys are rejected.
+ * @returns {number[]} indexes of offending lines
+ */
+function grammarViolations(lines) {
+  const bad = [];
+  let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (raw.includes("\t")) {
+      bad.push(i);
+      continue;
+    }
+    if (raw.trim() === "") continue;
+    if (scalarCol >= 0) {
+      if (indentOf(raw) > scalarCol) continue;
+      scalarCol = -1;
+    }
+    if (raw.trim().startsWith("#")) continue;
+    const line = stripComment(raw);
+    const m = KEY_LINE.exec(line);
+    if (m) {
+      const col = m[1].length + (m[2] ? 2 : 0);
+      const value = (m[4] ?? "").trim();
+      if (/^[{[&*!]/.test(value)) bad.push(i);
+      else if (col === 0 && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) bad.push(i);
+      else if (BLOCK_SCALAR.test(value)) scalarCol = col;
+      continue;
+    }
+    // plain list item: `- scalar`
+    const item = /^( *)- +(\S.*)$/.exec(line);
+    if (item && item[1].length > 0) {
+      const rest = item[2];
+      if (/^[{[&*!]/.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) bad.push(i);
+      continue;
+    }
+    bad.push(i);
+  }
+  return bad;
 }
 
 /** Does the step containing line `at` have `persist-credentials: false` directly under its `with:`? */
