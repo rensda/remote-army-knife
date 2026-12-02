@@ -99,14 +99,17 @@ statement signed through Sigstore that the file was built by the workflow `relea
 repository from one tagged commit. With the [GitHub CLI](https://cli.github.com/) (`gh`):
 
 ```powershell
-gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife
+gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
 ```sh
-gh attestation verify RAK_<version>_universal.dmg --repo rensda/remote-army-knife
+gh attestation verify RAK_<version>_universal.dmg --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
-For a stricter check, add `--signer-workflow rensda/remote-army-knife/.github/workflows/release.yml`.
+- `--repo` accepts only attestations of this repository.
+- `--signer-workflow` accepts only files built by the workflow `release.yml`, not by any other workflow.
+- `--source-ref` accepts only files built from the tag of that version.
+
 The output names the tagged commit the file was built from.
 
 **What a pass proves:** the file is byte for byte what `release.yml` built from that tagged commit
@@ -282,7 +285,10 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 Windows requirements: Rust (MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
 
 ```powershell
-cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
+cargo install --locked tauri-cli --version 2.13.0
+cargo install --locked cargo-audit --version 0.23.0
+cargo install --locked cargo-deny --version 0.22.2
+cargo install --locked cargo-cyclonedx --version 0.5.10
 ```
 
 `rust-toolchain.toml` pins Rust 1.100.1; rustup downloads it on the first cargo call. For the
@@ -304,7 +310,10 @@ Node.js ≥ 22, and the same cargo tools as above:
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
+cargo install --locked tauri-cli --version 2.13.0
+cargo install --locked cargo-audit --version 0.23.0
+cargo install --locked cargo-deny --version 0.22.2
+cargo install --locked cargo-cyclonedx --version 0.5.10
 npm install
 npm run dev           # run the app
 npm run check         # all tests, licences, advisories, clippy, type check
@@ -312,6 +321,9 @@ npm run release:mac   # emergency only: universal DMG, SBOM, SHA256SUMS-macos.tx
 ```
 
 ### Releasing (maintainers)
+
+> **Never publish a draft release by hand** (on the web page or with `gh release edit`). That skips
+> the attestation and checksum checks. Always finish a release with `npm.cmd run release:finish`.
 
 Releases are built by GitHub Actions and finished on the maintainer's Windows PC. GitHub builds
 and attests the files and creates a **draft**; the signing key stays on the PC and is never in CI
@@ -360,9 +372,10 @@ Steps for a release:
    run summary. Then it uploads the manifest and its signature, checks that every asset in the
    draft still has the SHA-256 it checked, and publishes only after you answer "ja". If it stops
    or you answer "nein", run it again; it asks before it deletes anything.
-4. **Never publish a draft by hand** (on the web page or with `gh release edit`): that skips the checks.
+4. If anything fails, fix the cause and run the script again; do not publish by hand.
 
-**Dry run:** Actions → release → "Run workflow" on `main` (leave `dry_run` on). It builds both
+**Dry run:** Actions → release → "Run workflow" on `main` (leave `dry_run` on). It needs a `## <version>` section in `CHANGELOG.md` for the version in
+`src-tauri/tauri.conf.json` and a green push `ci.yml` run for that commit. It builds both
 platforms but creates no attestation and no draft, so nothing lands in the public Sigstore log.
 
 **Rebuild:** if a draft was deleted (a failed run, or a wrong build), run "Run workflow" on the

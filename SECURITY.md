@@ -16,9 +16,8 @@ Please report vulnerabilities **privately**, not as a public issue:
 
 Only you and the maintainer see the report. There is no e-mail address for security reports.
 
-RAK is a one-person project. I answer on a best-effort basis, usually within a few days, but I
-cannot promise a fixed response or fix time. A fix is released as a new version; the report is
-disclosed together with it.
+RAK is a one-person project. I answer on a best-effort basis and cannot promise a fixed response
+or fix time.
 
 ## What is in scope
 
