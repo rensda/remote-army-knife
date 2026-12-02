@@ -1,0 +1,167 @@
+// Tests for scripts/check-workflows.mjs (the workflow policy check). Plain Node asserts.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkWorkflow } from "./check-workflows.mjs";
+
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+const COMPLIANT = `name: x
+on:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@${SHA} # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo hi
+`;
+
+const rules = (text, file = "ci.yml") => checkWorkflow(text, file).map((v) => v.split(": ")[1]);
+
+const tests = {
+  workflow_policy_accepts_a_compliant_file() {
+    assert.deepEqual(checkWorkflow(COMPLIANT, "ci.yml"), []);
+  },
+  workflow_policy_rejects_unpinned_uses() {
+    const t = COMPLIANT.replace(`actions/checkout@${SHA} # v7.0.1`, "actions/checkout@v4");
+    assert.ok(rules(t).includes("unpinned-uses"));
+  },
+  workflow_policy_rejects_foreign_action() {
+    const t = COMPLIANT.replace("actions/checkout", "some/action");
+    assert.ok(rules(t).includes("foreign-action"));
+  },
+  workflow_policy_requires_top_level_read_permissions() {
+    assert.ok(rules(COMPLIANT.replace("permissions:\n  contents: read\n", "")).includes("missing-top-permissions"));
+    assert.ok(rules(COMPLIANT.replace("contents: read", "contents: write")).includes("missing-top-permissions"));
+  },
+  workflow_policy_limits_write_permissions() {
+    const t = COMPLIANT.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n");
+    assert.ok(rules(t, "release.yml").includes("write-outside-allowed-job"));
+    const draft = t.replace("  build:", "  draft:");
+    assert.deepEqual(rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"), []);
+    // a different write in the allowed job, or the same job in another file, is still refused
+    assert.ok(rules(draft.replace("contents: write", "issues: write"), "release.yml").includes("write-outside-allowed-job"));
+    assert.ok(rules(draft, "ci.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_rejects_pull_request_target() {
+    assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
+  },
+  workflow_policy_requires_checkout_without_credentials() {
+    const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");
+    assert.ok(rules(t).includes("checkout-persists-credentials"));
+  },
+  workflow_policy_reports_file_and_line() {
+    const v = checkWorkflow(COMPLIANT.replace(`@${SHA}`, "@v4"), "ci.yml");
+    assert.match(v[0], /^ci\.yml:\d+: unpinned-uses$/);
+  },
+  workflow_policy_fails_closed_on_job_permission_variants() {
+    const withPerm = (perm, id = "build") =>
+      COMPLIANT.replace("    runs-on: ubuntu-latest\n", `    runs-on: ubuntu-latest\n${perm}\n`).replace("  build:", `  ${id}:`);
+    const bad = (perm, rule, file = "ci.yml") => assert.ok(rules(withPerm(perm), file).includes(rule), perm);
+    bad('    permissions: "write-all"', "write-outside-allowed-job");
+    bad("    permissions: write-all", "write-outside-allowed-job");
+    bad("    permissions: read-all", "write-outside-allowed-job");
+    bad("    permissions: { contents: write }", "unsupported-format");
+    bad('    permissions:\n      contents: "write"', "unsupported-format");
+    bad("    permissions:\n      contents: write", "write-outside-allowed-job");
+  },
+  workflow_policy_rejects_quoted_job_ids_and_odd_indentation() {
+    assert.ok(rules(COMPLIANT.replace("  build:", '  "build":')).includes("unsupported-format"));
+    const four = COMPLIANT.replace("jobs:\n  build:", "jobs:\n    build:");
+    assert.ok(rules(four).includes("unsupported-format"));
+    assert.ok(rules(COMPLIANT.replace("  build:", "  build: {}")).includes("unsupported-format"));
+  },
+  workflow_policy_checks_uses_anywhere_on_the_line() {
+    const flow = COMPLIANT.replace("      - run: echo hi", "      - {uses: evil/x@v1}");
+    assert.ok(rules(flow).includes("unsupported-format"));
+    const quoted = COMPLIANT.replace(`uses: actions/checkout@${SHA}`, `uses: "actions/checkout@${SHA}"`);
+    assert.ok(rules(quoted).includes("unsupported-format"));
+  },
+  workflow_policy_rejects_local_and_docker_actions() {
+    for (const u of ["./.github/actions/x", "docker://alpine:3"]) {
+      const t = COMPLIANT.replace("      - run: echo hi", `      - uses: ${u}`);
+      assert.ok(rules(t).includes("local-action"), u);
+    }
+  },
+  workflow_policy_requires_a_version_comment() {
+    assert.ok(rules(COMPLIANT.replace(" # v7.0.1", "")).includes("missing-version-comment"));
+    assert.ok(rules(COMPLIANT.replace(" # v7.0.1", " # pinned")).includes("missing-version-comment"));
+  },
+  workflow_policy_requires_persist_credentials_under_with() {
+    const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "        env:\n          persist-credentials: false\n");
+    assert.ok(rules(t).includes("checkout-persists-credentials"));
+  },
+  workflow_policy_global_grammar_rejects_odd_keys_and_values() {
+    const bad = (t, why) => assert.ok(rules(t).includes("unsupported-format"), why);
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    bad(COMPLIANT.replace("permissions:\n  contents: read", '"permissions":\n  contents: read'), "quoted permissions key");
+    bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions :\n  contents: read"), "spaced permissions key");
+    bad(withLine(`      - "uses": evil/x@v1`), "quoted uses key");
+    bad(withLine(`      - uses : evil/x@v1`), "spaced uses key");
+    bad(withLine(`      - 'uses' : evil/x@v1`), "quoted uses scalar item");
+    bad(withLine(`      - "run": echo hi`), "quoted run key");
+    bad(withLine("      - run: [a, b]"), "[ value");
+    bad(withLine("      - run: &a echo"), "anchor");
+    bad(withLine("      - run: *a"), "alias");
+    bad(withLine("      - run: !!str x"), "tag");
+    bad(withLine("      - <<: *a"), "merge key");
+    bad(withLine("      - run: echo\ttab"), "tab");
+    bad("---\n" + COMPLIANT, "document marker");
+    bad(COMPLIANT.replace("\njobs:\n  build:", "\njobs: { build: {} }\n  build:"), "flow jobs");
+    bad(COMPLIANT.replace("\njobs:\n", "\njobs: x\n"), "inline jobs value");
+    bad(COMPLIANT.replace("name: x", "name: x\nfoo: bar"), "unknown top-level key");
+    bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions: read-all"), "inline top-level permissions");
+  },
+  workflow_policy_global_grammar_allows_block_scalars_and_quoted_values() {
+    const t = COMPLIANT.replace("      - run: echo hi", '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"');
+    assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
+  },
+  workflow_policy_allows_only_printable_ascii_and_lf() {
+    const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
+    for (const [label, ch] of [["lone CR", "\r"], ["NEL", "\u0085"], ["LS", "\u2028"], ["PS", "\u2029"], ["NUL", "\0"], ["non-ASCII letter", "\u00e4"], ["ESC", "\u001b"], ["VT", "\u000b"]]) {
+      const v = checkWorkflow(hidden(ch), "ci.yml");
+      assert.ok(v.length > 0 && v.every((x) => /: unsupported-format$/.test(x)), label);
+      assert.match(v[0], /^ci\.yml:1: /, label);
+    }
+    // CRLF line endings are fine
+    assert.deepEqual(checkWorkflow(COMPLIANT.replaceAll("\n", "\r\n"), "ci.yml"), []);
+  },
+  workflow_policy_cli_fails_without_workflow_files() {
+    const dir = mkdtempSync(join(tmpdir(), "rak-wf-"));
+    try {
+      const r = spawnSync(process.execPath, ["scripts/check-workflows.mjs", dir], { encoding: "utf8" });
+      assert.equal(r.status, 1);
+      const r2 = spawnSync(process.execPath, ["scripts/check-workflows.mjs", join(dir, "missing")], { encoding: "utf8" });
+      assert.equal(r2.status, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  workflow_policy_accepts_every_real_workflow() {
+    const dir = ".github/workflows";
+    for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+      assert.deepEqual(checkWorkflow(readFileSync(join(dir, f), "utf8"), f), [], f);
+    }
+  },
+};
+
+let failed = 0;
+for (const [name, fn] of Object.entries(tests)) {
+  try {
+    fn();
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n${e.message}`);
+  }
+}
+process.exit(failed ? 1 : 0);

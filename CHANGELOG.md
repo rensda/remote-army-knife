@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Releases are built and attested by GitHub Actions; dependency warnings arrive on their own. The app itself is unchanged.
+
+### Supply chain
+
+- Release files are built by GitHub Actions from a tagged commit of `main` and each of the 12 files gets a build provenance attestation. Check a download with `gh attestation verify <file> --repo rensda/remote-army-knife`; see "Verify a download" in the README. The first release built this way will be the next version. Releases up to 1.5.1 and releases made by the emergency local build have no attestation.
+- The update signature stays local: the key never reaches GitHub. CI only creates a draft; `npm run release:finish -- <version>` verifies every attestation and checksum, signs and publishes after your "ja".
+- `npm run check` runs on Windows and macOS for every push to `main` and every pull request. A weekly audit (`cargo audit`, `cargo deny`, `npm audit`) opens an issue labelled `security-audit`, and Dependabot proposes updates for cargo, npm and GitHub Actions.
+- Rust 1.100.1 and the build tools (tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2, cargo-cyclonedx 0.5.10) are pinned.
+- New `SECURITY.md`: report vulnerabilities privately through the Security tab.
+
 ## 1.5.1 – 2026-12-02
 
 Updates are reachable before unlocking. Vaults and settings are unchanged.

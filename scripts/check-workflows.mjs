@@ -1,0 +1,230 @@
+// Workflow policy check (plan 15). Line-based reader, no YAML dependency.
+// Fails closed: a form the reader does not fully understand is reported, not skipped.
+// Usage: node scripts/check-workflows.mjs [dir]   (default .github/workflows)
+// Prints one line per violation `<file>:<line>: <rule>` and exits 1 if there is any
+// (also when the directory holds no workflow file).
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+/** Per file: job -> permission entries (`name: write`) that job may have. */
+const ALLOWED_WRITES = {
+  "release.yml": {
+    draft: ["contents: write"],
+    "attest-windows": ["id-token: write", "attestations: write"],
+    "attest-macos": ["id-token: write", "attestations: write"],
+  },
+  "audit.yml": {
+    audit: ["issues: write"],
+  },
+};
+
+const indentOf = (l) => l.length - l.trimStart().length;
+const isBlank = (l) => l.trim() === "" || l.trim().startsWith("#");
+const stripComment = (l) => l.replace(/\s+#.*$/, "").trimEnd();
+const PIN = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
+
+/** @returns {string[]} violations as `<file>:<line>: <rule>` */
+export function checkWorkflow(text, file) {
+  // Only printable ASCII and LF (CR only directly before LF): anything else could be a line
+  // break or invisible character for another YAML reader, so a key could hide behind it.
+  const badChars = new Set();
+  let lineNo = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c === 10) lineNo++;
+    else if (c === 13 && text.charCodeAt(k + 1) === 10) continue;
+    else if (c < 0x20 || c > 0x7e) badChars.add(lineNo);
+  }
+  if (badChars.size) return [...badChars].map((n) => `${file}:${n + 1}: unsupported-format`);
+
+  const lines = text.split(/\r?\n/);
+  const name = basename(file);
+  const out = [];
+  const add = (i, rule) => out.push(`${file}:${i + 1}: ${rule}`);
+
+  // Global grammar first: a file the reader cannot fully understand gets no further checks.
+  const grammar = grammarViolations(lines).map((i) => `${file}:${i + 1}: unsupported-format`);
+  if (grammar.length) return grammar;
+
+  let section = ""; // current top-level key
+  let job = null; // current job id under `jobs:`
+  let firstJobLine = true;
+  let permIndent = -1; // indent of the `permissions:` key being read (-1: not in one)
+  let permTop = false; // the block being read is the top-level one
+  let topPermsSeen = false;
+  let topPermsLine = 0;
+  const topPermEntries = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (isBlank(raw)) continue;
+    const line = stripComment(raw);
+    const ind = indentOf(line);
+    const body = line.trim();
+
+    if (ind === 0) {
+      section = body.replace(/:.*$/, "");
+      job = null;
+      permIndent = -1;
+      firstJobLine = true;
+      if (section === "permissions") {
+        topPermsSeen = true;
+        topPermsLine = i;
+      }
+    } else if (section === "jobs") {
+      if (ind <= 2 || firstJobLine) {
+        // every job id sits at indent 2 as a plain, unquoted `id:` line
+        if (ind !== 2 || !/^[\w-]+:\s*$/.test(body)) {
+          add(i, "unsupported-format");
+          job = null;
+        } else {
+          job = body.slice(0, -1);
+        }
+        firstJobLine = false;
+        permIndent = -1;
+      }
+    }
+
+    // permissions blocks
+    if (permIndent >= 0 && ind <= permIndent) permIndent = -1;
+    if (permIndent >= 0) {
+      const m = /^([\w-]+):\s*(read|write|none)$/.exec(body);
+      if (!m) {
+        add(i, "unsupported-format");
+      } else if (permTop) {
+        topPermEntries.push(`${m[1]}: ${m[2]}`);
+      } else if (m[2] === "write" && !(ALLOWED_WRITES[name]?.[job] ?? []).includes(`${m[1]}: ${m[2]}`)) {
+        add(i, "write-outside-allowed-job");
+      }
+    } else if (/^permissions:/.test(body)) {
+      const inline = body.slice("permissions:".length).trim();
+      if (ind === 0) {
+        if (inline) add(i, "missing-top-permissions");
+        else {
+          permIndent = 0;
+          permTop = true;
+        }
+      } else if (inline) {
+        add(i, "write-outside-allowed-job");
+      } else {
+        permIndent = ind;
+        permTop = false;
+      }
+    }
+
+    if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
+
+    // `uses:` anywhere on the line (block, after `- `, or flow style)
+    const u = /\buses:\s*(["']?)([^\s"',}]*)/.exec(body);
+    if (u) {
+      const value = u[2];
+      const flow = /[{[]/.test(body.slice(0, u.index));
+      if (u[1] || flow) add(i, "unsupported-format");
+      if (value.startsWith("./") || value.startsWith("docker:")) {
+        add(i, "local-action");
+      } else {
+        const [action, ref = ""] = value.split("@");
+        if (!/^[0-9a-f]{40}$/.test(ref)) add(i, "unpinned-uses");
+        if (action.split("/")[0] !== "actions") add(i, "foreign-action");
+        if (PIN.test(value) && !/#\s*v\d/.test(raw.slice(raw.indexOf("uses:")))) add(i, "missing-version-comment");
+      }
+      if (/^actions\/checkout@/.test(value) && !persistCredentialsOff(lines, i)) add(i, "checkout-persists-credentials");
+    }
+  }
+
+  if (!topPermsSeen || topPermEntries.length !== 1 || topPermEntries[0] !== "contents: read") {
+    add(topPermsSeen ? topPermsLine : 0, "missing-top-permissions");
+  }
+  return [...new Set(out)];
+}
+
+const TOP_LEVEL_KEYS = new Set(["name", "on", "permissions", "env", "concurrency", "jobs"]);
+const INLINE_TOP_LEVEL = new Set(["name"]);
+const KEY_LINE = /^( *)(- )?([A-Za-z0-9_.-]+):( .*)?$/;
+const BLOCK_SCALAR = /^[|>][+-]?[0-9]?[+-]?$/;
+
+/**
+ * Strict grammar: every line is a plain `key: value`, a plain list item, a blank/comment line or
+ * the body of a block scalar. Quoted or spaced keys, flow values (`{` `[`), anchors, aliases,
+ * tags, merge keys, documents, tabs and unknown top-level keys are rejected.
+ * @returns {number[]} indexes of offending lines
+ */
+function grammarViolations(lines) {
+  const bad = [];
+  let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (raw.includes("\t")) {
+      bad.push(i);
+      continue;
+    }
+    if (raw.trim() === "") continue;
+    if (scalarCol >= 0) {
+      if (indentOf(raw) > scalarCol) continue;
+      scalarCol = -1;
+    }
+    if (raw.trim().startsWith("#")) continue;
+    const line = stripComment(raw);
+    const m = KEY_LINE.exec(line);
+    if (m) {
+      const col = m[1].length + (m[2] ? 2 : 0);
+      const value = (m[4] ?? "").trim();
+      if (/^[{[&*!]/.test(value)) bad.push(i);
+      else if (col === 0 && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) bad.push(i);
+      else if (BLOCK_SCALAR.test(value)) scalarCol = col;
+      continue;
+    }
+    // plain list item: `- scalar`
+    const item = /^( *)- +(\S.*)$/.exec(line);
+    if (item && item[1].length > 0) {
+      const rest = item[2];
+      if (/^[{[&*!]/.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) bad.push(i);
+      continue;
+    }
+    bad.push(i);
+  }
+  return bad;
+}
+
+/** Does the step containing line `at` have `persist-credentials: false` directly under its `with:`? */
+function persistCredentialsOff(lines, at) {
+  let start = at;
+  while (start > 0 && !/^\s*-\s/.test(lines[start])) start--;
+  const dash = indentOf(lines[start]);
+  let withIndent = -1;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (isBlank(lines[i])) continue;
+    const ind = indentOf(lines[i]);
+    if (ind <= dash) break;
+    const body = stripComment(lines[i]).trim();
+    if (withIndent >= 0 && ind <= withIndent) withIndent = -1;
+    if (withIndent >= 0) {
+      if (/^persist-credentials:\s*false$/.test(body)) return true;
+    } else if (body === "with:") {
+      withIndent = ind;
+    }
+  }
+  return false;
+}
+
+function main() {
+  const dir = process.argv[2] ?? ".github/workflows";
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort();
+  } catch (e) {
+    console.log(`${dir}: cannot read directory (${e.code ?? e.message})`);
+    process.exit(1);
+  }
+  if (files.length === 0) {
+    console.log(`${dir}: no workflow files found`);
+    process.exit(1);
+  }
+  const violations = [];
+  for (const f of files) violations.push(...checkWorkflow(readFileSync(join(dir, f), "utf8"), f));
+  for (const v of violations) console.log(v);
+  process.exit(violations.length ? 1 : 0);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
