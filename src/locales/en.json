@@ -210,7 +210,8 @@
     "export_sessions": "Export session list…",
     "import_sessions": "Import session list…",
     "export_folder": "Export this folder…",
-    "import_into_folder": "Import into this folder…"
+    "import_into_folder": "Import into this folder…",
+    "history": "History…"
   },
   "tree": {
     "search_placeholder": "Search or user@host …",
@@ -729,7 +730,9 @@
     "policy_entries": "Keep at most this many entries",
     "policy_hint": "At least {{days}} days and {{entries}} entries. Keeping less asks once more; older entries are then deleted.",
     "policy_modified": "Last changed by {{who}}, {{time}}",
-    "limits": "User@computer is reported by each computer itself. Anyone who knows the master password can forge new entries or fake a believable trim; what is detected is when entries already seen are deleted or rewritten."
+    "limits": "User@computer is reported by each computer itself. Anyone who knows the master password can forge new entries or fake a believable trim; what is detected is when entries already seen are deleted or rewritten.",
+    "history_title": "History: {{name}}",
+    "text_filter": "Filter"
   },
   "format4": {
     "title": "New vault format",

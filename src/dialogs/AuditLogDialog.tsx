@@ -28,6 +28,22 @@ const KNOWN_FIELDS = new Set([
 ]);
 const SECRET_FIELDS = new Set(["password", "key", "passphrase"]);
 
+/** The words of a changed field that the text filter looks at: its key and its label, never its values. */
+function fieldWords(t: TFunction, f: AuditField): string {
+  if (SECRET_FIELDS.has(f.field)) return `${f.field} ${t(`audit.secret_${f.field}`)}`;
+  if (f.secret) return `${f.field} ${t("audit.secret_other", { field: f.field })}`;
+  if (f.field === "notes") return `${f.field} ${t("audit.notes_changed")}`;
+  return KNOWN_FIELDS.has(f.field) ? `${f.field} ${t(`audit.field_${f.field}`)}` : f.field;
+}
+
+/** Whether `e` matches the text filter (case-insensitive): name, user, action label, changed field names. */
+function matchesText(t: TFunction, e: AuditEntry, text: string): boolean {
+  const q = text.trim().toLowerCase();
+  if (!q) return true;
+  const hay = [e.name, e.who, t(`audit.action_${e.action}`), ...e.fields.map((f) => fieldWords(t, f))];
+  return hay.some((h) => h.toLowerCase().includes(q));
+}
+
 /** One changed field as a line. Secret values are never shown (the core sends none). */
 function fieldLine(t: TFunction, f: AuditField): string {
   if (SECRET_FIELDS.has(f.field)) return t(`audit.secret_${f.field}`);
@@ -55,7 +71,16 @@ function dayEnd(v: string): number | null {
  * exportable as CSV or JSON. Shows the integrity warning with "Hinweis gesehen" and the
  * limits of what the log can prove. Values of secrets never appear, only "changed".
  */
-export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
+export default function AuditLogDialog({
+  onClose,
+  recordId,
+  recordName,
+}: {
+  onClose: () => void;
+  /** Only the entries of this record (a session's "Verlauf…"). */
+  recordId?: string;
+  recordName?: string;
+}) {
   const { t, i18n } = useTranslation();
   const warning = useVault((s) => s.status.auditWarning);
   const refresh = useVault((s) => s.refresh);
@@ -68,16 +93,18 @@ export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [policyOpen, setPolicyOpen] = useState(false);
+  const [text, setText] = useState("");
 
   const filter = useCallback((): AuditFilter => {
     const f: AuditFilter = {};
+    if (recordId) f.record = recordId;
     if (who) f.who = who;
     const a = dayStart(from);
     if (a !== null) f.fromMs = a;
     const b = dayEnd(to);
     if (b !== null) f.toMs = b;
     return f;
-  }, [who, from, to]);
+  }, [recordId, who, from, to]);
 
   const load = useCallback(async () => {
     try {
@@ -133,11 +160,12 @@ export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
       loadWriters();
     });
 
+  const rows = (entries ?? []).filter((e) => matchesText(t, e, text));
   const time = (ms: number) => new Date(ms).toLocaleString(i18n.language);
 
   return (
     <>
-      <Modal title={t("audit.title")} onClose={policyOpen ? undefined : onClose} width={760}>
+      <Modal title={recordId ? t("audit.history_title", { name: recordName ?? "" }) : t("audit.title")} onClose={policyOpen ? undefined : onClose} width={760}>
         {warning && (
           <div role="alert" className="audit-warning">
             <p className="warn-text">{t(`audit.warning_${warning.kind}`, { seq: warning.seq })}</p>
@@ -150,6 +178,10 @@ export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <div className="audit-filters">
+          <label className="field">
+            <span>{t("audit.text_filter")}</span>
+            <input type="search" value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
           <label className="field">
             <span>{t("audit.who")}</span>
             <select value={who} onChange={(e) => setWho(e.target.value)}>
@@ -171,7 +203,7 @@ export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
         <div className="table-wrap">
-          {entries && entries.length === 0 ? (
+          {entries && rows.length === 0 ? (
             <p className="muted">{t("audit.empty")}</p>
           ) : (
             <table className="known-hosts audit-table">
@@ -184,7 +216,7 @@ export default function AuditLogDialog({ onClose }: { onClose: () => void }) {
                 </tr>
               </thead>
               <tbody>
-                {(entries ?? []).map((e) => (
+                {rows.map((e) => (
                   <tr key={e.seq} data-testid="audit-row">
                     <td>{time(e.atMs)}</td>
                     <td>{e.who}</td>

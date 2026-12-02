@@ -29,6 +29,8 @@ vi.mock("../api", async (orig) => {
       openTabWindow: vi.fn(async () => {}),
       sessionSetFavorite: vi.fn(async () => {}),
       treeCollapsed: vi.fn(async () => [] as string[]),
+      auditList: vi.fn(async () => []),
+      auditWho: vi.fn(async () => []),
       treeSetCollapsed: vi.fn(async () => {}),
       sessionGet: vi.fn(),
       vaultPickNew: vi.fn(),
@@ -519,4 +521,13 @@ describe("collapsed folders", () => {
     await act(async () => void vi.advanceTimersByTime(1000));
     expect(api.treeSetCollapsed).not.toHaveBeenCalled();
   });
+});
+
+test("session context menu opens the history of that session only", async () => {
+  twoOfEach();
+  vi.mocked(api.auditList).mockResolvedValue([]);
+  fireEvent.contextMenu(screen.getByText("Bravo"));
+  await userEvent.click(screen.getByRole("menuitem", { name: "History…" }));
+  expect(await screen.findByRole("dialog", { name: "History: Bravo" })).toBeInTheDocument();
+  await waitFor(() => expect(api.auditList).toHaveBeenLastCalledWith({ record: "s2" }));
 });

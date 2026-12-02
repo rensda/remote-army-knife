@@ -56,7 +56,7 @@ type Dialog =
   | { kind: "update"; initial?: UpdateCheck }
   | { kind: "changepw" }
   | { kind: "restore" }
-  | { kind: "audit" }
+  | { kind: "audit"; recordId?: string; recordName?: string }
   | { kind: "exportSessions"; folder: { id: string; name: string } | null }
   | { kind: "importSessions"; path: string; folderId: string | null; folderName: string | null }
   | { kind: "knownhosts" }
@@ -382,6 +382,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
+        {
+          label: t("menu.history"),
+          onSelect: () => setDialog({ kind: "audit", recordId: sel.id, recordName: s?.name ?? "" }),
+        },
         { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true, separatorBefore: true },
       ];
     } else if (sel?.kind === "folder") {
@@ -629,7 +633,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
       />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
-      {dialog?.kind === "audit" && <AuditLogDialog onClose={() => setDialog(null)} />}
+      {dialog?.kind === "audit" && (
+        <AuditLogDialog recordId={dialog.recordId} recordName={dialog.recordName} onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === "exportSessions" && <ExportSessionsDialog folder={dialog.folder} onClose={() => setDialog(null)} />}
       {dialog?.kind === "importSessions" && (
         <ImportDialog

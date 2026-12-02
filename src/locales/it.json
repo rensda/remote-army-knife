@@ -210,7 +210,8 @@
     "export_sessions": "Esporta elenco sessioni…",
     "import_sessions": "Importa elenco sessioni…",
     "export_folder": "Esporta questa cartella…",
-    "import_into_folder": "Importa in questa cartella…"
+    "import_into_folder": "Importa in questa cartella…",
+    "history": "Cronologia…"
   },
   "tree": {
     "search_placeholder": "Cerca o user@host …",
@@ -729,7 +730,9 @@
     "policy_entries": "Numero massimo di voci",
     "policy_hint": "Almeno {{days}} giorni e {{entries}} voci. Conservare meno richiede un’ulteriore conferma; le voci più vecchie vengono poi eliminate.",
     "policy_modified": "Ultima modifica di {{who}}, {{time}}",
-    "limits": "Utente@computer è comunicato da ciascun computer stesso. Chi conosce la password principale può falsificare nuove voci o simulare una riduzione credibile; viene rilevato quando voci già viste vengono eliminate o riscritte."
+    "limits": "Utente@computer è comunicato da ciascun computer stesso. Chi conosce la password principale può falsificare nuove voci o simulare una riduzione credibile; viene rilevato quando voci già viste vengono eliminate o riscritte.",
+    "history_title": "Cronologia: {{name}}",
+    "text_filter": "Filtro"
   },
   "format4": {
     "title": "Nuovo formato della cassaforte",

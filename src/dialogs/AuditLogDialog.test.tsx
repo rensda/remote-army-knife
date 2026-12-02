@@ -145,3 +145,51 @@ test("shows the honest limit of the log", async () => {
   render(<AuditLogDialog onClose={() => {}} />);
   expect(await screen.findByText(/reported by each computer itself/)).toBeInTheDocument();
 });
+
+test("the text filter narrows the rows by name, user, action and field name", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.auditList).mockResolvedValue([
+    entry({ seq: 3, name: "Alpha", who: "anna@PC1", action: "Created" }),
+    entry({ seq: 2, name: "Bravo", who: "ben@PC2", fields: [{ field: "port", old: "22", new: "2222", secret: false }] }),
+    entry({ seq: 1, name: "Charlie", who: "anna@PC1", fields: [{ field: "password", old: null, new: null, secret: true }] }),
+  ]);
+  render(<AuditLogDialog onClose={() => {}} />);
+  expect(await screen.findAllByTestId("audit-row")).toHaveLength(3);
+  const box = screen.getByLabelText("Filter");
+  const shown = () => screen.queryAllByTestId("audit-row").map((r) => r.textContent ?? "");
+
+  await user.type(box, "bRaV");
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("Bravo");
+
+  await user.clear(box);
+  await user.type(box, "ben@");
+  expect(shown()).toHaveLength(1);
+
+  await user.clear(box);
+  await user.type(box, "created");
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("Alpha");
+
+  await user.clear(box);
+  await user.type(box, "password");
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]).toContain("Charlie");
+  expect(shown()[0]).toContain("Password changed");
+
+  await user.clear(box);
+  await user.type(box, "2222"); // values are not searched
+  expect(screen.queryAllByTestId("audit-row")).toHaveLength(0);
+  expect(screen.getByText("No entries.")).toBeInTheDocument();
+  // The server filter is untouched by the text.
+  expect(api.auditList).toHaveBeenLastCalledWith({});
+});
+
+test("with a recordId the list and the export are filtered to that session and the title names it", async () => {
+  const user = userEvent.setup();
+  render(<AuditLogDialog recordId="r1" recordName="web01" onClose={() => {}} />);
+  expect(await screen.findByRole("dialog", { name: "History: web01" })).toBeInTheDocument();
+  expect(api.auditList).toHaveBeenLastCalledWith({ record: "r1" });
+  await user.click(screen.getByRole("button", { name: "Export as CSV…" }));
+  await waitFor(() => expect(api.auditExport).toHaveBeenCalledWith({ record: "r1" }, "csv", "D:/x/aenderungsprotokoll.csv"));
+});

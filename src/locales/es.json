@@ -210,7 +210,8 @@
     "export_sessions": "Exportar lista de sesiones…",
     "import_sessions": "Importar lista de sesiones…",
     "export_folder": "Exportar esta carpeta…",
-    "import_into_folder": "Importar en esta carpeta…"
+    "import_into_folder": "Importar en esta carpeta…",
+    "history": "Historial…"
   },
   "tree": {
     "search_placeholder": "Buscar o user@host …",
@@ -729,7 +730,9 @@
     "policy_entries": "Máximo de entradas",
     "policy_hint": "Al menos {{days}} días y {{entries}} entradas. Conservar menos pide una confirmación más; las entradas más antiguas se eliminan.",
     "policy_modified": "Último cambio de {{who}}, {{time}}",
-    "limits": "Usuario@equipo lo informa cada equipo por sí mismo. Quien conozca la contraseña maestra puede falsificar entradas nuevas o simular un recorte creíble; se detecta cuando se eliminan o reescriben entradas ya vistas."
+    "limits": "Usuario@equipo lo informa cada equipo por sí mismo. Quien conozca la contraseña maestra puede falsificar entradas nuevas o simular un recorte creíble; se detecta cuando se eliminan o reescriben entradas ya vistas.",
+    "history_title": "Historial: {{name}}",
+    "text_filter": "Filtro"
   },
   "format4": {
     "title": "Nuevo formato de la bóveda",

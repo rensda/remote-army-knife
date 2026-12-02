@@ -203,6 +203,25 @@ mod tests {
         assert_eq!(who(&log), ["alice", "bob"]);
     }
 
+    #[test]
+    fn audit_list_filters_by_record() {
+        // Session 7 is renamed twice; the record id, not the name, ties its entries together.
+        let mut log = Vec::new();
+        chain(&mut log, vec![pend("old", 7, vec![])], "alice", 1000);
+        chain(&mut log, vec![pend("other", 8, vec![])], "alice", 2000);
+        chain(&mut log, vec![pend("renamed", 7, vec![plain("name", Some("old".into()), Some("renamed".into()))])], "bob", 3000);
+        chain(&mut log, vec![PendingEntry { record: None, ..pend("vault", 0, vec![]) }], "bob", 4000);
+        let id = Uuid::from_u128(7).to_string();
+        let f = |record: String| AuditFilter { record: Some(record), ..AuditFilter::default() };
+        assert_eq!(names(&list(&log, &f(id.clone()))), ["renamed", "old"]);
+        assert_eq!(names(&list(&log, &f(format!("  {}  ", id.to_uppercase())))), ["renamed", "old"], "trimmed, case-insensitive");
+        assert!(list(&log, &f(Uuid::from_u128(99).to_string())).is_empty());
+        assert!(list(&log, &f("not-an-id".into())).is_empty());
+        // The export is built from the same list, so it holds the same rows.
+        let json: serde_json::Value = serde_json::from_slice(&to_json(&list(&log, &f(id))).unwrap()).unwrap();
+        assert_eq!(json.as_array().unwrap().len(), 2);
+    }
+
     fn dto_of(e: PendingEntry, who: &str, at: i64) -> AuditEntryDto {
         let mut log = Vec::new();
         chain(&mut log, vec![e], who, at);

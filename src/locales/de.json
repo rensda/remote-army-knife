@@ -210,7 +210,8 @@
     "export_sessions": "Sitzungsliste exportieren…",
     "import_sessions": "Sitzungsliste importieren…",
     "export_folder": "Diesen Ordner exportieren…",
-    "import_into_folder": "In diesen Ordner importieren…"
+    "import_into_folder": "In diesen Ordner importieren…",
+    "history": "Verlauf…"
   },
   "tree": {
     "search_placeholder": "Suchen oder user@host …",
@@ -729,7 +730,9 @@
     "policy_entries": "Höchstens so viele Einträge",
     "policy_hint": "Mindestens {{days}} Tage und {{entries}} Einträge. Weniger zu behalten fragt noch einmal nach; ältere Einträge werden dann gelöscht.",
     "policy_modified": "Zuletzt geändert von {{who}}, {{time}}",
-    "limits": "Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet. Wer das Master-Passwort kennt, kann neue Einträge fälschen oder eine glaubwürdige Kürzung vortäuschen; erkannt wird, wenn bereits gesehene Einträge gelöscht oder umgeschrieben werden."
+    "limits": "Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet. Wer das Master-Passwort kennt, kann neue Einträge fälschen oder eine glaubwürdige Kürzung vortäuschen; erkannt wird, wenn bereits gesehene Einträge gelöscht oder umgeschrieben werden.",
+    "history_title": "Verlauf: {{name}}",
+    "text_filter": "Filter"
   },
   "format4": {
     "title": "Neues Tresor-Format",

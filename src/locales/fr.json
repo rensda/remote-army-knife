@@ -210,7 +210,8 @@
     "export_sessions": "Exporter la liste des sessions…",
     "import_sessions": "Importer une liste de sessions…",
     "export_folder": "Exporter ce dossier…",
-    "import_into_folder": "Importer dans ce dossier…"
+    "import_into_folder": "Importer dans ce dossier…",
+    "history": "Historique…"
   },
   "tree": {
     "search_placeholder": "Rechercher ou user@host …",
@@ -729,7 +730,9 @@
     "policy_entries": "Nombre maximal d’entrées",
     "policy_hint": "Au moins {{days}} jours et {{entries}} entrées. Conserver moins redemande une confirmation ; les entrées plus anciennes sont alors supprimées.",
     "policy_modified": "Dernière modification par {{who}}, {{time}}",
-    "limits": "Utilisateur@ordinateur est indiqué par chaque ordinateur lui-même. Quiconque connaît le mot de passe principal peut falsifier de nouvelles entrées ou simuler un raccourcissement crédible ; on détecte la suppression ou la réécriture d’entrées déjà vues."
+    "limits": "Utilisateur@ordinateur est indiqué par chaque ordinateur lui-même. Quiconque connaît le mot de passe principal peut falsifier de nouvelles entrées ou simuler un raccourcissement crédible ; on détecte la suppression ou la réécriture d’entrées déjà vues.",
+    "history_title": "Historique : {{name}}",
+    "text_filter": "Filtre"
   },
   "format4": {
     "title": "Nouveau format du coffre",
