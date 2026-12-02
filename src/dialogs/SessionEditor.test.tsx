@@ -244,6 +244,15 @@ test("vnc password hint about 8 characters", async () => {
   expect(screen.getByText(/first 8 characters/)).toBeInTheDocument();
 });
 
+test("vnc_user_field_with_mac_sign_in_hint", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByLabelText(/^User name/)).toBeInTheDocument();
+  expect(screen.getByText(/Mac sign-in of Apple Screen Sharing/)).toBeInTheDocument();
+});
+
 test("deleted_tunnel_is_shown_and_must_be_replaced_before_saving", async () => {
   const user = userEvent.setup();
   useVault.setState({ tree: { folders: [], sessions } as never });
@@ -314,7 +323,7 @@ test("vnc_shows_only_password_capable_hint", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
   await user.click(screen.getByRole("tab", { name: "Login" }));
   await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
-  expect(screen.getByText(/VNC uses only the password/)).toBeInTheDocument();
+  expect(screen.getByText(/VNC uses the password of the entry/)).toBeInTheDocument();
 });
 
 test("log_options_only_for_ssh_and_telnet", async () => {

@@ -364,6 +364,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                       autoComplete="off"
                       spellCheck={false}
                     />
+                    {form.protocol === "vnc" && <span className="muted small">{t("editor.vnc_user_hint")}</span>}
                   </label>
                 ) : (
                   <p>{t("editor.credential_user", { user: chosenUser ?? "–" })}</p>
@@ -386,6 +387,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 spellCheck={false}
               />
               {form.protocol === "rdp" && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
+              {form.protocol === "vnc" && <span className="muted small">{t("editor.vnc_user_hint")}</span>}
             </label>
             )}
             <label className="field">

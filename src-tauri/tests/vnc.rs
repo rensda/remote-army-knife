@@ -49,6 +49,7 @@ fn params(port: u16, password: Option<&str>) -> VncParams {
     VncParams {
         host: "127.0.0.1".into(),
         port,
+        username: None,
         password: password.map(|p| Zeroizing::new(p.to_string())),
         quality: VncQuality::High,
         view_only: false,

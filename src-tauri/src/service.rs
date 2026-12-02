@@ -2509,11 +2509,11 @@ impl VaultService {
         if s.protocol != Protocol::Vnc {
             return Err(CommandError::invalid());
         }
-        let auth = if without_stored_secret {
-            Auth::None
+        let (username, auth) = if without_stored_secret {
+            (s.username.clone(), Auth::None)
         } else {
             self.check_binding(s.id)?;
-            self.resolve(s).1
+            self.resolve(s)
         };
         let password = match &auth {
             Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
@@ -2536,6 +2536,7 @@ impl VaultService {
         Ok(VncParams {
             host: s.host.clone(),
             port: s.port,
+            username: username.filter(|u| !u.is_empty()),
             password,
             quality: s.options.vnc_quality,
             view_only: s.options.vnc_view_only,
@@ -2553,6 +2554,7 @@ impl VaultService {
         Ok(VncParams {
             host: host.to_string(),
             port,
+            username: None,
             password: None,
             quality: o.vnc_quality,
             view_only: o.vnc_view_only,

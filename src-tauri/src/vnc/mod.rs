@@ -11,6 +11,8 @@ pub struct VncParams {
     /// As seen from the tunnel host when `tunnel` is set.
     pub host: String,
     pub port: u16,
+    /// Mac sign-in (security type 30) when the server offers it; otherwise ignored.
+    pub username: Option<String>,
     pub password: Option<Zeroizing<String>>,
     pub quality: VncQuality,
     pub view_only: bool,
@@ -25,6 +27,7 @@ pub struct VncParams {
     pub session_id: Option<String>,
 }
 
+pub mod ard;
 pub mod auth;
 pub mod proto;
 pub mod client;

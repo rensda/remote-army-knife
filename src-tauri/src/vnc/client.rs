@@ -23,6 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
 use zeroize::Zeroizing;
 
+use super::ard::{ard_response, SysRng};
 use super::auth::vnc_response;
 use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
@@ -35,6 +36,8 @@ pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Version, security and ServerInit, without the time the user needs for a password.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_AUTH_FAILURES: u32 = 3;
+/// Largest Diffie-Hellman key (bytes) accepted for the Apple sign-in; macOS uses 128.
+const MAX_ARD_KEY: usize = 1024;
 /// Largest compressed ZRLE rectangle.
 pub const MAX_ZRLE: usize = 64 << 20;
 
@@ -176,6 +179,7 @@ enum Attempt<S> {
 async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     stream: S,
     keep: KeepAlive,
+    username: Option<&str>,
     password: Option<&str>,
     pf: PixelFormat,
 ) -> Result<Attempt<S>, VncError> {
@@ -184,31 +188,65 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("12 bytes");
     let version = parse_version(&ver)?;
     w.write_all(version.reply()).await?;
-    let use_auth = if version == Version::V3_3 {
+    #[derive(PartialEq)]
+    enum Auth {
+        None,
+        Vnc,
+        /// Apple Remote Desktop (type 30) with this user name.
+        Ard(String),
+    }
+    let auth = if version == Version::V3_3 {
         match rd.parse(parse_security_v33).await? {
-            1 => false,
-            2 => true,
+            1 => Auth::None,
+            2 => Auth::Vnc,
             _ => return Err(VncError::UnsupportedSecurity),
         }
     } else {
         let types = rd.parse(parse_security_types).await?;
+        let user = username.filter(|u| !u.is_empty());
         if types.contains(&1) {
             w.write_all(&[1]).await?;
-            false
+            Auth::None
+        } else if let (Some(user), true) = (user, types.contains(&30)) {
+            if password.is_none() {
+                return Ok(Attempt::NeedPassword);
+            }
+            w.write_all(&[30]).await?;
+            Auth::Ard(user.to_string())
         } else if types.contains(&2) {
             if password.is_none() {
                 return Ok(Attempt::NeedPassword);
             }
             w.write_all(&[2]).await?;
-            true
+            Auth::Vnc
         } else {
             return Err(VncError::UnsupportedSecurity);
         }
     };
-    if use_auth {
-        let Some(pw) = password else { return Ok(Attempt::NeedPassword) };
-        let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
-        w.write_all(&vnc_response(pw, &challenge)).await?;
+    let use_auth = auth != Auth::None;
+    match &auth {
+        Auth::None => {}
+        Auth::Vnc => {
+            let Some(pw) = password else { return Ok(Attempt::NeedPassword) };
+            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
+            w.write_all(&vnc_response(pw, &challenge)).await?;
+        }
+        Auth::Ard(user) => {
+            let Some(pw) = password else { return Ok(Attempt::NeedPassword) };
+            let head = rd.exact(4).await?;
+            let key_len = u16::from_be_bytes([head[2], head[3]]) as usize;
+            if key_len == 0 || key_len > MAX_ARD_KEY {
+                return Err(VncError::Protocol("ard key length".into()));
+            }
+            let generator = head[..2].to_vec();
+            let prime = rd.exact(key_len).await?;
+            let server_pub = rd.exact(key_len).await?;
+            let (cipher, client_pub) = ard_response(&generator, &prime, &server_pub, user, pw, &mut SysRng)
+                .map_err(|e| VncError::Protocol(format!("ard: {e:?}")))?;
+            let cipher = Zeroizing::new(cipher);
+            w.write_all(&cipher).await?;
+            w.write_all(&client_pub).await?;
+        }
     }
     if use_auth || version == Version::V3_8 {
         let result = match rd.parse(|b| parse_security_result(b, version)).await {
@@ -243,7 +281,7 @@ where
     loop {
         let (stream, keep) = factory().await?;
         let pw = password.as_ref().map(|z| z.as_str());
-        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, pw, pf))
+        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, p.username.as_deref(), pw, pf))
             .await
             .map_err(|_| VncError::Timeout)??;
         match attempt {
@@ -898,8 +936,114 @@ mod tests {
     async fn v38_failure_without_reason_is_a_wrong_password() {
         let (client, server) = tokio::io::duplex(1024);
         tokio::spawn(server_failing_without_reason(server));
-        let r = handshake(client, None, Some("wrong"), PixelFormat::high()).await;
+        let r = handshake(client, None, None, Some("wrong"), PixelFormat::high()).await;
         assert!(matches!(r, Ok(Attempt::AuthFailed)), "{:?}", r.err());
+    }
+
+    /// RFB 3.8 server offering `types`; returns the type the client chose, then closes.
+    async fn chosen_type(types: &[u8], user: Option<&str>, password: Option<&str>) -> (Option<u8>, Result<Attempt<tokio::io::DuplexStream>, VncError>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut server) = tokio::io::duplex(4096);
+        let types = types.to_vec();
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 12];
+            server.write_all(b"RFB 003.008\n").await.unwrap();
+            server.read_exact(&mut buf).await.unwrap();
+            let mut offer = vec![types.len() as u8];
+            offer.extend(&types);
+            server.write_all(&offer).await.unwrap();
+            let mut t = [0u8; 1];
+            server.read_exact(&mut t).await.ok().map(|_| t[0])
+        });
+        let r = handshake(client, None, user, password, PixelFormat::high()).await;
+        (srv.await.unwrap(), r)
+    }
+
+    #[tokio::test]
+    async fn picks_type_30_with_username() {
+        // Server stalls after the choice, so the handshake times out of its own accord: cut it.
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2, 30], Some("rene"), Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(30));
+    }
+
+    #[tokio::test]
+    async fn picks_type_2_without_username() {
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2, 30], None, Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(2));
+    }
+
+    #[tokio::test]
+    async fn only_type_2_with_username_uses_2() {
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2], Some("rene"), Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(2));
+    }
+
+    #[tokio::test]
+    async fn type_30_without_password_asks_for_it() {
+        let (t, r) = chosen_type(&[30], Some("rene"), None).await;
+        assert_eq!(t, None, "nothing chosen yet");
+        assert!(matches!(r, Ok(Attempt::NeedPassword)));
+    }
+
+    #[tokio::test]
+    async fn only_type_30_without_username_is_unsupported() {
+        let (_, r) = chosen_type(&[30], None, Some("pw")).await;
+        assert!(matches!(r, Err(VncError::UnsupportedSecurity)));
+    }
+
+    /// Whole type 30 exchange on the wire: the server decrypts what the client sent.
+    #[tokio::test]
+    async fn type_30_exchange_delivers_user_and_password_to_the_server() {
+        use aes::cipher::{BlockCipherDecrypt, KeyInit};
+        use md5::{Digest, Md5};
+        use num_bigint::BigUint;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut server) = tokio::io::duplex(4096);
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 12];
+            server.write_all(b"RFB 003.008\n").await.unwrap();
+            server.read_exact(&mut buf).await.unwrap();
+            server.write_all(&[2, 2, 30]).await.unwrap();
+            let mut t = [0u8; 1];
+            server.read_exact(&mut t).await.unwrap();
+            assert_eq!(t[0], 30);
+            let mut p = vec![0xFFu8; 16];
+            p[0] = 0x7F;
+            let pn = BigUint::from_bytes_be(&p);
+            let sp = BigUint::from(0xabcdef12345u64);
+            let server_pub = BigUint::from(2u8).modpow(&sp, &pn).to_bytes_be();
+            let mut padded = vec![0u8; 16 - server_pub.len()];
+            padded.extend(&server_pub);
+            let mut msg = vec![0, 2, 0, 16];
+            msg.extend(&p);
+            msg.extend(&padded);
+            server.write_all(&msg).await.unwrap();
+            let mut cipher = [0u8; 128];
+            server.read_exact(&mut cipher).await.unwrap();
+            let mut cpub = [0u8; 16];
+            server.read_exact(&mut cpub).await.unwrap();
+            let shared = BigUint::from_bytes_be(&cpub).modpow(&sp, &pn).to_bytes_be();
+            let mut shared_padded = vec![0u8; 16 - shared.len()];
+            shared_padded.extend(&shared);
+            let key = Md5::digest(&shared_padded);
+            let aes = aes::Aes128::new_from_slice(&key[..]).unwrap();
+            for b in cipher.as_chunks_mut::<16>().0.iter_mut() {
+                aes.decrypt_block(b.into());
+            }
+            let nul = |s: &[u8]| String::from_utf8(s[..s.iter().position(|b| *b == 0).unwrap()].to_vec()).unwrap();
+            let got = (nul(&cipher[..64]), nul(&cipher[64..]));
+            server.write_all(&[0, 0, 0, 1, 0, 0, 0, 4, b'n', b'o', b'p', b'e']).await.ok();
+            got
+        });
+        let r = handshake(client, None, Some("rene"), Some("Geheim-ä1"), PixelFormat::high()).await;
+        assert!(matches!(r, Ok(Attempt::AuthFailed)), "server answers 'failed' here");
+        assert_eq!(srv.await.unwrap(), ("rene".to_string(), "Geheim-ä1".to_string()));
     }
 
     #[test]

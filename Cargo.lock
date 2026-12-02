@@ -4760,6 +4760,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "remote-manager"
 version = "1.5.1"
 dependencies = [
+ "aes",
  "arboard",
  "async-trait",
  "block2",
@@ -4768,6 +4769,7 @@ dependencies = [
  "ed25519-dalek",
  "encoding_rs",
  "flate2",
+ "getrandom 0.4.3",
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
@@ -4781,10 +4783,13 @@ dependencies = [
  "ironrdp-tls",
  "ironrdp-tokio",
  "libc",
+ "md-5 0.10.6",
+ "num-bigint 0.4.8",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "quick-xml",
+ "rand_core 0.9.5",
  "rcgen",
  "reqwest",
  "rm-update",
