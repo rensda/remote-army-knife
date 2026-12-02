@@ -75,7 +75,7 @@ pub struct SessionOptionsDto {
     pub open_in_window: bool,
     /// Serial line settings (format 5); the editor for them comes with the serial tab.
     #[serde(default)]
-    pub serial: Option<rm_vault::SerialLine>,
+    pub serial: Option<SerialLineDto>,
     /// Hyper-V VM name or id (format 5).
     #[serde(default)]
     pub hyperv_vm: Option<String>,
@@ -105,7 +105,7 @@ impl From<SessionOptions> for SessionOptionsDto {
             log_enabled: o.log_enabled,
             log_dir: o.log_dir,
             open_in_window: o.open_in_window,
-            serial: o.serial,
+            serial: o.serial.map(Into::into),
             hyperv_vm: o.hyperv_vm,
         }
     }
@@ -129,8 +129,56 @@ impl From<SessionOptionsDto> for SessionOptions {
             log_enabled: o.log_enabled,
             log_dir: o.log_dir.filter(|d| !d.trim().is_empty()),
             open_in_window: o.open_in_window,
-            serial: o.serial,
+            serial: o.serial.map(Into::into),
             hyperv_vm: o.hyperv_vm.filter(|v| !v.trim().is_empty()),
+        }
+    }
+}
+
+/// `rm_vault::SerialLine` as the UI sees it (camelCase; the model keeps snake_case in the
+/// vault file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SerialLineDto {
+    pub baud: u32,
+    pub data_bits: u8,
+    pub parity: rm_vault::Parity,
+    pub stop_bits: u8,
+    pub flow: rm_vault::FlowControl,
+    pub line_end: rm_vault::LineEnd,
+    pub local_echo: bool,
+}
+
+impl Default for SerialLineDto {
+    fn default() -> Self {
+        rm_vault::SerialLine::default().into()
+    }
+}
+
+impl From<rm_vault::SerialLine> for SerialLineDto {
+    fn from(l: rm_vault::SerialLine) -> Self {
+        SerialLineDto {
+            baud: l.baud,
+            data_bits: l.data_bits,
+            parity: l.parity,
+            stop_bits: l.stop_bits,
+            flow: l.flow,
+            line_end: l.line_end,
+            local_echo: l.local_echo,
+        }
+    }
+}
+
+impl From<SerialLineDto> for rm_vault::SerialLine {
+    fn from(l: SerialLineDto) -> Self {
+        rm_vault::SerialLine {
+            baud: l.baud,
+            data_bits: l.data_bits,
+            parity: l.parity,
+            stop_bits: l.stop_bits,
+            flow: l.flow,
+            line_end: l.line_end,
+            local_echo: l.local_echo,
         }
     }
 }
@@ -677,4 +725,35 @@ pub struct ImportResultDto {
     pub created: u32,
     pub changed: u32,
     pub deleted: u32,
+}
+
+#[cfg(test)]
+mod serial_dto_tests {
+    use super::*;
+
+    #[test]
+    fn serial_options_use_camel_case_and_round_trip_to_the_model() {
+        let line = rm_vault::SerialLine {
+            baud: 19_200,
+            data_bits: 7,
+            parity: rm_vault::Parity::Odd,
+            stop_bits: 2,
+            flow: rm_vault::FlowControl::RtsCts,
+            line_end: rm_vault::LineEnd::CrLf,
+            local_echo: true,
+        };
+        let options = SessionOptions { serial: Some(line.clone()), hyperv_vm: Some("vm".into()), ..SessionOptions::default() };
+        let dto = SessionOptionsDto::from(options.clone());
+        let json = serde_json::to_value(&dto).unwrap();
+        let s = &json["serial"];
+        assert_eq!(s["dataBits"], 7);
+        assert_eq!(s["stopBits"], 2);
+        assert_eq!(s["lineEnd"], "crlf");
+        assert_eq!(s["localEcho"], true);
+        assert_eq!(s["flow"], "rtscts");
+        assert!(s.get("data_bits").is_none() && s.get("line_end").is_none());
+        assert_eq!(json["hypervVm"], "vm");
+        let back: SessionOptionsDto = serde_json::from_value(json).unwrap();
+        assert_eq!(SessionOptions::from(back), options);
+    }
 }
