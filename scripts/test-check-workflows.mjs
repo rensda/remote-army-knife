@@ -125,6 +125,16 @@ const tests = {
     const t = COMPLIANT.replace("      - run: echo hi", '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"');
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
+  workflow_policy_allows_only_printable_ascii_and_lf() {
+    const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
+    for (const [label, ch] of [["lone CR", "\r"], ["NEL", "\u0085"], ["LS", "\u2028"], ["PS", "\u2029"], ["NUL", "\0"], ["non-ASCII letter", "\u00e4"], ["ESC", "\u001b"], ["VT", "\u000b"]]) {
+      const v = checkWorkflow(hidden(ch), "ci.yml");
+      assert.ok(v.length > 0 && v.every((x) => /: unsupported-format$/.test(x)), label);
+      assert.match(v[0], /^ci\.yml:1: /, label);
+    }
+    // CRLF line endings are fine
+    assert.deepEqual(checkWorkflow(COMPLIANT.replaceAll("\n", "\r\n"), "ci.yml"), []);
+  },
   workflow_policy_cli_fails_without_workflow_files() {
     const dir = mkdtempSync(join(tmpdir(), "rak-wf-"));
     try {

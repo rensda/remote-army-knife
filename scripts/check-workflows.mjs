@@ -26,6 +26,18 @@ const PIN = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 
 /** @returns {string[]} violations as `<file>:<line>: <rule>` */
 export function checkWorkflow(text, file) {
+  // Only printable ASCII and LF (CR only directly before LF): anything else could be a line
+  // break or invisible character for another YAML reader, so a key could hide behind it.
+  const badChars = new Set();
+  let lineNo = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c === 10) lineNo++;
+    else if (c === 13 && text.charCodeAt(k + 1) === 10) continue;
+    else if (c < 0x20 || c > 0x7e) badChars.add(lineNo);
+  }
+  if (badChars.size) return [...badChars].map((n) => `${file}:${n + 1}: unsupported-format`);
+
   const lines = text.split(/\r?\n/);
   const name = basename(file);
   const out = [];
