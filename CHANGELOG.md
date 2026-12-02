@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 – unreleased
+## 1.5.0 – 2026-12-02
 
 Folder tree, change log and XML import/export (plan 13). **The vault format changes to 4: update everyone in the team to 1.5 first.**
 
@@ -13,6 +13,7 @@ Folder tree, change log and XML import/export (plan 13). **The vault format chan
 ### Favorites folder
 
 - A personal "Favoriten" folder at the top of the tree lists your favourites, shown when there is at least one. Dropping a session on it makes it a favourite.
+- Collapsed folders are remembered per team vault on this PC (local settings, not in the vault), also across locking, switching vaults and restarts.
 
 ### Folder icons and colours
 
@@ -20,10 +21,12 @@ Folder tree, change log and XML import/export (plan 13). **The vault format chan
 
 ### Change log
 
-- File → "Änderungsprotokoll…": who changed what and when (folders, sessions, credentials, known hosts and vault events), with filters and CSV/JSON export. Secrets appear only as "changed".
+- File → "Änderungsprotokoll…": who changed what and when (folders, sessions, credentials, known hosts and vault events), with filters (user, period, and a text filter over names, users, actions and field names) and CSV/JSON export. Secrets appear only as "changed".
+- "Verlauf…" in a session's context menu shows that session's history only, also from before a rename; its export holds only that session.
+- After a save converts a vault to format 4 (also a personal vault, which converts without asking, or after changing the master password), the status bar says for 10 seconds that older RAK versions can no longer open it.
 - Hash chain inside the encrypted vault. Each PC remembers the newest entry it has seen and warns (dialog and status bar) if one it saw was rewritten or deleted; "Hinweis gesehen" (native confirmation) acknowledges it for this PC.
 - Retention: 730 days and 50,000 entries by default, at least 90 days and 1,000 entries; lowering asks in a window of RAK and is logged ("Aufbewahrung…"). Pruning works in batches and never leaves fewer than 1,000 entries; age counts from the team's newest entry, not from one PC's clock.
-- Limits: `user@PC` is self-reported; someone with the master password can forge new entries or fake a plausible pruning. Detected is deleting or rewriting entries this PC already saw.
+- Limits: `user@PC` is self-reported; someone with the master password can forge new entries or fake a plausible pruning (one that keeps at least 1,000 entries). Detected is deleting or rewriting entries this PC already saw.
 - Measured with a full log (50,000 entries) and 2,000 sessions: the vault file is about 16.5 MiB and one save takes about 0.17 s on a local disk (details in `docs/superpowers/spikes/2026-12-01-plan13-acceptance.md`). On a network share each save transfers that file.
 
 ### XML import and export
@@ -31,6 +34,7 @@ Folder tree, change log and XML import/export (plan 13). **The vault format chan
 - File → "Sitzungsliste exportieren/importieren…", and "Diesen Ordner exportieren…" / "In diesen Ordner importieren…" in the folder menu. Preview with line-numbered errors, two modes (merge, or sync that also deletes what the file lacks, after a native confirmation; the confirmation also appears when stored passwords or keys would be removed).
 - No secrets in the file, but it is a map of the network (RAK shows a hint). Strict reader: no DOCTYPE, limits 10 MiB / 20,000 sessions / 5,000 folders / depth 32, unknown attributes are errors.
 - An import never confirms a target: the next connect asks, as for a colleague's change.
+- Exports never overwrite the open vault, its `.bak` or its lock file, and the save dialogs propose an `.xml`/`.csv`/`.json` name.
 
 ### Changed
 
