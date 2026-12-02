@@ -547,6 +547,13 @@ fn option_fields(out: &mut Vec<FieldChange>, o: &SessionOptions, n: &SessionOpti
     diff(out, "logEnabled", shown(o.log_enabled), shown(n.log_enabled));
     diff(out, "logDir", o.log_dir.clone(), n.log_dir.clone());
     diff(out, "openInWindow", shown(o.open_in_window), shown(n.open_in_window));
+    // Keys only: the VM id and the line settings are not written to the log.
+    if o.hyperv_vm != n.hyperv_vm {
+        out.push(plain("hypervVm", None, None));
+    }
+    if o.serial != n.serial {
+        out.push(plain("serial", None, None));
+    }
 }
 
 /// Notes are free text: only that they changed, without the text.
@@ -1113,6 +1120,40 @@ mod tests {
         };
         let id = s.id;
         (VaultData { sessions: vec![s], ..VaultData::default() }, id)
+    }
+
+    #[test]
+    fn serial_line_and_hyperv_vm_changes_log_keys_only() {
+        let (base, _) = vault_with_session();
+        let vm = "2f4d6c1e-8a3b-4c5d-9e7f-0a1b2c3d4e5f";
+        let mut mine = base.clone();
+        mine.sessions[0].options.hyperv_vm = Some(vm.into());
+        let c = own_changes(&base, &mine, &mine);
+        assert_eq!(c[0].fields, vec![plain("hypervVm", None, None)]);
+        // any one setting of the line counts, as one key
+        for change in [
+            (|l: &mut crate::SerialLine| l.baud = 115_200) as fn(&mut crate::SerialLine),
+            |l| l.data_bits = 7,
+            |l| l.parity = crate::Parity::Even,
+            |l| l.stop_bits = 2,
+            |l| l.flow = crate::FlowControl::RtsCts,
+            |l| l.line_end = crate::LineEnd::CrLf,
+            |l| l.local_echo = true,
+        ] {
+            let mut line = crate::SerialLine::default();
+            change(&mut line);
+            let mut m = base.clone();
+            m.sessions[0].options.serial = Some(line.clone());
+            let c = own_changes(&base, &m, &m);
+            assert_eq!(c[0].fields, vec![plain("serial", None, None)], "{line:?}");
+        }
+        // unchanged: nothing; no value ever reaches the log
+        let c = own_changes(&mine, &mine, &mine);
+        assert!(c.is_empty());
+        let mut both = mine.clone();
+        both.sessions[0].options.serial = Some(crate::SerialLine { baud: 57_600, ..Default::default() });
+        let log = format!("{:?}", own_changes(&base, &both, &both));
+        assert!(!log.contains(vm) && !log.contains("57600"), "{log}");
     }
 
     #[test]
