@@ -1,0 +1,367 @@
+//! A serial console connection: a blocking reader/writer thread on the port, the character
+//! set and the same flow control as the SSH and Telnet terminals.
+
+use std::fmt;
+use std::io::{ErrorKind, Read, Write};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rm_vault::{Charset, FlowControl, LineEnd, Parity, SerialLine};
+use serialport::{DataBits, SerialPort, StopBits};
+use zeroize::Zeroizing;
+
+use crate::ssh::charset::{self, Decoder};
+use crate::ssh::client::{DisconnectReason, FLOW_HIGH_WATER, FLOW_LOW_WATER};
+use crate::ssh::manager::Closeable;
+use crate::telnet::client::TermUi;
+
+const READ_BUF: usize = 16 * 1024;
+/// Read timeout: also the longest wait before a queued command is looked at.
+const POLL: Duration = Duration::from_millis(10);
+/// How long a break condition is held.
+const BREAK_HOLD: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone)]
+pub struct SerialParams {
+    pub port: String,
+    pub line: SerialLine,
+    pub charset: Charset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SerialError {
+    NotFound(String),
+    Busy(String),
+    Io(String),
+}
+
+impl SerialError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            SerialError::NotFound(_) => "serial.not_found",
+            SerialError::Busy(_) => "serial.busy",
+            SerialError::Io(_) => "serial.io",
+        }
+    }
+}
+
+impl fmt::Display for SerialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for SerialError {}
+
+impl From<serialport::Error> for SerialError {
+    fn from(e: serialport::Error) -> Self {
+        let detail = e.to_string();
+        match e.kind() {
+            serialport::ErrorKind::NoDevice => SerialError::NotFound(detail),
+            serialport::ErrorKind::Io(k) => classify(k, detail),
+            _ => SerialError::Io(detail),
+        }
+    }
+}
+
+fn classify(kind: ErrorKind, detail: String) -> SerialError {
+    match kind {
+        ErrorKind::NotFound => SerialError::NotFound(detail),
+        // Windows reports a port another program has open as "access denied".
+        ErrorKind::ResourceBusy => SerialError::Busy(detail),
+        #[cfg(windows)]
+        ErrorKind::PermissionDenied => SerialError::Busy(detail),
+        _ => SerialError::Io(detail),
+    }
+}
+
+enum Cmd {
+    /// Kept in `Zeroizing`: stored passwords pass through here.
+    Input { bytes: Zeroizing<Vec<u8>>, echo: bool },
+    Ack(usize),
+    Break,
+    Close,
+}
+
+/// A running serial session. Dropping it closes the port.
+pub struct SerialConnection {
+    tx: mpsc::Sender<Cmd>,
+    line_end: LineEnd,
+}
+
+impl fmt::Debug for SerialConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SerialConnection").finish_non_exhaustive()
+    }
+}
+
+impl SerialConnection {
+    /// Keyboard input, sent as is (no line end added).
+    pub fn input(&self, bytes: Vec<u8>) {
+        let _ = self.tx.send(Cmd::Input { bytes: Zeroizing::new(bytes), echo: true });
+    }
+    /// A stored password: never shown, and followed by the line end of the session.
+    pub fn input_secret(&self, mut bytes: Zeroizing<Vec<u8>>) {
+        bytes.extend_from_slice(match self.line_end {
+            LineEnd::Cr => b"\r",
+            LineEnd::CrLf => b"\r\n",
+        });
+        let _ = self.tx.send(Cmd::Input { bytes, echo: false });
+    }
+    /// The terminal has rendered `bytes` of output (flow control).
+    pub fn ack(&self, bytes: usize) {
+        let _ = self.tx.send(Cmd::Ack(bytes));
+    }
+    /// Hold a break condition for 300 ms (on the session thread, not on the async runtime).
+    pub fn send_break(&self) {
+        let _ = self.tx.send(Cmd::Break);
+    }
+    pub fn close(&self) {
+        let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+impl Closeable for SerialConnection {
+    fn close(&self) {
+        SerialConnection::close(self);
+    }
+}
+
+fn open(p: &SerialParams) -> Result<Box<dyn SerialPort>, SerialError> {
+    let l = &p.line;
+    let data_bits = match l.data_bits {
+        5 => DataBits::Five,
+        6 => DataBits::Six,
+        7 => DataBits::Seven,
+        8 => DataBits::Eight,
+        n => return Err(SerialError::Io(format!("data bits {n}"))),
+    };
+    let stop_bits = match l.stop_bits {
+        1 => StopBits::One,
+        2 => StopBits::Two,
+        n => return Err(SerialError::Io(format!("stop bits {n}"))),
+    };
+    let parity = match l.parity {
+        Parity::None => serialport::Parity::None,
+        Parity::Even => serialport::Parity::Even,
+        Parity::Odd => serialport::Parity::Odd,
+    };
+    let flow = match l.flow {
+        FlowControl::None => serialport::FlowControl::None,
+        FlowControl::RtsCts => serialport::FlowControl::Hardware,
+        FlowControl::XonXoff => serialport::FlowControl::Software,
+    };
+    serialport::new(p.port.as_str(), l.baud)
+        .data_bits(data_bits)
+        .stop_bits(stop_bits)
+        .parity(parity)
+        .flow_control(flow)
+        .timeout(POLL)
+        .open()
+        .map_err(SerialError::from)
+}
+
+/// Open the port and start the session thread.
+pub async fn connect(p: SerialParams, ui: Arc<dyn TermUi>) -> Result<SerialConnection, SerialError> {
+    let params = p.clone();
+    // Opening can block (a modem port waiting for carrier), so not on a runtime worker.
+    let port = tokio::task::spawn_blocking(move || open(&params))
+        .await
+        .map_err(|e| SerialError::Io(e.to_string()))??;
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let line_end = p.line.line_end;
+    ui.connected();
+    std::thread::Builder::new()
+        .name("serial-session".into())
+        .spawn(move || {
+            let reason = run(port, &p, &rx, ui.as_ref());
+            ui.closed(reason);
+        })
+        .map_err(|e| SerialError::Io(e.to_string()))?;
+    Ok(SerialConnection { tx, line_end })
+}
+
+fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>, ui: &dyn TermUi) -> DisconnectReason {
+    let charset = p.charset;
+    let mut decoder = Decoder::new(charset);
+    let mut buf = vec![0u8; READ_BUF];
+    let mut unacked: usize = 0;
+    let mut paused = false;
+    loop {
+        // Commands first; while paused (terminal behind) wait for them instead of reading.
+        loop {
+            let cmd = if paused {
+                match rx.recv_timeout(POLL) {
+                    Ok(c) => c,
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return DisconnectReason::UserClosed,
+                }
+            } else {
+                match rx.try_recv() {
+                    Ok(c) => c,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return DisconnectReason::UserClosed,
+                }
+            };
+            match cmd {
+                Cmd::Input { bytes, echo } => {
+                    if echo && p.line.local_echo {
+                        let shown = local_echo(&bytes);
+                        unacked += shown.len();
+                        ui.output(shown);
+                    }
+                    let encoded = Zeroizing::new(charset::encode(charset, &bytes));
+                    if let Err(e) = port.write_all(&encoded).and_then(|_| port.flush()) {
+                        return DisconnectReason::Network(e.kind().to_string());
+                    }
+                }
+                Cmd::Ack(n) => {
+                    unacked = unacked.saturating_sub(n);
+                    if paused && unacked <= FLOW_LOW_WATER {
+                        paused = false;
+                    }
+                }
+                Cmd::Break => {
+                    if port.set_break().is_ok() {
+                        std::thread::sleep(BREAK_HOLD);
+                        let _ = port.clear_break();
+                    }
+                }
+                Cmd::Close => return DisconnectReason::UserClosed,
+            }
+            if paused {
+                break;
+            }
+        }
+        if paused {
+            continue;
+        }
+        match port.read(&mut buf) {
+            // End of file: the other side of a pseudo terminal went away.
+            Ok(0) => return DisconnectReason::Network("closed".into()),
+            Ok(n) => {
+                let out = decoder.decode(&buf[..n]);
+                if !out.is_empty() {
+                    unacked += out.len();
+                    ui.output(out);
+                    if unacked >= FLOW_HIGH_WATER {
+                        paused = true;
+                    }
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            // Unplugged adapter: the port is gone.
+            Err(e) => return DisconnectReason::Network(e.kind().to_string()),
+        }
+    }
+}
+
+/// What the terminal shows for typed input: the text itself, with Enter as a new line.
+fn local_echo(utf8: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(utf8.len() + 2);
+    for (i, &b) in utf8.iter().enumerate() {
+        out.push(b);
+        if b == b'\r' && utf8.get(i + 1) != Some(&b'\n') {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::ssh::client::DisconnectReason;
+    use crate::telnet::client::TermUi;
+    use rm_vault::{Charset, LineEnd, SerialLine};
+    use serialport::{SerialPort, TTYPort};
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Rec {
+        out: Mutex<Vec<u8>>,
+        closed: Mutex<Option<DisconnectReason>>,
+    }
+    impl TermUi for Rec {
+        fn output(&self, utf8: Vec<u8>) {
+            self.out.lock().unwrap().extend(utf8);
+        }
+        fn closed(&self, reason: DisconnectReason) {
+            *self.closed.lock().unwrap() = Some(reason);
+        }
+    }
+
+    async fn until(mut f: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !f() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("timed out");
+    }
+
+    fn params(name: String, line: SerialLine) -> SerialParams {
+        // Baud 0: pseudo terminals reject a speed (ENOTTY); the open then skips it.
+        SerialParams { port: name, line: SerialLine { baud: 0, ..line }, charset: Charset::Utf8 }
+    }
+
+    #[tokio::test]
+    async fn bytes_flow_both_ways() {
+        let (mut master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Rec::default());
+        let conn = connect(params(slave.name().unwrap(), SerialLine::default()), ui.clone()).await.unwrap();
+        master.write_all(b"login: ").unwrap();
+        until(|| ui.out.lock().unwrap().ends_with(b"login: ")).await;
+        conn.input(b"x".to_vec());
+        master.set_timeout(Duration::from_secs(2)).unwrap();
+        let mut b = [0u8; 1];
+        master.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"x");
+        conn.close();
+        until(|| ui.closed.lock().unwrap().is_some()).await;
+    }
+
+    #[tokio::test]
+    async fn secret_gets_line_end() {
+        let (mut master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Rec::default());
+        let line = SerialLine { line_end: LineEnd::CrLf, ..SerialLine::default() };
+        let conn = connect(params(slave.name().unwrap(), line), ui).await.unwrap();
+        conn.input_secret(zeroize::Zeroizing::new(b"pw".to_vec()));
+        master.set_timeout(Duration::from_secs(2)).unwrap();
+        let mut b = [0u8; 4];
+        master.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"pw\r\n");
+    }
+
+    #[tokio::test]
+    async fn local_echo_shows_input() {
+        let (_master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Rec::default());
+        let line = SerialLine { local_echo: true, ..SerialLine::default() };
+        let conn = connect(params(slave.name().unwrap(), line), ui.clone()).await.unwrap();
+        conn.input(b"ab".to_vec());
+        until(|| ui.out.lock().unwrap().as_slice() == b"ab").await;
+    }
+
+    #[tokio::test]
+    async fn closed_peer_reports_lost() {
+        let (master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Rec::default());
+        let _conn = connect(params(slave.name().unwrap(), SerialLine::default()), ui.clone()).await.unwrap();
+        drop(master);
+        until(|| ui.closed.lock().unwrap().is_some()).await;
+        assert!(matches!(ui.closed.lock().unwrap().as_ref(), Some(DisconnectReason::Network(_))));
+    }
+
+    #[tokio::test]
+    async fn missing_port_is_not_found() {
+        let r = connect(params("/dev/cu.rak-gibt-es-nicht".into(), SerialLine::default()), Arc::new(Rec::default())).await;
+        assert!(matches!(r, Err(SerialError::NotFound(_))));
+        assert_eq!(SerialError::NotFound(String::new()).code(), "serial.not_found");
+    }
+}

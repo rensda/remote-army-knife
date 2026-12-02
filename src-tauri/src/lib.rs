@@ -19,6 +19,7 @@ pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
 pub mod rdp;
+pub mod serial;
 pub mod service;
 pub mod sessions_xml;
 pub mod settings;
