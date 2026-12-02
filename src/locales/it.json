@@ -93,7 +93,7 @@
       "not_connected": "La scheda non è connessa.",
       "disconnected": "La sessione remota è stata disconnessa.",
       "account_restricted": "L'account è bloccato, disattivato o la password è scaduta.",
-      "hyperv_vm": "L’host Hyper-V ha chiuso la connessione. Verifica che l’ID della VM sia corretto e che la VM sia in esecuzione.",
+      "hyperv_vm": "L’host Hyper-V ha chiuso la connessione. Verifica che l’ID della VM sia corretto e che la VM sia in esecuzione.\nDa eseguire sull’host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Accesso non riuscito: nome utente o password errati. L’account deve inoltre appartenere al gruppo Amministratori Hyper-V sull’host."
     },
     "vnc": {

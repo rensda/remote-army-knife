@@ -103,3 +103,9 @@ test("audit_texts_are_the_fixed_ones", () => {
   expect(lookup(de, "team.kind_AuditPolicy")).toBe("Aufbewahrung des Änderungsprotokolls");
   expect(lookup(de, "audit.limits")).toMatch(/^Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet\./);
 });
+
+test("the Hyper-V connect error names the PowerShell line to find the VM id", () => {
+  for (const [name, l] of Object.entries({ en, de, fr, es, it })) {
+    expect(lookup(l, "errors.rdp.hyperv_vm") as string, name).toContain("Get-VM | Select-Object Name, Id");
+  }
+});

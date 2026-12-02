@@ -93,7 +93,7 @@
       "not_connected": "Der Tab ist nicht verbunden.",
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
       "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen.",
-      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.",
+      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.\nAuf dem Host ausführen: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Anmeldung fehlgeschlagen: Benutzername oder Passwort falsch. Das Konto muss außerdem auf dem Host zur Gruppe Hyper-V-Administratoren gehören."
     },
     "vnc": {

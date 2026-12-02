@@ -93,7 +93,7 @@
       "not_connected": "The tab is not connected.",
       "disconnected": "The remote session was disconnected.",
       "account_restricted": "The account is locked, disabled or its password has expired.",
-      "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.",
+      "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.\nRun on the host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Login failed: wrong user name or password. The account must also be a member of the Hyper-V Administrators group on the host."
     },
     "vnc": {
