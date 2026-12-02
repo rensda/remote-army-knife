@@ -1,6 +1,8 @@
 // Tests for scripts/check-workflows.mjs (the workflow policy check). Plain Node asserts.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkWorkflow } from "./check-workflows.mjs";
 
@@ -59,6 +61,59 @@ const tests = {
   workflow_policy_reports_file_and_line() {
     const v = checkWorkflow(COMPLIANT.replace(`@${SHA}`, "@v4"), "ci.yml");
     assert.match(v[0], /^ci\.yml:\d+: unpinned-uses$/);
+  },
+  workflow_policy_fails_closed_on_job_permission_variants() {
+    const withPerm = (perm, id = "build") =>
+      COMPLIANT.replace("    runs-on: ubuntu-latest\n", `    runs-on: ubuntu-latest\n${perm}\n`).replace("  build:", `  ${id}:`);
+    const bad = (perm, rule, file = "ci.yml") => assert.ok(rules(withPerm(perm), file).includes(rule), perm);
+    bad('    permissions: "write-all"', "write-outside-allowed-job");
+    bad("    permissions: write-all", "write-outside-allowed-job");
+    bad("    permissions: read-all", "write-outside-allowed-job");
+    bad("    permissions: { contents: write }", "write-outside-allowed-job");
+    bad('    permissions:\n      contents: "write"', "unsupported-format");
+    bad("    permissions:\n      contents: write", "write-outside-allowed-job");
+    // inline form is accepted only for exactly an allowed right of an allowed job
+    const draft = withPerm("    permissions: { contents: write }", "draft");
+    assert.ok(!rules(draft, "release.yml").includes("write-outside-allowed-job"));
+    assert.ok(rules(withPerm("    permissions: { contents: write, issues: write }", "draft"), "release.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_rejects_quoted_job_ids_and_odd_indentation() {
+    assert.ok(rules(COMPLIANT.replace("  build:", '  "build":')).includes("unsupported-format"));
+    const four = COMPLIANT.replace("jobs:\n  build:", "jobs:\n    build:");
+    assert.ok(rules(four).includes("unsupported-format"));
+    assert.ok(rules(COMPLIANT.replace("  build:", "  build: {}")).includes("unsupported-format"));
+  },
+  workflow_policy_checks_uses_anywhere_on_the_line() {
+    const flow = COMPLIANT.replace("      - run: echo hi", "      - {uses: evil/x@v1}");
+    const r = rules(flow);
+    assert.ok(r.includes("foreign-action") && r.includes("unpinned-uses"));
+    const quoted = COMPLIANT.replace(`uses: actions/checkout@${SHA}`, `uses: "actions/checkout@${SHA}"`);
+    assert.ok(rules(quoted).includes("unsupported-format"));
+  },
+  workflow_policy_rejects_local_and_docker_actions() {
+    for (const u of ["./.github/actions/x", "docker://alpine:3"]) {
+      const t = COMPLIANT.replace("      - run: echo hi", `      - uses: ${u}`);
+      assert.ok(rules(t).includes("local-action"), u);
+    }
+  },
+  workflow_policy_requires_a_version_comment() {
+    assert.ok(rules(COMPLIANT.replace(" # v7.0.1", "")).includes("missing-version-comment"));
+    assert.ok(rules(COMPLIANT.replace(" # v7.0.1", " # pinned")).includes("missing-version-comment"));
+  },
+  workflow_policy_requires_persist_credentials_under_with() {
+    const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "        env:\n          persist-credentials: false\n");
+    assert.ok(rules(t).includes("checkout-persists-credentials"));
+  },
+  workflow_policy_cli_fails_without_workflow_files() {
+    const dir = mkdtempSync(join(tmpdir(), "rak-wf-"));
+    try {
+      const r = spawnSync(process.execPath, ["scripts/check-workflows.mjs", dir], { encoding: "utf8" });
+      assert.equal(r.status, 1);
+      const r2 = spawnSync(process.execPath, ["scripts/check-workflows.mjs", join(dir, "missing")], { encoding: "utf8" });
+      assert.equal(r2.status, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
   workflow_policy_accepts_every_real_workflow() {
     const dir = ".github/workflows";

@@ -26,11 +26,19 @@ for tool in "$@"; do
     echo "unknown tool: $tool (known: $KNOWN)" >&2
     exit 2
   fi
-  # `cargo install --list` prints `<crate> v<version>:` for every installed crate.
-  if cargo install --list | grep -qx "$tool v$version:"; then
-    echo "$tool $version already installed"
-  else
+  # Decide by what actually runs, not by cargo's install records: a restored ~/.cargo/bin cache
+  # has the binaries but not necessarily .crates.toml, and `cargo install` would then refuse
+  # to overwrite them. Missing or a different version -> install (--force over a stale binary).
+  sub="${tool#cargo-}"
+  [ "$tool" = tauri-cli ] && sub=tauri
+  found="$(cargo "$sub" --version 2>/dev/null || true)"
+  if [ -z "$found" ]; then
     echo "installing $tool $version"
     cargo install --locked "$tool" --version "=$version"
+  elif echo "$found" | grep -Eq "(^|[^0-9.])$version([^0-9.]|\$)"; then
+    echo "$tool $version already installed"
+  else
+    echo "replacing $tool ($found) with $version"
+    cargo install --locked --force "$tool" --version "=$version"
   fi
 done

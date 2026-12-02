@@ -1,6 +1,8 @@
 // Workflow policy check (plan 15). Line-based reader, no YAML dependency.
+// Fails closed: a form the reader does not fully understand is reported, not skipped.
 // Usage: node scripts/check-workflows.mjs [dir]   (default .github/workflows)
-// Prints one line per violation `<file>:<line>: <rule>` and exits 1 if there is any.
+// Prints one line per violation `<file>:<line>: <rule>` and exits 1 if there is any
+// (also when the directory holds no workflow file).
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,6 +22,7 @@ const ALLOWED_WRITES = {
 const indentOf = (l) => l.length - l.trimStart().length;
 const isBlank = (l) => l.trim() === "" || l.trim().startsWith("#");
 const stripComment = (l) => l.replace(/\s+#.*$/, "").trimEnd();
+const PIN = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 
 /** @returns {string[]} violations as `<file>:<line>: <rule>` */
 export function checkWorkflow(text, file) {
@@ -30,7 +33,9 @@ export function checkWorkflow(text, file) {
 
   let section = ""; // current top-level key
   let job = null; // current job id under `jobs:`
+  let firstJobLine = true;
   let permIndent = -1; // indent of the `permissions:` key being read (-1: not in one)
+  let permTop = false; // the block being read is the top-level one
   let topPermsSeen = false;
   let topPermsLine = 0;
   const topPermEntries = [];
@@ -46,72 +51,121 @@ export function checkWorkflow(text, file) {
       section = body.replace(/:.*$/, "");
       job = null;
       permIndent = -1;
+      firstJobLine = true;
       if (section === "permissions") {
         topPermsSeen = true;
         topPermsLine = i;
       }
-    } else if (section === "jobs" && ind === 2 && /^[\w-]+:\s*$/.test(body)) {
-      job = body.slice(0, -1);
-      permIndent = -1;
+    } else if (section === "jobs") {
+      if (ind <= 2 || firstJobLine) {
+        // every job id sits at indent 2 as a plain, unquoted `id:` line
+        if (ind !== 2 || !/^[\w-]+:\s*$/.test(body)) {
+          add(i, "unsupported-format");
+          job = null;
+        } else {
+          job = body.slice(0, -1);
+        }
+        firstJobLine = false;
+        permIndent = -1;
+      }
     }
 
     // permissions blocks
     if (permIndent >= 0 && ind <= permIndent) permIndent = -1;
     if (permIndent >= 0) {
-      const m = /^([\w-]+):\s*(\w+)$/.exec(body);
-      if (m) {
-        const entry = `${m[1]}: ${m[2]}`;
-        if (job === null) topPermEntries.push(entry);
-        else if (m[2] === "write" && !(ALLOWED_WRITES[name]?.[job] ?? []).includes(entry)) add(i, "write-outside-allowed-job");
+      const m = /^([\w-]+):\s*(read|write|none)$/.exec(body);
+      if (!m) {
+        add(i, "unsupported-format");
+      } else if (permTop) {
+        topPermEntries.push(`${m[1]}: ${m[2]}`);
+      } else if (m[2] === "write" && !(ALLOWED_WRITES[name]?.[job] ?? []).includes(`${m[1]}: ${m[2]}`)) {
+        add(i, "write-outside-allowed-job");
       }
-    } else if (/^permissions:/.test(body) && ind > 0 && job !== null) {
-      permIndent = ind;
-      if (/^permissions:\s*write-all/.test(body)) add(i, "write-outside-allowed-job");
-    } else if (ind === 0 && section === "permissions") {
-      permIndent = 0;
-      if (/^permissions:\s*write-all/.test(body)) add(i, "missing-top-permissions");
+    } else if (/^permissions:/.test(body)) {
+      const inline = body.slice("permissions:".length).trim();
+      if (ind === 0) {
+        if (inline) add(i, "missing-top-permissions");
+        else {
+          permIndent = 0;
+          permTop = true;
+        }
+      } else if (inline) {
+        if (!inlineAllowed(inline, ALLOWED_WRITES[name]?.[job] ?? [])) add(i, "write-outside-allowed-job");
+      } else {
+        permIndent = ind;
+        permTop = false;
+      }
     }
 
     if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
 
-    const u = /^(?:-\s+)?uses:\s*(\S+)/.exec(body);
-    if (u && !u[1].startsWith("./")) {
-      const [action, ref = ""] = u[1].split("@");
-      const owner = action.split("/")[0];
-      if (!/^[0-9a-f]{40}$/.test(ref)) add(i, "unpinned-uses");
-      if (owner !== "actions") add(i, "foreign-action");
-      if (action === "actions/checkout" && !stepHas(lines, i, /^persist-credentials:\s*false$/)) add(i, "checkout-persists-credentials");
+    // `uses:` anywhere on the line (block, after `- `, or flow style)
+    const u = /\buses:\s*(["']?)([^\s"',}]*)/.exec(body);
+    if (u) {
+      const value = u[2];
+      const flow = /[{[]/.test(body.slice(0, u.index));
+      if (u[1] || flow) add(i, "unsupported-format");
+      if (value.startsWith("./") || value.startsWith("docker:")) {
+        add(i, "local-action");
+      } else {
+        const [action, ref = ""] = value.split("@");
+        if (!/^[0-9a-f]{40}$/.test(ref)) add(i, "unpinned-uses");
+        if (action.split("/")[0] !== "actions") add(i, "foreign-action");
+        if (PIN.test(value) && !/#\s*v\d/.test(raw.slice(raw.indexOf("uses:")))) add(i, "missing-version-comment");
+      }
+      if (/^actions\/checkout@/.test(value) && !persistCredentialsOff(lines, i)) add(i, "checkout-persists-credentials");
     }
   }
 
   if (!topPermsSeen || topPermEntries.length !== 1 || topPermEntries[0] !== "contents: read") {
     add(topPermsSeen ? topPermsLine : 0, "missing-top-permissions");
   }
-  return dedupe(out);
+  return [...new Set(out)];
 }
 
-function dedupe(a) {
-  return [...new Set(a)];
+/** Inline permissions (`{ contents: write }`) pass only as exactly allowed rights of an allowed job. */
+function inlineAllowed(inline, allowed) {
+  const entries = inline.replace(/^\{|\}$/g, "").split(",").map((e) => e.trim().replace(/\s+/g, " "));
+  if (entries.length === 0 || entries.some((e) => !/^[\w-]+: write$/.test(e))) return false;
+  return entries.every((e) => allowed.includes(e));
 }
 
-/** Does the step containing line `at` have a line matching `re`? */
-function stepHas(lines, at, re) {
+/** Does the step containing line `at` have `persist-credentials: false` directly under its `with:`? */
+function persistCredentialsOff(lines, at) {
   let start = at;
   while (start > 0 && !/^\s*-\s/.test(lines[start])) start--;
   const dash = indentOf(lines[start]);
-  for (let i = start; i < lines.length; i++) {
-    if (i > start && !isBlank(lines[i]) && indentOf(lines[i]) <= dash) break;
-    if (re.test(stripComment(lines[i]).trim())) return true;
+  let withIndent = -1;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (isBlank(lines[i])) continue;
+    const ind = indentOf(lines[i]);
+    if (ind <= dash) break;
+    const body = stripComment(lines[i]).trim();
+    if (withIndent >= 0 && ind <= withIndent) withIndent = -1;
+    if (withIndent >= 0) {
+      if (/^persist-credentials:\s*false$/.test(body)) return true;
+    } else if (body === "with:") {
+      withIndent = ind;
+    }
   }
   return false;
 }
 
 function main() {
   const dir = process.argv[2] ?? ".github/workflows";
-  const violations = [];
-  for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort()) {
-    violations.push(...checkWorkflow(readFileSync(join(dir, f), "utf8"), f));
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort();
+  } catch (e) {
+    console.log(`${dir}: cannot read directory (${e.code ?? e.message})`);
+    process.exit(1);
   }
+  if (files.length === 0) {
+    console.log(`${dir}: no workflow files found`);
+    process.exit(1);
+  }
+  const violations = [];
+  for (const f of files) violations.push(...checkWorkflow(readFileSync(join(dir, f), "utf8"), f));
   for (const v of violations) console.log(v);
   process.exit(violations.length ? 1 : 0);
 }
