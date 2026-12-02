@@ -319,13 +319,13 @@ impl ChainMark {
 ///
 /// A mark inside the retained range must be found with the same hash. A mark below
 /// the retained range is accepted only when the first remaining entry really links to
-/// the anchor of the latest `Pruned` entry, and either (a) at least `MIN_ENTRIES`
-/// entries remain, or (b) the `Pruned` entry is more than `MIN_AGE_DAYS` newer than
-/// the mark.
+/// the anchor of the latest `Pruned` entry and at least `MIN_ENTRIES` entries remain:
+/// [`prune`] never leaves fewer, by count or by age, so a prune below that is not RAK's.
+/// The time a `Pruned` entry claims is not trusted (a PC's clock can be years off).
 ///
 /// Residual limit: someone with the master password who forges a plausible prune
-/// (at least `MIN_ENTRIES` entries kept, or only history older than `MIN_AGE_DAYS`
-/// removed) is not detected, but the forged `Pruned` entry stays visible in the log.
+/// (at least `MIN_ENTRIES` entries kept) is not detected, but the forged `Pruned` entry
+/// stays visible in the log.
 pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     if let Some(i) = first_break(log) {
         return ChainStatus::Broken { at_seq: log[i].seq };
@@ -341,27 +341,60 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
             ChainStatus::MarkMissing { mark_seq: m.seq }
         };
     }
-    if let (true, Some((pruned, aseq, ahash))) = (anchored, anchor) {
+    if let (true, Some((_, aseq, ahash))) = (anchored, anchor) {
         let hash_ok = m.seq != aseq || m.hash == ahash;
         let big_enough = log.len() >= MIN_ENTRIES as usize;
-        let old_enough = pruned.at_ms.saturating_sub(m.at_ms) > i64::from(MIN_AGE_DAYS) * DAY_MS;
-        if hash_ok && (big_enough || old_enough) {
+        if hash_ok && big_enough {
             return ChainStatus::Ok;
         }
     }
     ChainStatus::MarkMissing { mark_seq: m.seq }
 }
 
-/// Removes the oldest entries beyond `max_entries` or older than `max_age_days`
-/// (`now_ms - at_ms > max_age_days * 86_400_000`). The newest entry always stays, so
-/// the log is never empty. Returns the `Pruned` entry for the caller to chain; its
-/// `fields` carry `anchor_seq` and `anchor_hash` (hex) of the last removed entry.
-pub fn prune(log: &mut Vec<AuditEntry>, policy: &AuditPolicy, now_ms: i64) -> Option<PendingEntry> {
-    let max_age_ms = i64::from(policy.max_age_days) * DAY_MS;
-    let by_count = log.len().saturating_sub(policy.max_entries as usize);
-    let by_age = log.iter().take_while(|e| now_ms.saturating_sub(e.at_ms) > max_age_ms).count();
-    let n = by_count.max(by_age).min(log.len().saturating_sub(1));
-    if n == 0 {
+/// The time age pruning measures from when `writer` writes at `now_ms` to a file whose log
+/// is `log` (before its own entries are chained): the time of the newest entry another
+/// writer made (of the newest entry, without one), and never later than `now_ms`. A PC
+/// whose clock runs ahead (wrong BIOS year, a skewed VM) thus prunes by the team's time,
+/// also after its own entries carry its wrong time; a clock behind only prunes less.
+pub fn age_reference(log: &[AuditEntry], writer: &str, now_ms: i64) -> i64 {
+    let newest = log.iter().rev().find(|e| e.who != writer).or(log.last());
+    newest.map_or(now_ms, |e| e.at_ms.min(now_ms))
+}
+
+/// When the count limit is exceeded, prune this share of it more (hysteresis), so a
+/// `Pruned` entry is written once per batch, not on every save at the limit.
+const BATCH_DIVISOR: usize = 10;
+
+/// Removes the oldest entries in batches, so that a `Pruned` entry stays rare:
+/// - by count: once the log holds more than `max_entries`, down to 90 % of it;
+/// - by age: once the oldest entry is older than `max_age_days` plus a tenth of it (at
+///   least a day), every entry older than `max_age_days`, measured from `age_ref_ms`
+///   ([`age_reference`]: `age_ref_ms - at_ms > max_age_days * 86_400_000`).
+///
+/// Never below `MIN_ENTRIES` entries, whatever the policy says (the check of the other PCs,
+/// [`verify`], relies on it); held there, it waits until a batch of `MIN_ENTRIES / 10` can
+/// go. With a `max_entries` near `MIN_ENTRIES` the log may exceed it by that batch. Returns
+/// the `Pruned` entry for the caller to chain; its `fields` carry `anchor_seq` and
+/// `anchor_hash` (hex) of the last removed entry.
+pub fn prune(log: &mut Vec<AuditEntry>, policy: &AuditPolicy, age_ref_ms: i64) -> Option<PendingEntry> {
+    let floor = MIN_ENTRIES as usize;
+    let len = log.len();
+    let cap = (policy.max_entries as usize).max(floor);
+    let batch = (cap / BATCH_DIVISOR).max(1);
+    let low = cap.saturating_sub(batch).max(floor);
+    let high = cap.max(low.saturating_add(batch));
+    let by_count = if len > high { len - low } else { 0 };
+    let max_age_ms = i64::from(policy.max_age_days).saturating_mul(DAY_MS);
+    let slack_ms = (max_age_ms / BATCH_DIVISOR as i64).max(DAY_MS);
+    let older = |e: &AuditEntry, limit: i64| age_ref_ms.saturating_sub(e.at_ms) > limit;
+    let by_age = if log.first().is_some_and(|e| older(e, max_age_ms.saturating_add(slack_ms))) {
+        log.iter().take_while(|e| older(e, max_age_ms)).count()
+    } else {
+        0
+    };
+    let wanted = by_count.max(by_age);
+    let n = wanted.min(len.saturating_sub(floor));
+    if n == 0 || (n < wanted && n < floor / BATCH_DIVISOR) {
         return None;
     }
     let removed: Vec<AuditEntry> = log.drain(..n).collect();
@@ -375,6 +408,17 @@ pub fn prune(log: &mut Vec<AuditEntry>, policy: &AuditPolicy, now_ms: i64) -> Op
         fields: vec![change("anchor_seq", anchor.seq.to_string()), change("anchor_hash", hex(&anchor.hash))],
         note: Some(format!("{n} entries removed")),
     })
+}
+
+/// One write's audit work on `log` (the file's log as it will be written): `entries`
+/// chained as `who` at `now_ms`, then pruned with `policy` (age measured from the
+/// [`age_reference`] of the log before these entries) and the `Pruned` entry chained too.
+pub fn seal(log: &mut Vec<AuditEntry>, entries: Vec<PendingEntry>, policy: &AuditPolicy, who: &str, now_ms: i64) {
+    let age_ref = age_reference(log, who, now_ms);
+    chain(log, entries, who, now_ms);
+    if let Some(pruned) = prune(log, policy, age_ref) {
+        chain(log, vec![pruned], who, now_ms);
+    }
 }
 
 /// A changed field that is not secret.
@@ -713,77 +757,85 @@ mod tests {
         assert_eq!(verify(&log[..3], Some(&mark)), ChainStatus::MarkMissing { mark_seq: 5 });
     }
 
+    /// Gives entry `i` of `log` the time `at(i)` and chains it again.
+    fn restamp(log: &mut [AuditEntry], at: impl Fn(usize) -> i64) {
+        for i in 0..log.len() {
+            log[i].at_ms = at(i);
+            log[i].prev = if i == 0 { GENESIS } else { log[i - 1].hash };
+            log[i].hash = entry_hash(&log[i]);
+        }
+    }
+
     #[test]
-    fn prune_by_count_and_age_keeps_newest_and_logs_anchor() {
-        // by count
-        let mut log = log_of(10);
-        let removed_last = log[3].clone();
-        let p = prune(&mut log, &policy(730, 6), 2_000).expect("pruned");
-        assert_eq!(log.len(), 6);
-        assert_eq!(log[0].seq, 5);
-        assert_eq!(log.last().unwrap().seq, 10);
+    fn prune_by_count_in_batches_and_logs_anchor() {
+        // At the cap nothing goes; above it, down to 90 % of it.
+        let mut log = log_of(2_000);
+        assert!(prune(&mut log, &policy(730, 2_000), 2_000).is_none(), "at the cap");
+        let mut log = log_of(2_001);
+        let removed_last = log[200].clone();
+        let p = prune(&mut log, &policy(730, 2_000), 2_000).expect("pruned");
+        assert_eq!(log.len(), 1_800);
+        assert_eq!(log[0].seq, 202);
+        assert_eq!(log.last().unwrap().seq, 2_001);
         assert_eq!(p.action, AuditAction::Pruned);
         let get = |n: &str| p.fields.iter().find(|f| f.field == n).unwrap().new.clone().unwrap();
-        assert_eq!(get("anchor_seq"), "4");
+        assert_eq!(get("anchor_seq"), "201");
         assert_eq!(get("anchor_hash"), hex(&removed_last.hash));
         assert!(p.fields.iter().all(|f| !f.secret));
         chain(&mut log, vec![p], "alice", 2_000);
         assert_eq!(verify(&log, None), ChainStatus::Ok);
 
-        // by age: entries 1..=3 are old, 4 and 5 are recent
-        let mut log = log_of(5);
-        for i in 0..5 {
-            if i >= 3 {
-                log[i].at_ms = 99 * DAY_MS;
-            }
-            log[i].prev = if i == 0 { [0; 32] } else { log[i - 1].hash };
-            log[i].hash = entry_hash(&log[i]);
-        }
-        let p = prune(&mut log, &policy(90, 50_000), 100 * DAY_MS).expect("pruned");
-        assert_eq!(log.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4, 5]);
-        chain(&mut log, vec![p], "alice", 100 * DAY_MS);
+        // At MIN_ENTRIES the batch lies above the cap: up to 1,100, then down to 1,000.
+        let mut log = log_of(1_100);
+        assert!(prune(&mut log, &policy(730, MIN_ENTRIES), 2_000).is_none());
+        let mut log = log_of(1_101);
+        assert!(prune(&mut log, &policy(730, MIN_ENTRIES), 2_000).is_some());
+        assert_eq!(log.len(), MIN_ENTRIES as usize);
+        // A policy below the minimum (a crafted vault) counts as the minimum.
+        let mut log = log_of(1_050);
+        assert!(prune(&mut log, &policy(730, 5), 2_000).is_none());
+        assert_eq!(log.len(), 1_050);
+    }
+
+    #[test]
+    fn prune_by_age_in_batches() {
+        // 300 entries of day 0, 1,200 of day 800; at most 730 days (plus a tenth before it acts).
+        let mut log = log_of(1_500);
+        restamp(&mut log, |i| if i < 300 { 0 } else { 800 * DAY_MS });
+        assert!(prune(&mut log.clone(), &policy(730, 50_000), 802 * DAY_MS).is_none(), "within the slack");
+        let p = prune(&mut log, &policy(730, 50_000), 804 * DAY_MS).expect("pruned");
+        assert_eq!(log.len(), 1_200);
+        assert_eq!(log[0].seq, 301);
+        chain(&mut log, vec![p], "alice", 804 * DAY_MS);
         assert_eq!(verify(&log, None), ChainStatus::Ok);
-
-        // nothing to prune
-        let mut log = log_of(3);
+        // Nothing old: nothing goes.
+        let mut log = log_of(1_200);
         assert!(prune(&mut log, &policy(730, 50_000), 2_000).is_none());
-        assert_eq!(log.len(), 3);
-
-        // the newest entry always stays
-        let mut log = log_of(3);
-        assert!(prune(&mut log, &policy(90, 50_000), 1_000 * DAY_MS).is_some());
-        assert_eq!(log.len(), 1);
+        // Held at MIN_ENTRIES, it waits for a batch of a tenth of it.
+        let mut log = log_of(1_050);
+        restamp(&mut log, |_| 0);
+        assert!(prune(&mut log, &policy(MIN_AGE_DAYS, 50_000), 1_000 * DAY_MS).is_none());
+        let mut log = log_of(1_100);
+        restamp(&mut log, |_| 0);
+        assert!(prune(&mut log, &policy(MIN_AGE_DAYS, 50_000), 1_000 * DAY_MS).is_some());
+        assert_eq!(log.len(), MIN_ENTRIES as usize);
     }
 
     #[test]
     fn mark_below_logged_anchor_is_ok() {
-        let mut log = log_of(10);
+        let mut log = log_of(1_200);
         let mark = mk(&log[1]);
-        let p = prune(&mut log, &policy(730, 5), 2_000).unwrap();
+        let p = prune(&mut log, &policy(730, MIN_ENTRIES), 2_000).unwrap();
         chain(&mut log, vec![p], "alice", 100 * DAY_MS);
         assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
         // a mark above the anchor that is gone is still missing
-        let gone = ChainMark { seq: 7, hash: [7; 32], at_ms: 1_000 };
-        assert_eq!(verify(&log, Some(&gone)), ChainStatus::MarkMissing { mark_seq: 7 });
+        let gone = ChainMark { seq: 700, hash: [7; 32], at_ms: 1_000 };
+        assert_eq!(verify(&log, Some(&gone)), ChainStatus::MarkMissing { mark_seq: 700 });
         // a forged first entry that does not match the anchor is broken
         let mut forged = log.clone();
         forged[0].prev = [9; 32];
         forged[0].hash = entry_hash(&forged[0]);
         assert_eq!(verify(&forged, None), ChainStatus::Broken { at_seq: forged[0].seq });
-    }
-
-    #[test]
-    fn old_mark_below_anchor_ok_by_age() {
-        let mut log = log_of(10);
-        let mark = mk(&log[1]);
-        let p = prune(&mut log, &policy(730, 5), 2_000).unwrap();
-        // pruned less than 90 days after the mark, few entries remain: not enough
-        chain(&mut log, vec![p], "alice", 80 * DAY_MS);
-        assert_eq!(verify(&log, Some(&mark)), ChainStatus::MarkMissing { mark_seq: 2 });
-        let mut log2 = log_of(10);
-        let p2 = prune(&mut log2, &policy(730, 5), 2_000).unwrap();
-        chain(&mut log2, vec![p2], "alice", 91 * DAY_MS);
-        assert_eq!(verify(&log2, Some(&mark)), ChainStatus::Ok);
     }
 
     #[test]
@@ -794,6 +846,74 @@ mod tests {
         chain(&mut log, vec![p], "alice", 2_000);
         assert!(log.len() >= MIN_ENTRIES as usize);
         assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn age_prune_never_drops_below_min_entries() {
+        let mut log = log_of(1_500);
+        assert!(prune(&mut log, &policy(MIN_AGE_DAYS, 50_000), 1_000 * DAY_MS).is_some());
+        assert_eq!(log.len(), MIN_ENTRIES as usize, "all are expired, the newest MIN_ENTRIES stay");
+        let mut small = log_of(900);
+        assert!(prune(&mut small, &policy(MIN_AGE_DAYS, 50_000), 1_000 * DAY_MS).is_none());
+        assert_eq!(small.len(), 900);
+    }
+
+    #[test]
+    fn fifty_saves_at_the_default_cap_write_one_pruned_entry() {
+        let cap = AuditPolicy::default().max_entries as usize;
+        let mut log = Vec::new();
+        chain(&mut log, (0..cap).map(|i| pend(&format!("s{i}"))).collect(), "bob", 1_000);
+        for i in 0..50 {
+            seal(&mut log, vec![pend(&format!("save{i}"))], &AuditPolicy::default(), "alice", 2_000 + i);
+        }
+        let pruned = log.iter().filter(|e| e.action == AuditAction::Pruned).count();
+        assert_eq!(pruned, 1, "one batch, not one per save");
+        assert!(pruned * 1_000 < log.len(), "a tiny share");
+        assert!(log.len() <= cap && log.len() >= cap - cap / 10);
+        assert_eq!(verify(&log, None), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn a_future_clock_prunes_by_the_team_time() {
+        // 3,000 entries by bob over days 0..700, then alice, whose clock says day 5000,
+        // saves twice: her second save sees her own future entry last, but age is measured
+        // from bob's newest entry, so nothing goes.
+        let mut log = log_of(3_000);
+        for e in &mut log {
+            e.who = "bob".into();
+        }
+        restamp(&mut log, |i| i as i64 * 700 / 3_000 * DAY_MS);
+        let mark = mk(log.last().unwrap());
+        for i in 0..2 {
+            seal(&mut log, vec![pend(&format!("f{i}"))], &AuditPolicy::default(), "alice", 5_000 * DAY_MS);
+        }
+        assert_eq!(log.len(), 3_002, "nothing pruned by alice's clock");
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
+        // bob, whose clock is right (day 1001), prunes what is older than 730 days by his time.
+        seal(&mut log, vec![pend("b")], &AuditPolicy::default(), "bob", 1_001 * DAY_MS);
+        assert!(log.len() < 3_003 && log.len() >= MIN_ENTRIES as usize);
+        assert!(log.iter().filter(|e| e.who == "bob" && e.action != AuditAction::Pruned).all(|e| 1_001 * DAY_MS - e.at_ms <= 730 * DAY_MS));
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn prune_below_min_entries_is_flagged_whatever_its_time() {
+        // A prune that leaves fewer than MIN_ENTRIES is one RAK never writes: a mark below
+        // its anchor is missing, even when the Pruned entry claims to be years later.
+        let mut log = log_of(10);
+        let mark = mk(&log[1]);
+        let removed: Vec<AuditEntry> = log.drain(..5).collect();
+        let fake = PendingEntry {
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: anchor_fields(&removed[4].seq.to_string(), &removed[4].hash),
+            note: None,
+        };
+        chain(&mut log, vec![fake], "future@pc", 5_000 * DAY_MS);
+        assert_eq!(verify(&log, None), ChainStatus::Ok, "the chain itself links");
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::MarkMissing { mark_seq: 2 });
     }
 
     fn anchor_fields(seq: &str, hash: &[u8; 32]) -> Vec<FieldChange> {
@@ -904,27 +1024,33 @@ mod tests {
         let after = entry(0, 0, top.hash, AuditAction::Changed, vec![]);
         assert_eq!(verify(std::slice::from_ref(&top), Some(&lo)), ChainStatus::MarkMissing { mark_seq: 1 });
         assert_eq!(verify(&[top.clone(), after], None), ChainStatus::Broken { at_seq: 0 });
-        // a sound pruned log whose Pruned entry is at i64::MIN and a mark at i64::MAX
-        let mut ok = log_of(10);
-        let p = prune(&mut ok, &policy(730, 5), 2_000).unwrap();
+        // a sound pruned log whose Pruned entry is at i64::MIN or i64::MAX: its time plays no part
+        let full = log_of(1_200);
+        let mut ok = full.clone();
+        let p = prune(&mut ok, &policy(730, MIN_ENTRIES), 2_000).unwrap();
         chain(&mut ok, vec![p], "alice", i64::MIN);
-        let old = ChainMark { at_ms: i64::MAX, ..mk(&log_of(10)[1]) };
-        assert_eq!(verify(&ok, Some(&old)), ChainStatus::MarkMissing { mark_seq: 2 });
+        let old = ChainMark { at_ms: i64::MAX, ..mk(&full[1]) };
+        assert_eq!(verify(&ok, Some(&old)), ChainStatus::Ok);
         let ancient = ChainMark { at_ms: i64::MIN, ..old };
-        let mut late = log_of(10);
-        let p = prune(&mut late, &policy(730, 5), 2_000).unwrap();
+        let mut late = full.clone();
+        let p = prune(&mut late, &policy(730, MIN_ENTRIES), 2_000).unwrap();
         chain(&mut late, vec![p], "alice", i64::MAX);
-        assert_eq!(verify(&late, Some(&ancient)), ChainStatus::Ok, "saturates to 'old enough'");
+        assert_eq!(verify(&late, Some(&ancient)), ChainStatus::Ok);
 
-        // prune: ages from i64::MIN up to now = i64::MAX and the reverse
-        let mut log = vec![entry(1, i64::MIN, GENESIS, AuditAction::Changed, vec![])];
-        let second = entry(2, i64::MAX, log[0].hash, AuditAction::Changed, vec![]);
-        log.push(second);
+        // prune: ages from i64::MIN up to now = i64::MAX and the reverse, limits at u32::MAX
+        let mut log = log_of(2_000);
+        restamp(&mut log, |i| if i < 600 { i64::MIN } else { i64::MAX });
         let mut a = log.clone();
         assert!(prune(&mut a, &policy(MIN_AGE_DAYS, u32::MAX), i64::MAX).is_some());
-        assert_eq!(a.len(), 1);
+        assert_eq!(a.len(), 1_400);
         let mut b = log.clone();
         assert!(prune(&mut b, &policy(u32::MAX, u32::MAX), i64::MIN).is_none());
+        let mut c = log.clone();
+        assert!(prune(&mut c, &policy(0, 0), i64::MAX).is_some());
+        assert_eq!(c.len(), MIN_ENTRIES as usize, "never below the minimum");
+        assert_eq!(age_reference(&log, "alice", i64::MIN), i64::MIN);
+        assert_eq!(age_reference(&log, "bob", i64::MAX), i64::MAX);
+        assert_eq!(age_reference(&[], "bob", 5), 5);
         // chaining onto seq u64::MAX does not panic
         let mut c = vec![entry(u64::MAX, 0, GENESIS, AuditAction::Changed, vec![])];
         chain(&mut c, vec![pend("x")], "alice", 0);

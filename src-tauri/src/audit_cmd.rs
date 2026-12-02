@@ -133,11 +133,12 @@ pub fn check_policy(max_age_days: u32, max_entries: u32) -> Res<()> {
     Ok(())
 }
 
-/// How many entries the retention `new` would remove from `log` at `now_ms`.
-pub fn would_go(log: &[AuditEntry], new: &AuditPolicy, now_ms: i64) -> usize {
+/// How many entries the retention `new` would remove from `log` when `writer` saves at
+/// `now_ms` (as [`audit::seal`] prunes: in batches, never below the minimum).
+pub fn would_go(log: &[AuditEntry], new: &AuditPolicy, writer: &str, now_ms: i64) -> usize {
     let mut copy = log.to_vec();
-    audit::prune(&mut copy, new, now_ms);
-    log.len() - copy.len()
+    audit::prune(&mut copy, new, audit::age_reference(log, writer, now_ms));
+    log.len().saturating_sub(copy.len())
 }
 
 /// Text of the core's own question before a retention is lowered: German and English
@@ -271,9 +272,15 @@ mod tests {
         assert!(check_policy(90, 1000).is_ok());
         assert_eq!(check_policy(89, 1000).unwrap_err().code, "input.invalid");
         assert_eq!(check_policy(90, 999).unwrap_err().code, "input.invalid");
-        let log = sample();
-        let p = AuditPolicy { max_age_days: 730, max_entries: 2, modified_ms: 0, modified_by: None };
-        assert_eq!(would_go(&log, &p, 5000), 2);
-        assert_eq!(log.len(), 4, "the log itself is untouched");
+        let p = AuditPolicy { max_age_days: 730, max_entries: 2_000, modified_ms: 0, modified_by: None };
+        assert_eq!(would_go(&sample(), &p, "alice", 5000), 0, "never below the minimum");
+        let mut log = Vec::new();
+        chain(&mut log, (0..2_001).map(|i| pend("x", i, vec![])).collect(), "bob", 1000);
+        assert_eq!(would_go(&log, &p, "alice", 5000), 201, "down to 90 % of the limit");
+        assert_eq!(log.len(), 2_001, "the log itself is untouched");
+        let year = 365 * 86_400_000;
+        let aged = AuditPolicy { max_age_days: 90, max_entries: 50_000, ..p };
+        assert_eq!(would_go(&log, &aged, "alice", 10 * year), 0, "age counts from bob's newest entry");
+        assert_eq!(would_go(&log, &aged, "bob", 10 * year), 0);
     }
 }

@@ -1365,15 +1365,15 @@ fn pending_events_wait_for_a_successful_write() {
 #[test]
 fn prune_runs_on_save_and_logs_anchor() {
     let dir = tempfile::tempdir().unwrap();
-    let (p, s1, _) = team_vault(dir.path());
+    let policy = AuditPolicy { max_age_days: 730, max_entries: 2_000, modified_ms: 1, modified_by: None };
+    let (p, s1) = team_vault_with_log(dir.path(), 1_999, "b@pc2", now_ms() - 86_400_000, 1, policy);
     let mut a = opened_by(&p, "a@pc1");
-    a.data.audit_policy = Some(AuditPolicy { max_age_days: 730, max_entries: 4, modified_ms: 1, modified_by: None });
-    for i in 0..6 {
+    for i in 0..2 {
         find_mut(&mut a, s1).host = format!("h{i}.example");
         a.save().unwrap();
     }
     let d = on_disk(&p, "pw");
-    assert_eq!(d.audit.len(), 5, "4 kept + the Pruned entry");
+    assert_eq!(d.audit.len(), 1_801, "down to 90 % of the limit + the Pruned entry");
     let last = d.audit.last().unwrap();
     assert_eq!((last.action, last.kind, last.who.as_str()), (AuditAction::Pruned, AuditKind::Vault, "a@pc1"));
     let anchor = last.fields.iter().find(|f| f.field == "anchor_seq").unwrap().new.clone().unwrap();
@@ -1519,4 +1519,68 @@ fn audit_size_and_save_time() {
     let max = times.iter().max().unwrap();
     println!("AUDIT-MEASURE: audit_entries_on_disk={count} sessions=2000 file_bytes={size} ({:.2} MiB) first_save={first:?} later_saves={times:?} max={max:?}", size as f64 / 1_048_576.0);
     assert!(*max < Duration::from_secs(2) && first < Duration::from_secs(2), "a save takes more than 2 s");
+}
+
+/// A team vault whose log holds `n` entries by `who`, the i-th at `start + i * step` ms.
+fn team_vault_with_log(dir: &Path, n: u64, who: &str, start: i64, step: i64, policy: AuditPolicy) -> (PathBuf, Uuid) {
+    let p = vault_path(dir);
+    let s1 = session("s1");
+    let id = s1.id;
+    let mut log = Vec::new();
+    for i in 0..n {
+        let pending = PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: Some(id),
+            name: "s1".into(),
+            fields: vec![],
+            note: None,
+        };
+        al::chain(&mut log, vec![pending], who, start + i as i64 * step);
+    }
+    let data = VaultData { vault_id: Some(Uuid::new_v4()), sessions: vec![s1], audit: log, audit_policy: Some(policy), ..VaultData::default() };
+    UnlockedVault::create_with(&p, "pw", kdf(), data).unwrap();
+    (p, id)
+}
+
+#[test]
+fn saves_at_the_cap_prune_in_batches() {
+    // I2: at the limit, a save used to add one Pruned entry each time. 50 saves at the cap
+    // now leave at most one, and the log never drops below MIN_ENTRIES.
+    let dir = tempfile::tempdir().unwrap();
+    let policy = AuditPolicy { max_age_days: 730, max_entries: al::MIN_ENTRIES, modified_ms: 1, modified_by: None };
+    let n = u64::from(al::MIN_ENTRIES) + 99;
+    let (p, s1) = team_vault_with_log(dir.path(), n, "b@pc2", now_ms() - 86_400_000, 1, policy);
+    let mut a = opened_by(&p, "a@pc1");
+    for i in 0..50 {
+        find_mut(&mut a, s1).host = format!("h{i}.example");
+        a.save().unwrap();
+    }
+    let d = on_disk(&p, "pw");
+    let pruned = d.audit.iter().filter(|e| e.action == AuditAction::Pruned).count();
+    assert!(pruned <= 1, "{pruned} Pruned entries after 50 saves at the cap");
+    assert!(pruned * 100 <= d.audit.len(), "Pruned entries are a small share");
+    assert!(d.audit.len() >= al::MIN_ENTRIES as usize);
+    assert_eq!(al::verify(&d.audit, None), ChainStatus::Ok);
+}
+
+#[test]
+fn a_clock_ahead_of_the_log_does_not_wipe_it() {
+    // I3: the team's log ends five years before this PC's clock (a PC whose clock is years
+    // ahead sees exactly this). Its saves must not prune the history by age.
+    let dir = tempfile::tempdir().unwrap();
+    let year = 365 * 86_400_000i64;
+    let policy = AuditPolicy::default();
+    let n = 3_000u64;
+    let start = now_ms() - 6 * year;
+    let (p, s1) = team_vault_with_log(dir.path(), n, "b@pc2", start, year / n as i64, policy);
+    let mut a = opened_by(&p, "a@pc1");
+    for i in 0..2 {
+        find_mut(&mut a, s1).host = format!("h{i}.example");
+        a.save().unwrap();
+    }
+    let d = on_disk(&p, "pw");
+    assert_eq!(d.audit.len(), n as usize + 2, "nothing pruned by age");
+    assert!(d.audit.iter().all(|e| e.action != AuditAction::Pruned));
+    assert_eq!(d.audit[0].seq, 1);
 }

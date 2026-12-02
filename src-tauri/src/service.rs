@@ -1050,7 +1050,7 @@ impl VaultService {
             return Ok(None);
         }
         let new = AuditPolicy { max_age_days, max_entries, ..current };
-        Ok(Some(audit_cmd::would_go(&v.base().audit, &new, now_ms())))
+        Ok(Some(audit_cmd::would_go(&v.base().audit, &new, &writer_name(), now_ms())))
     }
 
     /// Sets the retention and saves (like any change, so the format-4 question applies). The

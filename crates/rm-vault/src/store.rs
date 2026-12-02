@@ -490,8 +490,8 @@ impl UnlockedVault {
     /// or ours without a merge), all with `self.writer` and `now`: own changes from `base`
     /// to `data` (with the change note), the queued events, then `extra` (events of this
     /// write only). Then the log is pruned with `data`'s policy and the `Pruned` entry
-    /// chained too. Under the write lock, before encoding; the queue is cleared only once
-    /// the file is written ([`Self::written`]).
+    /// chained too ([`audit::seal`]). Under the write lock, before encoding; the queue is
+    /// cleared only once the file is written ([`Self::written`]).
     fn seal_audit(&self, data: &mut VaultData, now: i64, extra: Vec<PendingEntry>) {
         let mut entries = audit::own_changes(&self.base, data, &self.data);
         if let Some((note, records)) = &self.change_note {
@@ -501,11 +501,8 @@ impl UnlockedVault {
         }
         entries.extend(self.events.iter().cloned());
         entries.extend(extra);
-        audit::chain(&mut data.audit, entries, &self.writer, now);
         let policy = data.audit_policy.clone().unwrap_or_default();
-        if let Some(pruned) = audit::prune(&mut data.audit, &policy, now) {
-            audit::chain(&mut data.audit, vec![pruned], &self.writer, now);
-        }
+        audit::seal(&mut data.audit, entries, &policy, &self.writer, now);
     }
 
     /// The state in memory as it is to be written without a merge: the log is the one we
