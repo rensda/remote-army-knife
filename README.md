@@ -64,7 +64,7 @@ Every release provides:
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.6.0_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.5.1_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
@@ -81,7 +81,7 @@ The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an App
 Check the download against `SHA256SUMS-macos.txt` first:
 
 ```sh
-shasum -a 256 RAK_1.6.0_universal.dmg
+shasum -a 256 RAK_1.5.1_universal.dmg
 ```
 
 Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
