@@ -251,6 +251,7 @@
     "sftp": "SFTP · {{target}}",
     "scp": "Modalità SCP · {{target}}",
     "telnet": "Telnet · {{target}}",
+    "serial": "Seriale · {{target}}",
     "unencrypted": "⚠ Non cifrato",
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificato ✔ (CA)",

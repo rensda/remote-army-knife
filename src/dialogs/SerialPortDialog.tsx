@@ -8,7 +8,7 @@ import type { PortInfo } from "../types";
 interface Props {
   sessionId: string;
   /** The port was saved for this PC: connect now. */
-  onChosen: () => void;
+  onChosen: (port: string) => void;
   onCancel: () => void;
 }
 
@@ -37,7 +37,7 @@ export default function SerialPortDialog({ sessionId, onChosen, onCancel }: Prop
     setError(null);
     try {
       await api.serialSetPort(sessionId, port);
-      onChosen();
+      onChosen(port);
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "unknown");
       setBusy(false);

@@ -547,8 +547,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       {portDialog && tab.sessionId && (
         <SerialPortDialog
           sessionId={tab.sessionId}
-          onChosen={() => {
+          onChosen={(port) => {
             setPortDialog(false);
+            update(tab.id, { info: { target: port } });
             connect();
           }}
           onCancel={() => {
