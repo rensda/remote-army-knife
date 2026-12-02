@@ -16,6 +16,7 @@
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "release:mac": "bash scripts/release-macos.sh",
     "release:sign": "cargo run --release -p rak-sign -- sign",
+    "release:finish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-finish.ps1",
     "translations": "node scripts/translations-table.mjs"
   },
   "dependencies": {
