@@ -28,6 +28,11 @@ encrypted vault file** protected by a master password, so you can carry it anywh
   - Writes are atomic and keep a `.bak` copy.
   - Locks automatically when idle, on Win+L / screen lock (⌃⌘Q) on macOS, and on sleep.
   - "Copy password" clears the clipboard after 30 s and stays out of clipboard history.
+- **Team vault:** several people work in the same vault on a network share at the same time. Changes are merged per record and appear on the other PCs within 3 seconds, and conflicts ask whose version to keep. Rollback protection refuses an older copy put back on the share. See [Team vault on a network drive](#team-vault-on-a-network-drive).
+- **Change log:** who changed what and when, inside the encrypted vault, protected by a hash chain that warns when entries this PC has seen are rewritten or deleted. Filters, a history per session, and CSV/JSON export. Secrets appear only as "changed". See [Change log (audit)](#change-log-audit).
+- **Session tree:** folders with 10 icons and 8 colours shared with the team, a personal "Favoriten" folder at the top, collapsed folders remembered, and a sidebar you hide with one button or Ctrl+Shift+B (⌘⇧B).
+- **XML import and export:** edit larger network structures in a plain text editor and import them in one go, with a preview, line-numbered errors and an optional sync that also deletes. The file never holds passwords or keys. See [Import and export (XML)](#import-and-export-xml).
+- **Signed updates:** RAK checks GitHub for new versions and installs them only after verifying an Ed25519-signed file list, also from the unlock screen. See [Updates](#updates).
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
 - **Session recording (SSH, Telnet):** readable text files named after host and time, stored passwords masked.
@@ -95,6 +100,10 @@ From version 1.4 RAK can update itself.
   latest release, at most once every 12 hours. If there is a newer version, the status bar shows
   "Version … available" with "View". Nothing pops up, and errors stay silent. You can also check by
   hand: Help → "Check for updates…".
+- **Before unlocking (1.5.1):** the unlock screen has "Check for updates…" next to "Open other
+  vault…", shows "Version … available" when the start check found one, and offers "Update now…"
+  right below the message "This vault was created by a newer version…". So a vault that a colleague
+  already saved with a newer RAK never locks you out of the update.
 - **Setting:** "Check for updates on start" in the Settings (on by default). Switch it off and
   RAK only checks when you ask it to.
 - **What is sent:** a normal HTTPS request to GitHub (`api.github.com`, and `github.com` and its
