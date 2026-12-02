@@ -19,7 +19,7 @@ concurrency:
 jobs:
   check-windows:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,11 +38,12 @@ jobs:
             cargo-${{ runner.os }}-
       - run: npm ci
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
+        shell: bash
       - run: npm run check
 
   check-macos:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,4 +62,5 @@ jobs:
             cargo-${{ runner.os }}-
       - run: npm ci
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
+        shell: bash
       - run: npm run check
