@@ -175,12 +175,12 @@ Several people can open the same vault from a shared folder (SMB share or mapped
 - Put the vault file on the share and open it in RAK as usual, each with the master password.
 - A change by a colleague appears after at most 3 seconds. Open tabs keep running.
 - Saves are merged per session, folder, credential and known host. If you both changed the same record, RAK shows a dialog and you choose whose version to keep.
-- Favorites, saved font sizes and the Telnet warning confirmation are personal: they stay in your local settings.
+- Favorites, saved font sizes, the Telnet warning confirmation, collapsed folders and the sidebar state are personal: they stay in your local settings.
 - On the first save with RAK 1.2, RAK asks once to convert the vault for team use. Everyone in the team needs RAK 1.2 once the vault is converted; RAK 1.1 and older refuse to open it.
 - Next to the vault RAK keeps the `.bak` copy, a `.lock` file (which PC or Mac has it open) and, briefly while saving, a `.writing` file. None of them contains secrets.
 - **Share permissions:** give write access on the share to your team only, never to "Everyone" ("Jeder"). Anyone who can write there can block saving by holding the write lock, and can put an older copy of the vault in place.
 - **Rollback protection (RAK 1.3):** each PC remembers the newest state of the vault it has seen. If the file on the share is older (an old copy put back, a restored snapshot), RAK does not take it over and does not merge with it. You can write your own state back ("Meinen Stand zurückschreiben"), or restore a backup on purpose (File → "Aus Sicherung wiederherstellen…"). A file that uses an earlier master password is not opened at all. The only way past that is deliberate: "Gemerkten Stand dieser Datei vergessen" (forget the remembered state of this file), which RAK confirms in a window of its own. Use it only if the file was replaced legitimately. This only takes full effect once everyone in the team runs RAK 1.3; RAK 1.2 does not check.
-- **Confirmations from RAK itself:** five steps ask in a window of RAK's core, not in the page: forgetting a remembered state, opening an older file, restoring a backup, trusting a changed SSH host key, and sending a stored password to a target a colleague created or changed. A compromised page cannot do these five alone. It can still do what the page offers anyway: show or copy a stored password, edit a session (a target you change in the editor counts as confirmed, so a page can also confirm a colleague's target by saving twice), write your state back after a rollback, and accept a changed RDP certificate or an unknown host key. Saving a colleague's session in the editor confirms nothing unless you change its target.
+- **Confirmations from RAK itself:** these steps ask in a window of RAK's core, not in the page: forgetting a remembered state, opening an older file, restoring a backup, trusting a changed SSH host key, sending a stored password to a target a colleague (or an import) created or changed, an import that deletes sessions or removes stored passwords or keys, lowering the change-log retention, "Hinweis gesehen" in the change log, and installing an update. A compromised page cannot do these alone. It can still do what the page offers anyway: show or copy a stored password, edit a session (a target you change in the editor counts as confirmed, so a page can also confirm a colleague's target by saving twice), write your state back after a rollback, and accept a changed RDP certificate or an unknown host key. Saving a colleague's session in the editor confirms nothing unless you change its target.
 
 ## Sidebar
 
@@ -205,7 +205,8 @@ File → "Änderungsprotokoll…" shows who changed what in the vault, and when.
 
 - **What is recorded:** creating, changing, deleting and moving folders, sessions, credentials and known hosts; and vault events (master password changed, restore from backup, "Meinen Stand zurückschreiben", switch to format 4, import, pruning of the log, "Hinweis gesehen"). A change lists the names of the changed fields and, for harmless fields, old → new (for example `host`). Passwords, keys and passphrases only appear as "changed", never with a value, hash or length.
 - **Not recorded:** favourites, reading, unlocking, exports. Changes you took over from a colleague are not logged again; each entry comes from the PC that made the change.
-- **Dialog:** columns for time, user@PC, action, kind, name and fields; filters for user, period and session; export of the filtered list as CSV or JSON.
+- **Dialog:** columns for time, user@PC, action, kind, name and fields; filters for user and period, plus a text filter over names, users, actions and field names; export as CSV or JSON (the export follows the user and period filters, not the text filter).
+- **History of one session:** right-click a session → "Verlauf…" shows only that session's entries, also those from before a rename; its export holds only that session.
 - **Retention:** by default 730 days and 50,000 entries; older entries are pruned in batches (a tenth of the limit at a time), and each pruning is logged. The log never shrinks below 1,000 entries, and age counts from the team's newest entry, so one PC with a wrong clock cannot erase the history. "Aufbewahrung…" in the dialog changes this; the minimum is 90 days and 1,000 entries. Lowering a limit asks in a window of RAK itself and is logged.
 - **Integrity check:** the entries form a hash chain inside the encrypted vault. Each PC remembers the newest entry it has seen. If an entry this PC already saw is rewritten or deleted, the dialog and the status bar show a warning. The remembered mark does not move until you press "Hinweis gesehen" (confirmed in a window of RAK itself), which writes a "check acknowledged" entry. Each PC acknowledges for itself.
 - **Honest limits:**
@@ -275,8 +276,14 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
   A changed SSH key is refused.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
-- Parsers for server data are fuzzed (`fuzz/`). Dependencies are checked with `cargo audit`,
-  `cargo deny` and `npm audit` on every build.
+- Parsers for server data and the XML import are fuzzed (`fuzz/`).
+- Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
+  on every push and pull request (Windows and macOS), and once a week even without changes;
+  Dependabot proposes updates, which are merged only by hand.
+- Updates are installed only with a valid Ed25519 signature from a key that never leaves the
+  maintainer's PC. From the first CI-built release on, every file also carries a build provenance
+  attestation, see [Verify a download](#verify-a-download).
+- To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - Details: [`docs/superpowers/specs/2026-11-28-remote-manager-design.md`](docs/superpowers/specs/2026-11-28-remote-manager-design.md),
   review: [`docs/superpowers/security/2026-11-29-review.md`](docs/superpowers/security/2026-11-29-review.md).
 
@@ -423,7 +430,7 @@ Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
 RAK is free. If it helps you, you can support it voluntarily via [PayPal](https://paypal.me/reneleitner)
 (also in RAK under Help → About, with a QR code). You get nothing extra for it; RAK stays the same for everyone.
 
-Missing a feature or found a Bug? Write to [rene@leitner.live](mailto:rene@leitner.live?subject=RAK%20Feature%20Request)
+Missing a feature or found a bug? For security problems, please use [SECURITY.md](SECURITY.md) instead. Otherwise write to [rene@leitner.live](mailto:rene@leitner.live?subject=RAK%20Feature%20Request)
 or use "Send a feature request" in Help → About.
 
 ## Licence
