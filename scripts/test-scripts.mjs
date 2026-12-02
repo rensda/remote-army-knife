@@ -11,8 +11,20 @@ import { join } from "node:path";
 
 let failed = 0;
 
+/**
+ * The environment for Windows PowerShell 5.1 (`powershell`). Started from PowerShell 7 (as
+ * on GitHub's Windows runners), it inherits pwsh's PSModulePath and then cannot load its own
+ * modules (Get-FileHash not found). Without PSModulePath it rebuilds its default.
+ */
+function windowsPowerShellEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (k.toUpperCase() === "PSMODULEPATH") delete out[k];
+  return out;
+}
+
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { stdio: "inherit" });
+  const env = cmd === "powershell" ? windowsPowerShellEnv() : process.env;
+  const r = spawnSync(cmd, args, { stdio: "inherit", env });
   if (r.error) {
     console.error(r.error.message);
     failed++;
@@ -39,7 +51,7 @@ if (process.platform === "win32") {
 
 /** The environment without anything that could trigger (or hide) the guard. */
 function cleanEnv() {
-  const env = { ...process.env };
+  const env = windowsPowerShellEnv();
   for (const k of Object.keys(env)) {
     if (k === "RAK_UPDATE_TEST_URL" || k === "CARGO_FEATURES" || k.toUpperCase().startsWith("TAURI_")) delete env[k];
   }
