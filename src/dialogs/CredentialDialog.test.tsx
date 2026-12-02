@@ -76,3 +76,21 @@ test("save_label_names_the_shared_entry", () => {
   render(<CredentialDialog event={pw()} title="x" sharedEntry={{ name: "Domain-Admin", count: 3 }} onDone={() => {}} />);
   expect(screen.getByText(/Save in “Domain-Admin” – applies to all 3 sessions/)).toBeInTheDocument();
 });
+
+test("password dialog with a user field: pre-filled, editable, both values sent", async () => {
+  const ev = pw({
+    prompts: [
+      { text: "", echo: true },
+      { text: "", echo: false },
+    ],
+    defaults: ["rene", ""],
+  });
+  render(<CredentialDialog event={ev} title="mac" onDone={() => {}} />);
+  const user = screen.getByLabelText("User name");
+  expect(user).toHaveValue("rene");
+  expect(user).toHaveAttribute("type", "text");
+  await userEvent.clear(user);
+  await userEvent.type(user, "anna");
+  await userEvent.type(screen.getByLabelText("Password"), "pw{Enter}");
+  expect(api.promptAnswer).toHaveBeenCalledWith(3, { kind: "credentials", values: ["anna", "pw"], save: false });
+});

@@ -16,7 +16,7 @@ interface Props {
 /** Password, key passphrase or the server's keyboard-interactive prompts. */
 export default function CredentialDialog({ event, title, sharedEntry, onDone }: Props) {
   const { t } = useTranslation();
-  const [values, setValues] = useState<string[]>(() => event.prompts.map(() => ""));
+  const [values, setValues] = useState<string[]>(() => event.prompts.map((_, i) => event.defaults?.[i] ?? ""));
   const [save, setSave] = useState(false);
 
   const heading =
@@ -26,8 +26,12 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
         ? t("credentials.title_passphrase")
         : event.name || t("credentials.title_interactive");
 
-  const label = (text: string) =>
-    event.kind === "interactive" ? text.trim() : event.kind === "password" ? t("credentials.title_password") : t("credentials.title_passphrase");
+  // A password dialog with a user field (Mac sign-in): the echoed field is the user name.
+  const label = (text: string, echo: boolean) => {
+    if (event.kind === "interactive") return text.trim();
+    if (event.kind === "password") return echo ? t("editor.username") : t("credentials.title_password");
+    return t("credentials.title_passphrase");
+  };
 
   const finish = (answer: Parameters<typeof api.promptAnswer>[1]) => {
     api.promptAnswer(event.promptId, answer).catch(() => {});
@@ -48,13 +52,13 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
         {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
         {event.prompts.map((p, i) => (
           <label className="field" key={i}>
-            <span>{label(p.text)}</span>
+            <span>{label(p.text, p.echo)}</span>
             <input
               type={p.echo ? "text" : "password"}
               autoComplete="off"
               spellCheck={false}
               value={values[i]}
-              autoFocus={i === 0}
+              autoFocus={i === (event.defaults?.[0] ? event.prompts.length - 1 : 0)}
               onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
             />
           </label>

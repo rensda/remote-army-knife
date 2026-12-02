@@ -96,7 +96,7 @@
     "vnc": {
       "unreachable": "No se puede acceder al servidor VNC.",
       "timeout": "El servidor VNC no respondió a tiempo.",
-      "unsupported_security": "El servidor VNC exige un método de inicio de sesión no compatible (solo sin contraseña y contraseña VNC). RealVNC Server: en sus opciones, elija «Contraseña VNC» como autenticación. Compartir pantalla de Apple: indique el usuario de la cuenta de Mac en la sesión.",
+      "unsupported_security": "El servidor VNC exige un método de inicio de sesión no compatible (solo sin contraseña y contraseña VNC). RealVNC Server: en sus opciones, elija «Contraseña VNC» como autenticación.",
       "auth_failed": "Contraseña VNC incorrecta.",
       "no_password": "No se introdujo ninguna contraseña.",
       "refused": "El servidor VNC rechazó la conexión.",

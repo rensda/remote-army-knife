@@ -514,7 +514,8 @@ export type RdpInput =
 /** Events of a VNC tab (core → UI). */
 export type VncEvent =
   | { type: "connecting" }
-  | { type: "credentials"; promptId: number; failed: number }
+  /** `username`: not null = the prompt also asks for the user (Mac sign-in), pre-filled. */
+  | { type: "credentials"; promptId: number; failed: number; username: string | null }
   | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }
   | { type: "keyboard"; physical: boolean }
   | { type: "resized"; width: number; height: number }

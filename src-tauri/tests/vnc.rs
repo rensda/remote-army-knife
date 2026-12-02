@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use remote_manager_lib::desktop::clipboard::LocalClipboard;
-use remote_manager_lib::vnc::client::{connect, run, tcp_factory, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi};
+use remote_manager_lib::vnc::client::{connect, PasswordAnswer, run, tcp_factory, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi};
 use remote_manager_lib::vnc::VncParams;
 use rm_vault::VncQuality;
 use support::vnc_server::{start, Enc, Msg, Opts, Security, Server};
@@ -22,10 +22,10 @@ struct Ui {
 
 #[async_trait]
 impl VncUi for Ui {
-    async fn ask_password(&self, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+    async fn ask_password(&self, failed: u32, _user: Option<&str>) -> Option<PasswordAnswer> {
         self.asked.lock().unwrap().push(failed);
         let next = self.answers.lock().unwrap().remove(0);
-        next.map(|(p, s)| (Zeroizing::new(p.to_string()), s))
+        next.map(|(p, s)| PasswordAnswer { user: None, password: Zeroizing::new(p.to_string()), save: s })
     }
 }
 
