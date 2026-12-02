@@ -104,11 +104,18 @@ impl SerialConnection {
         let _ = self.tx.send(Cmd::Input { bytes: Zeroizing::new(bytes), echo: true });
     }
     /// A stored password: never shown, and followed by the line end of the session.
-    pub fn input_secret(&self, mut bytes: Zeroizing<Vec<u8>>) {
-        bytes.extend_from_slice(match self.line_end {
+    pub fn input_secret(&self, bytes: Zeroizing<Vec<u8>>) {
+        let end: &[u8] = match self.line_end {
             LineEnd::Cr => b"\r",
             LineEnd::CrLf => b"\r\n",
-        });
+        };
+        // Room for the line end first: growing the buffer later would leave a copy of the
+        // password in freed memory.
+        let mut with_end = Zeroizing::new(Vec::with_capacity(bytes.len() + end.len()));
+        with_end.extend_from_slice(&bytes);
+        with_end.extend_from_slice(end);
+        drop(bytes);
+        let bytes = with_end;
         let _ = self.tx.send(Cmd::Input { bytes, echo: false });
     }
     /// The terminal has rendered `bytes` of output (flow control).
@@ -121,6 +128,19 @@ impl SerialConnection {
     }
     pub fn close(&self) {
         let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+#[cfg(test)]
+impl SerialConnection {
+    /// A connection without a port; what it was asked to send can be read from the receiver.
+    pub(crate) fn detached(line_end: LineEnd) -> (Self, impl Fn() -> Option<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel::<Cmd>();
+        let take = move || match rx.try_recv() {
+            Ok(Cmd::Input { bytes, .. }) => Some(bytes.to_vec()),
+            _ => None,
+        };
+        (SerialConnection { tx, line_end }, take)
     }
 }
 

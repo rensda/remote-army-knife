@@ -2168,12 +2168,15 @@ pub fn serial_send_break(state: State<'_, AppState>, tab_id: String) -> Res<()> 
 /// `telnet_send_password` but without a target to confirm.
 #[tauri::command(async)]
 pub fn serial_send_password(state: State<'_, AppState>, tab_id: String) -> Res<()> {
-    let session_id = state.serial.with(&tab_id, |t| t.session_id.clone()).ok_or_else(serial_not_connected)?;
+    serial_send_password_in(&state, &tab_id)
+}
+
+/// The line end is added by the connection (the session's setting), not here.
+fn serial_send_password_in(state: &AppState, tab_id: &str) -> Res<()> {
+    let session_id = state.serial.with(tab_id, |t| t.session_id.clone()).ok_or_else(serial_not_connected)?;
     let password = state.svc().serial_password(&session_id)?;
-    let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() + 1));
-    bytes.extend_from_slice(password.as_bytes());
-    bytes.push(b'\r');
-    state.serial.with(&tab_id, move |t| t.conn.input_secret(bytes)).ok_or_else(serial_not_connected)
+    let bytes = Zeroizing::new(password.as_bytes().to_vec());
+    state.serial.with(tab_id, move |t| t.conn.input_secret(bytes)).ok_or_else(serial_not_connected)
 }
 
 #[tauri::command(async)]
@@ -2919,6 +2922,62 @@ mod path_tests {
         let confirmed = state.check_restore_revision(7).unwrap();
         assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "vault.locked");
         assert!(state.picked_backup.lock().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod serial_password_tests {
+    use super::*;
+    use crate::dto::{AuthInput, AuthKind, SerialLineDto, SessionInput, SessionOptionsDto};
+    use crate::serial::client::SerialConnection;
+    use rm_vault::{KdfParams, LineEnd, Protocol};
+
+    async fn sent(line_end: LineEnd) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.svc().vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let id = state
+            .svc()
+            .session_save(SessionInput {
+                id: None,
+                folder_id: None,
+                name: "console".into(),
+                protocol: Protocol::Serial,
+                host: String::new(),
+                port: 0,
+                username: None,
+                favorite: false,
+                notes: String::new(),
+                auth: AuthInput {
+                    kind: AuthKind::Password,
+                    password: Some("pw".into()),
+                    private_key: None,
+                    passphrase: None,
+                    credential_id: None,
+                },
+                options: SessionOptionsDto {
+                    serial: Some(SerialLineDto { line_end, ..SerialLineDto::default() }),
+                    ..SessionOptionsDto::default()
+                },
+                base_modified_ms: None,
+                overwrite: false,
+            })
+            .unwrap();
+        let (conn, take) = SerialConnection::detached(line_end);
+        state.serial.start("tab".into(), async move { Ok::<_, ()>(SerialTab { conn, session_id: id }) }, |_| {});
+        while state.serial.with("tab", |_| ()).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        serial_send_password_in(&state, "tab").unwrap();
+        let first = take().expect("one input");
+        assert!(take().is_none());
+        first
+    }
+
+    #[tokio::test]
+    async fn password_gets_the_line_end_once() {
+        assert_eq!(sent(LineEnd::Cr).await, b"pw\r");
+        assert_eq!(sent(LineEnd::CrLf).await, b"pw\r\n");
     }
 }
 
