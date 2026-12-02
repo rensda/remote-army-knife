@@ -123,3 +123,27 @@ test("mac_ctrl_alt_del_entry_shows_ctrl_option_forward_delete", () => {
   }
   expect(item(tabMenuItems(tab({ protocol: "rdp" }), ctx, actions(), t), "tabmenu.ctrl_alt_del")?.shortcut).toBeUndefined();
 });
+
+test("tab menu offers Break for serial only", () => {
+  const serial = tabMenuItems(tab({ protocol: "serial" }), ctx, actions(), t);
+  expect(labels(serial)).toContain("tabmenu.send_break");
+  expect(labels(serial)).toContain("tabmenu.send_password");
+  expect(labels(serial)).toContain("tabmenu.record_start");
+  for (const protocol of ["ssh", "telnet", "rdp", "vnc", "sftp"] as const) {
+    const l = labels(tabMenuItems(tab({ protocol }), ctx, actions(), t));
+    expect(l).not.toContain("tabmenu.send_break");
+    expect(l).not.toContain("tabmenu.send_password");
+  }
+});
+
+test("serial break and password are greyed out while not connected and send their commands", () => {
+  const off = tabMenuItems(tab({ protocol: "serial", state: "disconnected" }), ctx, actions(), t);
+  expect(item(off, "tabmenu.send_break")!.disabled).toBe(true);
+  expect(item(off, "tabmenu.send_password")!.disabled).toBe(true);
+  const a = actions();
+  const on = tabMenuItems(tab({ protocol: "serial" }), ctx, a, t);
+  item(on, "tabmenu.send_break")!.onSelect();
+  item(on, "tabmenu.send_password")!.onSelect();
+  expect(a.send).toHaveBeenCalledWith("sendBreak");
+  expect(a.send).toHaveBeenCalledWith("sendPassword");
+});

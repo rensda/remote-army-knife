@@ -9,6 +9,7 @@ import type {
   ImportPreview,
   ImportResult,
   LogTarget,
+  PortInfo,
   CredentialDto,
   CredentialInput,
   CredentialSaveResult,
@@ -250,6 +251,26 @@ export const api = {
   telnetClose: (tabId: string) => call<void>("telnet_close", { tabId }),
   /** The core types the stored password (+ Enter); it never passes through the UI. */
   telnetSendPassword: (tabId: string) => call<void>("telnet_send_password", { tabId }),
+
+  // Serial: same channels as Telnet. The port is per PC and never part of the session form.
+  serialListPorts: () => call<PortInfo[]>("serial_list_ports"),
+  /** An empty port forgets it. */
+  serialSetPort: (sessionId: string, port: string) => call<void>("serial_set_port", { sessionId, port }),
+  /** `serial.port_needed`: no port for this PC yet, the UI asks for one. */
+  serialConnect: (args: {
+    tabId: string;
+    sessionId: string;
+    cols: number;
+    rows: number;
+    data: Channel<ArrayBuffer>;
+    events: Channel<SshEvent>;
+  }) => call<void>("serial_connect", { ...args }),
+  serialInput: (tabId: string, data: string) => call<void>("serial_input", { tabId, data }),
+  serialAck: (tabId: string, bytes: number) => call<void>("serial_ack", { tabId, bytes }),
+  serialClose: (tabId: string) => call<void>("serial_close", { tabId }),
+  serialSendBreak: (tabId: string) => call<void>("serial_send_break", { tabId }),
+  /** The core types the stored password (+ Enter); it never passes through the UI. */
+  serialSendPassword: (tabId: string) => call<void>("serial_send_password", { tabId }),
 
   // RDP: width/height are the tab size in CSS pixels, dpr the devicePixelRatio.
   rdpConnect: (args: {

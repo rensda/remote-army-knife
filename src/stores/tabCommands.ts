@@ -8,7 +8,9 @@ export type TabCommand =
   | "fullscreen"
   | "recordStart"
   | "recordStop"
-  | "saveFontSize";
+  | "saveFontSize"
+  | "sendBreak"
+  | "sendPassword";
 
 type Listener = (cmd: TabCommand) => void;
 const listeners = new Map<string, Set<Listener>>();

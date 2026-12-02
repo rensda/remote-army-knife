@@ -22,7 +22,7 @@ export interface TabMenuContext {
   detached?: boolean;
 }
 
-const TERMINAL = ["ssh", "telnet"];
+const TERMINAL = ["ssh", "telnet", "serial"];
 const DESKTOP = ["rdp", "vnc"];
 
 /** Right-click menu of a tab: only the entries that make sense for its protocol and state. */
@@ -42,6 +42,12 @@ export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t
       ...(isMac() ? { shortcut: "⌃⌥⌦" } : {}),
     });
     items.push({ label: t("tabmenu.fullscreen"), onSelect: () => a.send("fullscreen") });
+  }
+  if (tab.protocol === "serial") {
+    items.push(
+      { label: t("tabmenu.send_break"), onSelect: () => a.send("sendBreak"), disabled: !connected },
+      { label: t("tabmenu.send_password"), onSelect: () => a.send("sendPassword"), disabled: !connected },
+    );
   }
   if (TERMINAL.includes(tab.protocol)) {
     items.push(

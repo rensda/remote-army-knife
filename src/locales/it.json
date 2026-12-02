@@ -130,6 +130,14 @@
       "cancelled": "Importazione annullata.",
       "stale": "Il file o il vault sono cambiati dopo l’anteprima. Aggiornare l’anteprima.",
       "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare."
+    },
+    "serial": {
+      "port_needed": "Per questa sessione non è ancora stata scelta una porta seriale su questo PC.",
+      "no_password": "Per questa sessione non è memorizzata alcuna password.",
+      "not_connected": "Non connesso.",
+      "not_found": "La porta seriale non è stata trovata. Il dispositivo è collegato?",
+      "busy": "La porta seriale è utilizzata da un altro programma.",
+      "io": "Si è verificato un errore sulla porta seriale."
     }
   },
   "welcome": {
@@ -357,7 +365,24 @@
     "log_dir_default": "Predefinita: Documenti\\RAK\\Logs",
     "log_hint": "Ogni connessione viene scritta in un file di testo con il nome dell'host, la data e l'ora. Il file non è cifrato: contiene ciò che mostra il server, compresi i comandi che il server rimanda. Le password salvate vengono mascherate.",
     "open_in_window": "Apri sempre in una finestra separata",
-    "credential_no_user": "Questa voce non ha un nome utente; viene usato quello inserito qui."
+    "credential_no_user": "Questa voce non ha un nome utente; viene usato quello inserito qui.",
+    "serial_port_hint": "La porta (ad es. COM3 o /dev/ttyUSB0) viene scelta per questo PC alla prima connessione.",
+    "serial_password_hint": "Mai inviata automaticamente, solo tramite «Invia password» nel menu della scheda.",
+    "serial_baud": "Velocità (baud)",
+    "serial_data_bits": "Bit di dati",
+    "serial_parity": "Parità",
+    "serial_parity_none": "Nessuna",
+    "serial_parity_even": "Pari",
+    "serial_parity_odd": "Dispari",
+    "serial_stop_bits": "Bit di stop",
+    "serial_flow": "Controllo di flusso",
+    "serial_flow_none": "Nessuno",
+    "serial_flow_rtscts": "Hardware (RTS/CTS)",
+    "serial_flow_xonxoff": "Software (XON/XOFF)",
+    "serial_line_end": "Fine riga con Invio",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Eco locale"
   },
   "folder": {
     "new_title": "Nuova cartella",
@@ -581,7 +606,9 @@
     "confirm_close_others": "Chiudere le altre schede? Verranno terminate {{count}} connessioni.",
     "ended": "Sessione terminata.",
     "fullscreen": "Schermo intero (F11)",
-    "open_in_window": "Apri in una nuova finestra"
+    "open_in_window": "Apri in una nuova finestra",
+    "send_break": "Invia Break",
+    "send_password": "Invia password"
   },
   "recording": {
     "active": "Session Log in corso",
@@ -809,5 +836,14 @@
       "password_removed": "La password salvata di «{{detail}}» verrà rimossa.",
       "key_removed": "La chiave salvata di «{{detail}}» verrà rimossa."
     }
+  },
+  "serial": {
+    "port_title": "Scegli la porta seriale",
+    "port_text": "Per questa sessione non è ancora stata scelta una porta su questo PC. La scelta viene salvata solo su questo PC.",
+    "port_none": "Il sistema non segnala porte seriali.",
+    "port_other": "Altra porta",
+    "port_other_placeholder": "ad es. COM3 o /dev/ttyUSB0",
+    "refresh": "Aggiorna",
+    "use_port": "Usa porta"
   }
 }

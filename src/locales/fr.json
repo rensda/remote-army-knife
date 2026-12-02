@@ -130,6 +130,14 @@
       "cancelled": "Importation annulée.",
       "stale": "Le fichier ou le coffre a changé depuis l’aperçu. Actualisez l’aperçu.",
       "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez."
+    },
+    "serial": {
+      "port_needed": "Aucun port série n’a encore été choisi pour cette session sur ce PC.",
+      "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
+      "not_connected": "Non connecté.",
+      "not_found": "Le port série est introuvable. L’appareil est-il branché ?",
+      "busy": "Le port série est utilisé par un autre programme.",
+      "io": "Une erreur s’est produite sur le port série."
     }
   },
   "welcome": {
@@ -357,7 +365,24 @@
     "log_dir_default": "Par défaut : Documents\\RAK\\Logs",
     "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués.",
     "open_in_window": "Toujours ouvrir dans une fenêtre séparée",
-    "credential_no_user": "Cette entrée n'a pas de nom d'utilisateur ; celui saisi ici est utilisé."
+    "credential_no_user": "Cette entrée n'a pas de nom d'utilisateur ; celui saisi ici est utilisé.",
+    "serial_port_hint": "Le port (p. ex. COM3 ou /dev/ttyUSB0) est choisi pour ce PC à la première connexion.",
+    "serial_password_hint": "Jamais envoyé automatiquement, uniquement via « Envoyer le mot de passe » dans le menu de l’onglet.",
+    "serial_baud": "Vitesse (bauds)",
+    "serial_data_bits": "Bits de données",
+    "serial_parity": "Parité",
+    "serial_parity_none": "Aucune",
+    "serial_parity_even": "Paire",
+    "serial_parity_odd": "Impaire",
+    "serial_stop_bits": "Bits d’arrêt",
+    "serial_flow": "Contrôle de flux",
+    "serial_flow_none": "Aucun",
+    "serial_flow_rtscts": "Matériel (RTS/CTS)",
+    "serial_flow_xonxoff": "Logiciel (XON/XOFF)",
+    "serial_line_end": "Fin de ligne avec Entrée",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Écho local"
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -581,7 +606,9 @@
     "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
     "ended": "Session terminée.",
     "fullscreen": "Plein écran (F11)",
-    "open_in_window": "Ouvrir dans une nouvelle fenêtre"
+    "open_in_window": "Ouvrir dans une nouvelle fenêtre",
+    "send_break": "Envoyer un Break",
+    "send_password": "Envoyer le mot de passe"
   },
   "recording": {
     "active": "Session Log en cours",
@@ -809,5 +836,14 @@
       "password_removed": "Le mot de passe enregistré de « {{detail}} » sera supprimé.",
       "key_removed": "La clé enregistrée de « {{detail}} » sera supprimée."
     }
+  },
+  "serial": {
+    "port_title": "Choisir le port série",
+    "port_text": "Aucun port n’a encore été choisi pour cette session sur ce PC. Le choix est enregistré sur ce PC uniquement.",
+    "port_none": "Le système ne signale aucun port série.",
+    "port_other": "Autre port",
+    "port_other_placeholder": "p. ex. COM3 ou /dev/ttyUSB0",
+    "refresh": "Actualiser",
+    "use_port": "Utiliser le port"
   }
 }

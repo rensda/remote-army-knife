@@ -4,17 +4,18 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { keepsChange, useVault } from "../stores/vault";
-import { PROTOCOLS, type CredentialDto, type FolderDto, type Protocol, type SecretField, type SessionOptions } from "../types";
+import { PROTOCOLS, type CredentialDto, type FolderDto, type Protocol, type SecretField, type SerialLine, type SessionOptions } from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
 /** Protocols that open a terminal and therefore have terminal options. */
-const TERMINAL_PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet"];
+const TERMINAL_PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "serial"];
 import {
   emptyForm,
   fromDetail,
   KEY_CAPABLE,
   onProtocolChange,
   rdpOptions,
+  serialOptions,
   vncOptions,
   toSessionInput,
   validate,
@@ -32,7 +33,10 @@ interface Props {
 type EditorTab = "general" | "auth" | "advanced" | "notes";
 const TABS: EditorTab[] = ["general", "auth", "advanced", "notes"];
 
-const PROTOCOL_LABEL = { ssh: "SSH", sftp: "SCP / SFTP", telnet: "Telnet", rdp: "RDP", vnc: "VNC" } as const;
+/** Common baud rates; a stored rate outside the list is kept. */
+const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+const PROTOCOL_LABEL = { ssh: "SSH", sftp: "SCP / SFTP", telnet: "Telnet", rdp: "RDP", vnc: "VNC", serial: "Serial", hyperv: "Hyper-V" } as const;
 
 /** Folder paths like "Kunde Müller / Server" for the folder picker. */
 function folderOptions(folders: FolderDto[]): { id: string; label: string }[] {
@@ -109,6 +113,9 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const keyCapable = KEY_CAPABLE.includes(form.protocol);
   const rdp = rdpOptions(form.options);
   const vnc = vncOptions(form.options);
+  const serial = form.protocol === "serial";
+  const line = serialOptions(form.options);
+  const setLine = <K extends keyof SerialLine>(k: K, v: SerialLine[K]) => setOpt("serial", { ...line, [k]: v });
   const sshSessions = useVault.getState().tree.sessions.filter((s) => s.protocol === "ssh");
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
@@ -270,6 +277,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </select>
             </label>
             {form.protocol === "telnet" && <p className="warn-text">{t("editor.telnet_insecure")}</p>}
+            {!serial && (
             <div className="row">
               <label className="field grow">
                 <span>{t("editor.host")}</span>
@@ -293,6 +301,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 {fieldError("port")}
               </label>
             </div>
+            )}
+            {serial && <p className="muted small">{t("editor.serial_port_hint")}</p>}
             <label className="field">
               <span>{t("editor.folder")}</span>
               <select value={form.folderId ?? ""} onChange={(e) => set("folderId", e.target.value || null)}>
@@ -366,6 +376,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </>
             ) : (
               <>
+            {!serial && (
             <label className="field">
               <span>{t("editor.username")}</span>
               <input
@@ -376,6 +387,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               />
               {form.protocol === "rdp" && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
             </label>
+            )}
             <label className="field">
               <span>{t("editor.auth_kind")}</span>
               <select
@@ -390,6 +402,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </select>
             </label>
             {form.authKind === "password" && secretInput("password", t("editor.password"))}
+            {serial && <p className="muted small">{t("editor.serial_password_hint")}</p>}
             {form.protocol === "vnc" && <p className="muted small">{t("editor.vnc_password_hint")}</p>}
             {form.authKind === "key" && (
               <>
@@ -522,6 +535,97 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             <label className="check">
               <input type="checkbox" checked={vnc.clipboard} onChange={(e) => setOpt("vncClipboard", e.target.checked)} />
               <span>{t("editor.rdp_clipboard")}</span>
+            </label>
+          </>
+        )}
+        {tab === "advanced" && serial && (
+          <>
+            <div className="row">
+              <label className="field grow">
+                <span>{t("editor.serial_baud")}</span>
+                <select
+                  aria-label={t("editor.serial_baud")}
+                  value={String(line.baud)}
+                  onChange={(e) => setLine("baud", Number(e.target.value))}
+                >
+                  {(BAUDS.includes(line.baud) ? BAUDS : [...BAUDS, line.baud].sort((a, b) => a - b)).map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field grow">
+                <span>{t("editor.serial_data_bits")}</span>
+                <select
+                  aria-label={t("editor.serial_data_bits")}
+                  value={String(line.dataBits)}
+                  onChange={(e) => setLine("dataBits", Number(e.target.value) as SerialLine["dataBits"])}
+                >
+                  {[5, 6, 7, 8].map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="row">
+              <label className="field grow">
+                <span>{t("editor.serial_parity")}</span>
+                <select
+                  aria-label={t("editor.serial_parity")}
+                  value={line.parity}
+                  onChange={(e) => setLine("parity", e.target.value as SerialLine["parity"])}
+                >
+                  <option value="none">{t("editor.serial_parity_none")}</option>
+                  <option value="even">{t("editor.serial_parity_even")}</option>
+                  <option value="odd">{t("editor.serial_parity_odd")}</option>
+                </select>
+              </label>
+              <label className="field grow">
+                <span>{t("editor.serial_stop_bits")}</span>
+                <select
+                  aria-label={t("editor.serial_stop_bits")}
+                  value={String(line.stopBits)}
+                  onChange={(e) => setLine("stopBits", Number(e.target.value) as SerialLine["stopBits"])}
+                >
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span>{t("editor.serial_flow")}</span>
+              <select
+                aria-label={t("editor.serial_flow")}
+                value={line.flow}
+                onChange={(e) => setLine("flow", e.target.value as SerialLine["flow"])}
+              >
+                <option value="none">{t("editor.serial_flow_none")}</option>
+                <option value="rtscts">{t("editor.serial_flow_rtscts")}</option>
+                <option value="xonxoff">{t("editor.serial_flow_xonxoff")}</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{t("editor.serial_line_end")}</span>
+              <select
+                aria-label={t("editor.serial_line_end")}
+                value={line.lineEnd}
+                onChange={(e) => setLine("lineEnd", e.target.value as SerialLine["lineEnd"])}
+              >
+                <option value="cr">{t("editor.serial_line_end_cr")}</option>
+                <option value="crlf">{t("editor.serial_line_end_crlf")}</option>
+              </select>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                aria-label={t("editor.serial_local_echo")}
+                checked={line.localEcho}
+                onChange={(e) => setLine("localEcho", e.target.checked)}
+              />
+              <span>{t("editor.serial_local_echo")}</span>
             </label>
           </>
         )}

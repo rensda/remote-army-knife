@@ -450,6 +450,7 @@ fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
             _ => None,
         },
         open_in_window: s.options.open_in_window,
+        serial: s.options.serial.clone().filter(|_| s.protocol == Protocol::Serial).map(Into::into),
     }
 }
 

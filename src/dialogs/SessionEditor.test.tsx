@@ -394,3 +394,38 @@ test("editor_shows_username_for_credential_without_username", async () => {
   await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
   expect(screen.queryByLabelText("User name")).not.toBeInTheDocument();
 });
+
+test("editor hides host and port for serial", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  expect(screen.getByLabelText("Host")).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  expect(screen.queryByLabelText("Host")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Port")).not.toBeInTheDocument();
+});
+
+test("serial editor saves the line values with host empty and port 0", async () => {
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  await user.selectOptions(screen.getByLabelText("Baud rate"), "115200");
+  await user.selectOptions(screen.getByLabelText("Parity"), "even");
+  await user.selectOptions(screen.getByLabelText("Flow control"), "rtscts");
+  await user.selectOptions(screen.getByLabelText("Line ending on Enter"), "crlf");
+  await user.click(screen.getByLabelText("Local echo"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      protocol: "serial",
+      host: "",
+      port: 0,
+      options: expect.objectContaining({
+        serial: { baud: 115200, dataBits: 8, parity: "even", stopBits: 1, flow: "rtscts", lineEnd: "crlf", localEcho: true },
+      }),
+    }),
+  );
+  expect(onClose).toHaveBeenCalled();
+});

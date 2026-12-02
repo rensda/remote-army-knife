@@ -44,6 +44,9 @@ pub struct SessionSummary {
     pub credential_id: Option<String>,
     /// Connect in a window of its own (session option).
     pub open_in_window: bool,
+    /// Serial sessions: the line settings, for the tree's "9600 8N1" instead of a host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<SerialLineDto>,
 }
 
 /// Per-session options as the UI sees them (camelCase); stored as

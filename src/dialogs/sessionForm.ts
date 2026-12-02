@@ -1,9 +1,11 @@
 import {
   DEFAULT_OPTIONS,
   DEFAULT_PORT,
+  DEFAULT_SERIAL,
   type AuthKind,
   type Protocol,
   type SessionDetail,
+  type SerialLine,
   type SessionInput,
   type RdpResolution,
   type SessionOptions,
@@ -73,23 +75,28 @@ export function fromDetail(d: SessionDetail): FormState {
 
 /** Keep a custom port; follow the default port if the user never changed it. */
 export function onProtocolChange(form: FormState, p: Protocol): FormState {
-  const port = form.port === DEFAULT_PORT[form.protocol] ? DEFAULT_PORT[p] : form.port;
+  // A serial line has no network port.
+  const port = p === "serial" ? 0 : form.port === DEFAULT_PORT[form.protocol] ? DEFAULT_PORT[p] : form.port;
   const keyAuth = form.authKind === "key" || form.authKind === "agent";
   const authKind = keyAuth && !KEY_CAPABLE.includes(p) ? "password" : form.authKind;
   // Outdated-algorithm switch only exists for SSH/SFTP.
-  const options = KEY_CAPABLE.includes(p) ? form.options : { ...form.options, legacyAlgorithms: false };
-  return { ...form, protocol: p, port, authKind, options };
+  let options = KEY_CAPABLE.includes(p) ? form.options : { ...form.options, legacyAlgorithms: false };
+  if (p === "serial") options = { ...options, serial: options.serial ?? { ...DEFAULT_SERIAL } };
+  else if (options.serial) options = { ...options, serial: undefined };
+  return { ...form, protocol: p, host: p === "serial" ? "" : form.host, port, authKind, options };
 }
 
 export function toSessionInput(form: FormState): SessionInput {
+  // A serial session has no host, port or user; the port of the line is picked per PC.
+  const serial = form.protocol === "serial";
   return {
     id: form.id,
     folderId: form.folderId,
     name: form.name.trim(),
     protocol: form.protocol,
-    host: form.host.trim(),
-    port: form.port,
-    username: form.username.trim() || null,
+    host: serial ? "" : form.host.trim(),
+    port: serial ? 0 : form.port,
+    username: serial ? null : form.username.trim() || null,
     favorite: form.favorite,
     notes: form.notes,
     auth: {
@@ -111,8 +118,10 @@ export type FormErrors = Partial<
 export function validate(form: FormState, sshSessionIds?: string[]): FormErrors {
   const e: FormErrors = {};
   if (!form.name.trim()) e.name = "required";
-  if (!form.host.trim()) e.host = "required";
-  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
+  if (form.protocol !== "serial") {
+    if (!form.host.trim()) e.host = "required";
+    if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
+  }
   const res = form.options.rdpResolution;
   if (form.protocol === "rdp" && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";
   const tunnel = form.options.vncTunnel;
@@ -137,6 +146,11 @@ export function rdpOptions(o: SessionOptions): {
 export function validRdpSize(width: number, height: number): boolean {
   const ok = (n: number) => Number.isInteger(n) && n >= 200 && n <= 8192;
   return ok(width) && ok(height) && width % 2 === 0;
+}
+
+/** Serial options with the core's defaults filled in (older data may lack them). */
+export function serialOptions(o: SessionOptions): SerialLine {
+  return { ...DEFAULT_SERIAL, ...o.serial };
 }
 
 /** VNC options with the core's defaults filled in (older sessions may lack them). */

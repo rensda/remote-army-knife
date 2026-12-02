@@ -130,6 +130,14 @@
       "cancelled": "Import abgebrochen.",
       "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
       "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
+    },
+    "serial": {
+      "port_needed": "Für diese Sitzung ist an diesem PC noch kein serieller Anschluss gewählt.",
+      "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",
+      "not_connected": "Nicht verbunden.",
+      "not_found": "Der serielle Anschluss wurde nicht gefunden. Ist das Gerät angeschlossen?",
+      "busy": "Der serielle Anschluss wird von einem anderen Programm verwendet.",
+      "io": "Am seriellen Anschluss ist ein Fehler aufgetreten."
     }
   },
   "welcome": {
@@ -357,7 +365,24 @@
     "log_dir_default": "Standard: Dokumente\\RAK\\Logs",
     "log_hint": "Jede Verbindung wird in eine Textdatei geschrieben, benannt nach Host, Datum und Uhrzeit. Die Datei ist nicht verschlüsselt: Sie enthält, was der Server anzeigt, auch Befehle, die der Server zurückgibt. Gespeicherte Passwörter werden maskiert.",
     "open_in_window": "Immer in eigenem Fenster öffnen",
-    "credential_no_user": "Dieser Eintrag hat keinen Benutzernamen; es gilt der hier eingetragene."
+    "credential_no_user": "Dieser Eintrag hat keinen Benutzernamen; es gilt der hier eingetragene.",
+    "serial_port_hint": "Der Anschluss (z. B. COM3 oder /dev/ttyUSB0) wird beim ersten Verbinden für diesen PC gewählt.",
+    "serial_password_hint": "Wird nie automatisch gesendet, nur über „Passwort senden“ im Tab-Menü.",
+    "serial_baud": "Baudrate",
+    "serial_data_bits": "Datenbits",
+    "serial_parity": "Parität",
+    "serial_parity_none": "Keine",
+    "serial_parity_even": "Gerade",
+    "serial_parity_odd": "Ungerade",
+    "serial_stop_bits": "Stoppbits",
+    "serial_flow": "Flusssteuerung",
+    "serial_flow_none": "Keine",
+    "serial_flow_rtscts": "Hardware (RTS/CTS)",
+    "serial_flow_xonxoff": "Software (XON/XOFF)",
+    "serial_line_end": "Zeilenende bei Eingabetaste",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Lokales Echo"
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -581,7 +606,9 @@
     "confirm_close_others": "Die anderen Tabs schließen? {{count}} Verbindungen werden beendet.",
     "ended": "Sitzung beendet.",
     "fullscreen": "Vollbild (F11)",
-    "open_in_window": "In neuem Fenster öffnen"
+    "open_in_window": "In neuem Fenster öffnen",
+    "send_break": "Break senden",
+    "send_password": "Passwort senden"
   },
   "recording": {
     "active": "Session Log läuft",
@@ -809,5 +836,14 @@
       "password_removed": "Das gespeicherte Passwort von „{{detail}}“ wird entfernt.",
       "key_removed": "Der gespeicherte Schlüssel von „{{detail}}“ wird entfernt."
     }
+  },
+  "serial": {
+    "port_title": "Serielle Schnittstelle wählen",
+    "port_text": "Für diese Sitzung ist an diesem PC noch kein Anschluss gewählt. Die Wahl wird nur auf diesem PC gespeichert.",
+    "port_none": "Das System meldet keine seriellen Schnittstellen.",
+    "port_other": "Anderer Anschluss",
+    "port_other_placeholder": "z. B. COM3 oder /dev/ttyUSB0",
+    "refresh": "Aktualisieren",
+    "use_port": "Anschluss verwenden"
   }
 }

@@ -254,3 +254,37 @@ test("collapsed folders come from the props and a toggle reports the new set", (
   fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
   expect(onCollapsedChange).toHaveBeenCalledWith(new Set());
 });
+
+test("serial session shows line summary instead of host", () => {
+  useVault.setState({
+    tree: {
+      folders: [],
+      sessions: [
+        {
+          ...session("s9", "console", null),
+          protocol: "serial",
+          host: "",
+          port: 0,
+          serial: { baud: 9600, dataBits: 8, parity: "none", stopBits: 1, flow: "none", lineEnd: "cr", localEcho: false },
+        },
+        { ...session("s8", "switch", null), protocol: "serial", host: "", port: 0 },
+      ],
+    },
+  });
+  render(
+    <SessionTree
+      searchRef={createRef<HTMLInputElement>()}
+      selection={null}
+      onSelect={vi.fn()}
+      onConnect={vi.fn()}
+      onQuickConnect={vi.fn()}
+      onContextMenu={vi.fn()}
+      onMoveSession={vi.fn()}
+      onMoveFolder={vi.fn()}
+      collapsed={new Set<string>()}
+      onCollapsedChange={vi.fn()}
+    />,
+  );
+  expect(screen.getAllByTitle("9600 8N1").length).toBeGreaterThan(0);
+  expect(screen.queryByTitle(":0")).toBeNull();
+});
