@@ -206,6 +206,7 @@ mod tests {
             clipboard: true,
             session_id: None,
             keyboard_layout: 0x0407,
+            vm_id: None,
         }
     }
 
@@ -253,6 +254,7 @@ mod channel_tests {
                     clipboard,
                     session_id: None,
                     keyboard_layout: 0,
+                    vm_id: None,
                 },
                 &split_account("u"),
                 "",

@@ -71,6 +71,7 @@ fn params(port: u16, password: Option<&str>) -> RdpParams {
         clipboard: false,
         session_id: None,
         keyboard_layout: 0,
+        vm_id: None,
     }
 }
 

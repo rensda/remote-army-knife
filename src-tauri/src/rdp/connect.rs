@@ -241,6 +241,16 @@ pub fn scrubbed_activation(
     )
 }
 
+/// Preconnection PDU version 2 (MS-RDPEPS 2.2.1.2) with `Id = 0` and `vm_id` as the string.
+pub fn preconnection_bytes(vm_id: &str) -> Vec<u8> {
+    let pdu = ironrdp_pdu::pcb::PreconnectionBlob {
+        version: ironrdp_pdu::pcb::PcbVersion::V2,
+        id: 0,
+        v2_payload: Some(vm_id.to_owned()),
+    };
+    ironrdp_core::encode_vec(&pdu).expect("encoding a preconnection PDU into a Vec cannot fail")
+}
+
 /// One network attempt: TCP, negotiation, TLS (policy via [`CertGate`]), then CredSSP and
 /// the rest of the connection sequence if a password is available.
 #[allow(clippy::too_many_arguments)]
@@ -277,6 +287,16 @@ async fn attempt_inner(
         Ok(Ok(t)) => t,
     };
     let _ = tcp.set_nodelay(true);
+    let mut tcp = tcp;
+    if let Some(vm) = &p.vm_id {
+        // Hyper-V names the VM in a Preconnection PDU that precedes the X.224 request.
+        use tokio::io::AsyncWriteExt;
+        let sent = async {
+            tcp.write_all(&preconnection_bytes(vm)).await?;
+            tcp.flush().await
+        };
+        sent.await.map_err(|e| RdpError::Protocol(e.to_string()))?;
+    }
     let client_addr = tcp.local_addr().map_err(|e| RdpError::Protocol(e.to_string()))?;
     let account = split_account(&username);
     // The real password goes in only after TLS is verified.
@@ -573,6 +593,7 @@ mod review_tests {
             clipboard: false,
             session_id: None,
             keyboard_layout: 0,
+            vm_id: None,
         };
         let account = split_account(&p.username);
         let with_pw = build_config(&p, &account, "Canary-pw-77", (1024, 768), 100);
@@ -623,5 +644,130 @@ mod username_tests {
         assert_eq!(*ui.log.lock().unwrap(), vec!["ask '' failed=0".to_string()]);
         assert_eq!(login.username, "CORP\\bob");
         assert!(!login.save, "typed user name: password is not saved to the session");
+    }
+}
+
+#[cfg(test)]
+mod preconnection_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn params(port: u16, vm_id: Option<&str>) -> RdpParams {
+        RdpParams {
+            host: "127.0.0.1".into(),
+            port,
+            username: "u".into(),
+            password: None,
+            resolution: rm_vault::RdpResolution::Fit,
+            color_depth: 32,
+            clipboard: false,
+            session_id: None,
+            keyboard_layout: 0,
+            vm_id: vm_id.map(str::to_owned),
+        }
+    }
+
+    /// Accepts one connection, reads what the client sends first and closes.
+    async fn first_bytes(vm_id: Option<&str>) -> Vec<u8> {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.unwrap().unwrap();
+            buf.truncate(n);
+            buf
+        });
+        let p = params(port, vm_id);
+        let setup: ChannelSetup = Arc::new(|c| c);
+        let _ = attempt(&p, (800, 600), 100, &NoUi, &setup, None, "u".into(), None).await;
+        server.await.unwrap()
+    }
+
+    struct NoUi;
+    #[async_trait]
+    impl RdpUi for NoUi {
+        async fn confirm_cert(&self, _: &str, _: u16, _: &CertAsk) -> bool {
+            false
+        }
+        async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
+            None
+        }
+        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn known_cert(&self, _: &str, _: u16) -> KnownCert {
+            KnownCert::default()
+        }
+    }
+
+    #[test]
+    fn preconnection_pdu_v2_layout() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let b = preconnection_bytes(vm);
+        let chars = vm.len() + 1; // 37 incl. NUL
+        let total = 16 + 2 + chars * 2;
+        assert_eq!(b.len(), total);
+        assert_eq!(&b[0..4], &(total as u32).to_le_bytes(), "cbSize");
+        assert_eq!(&b[4..8], &[0, 0, 0, 0], "Flags");
+        assert_eq!(&b[8..12], &[2, 0, 0, 0], "Version");
+        assert_eq!(&b[12..16], &[0, 0, 0, 0], "Id");
+        assert_eq!(&b[16..18], &(chars as u16).to_le_bytes(), "cchPCB");
+        let mut want: Vec<u8> = vm.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        want.extend_from_slice(&[0, 0]);
+        assert_eq!(&b[18..], &want[..]);
+    }
+
+    #[tokio::test]
+    async fn rdp_without_vm_sends_no_preconnection() {
+        let got = first_bytes(None).await;
+        assert_eq!(got.first(), Some(&0x03), "first byte is the X.224 TPKT header");
+    }
+
+    #[tokio::test]
+    async fn rdp_with_vm_sends_preconnection_first() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let want = preconnection_bytes(vm);
+        let got = first_bytes(Some(vm)).await;
+        assert!(got.starts_with(&want), "PCB is the first thing on the wire");
+    }
+
+    /// UI that trusts whatever certificate the host shows (probe only).
+    struct AcceptUi;
+    #[async_trait]
+    impl RdpUi for AcceptUi {
+        async fn confirm_cert(&self, host: &str, _: u16, ask: &CertAsk) -> bool {
+            eprintln!("hyperv_probe: certificate of {host} accepted, fingerprint {}", ask.fingerprint);
+            true
+        }
+        async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
+            None
+        }
+        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn known_cert(&self, _: &str, _: u16) -> KnownCert {
+            KnownCert::default()
+        }
+    }
+
+    /// Manual probe against a real Hyper-V host (port 2179). Run by hand, see row H0 of
+    /// docs/superpowers/spikes/2026-12-02-plan14-acceptance.md.
+    #[tokio::test]
+    #[ignore]
+    async fn hyperv_probe() {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(host), Some(vm), Some(user), Some(pass)) =
+            (var("RAK_HV_HOST"), var("RAK_HV_VM"), var("RAK_HV_USER"), var("RAK_HV_PASS"))
+        else {
+            eprintln!("hyperv_probe skipped: set RAK_HV_HOST, RAK_HV_VM, RAK_HV_USER and RAK_HV_PASS");
+            return;
+        };
+        let mut p = params(2179, Some(&vm));
+        p.host = host;
+        p.username = user;
+        p.password = Some(Zeroizing::new(pass));
+        let setup = super::super::config::channel_setup(None);
+        let (connected, _login) = connect(&p, (1024, 768), 100, &AcceptUi, setup)
+            .await
+            .unwrap_or_else(|e| panic!("hyperv_probe: connection failed: {}", e.code()));
+        eprintln!("hyperv_probe: connected, desktop {}x{}", connected.result.desktop_size.width, connected.result.desktop_size.height);
+        assert!(connected.result.desktop_size.width > 0);
     }
 }

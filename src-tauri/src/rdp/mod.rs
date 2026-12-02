@@ -18,6 +18,8 @@ pub struct RdpParams {
     pub session_id: Option<String>,
     /// Keyboard layout (KLID, e.g. 0x0407 German) sent to the server; 0 = server default.
     pub keyboard_layout: u32,
+    /// Hyper-V console: the VM (GUID) named in the Preconnection PDU sent before anything else.
+    pub vm_id: Option<String>,
 }
 
 pub mod cert;

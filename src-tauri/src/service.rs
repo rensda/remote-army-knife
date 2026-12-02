@@ -2481,6 +2481,7 @@ impl VaultService {
             clipboard: s.options.rdp_clipboard,
             session_id: Some(s.id.to_string()),
             keyboard_layout: 0,
+            vm_id: None,
         })
     }
 
@@ -2497,6 +2498,7 @@ impl VaultService {
             clipboard: o.rdp_clipboard,
             session_id: None,
             keyboard_layout: 0,
+            vm_id: None,
         })
     }
 
