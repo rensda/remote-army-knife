@@ -37,10 +37,6 @@ Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan
 - Rust 1.100.1 and the build tools (tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2, cargo-cyclonedx 0.5.10) are pinned.
 - New `SECURITY.md`: report vulnerabilities privately through the Security tab.
 
-### Not yet verified on real hardware
-
-Open rows of `docs/superpowers/spikes/2026-12-02-plan14-acceptance.md`: S1 (serial adapter on a Mac), S2 (same vault on Windows asks for the port), S3 (unplugging the adapter during a session), A1 (Mac Screen Sharing), H0 and H1 (Hyper-V, workgroup), H2 (Hyper-V, domain), K0 (Kerberos against a real domain) and F1 (RAK 1.5 refuses a format 5 vault).
-
 ## 1.5.1 – 2026-12-02
 
 Updates are reachable before unlocking. Vaults and settings are unchanged.
