@@ -1,6 +1,6 @@
 # Plan 15: Lieferkette – Releases bei GitHub bauen, frühe Warnungen
 
-**Status:** Entwurf, wartet auf Freigabe. Ansatz A und die Tag-Schutzregel vom Auftraggeber gewählt (2.12.2026). Plan 16 (aufgeschobene Härtungen) folgt nach dem Merge von Plan 14.
+**Status:** vom Auftraggeber freigegeben am 2.12.2026 („approved“). Ansatz A und die Tag-Schutzregel vom Auftraggeber gewählt (2.12.2026). Plan 16 (aufgeschobene Härtungen) folgt nach dem Merge von Plan 14.
 
 ## Warum
 
