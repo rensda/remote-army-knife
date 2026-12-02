@@ -37,6 +37,10 @@ Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan
 - Rust 1.100.1 and the build tools (tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2, cargo-cyclonedx 0.5.10) are pinned.
 - New `SECURITY.md`: report vulnerabilities privately through the Security tab.
 
+### Not yet verified on real hardware
+
+- The serial console on macOS (`/dev/cu.*` ports, Break) has not been tried with a real USB serial adapter on a Mac. On Windows it has (console, input and output, Break, unplugging during a session).
+
 ## 1.5.1 – 2026-12-02
 
 Updates are reachable before unlocking. Vaults and settings are unchanged.
