@@ -15,6 +15,7 @@ Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan
 ### Apple Screen Sharing
 
 - VNC security type 30: VNC sessions have a user field, and the password prompt asks for the user too. If a session has no user, or the Mac offers only type 2, RAK uses type 2.
+- Existing VNC sessions can change: if the server offers both types 2 and 30 and the session, or its stored login entry, has a user name, RAK now uses type 30 and sends the stored password as the Mac account password. To keep the classic VNC password, remove the user name from the session or the entry.
 - The password is protected against eavesdroppers. The picture is not encrypted, so the SSH tunnel hint stays.
 
 ### Hyper-V console
