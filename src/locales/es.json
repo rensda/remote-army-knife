@@ -93,7 +93,7 @@
       "disconnected": "La sesión remota se ha desconectado.",
       "account_restricted": "La cuenta está bloqueada, deshabilitada o su contraseña ha caducado.",
       "hyperv_vm": "El host de Hyper-V cerró la conexión. Compruebe que el ID de la VM es correcto y que la VM está en ejecución.",
-      "hyperv_denied": "La cuenta debe pertenecer al grupo Administradores de Hyper-V en el host."
+      "hyperv_auth_failed": "Error de inicio de sesión: usuario o contraseña incorrectos. Además, la cuenta debe pertenecer al grupo Administradores de Hyper-V en el host."
     },
     "vnc": {
       "unreachable": "No se puede acceder al servidor VNC.",

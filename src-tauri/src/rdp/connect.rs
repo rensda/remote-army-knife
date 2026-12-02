@@ -49,8 +49,9 @@ pub enum RdpError {
     Disconnected,
     /// Hyper-V host: the VM is unknown, not running, or the host closed after the PCB.
     HyperVVm,
-    /// Hyper-V host: the account may not connect to the VM (not a Hyper-V administrator).
-    HyperVDenied,
+    /// Hyper-V host: login refused. Same retry flow as [`RdpError::AuthFailed`]; the text adds the
+    /// Hyper-V Administrators hint, because nothing tells "denied" from "wrong password".
+    HyperVAuthFailed,
 }
 
 impl RdpError {
@@ -67,7 +68,7 @@ impl RdpError {
             RdpError::Protocol(_) => "rdp.protocol",
             RdpError::Disconnected => "rdp.disconnected",
             RdpError::HyperVVm => "rdp.hyperv_vm",
-            RdpError::HyperVDenied => "rdp.hyperv_denied",
+            RdpError::HyperVAuthFailed => "rdp.hyperv_auth_failed",
         }
     }
 }
@@ -377,7 +378,7 @@ async fn attempt_inner(
 /// reported with texts that name the account group and the VM.
 pub fn hyperv_error(hyperv: bool, e: RdpError) -> RdpError {
     match (hyperv, e) {
-        (true, RdpError::AuthFailed) => RdpError::HyperVDenied,
+        (true, RdpError::AuthFailed) => RdpError::HyperVAuthFailed,
         (true, RdpError::Protocol(_) | RdpError::Disconnected) => RdpError::HyperVVm,
         (_, e) => e,
     }
@@ -771,7 +772,7 @@ mod preconnection_tests {
     #[test]
     fn hyperv_errors_have_their_own_codes() {
         let hv = |e| hyperv_error(true, e);
-        assert_eq!(hv(RdpError::AuthFailed).code(), "rdp.hyperv_denied");
+        assert_eq!(hv(RdpError::AuthFailed).code(), "rdp.hyperv_auth_failed");
         assert_eq!(hv(RdpError::Protocol("x".into())).code(), "rdp.hyperv_vm");
         assert_eq!(hv(RdpError::Unreachable).code(), "rdp.unreachable");
         assert_eq!(hyperv_error(false, RdpError::AuthFailed).code(), "rdp.auth_failed");

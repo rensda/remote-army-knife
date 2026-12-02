@@ -400,13 +400,13 @@ fn parse_id(s: &str) -> Res<Uuid> {
     Uuid::parse_str(s).map_err(|_| CommandError::invalid())
 }
 
-/// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
 /// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).
 fn valid_vm_id(v: &str) -> bool {
     let v = v.trim();
     v.len() == 36 && Uuid::parse_str(v).is_ok()
 }
 
+/// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
 fn valid_rdp_options(o: &SessionOptionsDto) -> bool {
     let size_ok = match o.rdp_resolution {
         rm_vault::RdpResolution::Fit => true,

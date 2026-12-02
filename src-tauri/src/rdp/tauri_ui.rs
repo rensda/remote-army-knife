@@ -37,7 +37,7 @@ pub fn tab_after_failure(e: &RdpError, carried: TabCreds, session_id: Option<Str
     let keep = !matches!(
         e,
         RdpError::AuthFailed
-            | RdpError::HyperVDenied
+            | RdpError::HyperVAuthFailed
             | RdpError::NoPassword
             | RdpError::AccountRestricted
             | RdpError::CertRejected
