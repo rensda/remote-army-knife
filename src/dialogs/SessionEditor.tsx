@@ -414,7 +414,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 autoComplete="off"
                 spellCheck={false}
               />
-              {form.protocol === "rdp" && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
+              {(form.protocol === "rdp" || form.protocol === "hyperv") && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
               {form.protocol === "vnc" && <span className="muted small">{t("editor.vnc_user_hint")}</span>}
             </label>
             )}
@@ -449,7 +449,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
           </>
         )}
 
-        {tab === "advanced" && form.protocol === "rdp" && (
+        {tab === "advanced" && (form.protocol === "rdp" || form.protocol === "hyperv") && (
           <>
             <div className="row">
               <label className="field grow">

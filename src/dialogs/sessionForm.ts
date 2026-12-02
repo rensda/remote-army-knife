@@ -135,7 +135,7 @@ export function validate(form: FormState, sshSessionIds?: string[]): FormErrors 
     else if (!VM_ID.test(vm)) e.vm = "vm_invalid";
   }
   const res = form.options.rdpResolution;
-  if (form.protocol === "rdp" && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";
+  if ((form.protocol === "rdp" || form.protocol === "hyperv") && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";
   const tunnel = form.options.vncTunnel;
   if (form.protocol === "vnc" && tunnel && sshSessionIds && !sshSessionIds.includes(tunnel)) e.tunnel = "tunnel_missing";
   return e;

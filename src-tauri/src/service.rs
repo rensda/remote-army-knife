@@ -3184,6 +3184,19 @@ mod tests {
     }
 
     #[test]
+    fn hyperv_params_apply_the_rdp_options() {
+        let mut f = unlocked();
+        let mut i = hyperv("vm", Some(VM_A));
+        i.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 1280, height: 720 };
+        i.options.rdp_color_depth = 16;
+        i.options.rdp_clipboard = false;
+        let id = f.svc.session_save(i).unwrap();
+        let p = f.svc.rdp_params(&id, false).unwrap();
+        assert_eq!(p.resolution, rm_vault::RdpResolution::Fixed { width: 1280, height: 720 });
+        assert_eq!((p.color_depth, p.clipboard), (16, false));
+    }
+
+    #[test]
     fn hyperv_cert_trust_is_per_host() {
         let mut f = unlocked();
         let a = f.svc.session_save(hyperv("a", Some(VM_A))).unwrap();

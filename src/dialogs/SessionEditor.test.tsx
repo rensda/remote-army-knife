@@ -187,6 +187,18 @@ test("rdp login tab explains domain accounts", async () => {
   expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
 });
 
+test("hyperv shows the domain account hint and the rdp options, which the core applies", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  expect(screen.getByLabelText("Resolution")).toHaveValue("fit");
+  expect(screen.getByLabelText("Colour depth")).toHaveValue("32");
+  expect(screen.getByLabelText("Share clipboard")).toBeChecked();
+});
+
 const sessions = [
   { id: "ssh-1", folderId: null, name: "unraid-ssh", protocol: "ssh", host: "192.168.1.17", port: 22, username: "root", favorite: false, authKind: "password" },
   { id: "rdp-1", folderId: null, name: "dc01", protocol: "rdp", host: "dc01", port: 3389, username: null, favorite: false, authKind: "password" },
