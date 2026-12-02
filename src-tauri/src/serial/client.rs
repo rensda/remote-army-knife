@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rm_vault::{Charset, FlowControl, LineEnd, Parity, SerialLine};
 use serialport::{DataBits, SerialPort, StopBits};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ssh::charset::{self, Decoder};
 use crate::ssh::client::{DisconnectReason, FLOW_HIGH_WATER, FLOW_LOW_WATER};
@@ -20,6 +20,8 @@ const READ_BUF: usize = 16 * 1024;
 /// Read timeout: also the longest wait before a queued command is looked at.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a break condition is held.
+/// Bytes written per turn of the session loop, so commands and reads stay served.
+const WRITE_CHUNK: usize = 256;
 const BREAK_HOLD: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
@@ -188,6 +190,11 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
     let mut buf = vec![0u8; READ_BUF];
     let mut unacked: usize = 0;
     let mut paused = false;
+    // Encoded input not yet written, and how much of it is. The port's write timeout is
+    // the short read timeout, so a full output queue (long paste at a low baud rate) shows
+    // up as TimedOut: we keep the rest and retry, serving commands (Close) and reads between.
+    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    let mut sent = 0usize;
     loop {
         // Commands first; while paused (terminal behind) wait for them instead of reading.
         loop {
@@ -212,9 +219,7 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
                         ui.output(shown);
                     }
                     let encoded = Zeroizing::new(charset::encode(charset, &bytes));
-                    if let Err(e) = port.write_all(&encoded).and_then(|_| port.flush()) {
-                        return DisconnectReason::Network(e.kind().to_string());
-                    }
+                    out.extend_from_slice(&encoded);
                 }
                 Cmd::Ack(n) => {
                     unacked = unacked.saturating_sub(n);
@@ -234,6 +239,18 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
                 break;
             }
         }
+        if sent < out.len() {
+            let end = (sent + WRITE_CHUNK).min(out.len());
+            match port.write(&out[sent..end]) {
+                Ok(n) => sent += n,
+                Err(e) if is_retry(e.kind()) => {}
+                Err(e) => return DisconnectReason::Network(e.kind().to_string()),
+            }
+            if sent == out.len() {
+                out.zeroize();
+                sent = 0;
+            }
+        }
         if paused {
             continue;
         }
@@ -250,11 +267,15 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
                     }
                 }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(e) if is_retry(e.kind()) => {}
             // Unplugged adapter: the port is gone.
             Err(e) => return DisconnectReason::Network(e.kind().to_string()),
         }
     }
+}
+
+fn is_retry(k: ErrorKind) -> bool {
+    matches!(k, ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
 /// What the terminal shows for typed input: the text itself, with Enter as a new line.
@@ -336,6 +357,31 @@ mod tests {
         let mut b = [0u8; 4];
         master.read_exact(&mut b).unwrap();
         assert_eq!(&b, b"pw\r\n");
+    }
+
+    #[tokio::test]
+    async fn long_paste_survives_a_slow_peer() {
+        let (mut master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Rec::default());
+        let conn = connect(params(slave.name().unwrap(), SerialLine::default()), ui.clone()).await.unwrap();
+        let data: Vec<u8> = (0..64 * 1024).map(|i| b'a' + (i % 26) as u8).collect();
+        conn.input(data.clone());
+        // The master does not read: the output queue fills and writes time out.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(ui.closed.lock().unwrap().is_none(), "closed while the peer was slow");
+        master.set_timeout(Duration::from_secs(5)).unwrap();
+        let got = tokio::task::spawn_blocking(move || {
+            let mut got = vec![0u8; data.len()];
+            master.read_exact(&mut got).unwrap();
+            (got, data, master)
+        })
+        .await
+        .unwrap();
+        // The master stays open until the checks are done: dropping it is a closed peer.
+        assert!(got.0 == got.1);
+        assert!(ui.closed.lock().unwrap().is_none(), "closed: {:?}", ui.closed.lock().unwrap());
+        conn.close();
+        until(|| ui.closed.lock().unwrap().is_some()).await;
     }
 
     #[tokio::test]
