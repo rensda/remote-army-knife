@@ -1,0 +1,40 @@
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    # sspi, picky and winscard are patched: vendored copies under third_party/patched/ are
+    # wired in through `[patch.crates-io]` in the workspace Cargo.toml, and src-tauri/Cargo.toml
+    # pins sspi exactly (=0.23.0). A Dependabot bump would conflict with the patch, so they are
+    # excluded and updated by hand together with the patches (see third_party/patched/README.md).
+    ignore:
+      - dependency-name: "sspi"
+      - dependency-name: "picky"
+      - dependency-name: "winscard"
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch

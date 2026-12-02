@@ -1,0 +1,395 @@
+name: Release
+
+# Builds the Windows and macOS release files from a v* tag on main, attests every file
+# (build provenance, Sigstore) and creates a DRAFT release. Publishing and the update
+# signature happen locally (scripts/release-finish.ps1, rak-sign); no key reaches GitHub.
+# workflow_dispatch with dry_run (the default) builds both platforms but attests nothing
+# and creates no draft.
+#
+# Untrusted text (tag name, inputs) only reaches scripts through env:, never through an
+# expression inside run:. The tag format is checked before anything uses it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build only, no attestation and no draft release"
+        type: boolean
+        default: true
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dry_run: ${{ steps.mode.outputs.dry_run }}
+      version: ${{ steps.mode.outputs.version }}
+      tag: ${{ steps.mode.outputs.tag }}
+      windows_files: ${{ steps.mode.outputs.windows_files }}
+      macos_files: ${{ steps.mode.outputs.macos_files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # First, before any script from the checkout runs: the commit must be on main.
+      - name: Commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "commit $GITHUB_SHA is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # A real release needs a tag push (or a dispatch on a tag with dry_run off). A dry run
+      # takes the version from tauri.conf.json; the guard script still compares it with
+      # Cargo.toml. Anything unexpected fails here, so later jobs never see a bad value.
+      - name: Decide mode, check tag and versions
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            push) dry_run=false ;;
+            workflow_dispatch)
+              if [ "$INPUT_DRY_RUN" = "false" ]; then dry_run=false; else dry_run=true; fi ;;
+            *) echo "unexpected event: $EVENT_NAME" >&2; exit 1 ;;
+          esac
+          if [ "$dry_run" = "false" ]; then
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "a release needs a tag, this run is for a $REF_TYPE" >&2
+              exit 1
+            fi
+            tag="$REF_NAME"
+          else
+            tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          node scripts/release-guard.mjs "$tag"
+          # The CHANGELOG section must exist before any build: after the attestations the tag cannot move.
+          node scripts/release-notes.mjs "${tag#v}" > /dev/null
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag has an unexpected format" >&2
+            exit 1
+          fi
+          v="${tag#v}"
+          {
+            echo "dry_run=$dry_run"
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            # The release file names (no spaces); every later job checks against them.
+            echo "windows_files=RAK_${v}_x64_de-DE.msi RAK_${v}_x64_en-US.msi RAK_${v}_x64_es-ES.msi RAK_${v}_x64_fr-FR.msi RAK_${v}_x64_it-IT.msi RAK_${v}_x64_portable.zip SHA256SUMS.txt sbom-npm.cdx.json sbom-rust.cdx.json"
+            echo "macos_files=RAK_${v}_universal.dmg SHA256SUMS-macos.txt sbom-rust-macos.cdx.json"
+          } >> "$GITHUB_OUTPUT"
+          echo "mode: dry_run=$dry_run tag=$tag commit=$GITHUB_SHA"
+      - name: Tag points at the commit being built
+        if: steps.mode.outputs.dry_run == 'false'
+        env:
+          TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tagged="$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "tag $TAG is at $tagged, the run is for $GITHUB_SHA" >&2
+            exit 1
+          fi
+      # Only push runs on main count: a pull request run (also from a fork branch named
+      # main) may run a modified ci.yml.
+      - name: ci.yml is green for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          count="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --status success --limit 20 --json databaseId --jq length)"
+          if [ "$count" -lt 1 ]; then
+            echo "no successful ci.yml push run on main for $GITHUB_SHA" >&2
+            exit 1
+          fi
+          echo "successful ci.yml runs for $GITHUB_SHA: $count"
+      # Early check. With contents: read, drafts may be invisible, so the draft job checks
+      # again with its write token right before creating the draft.
+      - name: No release exists for the tag
+        if: steps.mode.outputs.dry_run == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            exit 1
+          fi
+
+  build-windows:
+    needs:
+      - guard
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Install pinned tools
+        shell: bash
+        run: bash scripts/install-ci-tools.sh tauri-cli cargo-audit cargo-deny cargo-cyclonedx
+      # release.ps1 runs npm ci and npm run check itself, and refuses a dirty tree.
+      - name: Build the release
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1
+      - name: Check the files and list their SHA-256
+        shell: bash
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+        run: |
+          set -euo pipefail
+          dir="dist-release/$VERSION"
+          expected="$(printf '%s\n' $WINDOWS_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c --strict SHA256SUMS.txt)
+          [ "$(wc -l < "$dir/SHA256SUMS.txt")" -eq 8 ]
+          {
+            echo "### Windows release files $VERSION (SHA-256)"
+            echo
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo '```text'
+            (cd "$dir" && sha256sum -- *) | sed "s/ [*]/  /"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist-release/${{ needs.guard.outputs.version }}/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    needs:
+      - guard
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Install pinned tools
+        run: bash scripts/install-ci-tools.sh tauri-cli cargo-audit cargo-deny cargo-cyclonedx
+      # release-macos.sh runs npm ci and npm run check itself, and refuses a dirty tree.
+      - name: Build the release
+        run: bash scripts/release-macos.sh
+      - name: Check the files and list their SHA-256
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
+        run: |
+          set -euo pipefail
+          dir="dist-release/$VERSION-macos"
+          expected="$(printf '%s\n' $MACOS_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && shasum -a 256 -c SHA256SUMS-macos.txt)
+          [ "$(wc -l < "$dir/SHA256SUMS-macos.txt")" -eq 2 ]
+          {
+            echo "### macOS release files $VERSION (SHA-256)"
+            echo
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo '```text'
+            (cd "$dir" && shasum -a 256 -- *)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: dist-release/${{ needs.guard.outputs.version }}-macos/
+          if-no-files-found: error
+          retention-days: 14
+
+  # The attest jobs are separate from the builds so that build code (npm, cargo) never runs
+  # in a job that can get an OIDC token.
+  attest-windows:
+    needs:
+      - guard
+      - build-windows
+    if: needs.guard.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: release-windows
+      - name: Check the files
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+        run: |
+          set -euo pipefail
+          dir="release-windows"
+          expected="$(printf '%s\n' $WINDOWS_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c --strict SHA256SUMS.txt)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-windows/*
+
+  attest-macos:
+    needs:
+      - guard
+      - build-macos
+    if: needs.guard.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: release-macos
+      - name: Check the files
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
+        run: |
+          set -euo pipefail
+          dir="release-macos"
+          expected="$(printf '%s\n' $MACOS_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c --strict SHA256SUMS-macos.txt)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-macos/*
+
+  draft:
+    needs:
+      - guard
+      - attest-windows
+      - attest-macos
+    if: needs.guard.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: release/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: release/macos
+      - name: Check the 12 files
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
+        run: |
+          set -euo pipefail
+          expected="$({ printf 'windows/%s\n' $WINDOWS_FILES; printf 'macos/%s\n' $MACOS_FILES; } | LC_ALL=C sort)"
+          actual="$(cd release && find . -mindepth 1 | sed 's|^\./||' | grep -v -x -e windows -e macos | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files:\n%s\n' "$actual" >&2
+            exit 1
+          fi
+          (cd release/windows && sha256sum -c --strict SHA256SUMS.txt)
+          (cd release/macos && sha256sum -c --strict SHA256SUMS-macos.txt)
+      - name: Tag still points at the built commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "tag $TAG is now at $tagged, the files were built from $GITHUB_SHA" >&2
+            exit 1
+          fi
+      # Never replaces anything: an existing release or draft stops the job. After a failure
+      # the maintainer deletes the draft on purpose and runs the workflow again.
+      - name: No release or draft exists for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            exit 1
+          fi
+      - name: Write the release notes
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.guard.outputs.tag }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --draft --verify-tag --title "RAK $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" release/windows/* release/macos/*
+          echo "### Draft release $TAG created" >> "$GITHUB_STEP_SUMMARY"
+          echo "Run scripts/release-finish.ps1 locally to verify, sign and publish." >> "$GITHUB_STEP_SUMMARY"
