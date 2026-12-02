@@ -118,6 +118,9 @@ run(process.execPath, ["scripts/test-update-test-server.mjs"]);
 // --- workflow policy check ---------------------------------------------------
 run(process.execPath, ["scripts/test-check-workflows.mjs"]);
 
+// --- release guard and release notes -----------------------------------------
+run(process.execPath, ["scripts/test-release-helpers.mjs"]);
+
 if (failed > 0) {
   console.log(`${failed} script test(s) failed`);
   process.exit(1);
