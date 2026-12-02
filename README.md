@@ -92,6 +92,36 @@ macOS also asks once for access to the Documents folder (session recordings go t
 them. With ad-hoc signing macOS does not recognize a new version as the same app, so after an
 update it may ask again.
 
+## Verify a download
+
+Releases built by GitHub Actions carry a **build provenance attestation** for every file. It is a
+statement signed through Sigstore that the file was built by the workflow `release.yml` of this
+repository from one tagged commit. With the [GitHub CLI](https://cli.github.com/) (`gh`):
+
+```powershell
+gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife
+```
+
+```sh
+gh attestation verify RAK_<version>_universal.dmg --repo rensda/remote-army-knife
+```
+
+For a stricter check, add `--signer-workflow rensda/remote-army-knife/.github/workflows/release.yml`.
+The output names the tagged commit the file was built from.
+
+**What a pass proves:** the file is byte for byte what `release.yml` built from that tagged commit
+of this repository, and nobody changed it since. **What it does not prove:** that the code is free
+of bugs or that the source is harmless. Read the source or trust the project for that.
+
+Releases built before this flow existed (up to 1.5.1) were built on the maintainer's own PCs and
+have no attestation; use the SHA-256 check from [Install](#install) for them. A release built by
+the [emergency path](#emergency-local-build) has none either.
+
+The SHA-256 check works as before: `Get-FileHash` (Windows) or `shasum -a 256` (macOS) must give
+the line for that file in `SHA256SUMS.txt` or `SHA256SUMS-macos.txt`. Update installation does
+not depend on this: RAK installs an update only after checking the Ed25519 signature of the file
+list and the size and SHA-256 of the download, see [Updates](#updates).
+
 ## Updates
 
 From version 1.4 RAK can update itself.
@@ -249,11 +279,14 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 
 ## Building
 
-Windows requirements: Rust (stable, MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
+Windows requirements: Rust (MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
 
 ```powershell
 cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
 ```
+
+`rust-toolchain.toml` pins Rust 1.100.1; rustup downloads it on the first cargo call. For the
+versions CI uses, see [Releasing (maintainers)](#releasing-maintainers).
 
 Then:
 
@@ -261,12 +294,12 @@ Then:
 npm install
 npm run dev       # run the app
 npm run check     # all tests, smoke fuzzing, licences, advisories, clippy, type check
-npm run release   # MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
+npm run release   # emergency only (see below): MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
 ```
 
 ### macOS
 
-Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust (stable) with both targets,
+Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust with both targets,
 Node.js ≥ 22, and the same cargo tools as above:
 
 ```sh
@@ -275,28 +308,96 @@ cargo install --locked tauri-cli cargo-deny cargo-audit cargo-cyclonedx
 npm install
 npm run dev           # run the app
 npm run check         # all tests, licences, advisories, clippy, type check
-npm run release:mac   # universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
+npm run release:mac   # emergency only: universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
 
-### Release signing (maintainers)
+### Releasing (maintainers)
 
-Every release carries `update-manifest.json` and `update-manifest.json.sig`. Without them RAK does
-not offer the release. The signing key stays on the maintainer's Windows PC; it is never in CI or
-on GitHub.
+Releases are built by GitHub Actions and finished on the maintainer's Windows PC. GitHub builds
+and attests the files and creates a **draft**; the signing key stays on the PC and is never in CI
+or on GitHub. Without `update-manifest.json` and `update-manifest.json.sig` RAK does not offer a
+release.
 
-1. Build Windows (`npm run release`) and macOS (`npm run release:mac`, on the Mac). The Mac script
-   ends with a line `DMG SHA-256: <hash>  RAK_<v>_universal.dmg`; note the hash.
-2. Copy the Mac folder `dist-release/<v>-macos/` to the Windows PC, preferably over the local network.
-3. Run `npm run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
-   shows the DMG's SHA-256 and signs only if you answer "ja" because it equals the hash the Mac
-   showed. Then it asks for the key password and writes the manifest and its signature to
-   `dist-release/<v>/`. `--windows-only` signs without the Mac files (emergency only).
-4. Publish the GitHub release with all files, including the manifest and the signature.
+The workflows (in `.github/workflows/`):
+
+- `ci.yml` runs `npm run check` on Windows and macOS for every push to `main` and every pull request.
+- `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every Monday at 05:00 UTC (and on
+  demand). It opens or updates one issue labelled `security-audit`; a person closes it.
+- `release.yml` builds and attests a release (below). It creates only a draft.
+- `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. `sspi`,
+  `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
+- `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
+  commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML.
+
+Steps for a release:
+
+1. Set the version in `src-tauri/tauri.conf.json` and `Cargo.toml`, add the `## <version> – <date>`
+   section to `CHANGELOG.md` (it becomes the release notes), and merge to `main`. Wait until the
+   `ci.yml` run for that commit is green.
+2. Tag exactly that commit and push the tag (`git tag v<v>`, `git push origin v<v>`). The tag
+   starts `release.yml`. It refuses to run when
+   - the tag differs from the version in `tauri.conf.json` or `Cargo.toml`,
+   - the tag commit is not on `main`,
+   - there is no green `ci.yml` **push** run on `main` for that commit (so a tag on an
+     intermediate commit of a multi-commit push is refused),
+   - a release or draft for the tag already exists, or
+   - the CHANGELOG section is missing or empty.
+
+   It then builds Windows and macOS, attests all 12 files and creates the draft. The checksums of
+   all files are in the summary of the run.
+3. On Windows, with `gh` logged in, in a clean checkout at the tag, run:
+
+   ```powershell
+   npm.cmd run release:finish -- <v>
+   ```
+
+   The script checks that `origin` is the GitHub repository and that the tag commit is on
+   `origin/main`, downloads the 12 draft files into `dist-release\<v>\` and `dist-release\<v>-macos\`,
+   and runs `gh attestation verify` on each one (repository, signer workflow `release.yml`,
+   `refs/tags/v<v>`, the tag commit, no self-hosted runners). It re-hashes every file against
+   `SHA256SUMS.txt` and `SHA256SUMS-macos.txt`, shows the release run and the DMG SHA-256, and
+   starts `rak-sign`: you type the key password and answer "ja" if the DMG hash is the one in the
+   run summary. Then it uploads the manifest and its signature, checks that every asset in the
+   draft still has the SHA-256 it checked, and publishes only after you answer "ja". If it stops
+   or you answer "nein", run it again; it asks before it deletes anything.
+4. **Never publish a draft by hand** (on the web page or with `gh release edit`): that skips the checks.
+
+**Dry run:** Actions → release → "Run workflow" on `main` (leave `dry_run` on). It builds both
+platforms but creates no attestation and no draft, so nothing lands in the public Sigstore log.
+
+**Rebuild:** if a draft was deleted (a failed run, or a wrong build), run "Run workflow" on the
+tag with `dry_run` off. That is the second real path; it has the same guards as a tag push. The
+release has to be deleted first, because the run refuses a tag that already has a release or draft.
+
+**Tag ruleset:** a GitHub ruleset for the tags `v*` allows only repository admins to create them
+and forbids moving or deleting them. A release tag therefore cannot be silently repointed. The
+setting is on GitHub (Settings → Rules → Rulesets), not in the repository.
+
+**Pinned tools:** `rust-toolchain.toml` pins Rust 1.100.1 (with the macOS targets); the first
+local cargo call downloads it once, so a first build without network fails. The tools are
+installed with `cargo install --locked` at fixed versions by `scripts/install-ci-tools.sh`:
+tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2 and cargo-cyclonedx 0.5.10. Dependabot
+does not touch the toolchain file or these versions; raising them is a deliberate change.
 
 The reserve key is a second encrypted key file kept offline from the release PC (in cloud storage),
 with its own long password kept on paper. If the release key is lost or stolen, an update signed
 with the reserve key (`--key <path>\rak-reserve-key.enc`) brings in a new key pair. Both release scripts refuse to
 build with the test feature `update-test`.
+
+### Emergency: local build
+
+For when GitHub Actions is not available. **These releases have no attestation**, so nobody can
+verify where the files were built; say so in the release notes.
+
+1. Build Windows (`npm run release`) and macOS (`npm run release:mac`, on the Mac). The Mac script
+   ends with a line `DMG SHA-256: <hash>  RAK_<v>_universal.dmg`; note the hash.
+2. Copy the Mac folder `dist-release/<v>-macos/` to the Windows PC, preferably over the local network.
+3. Run `npm.cmd run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
+   shows the DMG's SHA-256 and signs only if you answer "ja" because it equals the hash the Mac
+   showed. Then it asks for the key password and writes the manifest and its signature to
+   `dist-release/<v>/`. `--windows-only` signs without the Mac files (emergency only).
+4. Publish the GitHub release with all files, including the manifest and the signature
+   (`gh release create v<v> ...`).
 
 Plans and design notes: [`docs/superpowers/`](docs/superpowers/).
 
