@@ -19,6 +19,10 @@ pub const MIN_AGE_DAYS: u32 = 90;
 pub const MIN_ENTRIES: u32 = 1000;
 
 const DAY_MS: i64 = 86_400_000;
+/// Domain and version of the canonical entry encoding: the first item hashed, so an audit
+/// hash can never equal a hash of the same bytes in another context, and a future encoding
+/// change takes a new version.
+const HASH_DOMAIN: &[u8] = b"rak-audit-v1";
 /// `prev` of the very first entry of a log.
 const GENESIS: [u8; 32] = [0; 32];
 
@@ -163,8 +167,9 @@ fn put_opt_str(buf: &mut Vec<u8>, v: &Option<String>) {
 ///
 /// Canonical encoding (independent of serde/msgpack, so a serializer change cannot
 /// alter hashes). Every item is a u64 little-endian length prefix followed by that
-/// many bytes, in declaration order:
-/// - `seq`, `at_ms`: 8 bytes little-endian;
+/// many bytes, in this order:
+/// - the domain and encoding version `rak-audit-v1` (ASCII);
+/// - then the fields in declaration order: `seq`, `at_ms`: 8 bytes little-endian;
 /// - `who`, `name`: UTF-8 bytes;
 /// - `action`, `kind`: the variant name as UTF-8;
 /// - `record`: tag item 0 (none) or 1, then for 1 the 16 UUID bytes as a further item;
@@ -175,6 +180,7 @@ fn put_opt_str(buf: &mut Vec<u8>, v: &Option<String>) {
 /// - `prev`: its 32 raw bytes.
 pub fn entry_hash(e: &AuditEntry) -> [u8; 32] {
     let mut b = Vec::new();
+    put(&mut b, HASH_DOMAIN);
     put(&mut b, &e.seq.to_le_bytes());
     put(&mut b, &e.at_ms.to_le_bytes());
     put(&mut b, e.who.as_bytes());
@@ -986,6 +992,27 @@ mod tests {
         mine4.known_hosts[0].fingerprint_sha256 = "SHA256:b".into();
         let c = own_changes(&mine3, &mine4, &mine4);
         assert_eq!(c[0].fields, vec![plain("fingerprint", Some("SHA256:a".into()), Some("SHA256:b".into()))]);
+    }
+
+    /// Known answer for the canonical encoding with its domain prefix, computed independently
+    /// (Node `crypto`, from the encoding documented at [`entry_hash`]). A change here means
+    /// every vault's chain breaks: only with a new prefix version and a migration.
+    #[test]
+    fn entry_hash_known_answer_with_domain_prefix() {
+        let e = AuditEntry {
+            seq: 1,
+            at_ms: 1_700_000_000_000,
+            who: "alice@pc1".into(),
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: Some(Uuid::from_u128(1)),
+            name: "web".into(),
+            fields: vec![plain("host", Some("10.0.0.1".into()), Some("10.0.0.2".into())), FieldChange::secret("password")],
+            note: Some("per Import".into()),
+            prev: [0; 32],
+            hash: [0; 32],
+        };
+        assert_eq!(hex(&entry_hash(&e)), "de20f56ab05cd13553f34384a0828ed5cefcac29f35e1a14ce79be566ac478ac");
     }
 
     #[test]
