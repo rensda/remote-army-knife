@@ -148,7 +148,8 @@
     "recent": "Coffres récents",
     "in_use_by": "Ce coffre est aussi ouvert sur {{host}} (processus {{pid}}). Des modifications simultanées peuvent entrer en conflit.",
     "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie qui s'ouvre avec le même mot de passe : {{path}}",
-    "recovery_dismiss": "Masquer"
+    "recovery_dismiss": "Masquer",
+    "update_now": "Mettre à jour maintenant…"
   },
   "create": {
     "title": "Créer un nouveau coffre",

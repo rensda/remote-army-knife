@@ -768,6 +768,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn install_without_an_unlocked_vault_locks_nothing_and_saves_no_recovery_copy() {
+        // The unlock screen offers the update: no vault is open (nothing to lock or save).
+        let log = Log::default();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(rm_vault::KdfParams::MIN)));
+        state.update.lock().unwrap().checked = Some(checked(msi()));
+        assert!(!state.svc().vault_status().unlocked);
+        let host = FakeHost::new(&log, &state, true);
+        let f = BytesFetch::new(BODY, &log);
+        let launch = FakeLaunch::new(&log);
+        let steps = run_install(&state, &f, &launch, &host, tmp.path()).await.unwrap();
+        assert_eq!(steps, ["confirm", "download", "verify", "launch", "vault_lock", "exit"]);
+        assert_eq!(*log.lock().unwrap(), ["confirm", "download", "launch:msi", "exit(recovery=false)"]);
+        assert!(!state.svc().vault_status().unlocked);
+        assert!(state.svc().settings_get().pending_recovery.is_none(), "no recovery copy without a vault");
+    }
+
+    #[tokio::test]
     async fn install_locks_the_vault_before_exit() {
         let log = Log::default();
         let dir = tempfile::tempdir().unwrap();

@@ -148,7 +148,8 @@
     "recent": "Zuletzt verwendet",
     "in_use_by": "Dieser Tresor ist auch auf {{host}} geöffnet (Prozess {{pid}}). Gleichzeitige Änderungen an zwei Stellen können zu Konflikten führen.",
     "recovery": "Änderungen, die vor dem letzten Sperren nicht gespeichert werden konnten, liegen in einer Kopie, die sich mit demselben Passwort öffnen lässt: {{path}}",
-    "recovery_dismiss": "Ausblenden"
+    "recovery_dismiss": "Ausblenden",
+    "update_now": "Jetzt aktualisieren…"
   },
   "create": {
     "title": "Neuen Tresor anlegen",

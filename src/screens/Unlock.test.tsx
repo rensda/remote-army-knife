@@ -5,12 +5,14 @@ import Unlock from "./Unlock";
 import LockHolderNotice from "../components/LockHolderNotice";
 import { api, ApiError } from "../api";
 import { useVault } from "../stores/vault";
+import { useUpdate } from "../stores/update";
+import type { UpdateCheck } from "../types";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
     ...real,
-    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null) },
+    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null), updateCheck: vi.fn() },
   };
 });
 
@@ -159,4 +161,62 @@ test("cancelling_the_rollback_question_forgets_the_typed_password", async () => 
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByText(/revision 4 instead of 7/)).not.toBeInTheDocument();
   expect(screen.getByLabelText("Master password")).toHaveValue("");
+});
+
+// ----- Updates from the unlock screen (the vault may be too new to open) -----
+
+const upToDate: UpdateCheck = { status: "upToDate", current: "1.5.0", version: null, released: null, notes: null, action: null };
+const found: UpdateCheck = {
+  status: "available",
+  current: "1.5.0",
+  version: "1.5.1",
+  released: "2026-12-02",
+  notes: "Fix A",
+  action: "install",
+};
+
+beforeEach(() => {
+  useUpdate.setState({ available: null, progress: null });
+  vi.mocked(api.updateCheck).mockReset();
+  vi.mocked(api.updateCheck).mockResolvedValue(upToDate);
+});
+
+test("update_now_button_only_appears_for_the_unsupported_version_error", async () => {
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(new ApiError("vault.wrong_password"));
+  const { user } = setup();
+  expect(screen.queryByRole("button", { name: "Update now…" })).not.toBeInTheDocument();
+  await user.type(screen.getByLabelText("Master password"), "nope{Enter}");
+  await screen.findByText(/Wrong master password/);
+  expect(screen.queryByRole("button", { name: "Update now…" })).not.toBeInTheDocument();
+});
+
+test("update_now_button_opens_the_dialog_with_a_fresh_check", async () => {
+  vi.mocked(api.vaultOpen).mockRejectedValueOnce(new ApiError("vault.unsupported_version"));
+  const { user } = setup();
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  await user.click(await screen.findByRole("button", { name: "Update now…" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(api.updateCheck).toHaveBeenCalledWith(true);
+});
+
+test("available_version_line_opens_the_dialog_with_that_result", async () => {
+  useUpdate.setState({ available: found });
+  const { user } = setup();
+  expect(screen.getByText("Version 1.5.1 available")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "View" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(api.updateCheck).not.toHaveBeenCalled();
+});
+
+test("no_available_line_without_a_found_update", () => {
+  setup();
+  expect(screen.queryByText(/available/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "View" })).not.toBeInTheDocument();
+});
+
+test("check_for_updates_button_is_always_there_and_opens_the_dialog", async () => {
+  const { user } = setup();
+  await user.click(screen.getByRole("button", { name: "Check for updates…" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(api.updateCheck).toHaveBeenCalledWith(true);
 });

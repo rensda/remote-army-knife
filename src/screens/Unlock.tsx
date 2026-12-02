@@ -4,9 +4,11 @@ import { api, ApiError, type RolledBackInfo } from "../api";
 import { RolledBackOpenDialog } from "../dialogs/RolledBackDialog";
 import { errorKey } from "../i18n";
 import { useVault } from "../stores/vault";
+import { useUpdate } from "../stores/update";
+import UpdateDialog from "../dialogs/UpdateDialog";
 import { masterPasswordOk } from "../lib/passwordStrength";
 import { pickExistingVault, vaultName } from "../lib/vaultFiles";
-import type { OpenResult } from "../types";
+import type { OpenResult, UpdateCheck } from "../types";
 
 interface Props {
   vaultPath: string;
@@ -27,6 +29,9 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
    *  password waits here for it, or for the retry after the mark was forgotten). */
   const [rolled, setRolled] = useState<RolledBackInfo | null>(null);
   const [rolledError, setRolledError] = useState<string | null>(null);
+  /** The update dialog: `initial` is the start check's result; without it the dialog checks. */
+  const [updateDialog, setUpdateDialog] = useState<{ initial?: UpdateCheck } | null>(null);
+  const available = useUpdate((u) => u.available);
   const field = useRef<HTMLInputElement>(null);
 
   const opened = (result: OpenResult, typed: string) => {
@@ -139,6 +144,13 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         />
       </label>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
+      {error === "vault.unsupported_version" && (
+        <div className="actions">
+          <button type="button" onClick={() => setUpdateDialog({})}>
+            {t("unlock.update_now")}
+          </button>
+        </div>
+      )}
 
       <div className="actions">
         <button type="submit" className="primary" disabled={!password || busy}>
@@ -161,6 +173,15 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         </div>
       )}
 
+      {available && (
+        <p className="muted">
+          {t("update.hint", { version: available.version ?? "" })}{" "}
+          <button type="button" className="link" onClick={() => setUpdateDialog({ initial: available })}>
+            {t("update.hint_show")}
+          </button>
+        </p>
+      )}
+
       <div className="actions secondary">
         <button type="button" onClick={openOther}>
           {t("unlock.other")}
@@ -168,8 +189,12 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         <button type="button" onClick={onCreateNew}>
           {t("unlock.new")}
         </button>
+        <button type="button" onClick={() => setUpdateDialog({})}>
+          {t("menu.check_updates")}
+        </button>
       </div>
     </form>
+      {updateDialog && <UpdateDialog initial={updateDialog.initial} onClose={() => setUpdateDialog(null)} />}
       {rolled && (
         <RolledBackOpenDialog
           info={rolled}
