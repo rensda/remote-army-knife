@@ -386,6 +386,10 @@ release has to be deleted first, because the run refuses a tag that already has 
 and forbids moving or deleting them. A release tag therefore cannot be silently repointed. The
 setting is on GitHub (Settings → Rules → Rulesets), not in the repository.
 
+**Immutable releases:** published releases are immutable on GitHub. Once a release is out, its
+files and its tag can no longer be changed or deleted; a broken release needs a new version. A
+draft stays editable, which is why `release:finish` uploads the manifest before publishing.
+
 **Pinned tools:** `rust-toolchain.toml` pins Rust 1.100.1 (with the macOS targets); the first
 local cargo call downloads it once, so a first build without network fails. The tools are
 installed with `cargo install --locked` at fixed versions by `scripts/install-ci-tools.sh`:
