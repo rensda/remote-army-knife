@@ -2917,6 +2917,8 @@ impl VaultService {
         settings.binding_baseline = self.settings.binding_baseline.clone();
         // When the core last asked GitHub; the UI only switches the start check on or off.
         settings.update_last_check_ms = self.settings.update_last_check_ms;
+        // The collapsed folders change through their own command; a UI copy is only as new as its load.
+        settings.tree_collapsed = self.settings.tree_collapsed.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -3724,6 +3726,18 @@ mod tests {
         let s = f.svc.settings_get();
         assert_eq!(s.update_last_check_ms, Some(1_800_000_000_000), "a UI copy does not reset it");
         assert!(!s.update_check_on_start, "the switch is the user's");
+    }
+
+    #[test]
+    fn the_collapsed_folders_belong_to_the_core() {
+        let mut f = team();
+        let f1 = f.svc.folder_save(None, None, "F1".into(), None, None).unwrap();
+        let stale = f.svc.settings_get();
+        f.svc.tree_set_collapsed(vec![f1.clone()]).unwrap();
+        f.svc.settings_set(Settings { favorites_collapsed: true, ..stale }).unwrap();
+        assert!(f.svc.settings_get().favorites_collapsed, "the UI's own field is taken");
+        assert_eq!(f.svc.tree_collapsed().unwrap(), [f1], "a UI copy does not reset it");
+        assert_eq!(Settings::load(&f.data_dir).tree_collapsed.len(), 1);
     }
 
     #[test]
