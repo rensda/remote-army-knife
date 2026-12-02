@@ -27,6 +27,8 @@ export interface CredentialsEvent {
   name?: string | null;
   instructions?: string | null;
   prompts: { text: string; echo: boolean }[];
+  /** Initial values of the fields, same order as `prompts`. */
+  defaults?: string[];
   attempt: number;
   canSave: boolean;
 }

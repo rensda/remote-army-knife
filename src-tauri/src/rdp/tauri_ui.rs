@@ -36,7 +36,11 @@ impl Closeable for RdpTab {
 pub fn tab_after_failure(e: &RdpError, carried: TabCreds, session_id: Option<String>) -> RdpTab {
     let keep = !matches!(
         e,
-        RdpError::AuthFailed | RdpError::NoPassword | RdpError::AccountRestricted | RdpError::CertRejected
+        RdpError::AuthFailed
+            | RdpError::HyperVAuthFailed
+            | RdpError::NoPassword
+            | RdpError::AccountRestricted
+            | RdpError::CertRejected
     );
     if !keep {
         carried.clear();
@@ -133,6 +137,11 @@ impl RdpUi for TauriRdpUi {
         if let Some(id) = &self.session_id {
             let _ = self.app.state::<AppState>().svc().session_key_seen(id, host, port, fingerprint);
         }
+    }
+
+    fn kerberos_kdc(&self) -> Option<String> {
+        let kdc = self.app.state::<AppState>().svc().settings_get().kerberos_kdc;
+        kdc.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     }
 }
 

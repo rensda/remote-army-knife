@@ -179,7 +179,7 @@ test("tunnel_host_key_question_is_queued", async () => {
 
 test("password_prompt_is_queued", async () => {
   await connected();
-  emit({ type: "credentials", promptId: 8, failed: 1 });
+  emit({ type: "credentials", promptId: 8, failed: 1, username: null });
   expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
     type: "credentials",
     promptId: 8,
@@ -187,6 +187,26 @@ test("password_prompt_is_queued", async () => {
     attempt: 2,
     canSave: true,
   });
+});
+
+test("mac_sign_in_prompt_has_a_prefilled_user_field", async () => {
+  await connected();
+  emit({ type: "credentials", promptId: 9, failed: 0, username: "rene" });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
+    prompts: [
+      { text: "", echo: true },
+      { text: "", echo: false },
+    ],
+    defaults: ["rene", ""],
+  });
+});
+
+test("password_prompt_has_no_user_field_for_vnc_password", async () => {
+  await connected();
+  emit({ type: "credentials", promptId: 10, failed: 0, username: null });
+  const p = useSshPrompts.getState().forTab("t1")[0] as { prompts: unknown[]; defaults?: string[] };
+  expect(p.prompts).toHaveLength(1);
+  expect(p.defaults).toBeUndefined();
 });
 
 test("disconnected_shows_reconnect", async () => {

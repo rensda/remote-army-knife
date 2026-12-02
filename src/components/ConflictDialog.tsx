@@ -23,6 +23,8 @@ export default function ConflictDialog() {
       return <TeamUpgradeDialog />;
     case "format4":
       return <Format4Dialog />;
+    case "format5":
+      return <Format4Dialog version={5} />;
     case "password":
       return <PasswordChangedDialog />;
     case "rolledBack":
@@ -37,7 +39,7 @@ export default function ConflictDialog() {
  * e.g. USB stick unplugged (`missing`), or a colleague is writing it right now (`busy`).
  * Unsaved changes stay in memory meanwhile.
  */
-function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "format4" | "password" | "rolledBack" | null> }) {
+function FileProblemDialog({ problem }: { problem: Exclude<SaveProblem, "merge" | "upgrade" | "format4" | "format5" | "password" | "rolledBack" | null> }) {
   const { t } = useTranslation();
   const { problemWho, dismissProblem, answer } = useVault();
   const [password, setPassword] = useState("");

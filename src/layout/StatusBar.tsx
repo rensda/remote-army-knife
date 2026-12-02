@@ -5,6 +5,7 @@ import { errorKey } from "../i18n";
 import { useTabs } from "../stores/tabs";
 import { useUpdate } from "../stores/update";
 import { useVault } from "../stores/vault";
+import { serialLabel } from "../types";
 
 const POLL_MS = 30_000;
 /** How long a note about the shared vault stays in the status line. */
@@ -37,6 +38,7 @@ export default function StatusBar({
 }) {
   const { t, i18n } = useTranslation();
   const { status } = useVault();
+  const tree = useVault((s) => s.tree);
   const refreshed = useBriefly(useVault((s) => s.lastRefresh));
   const restored = useBriefly(useVault((s) => s.restored));
   const formatRaised = useBriefly(useVault((s) => s.formatRaised));
@@ -130,12 +132,26 @@ export default function StatusBar({
     warn = t("status.unencrypted");
   }
 
+  if (activeTab?.protocol === "serial") {
+    // The port is known once picked in this tab; otherwise the line settings ("9600 8N1").
+    const line = tree.sessions.find((x) => x.id === activeTab.sessionId)?.serial;
+    const base = t("status.serial", { target: activeTab.info?.target ?? serialLabel(line) });
+    const state =
+      activeTab.state === "connecting"
+        ? ` · ${t("status.connecting")}`
+        : activeTab.state === "disconnected"
+          ? ` · ${t("status.disconnected")}`
+          : "";
+    left = `${base}${state}`;
+  }
+
   // A running recording is always visible (it writes an unencrypted file).
-  if (activeTab?.info?.recording && (activeTab.protocol === "ssh" || activeTab.protocol === "telnet")) {
+  const recordsText = activeTab?.protocol === "ssh" || activeTab?.protocol === "telnet" || activeTab?.protocol === "serial";
+  if (activeTab?.info?.recording && recordsText) {
     left = `${left} · ${t("recording.status", { file: activeTab.info.recording })}`;
   }
 
-  if (activeTab?.protocol === "rdp") {
+  if (activeTab?.protocol === "rdp" || activeTab?.protocol === "hyperv") {
     const parts = [t("status.rdp", { target: activeTab.info?.target ?? activeTab.title })];
     if (activeTab.state === "connected") {
       if (activeTab.info?.cert) parts.push(t(activeTab.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));

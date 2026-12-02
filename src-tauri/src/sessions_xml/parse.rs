@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
-use rm_vault::{Protocol, Uuid};
+use rm_vault::{FlowControl, LineEnd, Parity, Protocol, SerialLine, Uuid};
 
 use crate::text::clean_name;
 
@@ -69,6 +69,11 @@ pub struct XSession {
     pub credential: Option<String>,
     pub auth: Option<XAuth>,
     pub notes: String,
+    /// Serial: the line settings (the defaults for what the file leaves out); `None` for
+    /// every other protocol.
+    pub serial: Option<SerialLine>,
+    /// Hyper-V: the VM.
+    pub hyperv_vm: Option<String>,
     pub line: u32,
 }
 
@@ -176,6 +181,8 @@ fn protocol_from(s: &str) -> Option<Protocol> {
         "sftp" => Protocol::Sftp,
         "rdp" => Protocol::Rdp,
         "vnc" => Protocol::Vnc,
+        "serial" => Protocol::Serial,
+        "hyperv" => Protocol::HyperV,
         _ => return None,
     })
 }
@@ -193,7 +200,12 @@ fn auth_from(s: &str) -> Option<XAuth> {
 const ROOT: &str = "rak-sessions";
 const ROOT_ATTRS: &[&str] = &["version"];
 const FOLDER_ATTRS: &[&str] = &["id", "name", "icon", "color"];
-const SESSION_ATTRS: &[&str] = &["id", "name", "protocol", "host", "port", "user", "credential", "auth", "notes"];
+const SESSION_ATTRS: &[&str] = &[
+    "id", "name", "protocol", "host", "port", "user", "credential", "auth", "notes", "baud", "data_bits", "parity", "stop_bits", "flow",
+    "line_end", "local_echo", "hyperv_vm",
+];
+/// The attributes that only a serial session may have.
+const SERIAL_ATTRS: &[&str] = &["baud", "data_bits", "parity", "stop_bits", "flow", "line_end", "local_echo"];
 
 /// The error list is full or the file cannot be read any further.
 struct Stop;
@@ -394,8 +406,12 @@ impl<'s> Parser<'s> {
 
     fn session(&mut self, e: &BytesStart<'_>, line: u32, pos: usize) -> Result<XSession, Stop> {
         let attrs = self.attributes(e, SESSION_ATTRS, line, pos)?;
-        for key in ["name", "protocol", "host"] {
+        let is_serial = attrs.get("protocol").is_some_and(|(v, _)| v == "serial");
+        for key in ["name", "protocol"] {
             self.required(&attrs, key, line)?;
+        }
+        if !is_serial {
+            self.required(&attrs, "host", line)?;
         }
         let id = self.id_value(&attrs)?;
         let name = self.name_value(&attrs, "name")?;
@@ -443,7 +459,64 @@ impl<'s> Parser<'s> {
             self.err(line, "credential_and_auth", short(&name))?;
         }
         let notes = attrs.get("notes").map(|(v, _)| v.clone()).unwrap_or_default();
-        Ok(XSession { id, name, protocol, host, port, user, credential, auth, notes, line })
+        let serial = self.serial_value(&attrs, protocol)?;
+        let hyperv_vm = match attrs.get("hyperv_vm") {
+            Some((_, at)) if protocol != Protocol::HyperV => {
+                self.err(*at, "bad_value", "hyperv_vm")?;
+                None
+            }
+            Some((v, at)) => {
+                let vm = clean_name(v);
+                if vm.is_empty() {
+                    self.err(*at, "bad_value", "hyperv_vm")?;
+                }
+                Some(vm).filter(|v| !v.is_empty())
+            }
+            None => None,
+        };
+        Ok(XSession { id, name, protocol, host, port, user, credential, auth, notes, serial, hyperv_vm, line })
+    }
+
+    /// The line settings of a serial session: the defaults, with every attribute the file
+    /// gives. The attributes (and `host`/`port`, which a serial session does not have) on
+    /// any other protocol are errors.
+    fn serial_value(&mut self, attrs: &HashMap<&'static str, (String, u32)>, protocol: Protocol) -> Result<Option<SerialLine>, Stop> {
+        if protocol != Protocol::Serial {
+            for key in SERIAL_ATTRS {
+                if let Some((_, at)) = attrs.get(key) {
+                    self.err(*at, "bad_value", *key)?;
+                }
+            }
+            return Ok(None);
+        }
+        for key in ["host", "port"] {
+            if let Some((_, at)) = attrs.get(key) {
+                self.err(*at, "bad_value", key)?;
+            }
+        }
+        let mut line = SerialLine::default();
+        for key in SERIAL_ATTRS {
+            let Some((v, at)) = attrs.get(key) else { continue };
+            let number = |min: u32, max: u32| v.parse::<u32>().ok().filter(|n| (min..=max).contains(n) && v.bytes().all(|b| b.is_ascii_digit()));
+            fn word<T: Copy>(v: &str, words: &[(&str, T)]) -> Option<T> {
+                words.iter().find(|(w, _)| *w == v).map(|(_, t)| *t)
+            }
+            let ok = match *key {
+                "baud" => number(50, 4_000_000).inspect(|&n| line.baud = n).is_some(),
+                "data_bits" => number(5, 8).inspect(|&n| line.data_bits = n as u8).is_some(),
+                "stop_bits" => number(1, 2).inspect(|&n| line.stop_bits = n as u8).is_some(),
+                "parity" => word(v, &[("none", Parity::None), ("even", Parity::Even), ("odd", Parity::Odd)]).inspect(|&p| line.parity = p).is_some(),
+                "flow" => word(v, &[("none", FlowControl::None), ("rtscts", FlowControl::RtsCts), ("xonxoff", FlowControl::XonXoff)])
+                    .inspect(|&f| line.flow = f)
+                    .is_some(),
+                "line_end" => word(v, &[("cr", LineEnd::Cr), ("crlf", LineEnd::CrLf)]).inspect(|&l| line.line_end = l).is_some(),
+                _ => word(v, &[("true", true), ("false", false)]).inspect(|&e| line.local_echo = e).is_some(),
+            };
+            if !ok {
+                self.err(*at, "bad_value", format!("{key}=\"{}\"", short(v)))?;
+            }
+        }
+        Ok(Some(line))
     }
 
     /// Folder frames below the root.

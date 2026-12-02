@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 use super::cert::{CertAsk, CertGate, CertState, CertStatusLookup};
 pub use crate::hostkeys::KnownCert;
 use super::config::{build_config, split_account};
+use super::kerberos::{self, plan_auth, AuthPlan, CredsspFailure};
+use rm_vault::Protocol;
 use super::RdpParams;
 
 /// TCP connect (spec: 15 s).
@@ -47,6 +49,11 @@ pub enum RdpError {
     /// Internal detail for logs; only [`RdpError::code`] reaches the UI.
     Protocol(String),
     Disconnected,
+    /// Hyper-V host: the VM is unknown, not running, or the host closed after the PCB.
+    HyperVVm,
+    /// Hyper-V host: login refused. Same retry flow as [`RdpError::AuthFailed`]; the text adds the
+    /// Hyper-V Administrators hint, because nothing tells "denied" from "wrong password".
+    HyperVAuthFailed,
 }
 
 impl RdpError {
@@ -62,6 +69,8 @@ impl RdpError {
             RdpError::AccountRestricted => "rdp.account_restricted",
             RdpError::Protocol(_) => "rdp.protocol",
             RdpError::Disconnected => "rdp.disconnected",
+            RdpError::HyperVVm => "rdp.hyperv_vm",
+            RdpError::HyperVAuthFailed => "rdp.hyperv_auth_failed",
         }
     }
 }
@@ -80,6 +89,10 @@ pub trait RdpUi: Send + Sync {
     fn known_cert(&self, host: &str, port: u16) -> KnownCert;
     /// A TLS session with this pinned certificate (known or just confirmed) succeeded.
     fn cert_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
+    /// The per-PC setting "Kerberos-Server" (`host` or `host:port`); `None` = DNS SRV.
+    fn kerberos_kdc(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Outcome of one network attempt.
@@ -181,7 +194,8 @@ where
     }
 }
 
-/// Kerberos is not supported (spec 4); sspi falls back to NTLM.
+/// The network client of the NTLM path: NTLM never contacts a KDC, so any request is an
+/// error. Kerberos runs through [`kerberos::credssp`] with its own [`kerberos::KdcClient`].
 struct NoNetwork;
 
 impl ironrdp_tokio::NetworkClient for NoNetwork {
@@ -241,6 +255,16 @@ pub fn scrubbed_activation(
     )
 }
 
+/// Preconnection PDU version 2 (MS-RDPEPS 2.2.1.2) with `Id = 0` and `vm_id` as the string.
+pub fn preconnection_bytes(vm_id: &str) -> Vec<u8> {
+    let pdu = ironrdp_pdu::pcb::PreconnectionBlob {
+        version: ironrdp_pdu::pcb::PcbVersion::V2,
+        id: 0,
+        v2_payload: Some(vm_id.to_owned()),
+    };
+    ironrdp_core::encode_vec(&pdu).expect("encoding a preconnection PDU into a Vec cannot fail")
+}
+
 /// One network attempt: TCP, negotiation, TLS (policy via [`CertGate`]), then CredSSP and
 /// the rest of the connection sequence if a password is available.
 #[allow(clippy::too_many_arguments)]
@@ -254,10 +278,41 @@ pub async fn attempt(
     username: String,
     password: Option<Zeroizing<String>>,
 ) -> Result<Step<Connected>, RdpError> {
-    match tokio::time::timeout(ATTEMPT_TIMEOUT, attempt_inner(p, size, scale, ui, channels, confirmed, username, password)).await {
+    let run = async {
+        let first =
+            attempt_inner(p, size, scale, ui, channels, confirmed.clone(), username.clone(), password.clone(), None).await?;
+        match first {
+            Conn::Step(step) => Ok(step),
+            // Kerberos failed without refusing the login: the same attempt again with NTLM, on a
+            // fresh connection that must show the certificate the Kerberos session had.
+            Conn::KerberosFailed { fingerprint } => {
+                match attempt_inner(p, size, scale, ui, channels, confirmed, username, password, Some(fingerprint)).await? {
+                    Conn::Step(step) => Ok(step),
+                    Conn::KerberosFailed { .. } => Err(RdpError::Protocol(KERBEROS_REDO_FAILED.into())),
+                }
+            }
+        }
+    };
+    match tokio::time::timeout(ATTEMPT_TIMEOUT, run).await {
         Ok(r) => r,
         Err(_) => Err(RdpError::Timeout),
     }
+}
+
+/// What one connection of an [`attempt`] ended with. Passed back once per connection, like
+/// [`Step`], so the size of the connected variant does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Conn {
+    Step(Step<Connected>),
+    /// Kerberos failed for a reason other than a refused login (KDC error, KDC gone, sspi
+    /// error); the TLS session had the certificate with this fingerprint.
+    KerberosFailed { fingerprint: String },
+}
+
+/// SHA-256 fingerprint of the certificate the server showed in this TLS session.
+fn peer_fingerprint(tls: &ironrdp_tls::TlsStream<TcpStream>) -> Option<String> {
+    let der = tls.get_ref().1.peer_certificates()?.first()?;
+    Some(super::cert::fingerprint(der.as_ref()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -270,13 +325,25 @@ async fn attempt_inner(
     confirmed: Option<String>,
     username: String,
     password: Option<Zeroizing<String>>,
-) -> Result<Step<Connected>, RdpError> {
+    // `Some`: redo with NTLM after a Kerberos failure, only with the certificate of this fingerprint.
+    ntlm_with_cert: Option<String>,
+) -> Result<Conn, RdpError> {
     let tcp = match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((p.host.as_str(), p.port))).await {
         Err(_) => return Err(RdpError::Timeout),
         Ok(Err(_)) => return Err(RdpError::Unreachable),
         Ok(Ok(t)) => t,
     };
     let _ = tcp.set_nodelay(true);
+    let mut tcp = tcp;
+    if let Some(vm) = &p.vm_id {
+        // Hyper-V names the VM in a Preconnection PDU that precedes the X.224 request.
+        use tokio::io::AsyncWriteExt;
+        let sent = async {
+            tcp.write_all(&preconnection_bytes(vm)).await?;
+            tcp.flush().await
+        };
+        sent.await.map_err(|e| RdpError::Protocol(e.to_string()))?;
+    }
     let client_addr = tcp.local_addr().map_err(|e| RdpError::Protocol(e.to_string()))?;
     let account = split_account(&username);
     // The real password goes in only after TLS is verified.
@@ -297,53 +364,99 @@ async fn attempt_inner(
         Ok(v) => v,
         Err(_) => {
             return match gate.take_question() {
-                Some(ask) => Ok(Step::AskCert(ask)),
+                // The NTLM redo never asks: another certificate is refused.
+                Some(_) if ntlm_with_cert.is_some() => Err(RdpError::CertRejected),
+                Some(ask) => Ok(Conn::Step(Step::AskCert(ask))),
                 None => Err(RdpError::TlsFailed),
             }
         }
     };
     let cert_state = if gate.pinned() { CertState::Pinned } else { CertState::Ca };
-    // A fingerprint the user confirmed is remembered as soon as a TLS session with it
-    // succeeded, even if the login fails afterwards.
-    if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
-        ui.trust_cert(&p.host, p.port, fp);
-    }
-    if let Some(fp) = gate.accepted() {
-        ui.cert_accepted(&p.host, p.port, &fp);
+    let shown = peer_fingerprint(&tls);
+    if let Some(want) = &ntlm_with_cert {
+        if shown.as_deref() != Some(want.as_str()) {
+            return Err(RdpError::CertRejected);
+        }
+    } else {
+        // A fingerprint the user confirmed is remembered as soon as a TLS session with it
+        // succeeded, even if the login fails afterwards.
+        if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
+            ui.trust_cert(&p.host, p.port, fp);
+        }
+        if let Some(fp) = gate.accepted() {
+            ui.cert_accepted(&p.host, p.port, &fp);
+        }
     }
     let Some(password) = password else {
-        return Ok(Step::AskPassword);
+        return Ok(Conn::Step(Step::AskPassword));
     };
     connector.config.credentials =
         Credentials::UsernamePassword { username: account.username.clone(), password: password.as_str().to_owned() };
     let public_key = ironrdp_tls::extract_tls_server_public_key(&cert)
         .ok_or_else(|| RdpError::Protocol("no server public key".into()))?
         .to_owned();
+    // Kerberos or NTLM is decided only now, after the certificate check: a rejected
+    // certificate sends nothing to the KDC either.
+    let protocol = if p.vm_id.is_some() { Protocol::HyperV } else { Protocol::Rdp };
+    let plan = match ntlm_with_cert {
+        Some(_) => AuthPlan::Ntlm,
+        None => plan_auth(&username, &p.host, protocol, ui.kerberos_kdc().as_deref()).await,
+    };
+    tracing::debug!(kerberos = matches!(plan, AuthPlan::Kerberos { .. }), "RDP sign-in");
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_tokio::TokioFramed::new(tls);
-    let outcome = ironrdp_tokio::connect_finalize(
-        upgraded,
-        connector,
-        &mut framed,
-        &mut NoNetwork,
-        ServerName::new(p.host.clone()),
-        public_key,
-        None,
-    )
+    let outcome = async {
+        if let AuthPlan::Kerberos { kdc, spn, .. } = &plan {
+            kerberos::credssp(&mut framed, &mut connector, *kdc, spn, public_key.clone()).await?;
+        }
+        // After a Kerberos CredSSP the connector is past CredSSP and this only finishes the
+        // connection; otherwise it runs the NTLM CredSSP as before.
+        ironrdp_tokio::connect_finalize(
+            upgraded,
+            connector,
+            &mut framed,
+            &mut NoNetwork,
+            ServerName::new(p.host.clone()),
+            public_key,
+            None,
+        )
+        .await
+        .map_err(CredsspFailure::Connector)
+    }
     .await;
     match outcome {
         Ok(ConnectionOutcome::Connected(mut result)) => {
             // The activation factory keeps a copy of the config for later reactivations;
             // it must not keep the password for the whole session.
             result.activation_factory = scrubbed_activation(&result.activation_factory, p, &account, size, scale);
-            Ok(Step::Done(Connected { framed, result, cert: cert_state }))
+            Ok(Conn::Step(Step::Done(Connected { framed, result, cert: cert_state })))
         }
         Ok(_) => Err(RdpError::Protocol("server redirection is not supported".into())),
-        Err(e) => match login_error(&e) {
-            Some(LoginError::Retry) => Ok(Step::AuthFailed),
+        Err(CredsspFailure::Kerberos(why)) => {
+            tracing::debug!(%why, "Kerberos failed, redoing the attempt with NTLM");
+            let fingerprint = shown.ok_or_else(|| RdpError::Protocol("no server certificate".into()))?;
+            Ok(Conn::KerberosFailed { fingerprint })
+        }
+        Err(CredsspFailure::Connector(e)) => match login_error(&e) {
+            Some(LoginError::Retry) => Ok(Conn::Step(Step::AuthFailed)),
             Some(LoginError::Account) => Err(RdpError::AccountRestricted),
             None => Err(RdpError::Protocol(e.to_string())),
         },
+    }
+}
+
+/// The detail of the protocol error when Kerberos was chosen again on the NTLM redo.
+const KERBEROS_REDO_FAILED: &str = "Kerberos on the NTLM connection";
+
+/// On a Hyper-V connection (`hyperv`) a refused login and a connection the host drops are
+/// reported with texts that name the account group and the VM.
+pub fn hyperv_error(hyperv: bool, e: RdpError) -> RdpError {
+    match (hyperv, e) {
+        (true, RdpError::AuthFailed) => RdpError::HyperVAuthFailed,
+        // a sign-in problem, not a bad VM id
+        (true, RdpError::Protocol(m)) if m == KERBEROS_REDO_FAILED => RdpError::Protocol(m),
+        (true, RdpError::Protocol(_) | RdpError::Disconnected) => RdpError::HyperVVm,
+        (_, e) => e,
     }
 }
 
@@ -360,6 +473,7 @@ pub async fn connect(
         async move { attempt(p, size, scale, ui, &channels, confirmed, username, password).await }
     })
     .await
+    .map_err(|e| hyperv_error(p.vm_id.is_some(), e))
 }
 
 #[cfg(test)]
@@ -573,6 +687,7 @@ mod review_tests {
             clipboard: false,
             session_id: None,
             keyboard_layout: 0,
+            vm_id: None,
         };
         let account = split_account(&p.username);
         let with_pw = build_config(&p, &account, "Canary-pw-77", (1024, 768), 100);
@@ -623,5 +738,163 @@ mod username_tests {
         assert_eq!(*ui.log.lock().unwrap(), vec!["ask '' failed=0".to_string()]);
         assert_eq!(login.username, "CORP\\bob");
         assert!(!login.save, "typed user name: password is not saved to the session");
+    }
+}
+
+#[cfg(test)]
+mod preconnection_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn params(port: u16, vm_id: Option<&str>) -> RdpParams {
+        RdpParams {
+            host: "127.0.0.1".into(),
+            port,
+            username: "u".into(),
+            password: None,
+            resolution: rm_vault::RdpResolution::Fit,
+            color_depth: 32,
+            clipboard: false,
+            session_id: None,
+            keyboard_layout: 0,
+            vm_id: vm_id.map(str::to_owned),
+        }
+    }
+
+    /// Accepts one connection, reads what the client sends first and closes.
+    async fn first_bytes(vm_id: Option<&str>) -> Vec<u8> {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.unwrap().unwrap();
+            buf.truncate(n);
+            buf
+        });
+        let p = params(port, vm_id);
+        let setup: ChannelSetup = Arc::new(|c| c);
+        let _ = attempt(&p, (800, 600), 100, &NoUi, &setup, None, "u".into(), None).await;
+        server.await.unwrap()
+    }
+
+    struct NoUi;
+    #[async_trait]
+    impl RdpUi for NoUi {
+        async fn confirm_cert(&self, _: &str, _: u16, _: &CertAsk) -> bool {
+            false
+        }
+        async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
+            None
+        }
+        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn known_cert(&self, _: &str, _: u16) -> KnownCert {
+            KnownCert::default()
+        }
+    }
+
+    #[test]
+    fn preconnection_pdu_v2_layout() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let b = preconnection_bytes(vm);
+        let chars = vm.len() + 1; // 37 incl. NUL
+        let total = 16 + 2 + chars * 2;
+        assert_eq!(b.len(), total);
+        assert_eq!(&b[0..4], &(total as u32).to_le_bytes(), "cbSize");
+        assert_eq!(&b[4..8], &[0, 0, 0, 0], "Flags");
+        assert_eq!(&b[8..12], &[2, 0, 0, 0], "Version");
+        assert_eq!(&b[12..16], &[0, 0, 0, 0], "Id");
+        assert_eq!(&b[16..18], &(chars as u16).to_le_bytes(), "cchPCB");
+        let mut want: Vec<u8> = vm.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        want.extend_from_slice(&[0, 0]);
+        assert_eq!(&b[18..], &want[..]);
+    }
+
+    #[tokio::test]
+    async fn rdp_without_vm_sends_no_preconnection() {
+        let got = first_bytes(None).await;
+        assert_eq!(got.first(), Some(&0x03), "first byte is the X.224 TPKT header");
+    }
+
+    #[tokio::test]
+    async fn rdp_with_vm_sends_preconnection_first() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let want = preconnection_bytes(vm);
+        let got = first_bytes(Some(vm)).await;
+        assert!(got.starts_with(&want), "PCB is the first thing on the wire");
+    }
+
+    /// A host that does not know the VM drops the connection right after the PCB.
+    #[tokio::test]
+    async fn hyperv_unknown_vm_fails_fast() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; preconnection_bytes(vm).len()];
+            s.read_exact(&mut buf).await.unwrap();
+            // dropped: the connection closes
+        });
+        let setup: ChannelSetup = Arc::new(|c| c);
+        let started = std::time::Instant::now();
+        let r = tokio::time::timeout(ATTEMPT_TIMEOUT, connect(&params(port, Some(vm)), (800, 600), 100, &NoUi, setup)).await;
+        let e = r.expect("fails within the attempt timeout").err().expect("an error");
+        assert_eq!(e.code(), "rdp.hyperv_vm");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn hyperv_errors_have_their_own_codes() {
+        let hv = |e| hyperv_error(true, e);
+        assert_eq!(hv(RdpError::AuthFailed).code(), "rdp.hyperv_auth_failed");
+        assert_eq!(hv(RdpError::Protocol("x".into())).code(), "rdp.hyperv_vm");
+        assert_eq!(hv(RdpError::Unreachable).code(), "rdp.unreachable");
+        assert_eq!(hyperv_error(false, RdpError::AuthFailed).code(), "rdp.auth_failed");
+        assert_eq!(hyperv_error(false, RdpError::Protocol("x".into())).code(), "rdp.protocol");
+        // Kerberos failing again on the NTLM redo says nothing about the VM id
+        assert_eq!(hv(RdpError::Protocol(KERBEROS_REDO_FAILED.into())).code(), "rdp.protocol");
+    }
+
+    /// UI that trusts whatever certificate the host shows (probe only).
+    struct AcceptUi;
+    #[async_trait]
+    impl RdpUi for AcceptUi {
+        async fn confirm_cert(&self, host: &str, _: u16, ask: &CertAsk) -> bool {
+            eprintln!("hyperv_probe: certificate of {host} accepted, fingerprint {}", ask.fingerprint);
+            true
+        }
+        async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
+            None
+        }
+        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn known_cert(&self, _: &str, _: u16) -> KnownCert {
+            KnownCert::default()
+        }
+    }
+
+    /// Manual probe against a real Hyper-V host (port 2179). Run by hand, see row H0 of
+    /// docs/superpowers/spikes/2026-12-02-plan14-acceptance.md.
+    #[tokio::test]
+    #[ignore]
+    async fn hyperv_probe() {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(host), Some(vm), Some(user), Some(pass)) =
+            (var("RAK_HV_HOST"), var("RAK_HV_VM"), var("RAK_HV_USER"), var("RAK_HV_PASS"))
+        else {
+            eprintln!("hyperv_probe skipped: set RAK_HV_HOST, RAK_HV_VM, RAK_HV_USER and RAK_HV_PASS");
+            return;
+        };
+        let mut p = params(2179, Some(&vm));
+        p.host = host;
+        p.username = user;
+        p.password = Some(Zeroizing::new(pass));
+        let setup = super::super::config::channel_setup(None);
+        let (connected, _login) = connect(&p, (1024, 768), 100, &AcceptUi, setup)
+            .await
+            .unwrap_or_else(|e| panic!("hyperv_probe: connection failed: {}", e.code()));
+        eprintln!("hyperv_probe: connected, desktop {}x{}", connected.result.desktop_size.width, connected.result.desktop_size.height);
+        assert!(connected.result.desktop_size.width > 0);
     }
 }

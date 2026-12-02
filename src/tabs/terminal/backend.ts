@@ -1,8 +1,8 @@
-import { api } from "../../api";
+import { api, ApiError } from "../../api";
 
 type ConnectArgs = Parameters<typeof api.sshConnect>[0];
 
-/** The core commands behind one terminal tab (SSH and Telnet share the terminal). */
+/** The core commands behind one terminal tab (SSH, Telnet and serial share the terminal). */
 export interface TerminalBackend {
   connect(args: ConnectArgs): Promise<void>;
   input(tabId: string, data: string): Promise<void>;
@@ -11,7 +11,21 @@ export interface TerminalBackend {
   close(tabId: string): Promise<void>;
 }
 
-export function terminalBackend(protocol: "ssh" | "telnet"): TerminalBackend {
+export function terminalBackend(protocol: "ssh" | "telnet" | "serial"): TerminalBackend {
+  if (protocol === "serial") {
+    return {
+      // a serial line always belongs to a stored session (no quick connect)
+      connect: (a) =>
+        a.sessionId
+          ? api.serialConnect({ tabId: a.tabId, sessionId: a.sessionId, cols: a.cols, rows: a.rows, data: a.data, events: a.events })
+          : Promise.reject(new ApiError("session.not_found")),
+      input: (id, d) => api.serialInput(id, d),
+      // no window size on a serial line
+      resize: () => Promise.resolve(),
+      ack: (id, b) => api.serialAck(id, b),
+      close: (id) => api.serialClose(id),
+    };
+  }
   if (protocol === "telnet") {
     return {
       connect: (a) => api.telnetConnect(a),

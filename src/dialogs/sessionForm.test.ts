@@ -1,5 +1,5 @@
 import { emptyForm, fromDetail, onProtocolChange, rdpOptions, toSessionInput, validate, vncOptions } from "./sessionForm";
-import { DEFAULT_OPTIONS, type SessionDetail } from "../types";
+import { DEFAULT_OPTIONS, DEFAULT_SERIAL, serialLabel, type SessionDetail } from "../types";
 
 const detail: SessionDetail = {
   id: "s1",
@@ -108,4 +108,33 @@ describe("rdp options", () => {
 test("vnc_defaults", () => {
   expect(vncOptions(emptyForm(null).options)).toEqual({ quality: "high", viewOnly: false, clipboard: true, tunnel: null });
   expect(vncOptions({ ...DEFAULT_OPTIONS, vncQuality: undefined, vncTunnel: undefined }).tunnel).toBeNull();
+});
+
+describe("serial form", () => {
+  test("serial sends empty host, port 0, no user and the line options", () => {
+    const f = onProtocolChange({ ...emptyForm(null), name: "console", host: "old", port: 2222, username: "root" }, "serial");
+    expect(validate(f)).toEqual({});
+    const input = toSessionInput(f);
+    expect(input).toMatchObject({ protocol: "serial", host: "", port: 0, username: null });
+    expect(input.options.serial).toEqual({
+      baud: 9600,
+      dataBits: 8,
+      parity: "none",
+      stopBits: 1,
+      flow: "none",
+      lineEnd: "cr",
+      localEcho: false,
+    });
+  });
+
+  test("switching back to ssh restores the default port", () => {
+    const f = onProtocolChange(onProtocolChange(emptyForm(null), "serial"), "ssh");
+    expect(f.port).toBe(22);
+  });
+
+  test("line summary", () => {
+    expect(serialLabel(undefined)).toBe("9600 8N1");
+    expect(serialLabel({ ...DEFAULT_SERIAL, baud: 115200, dataBits: 7, parity: "even", stopBits: 2 })).toBe("115200 7E2");
+    expect(serialLabel({ ...DEFAULT_SERIAL, parity: "odd" })).toBe("9600 8O1");
+  });
 });

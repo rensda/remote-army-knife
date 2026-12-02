@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ConflictDialog from "../components/ConflictDialog";
 import { api } from "../api";
@@ -70,6 +70,38 @@ test("vnc_status_tunnel", () => {
 test("recording_shows_in_the_status_line", () => {
   show({ protocol: "ssh", info: { target: "admin@web01:22", recording: "web01_2026-11-29_16-40-12.txt" } });
   expect(screen.getByText(/· ● Session Log: web01_2026-11-29_16-40-12.txt$/)).toBeInTheDocument();
+});
+
+test("serial_status_shows_the_port_or_the_line", () => {
+  useVault.setState({
+    tree: {
+      folders: [],
+      sessions: [
+        {
+          id: "s1",
+          folderId: null,
+          name: "console",
+          protocol: "serial",
+          host: "",
+          port: 0,
+          username: null,
+          favorite: false,
+          authKind: "none",
+          serial: { baud: 115200, dataBits: 8, parity: "none", stopBits: 1, flow: "none", lineEnd: "cr", localEcho: false },
+        },
+      ],
+    },
+  });
+  show({ protocol: "serial", title: "console" });
+  expect(screen.getByText("Serial · 115200 8N1")).toBeInTheDocument();
+  cleanup();
+  show({ protocol: "serial", title: "console", info: { target: "/dev/cu.usbserial-1" } });
+  expect(screen.getByText("Serial · /dev/cu.usbserial-1")).toBeInTheDocument();
+});
+
+test("serial_recording_shows_in_the_status_line", () => {
+  show({ protocol: "serial", title: "console", info: { target: "COM3", recording: "console_2026-12-02_10-00-00.txt" } });
+  expect(screen.getByText("Serial · COM3 · ● Session Log: console_2026-12-02_10-00-00.txt")).toBeInTheDocument();
 });
 
 test("shows_who_refreshed_the_vault", async () => {

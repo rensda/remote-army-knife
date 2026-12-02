@@ -1,16 +1,45 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 – 2026-12-02
 
-Releases are built and attested by GitHub Actions; dependency warnings arrive on their own. The app itself is unchanged.
+Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan 14). Releases are built and attested by GitHub Actions, and dependency warnings arrive on their own (plan 15).
+
+> **Vault format 5:** a vault is written as format 5 only when it holds a serial or Hyper-V session, a VM id or serial line settings. Otherwise it stays at format 4. RAK 1.6 opens formats 1 to 5. RAK 1.5 and 1.5.1 open formats up to 4; a format 5 vault shows "This vault was created by a newer version…", and RAK 1.5.1 offers "Update now…" on its unlock screen. RAK 1.4 and older cannot open formats 4 or 5.
+
+### Serial console
+
+- New session type for serial ports, shown in the terminal with the existing recording. The tree shows the line settings, for example "9600 8N1".
+- The port is stored per PC, never in the vault; a port picker lists the available ports. The same vault on another PC asks for the port.
+- The tab menu has "Break" (300 ms) and "Send password".
+
+### Apple Screen Sharing
+
+- VNC security type 30: VNC sessions have a user field, and the password prompt asks for the user too. If a session has no user, or the Mac offers only type 2, RAK uses type 2.
+- Existing VNC sessions can change: if the server offers both types 2 and 30 and the session, or its stored login entry, has a user name, RAK now uses type 30 and sends the stored password as the Mac account password. To keep the classic VNC password, remove the user name from the session or the entry.
+- The password is protected against eavesdroppers. The picture is not encrypted, so the SSH tunnel hint stays.
+
+### Hyper-V console
+
+- RDP to the host on port 2179 with a Preconnection PDU carrying the VM GUID. The editor shows `Get-VM | Select-Object Name, Id` with a copy button.
+- The certificate is confirmed once per host. A wrong password shows the usual message plus a hint about the Hyper-V-Administratoren group.
+- Only the basic console is supported, not the enhanced session.
+
+### Kerberos for RDP and Hyper-V
+
+- Used only when the user has a domain and the host is a name. The domain controller comes from the per-PC setting "Kerberos-Server" or from DNS SRV.
+- If the domain controller is unreachable, or Kerberos fails for any reason other than a rejected login, RAK retries with NTLM on a fresh connection pinned to the same certificate. If the domain controller rejects the login, RAK shows that error and does not try NTLM.
 
 ### Supply chain
 
-- Release files are built by GitHub Actions from a tagged commit of `main` and each of the 12 files gets a build provenance attestation. Check a download with `gh attestation verify <file> --repo rensda/remote-army-knife`; see "Verify a download" in the README. The first release built this way will be the next version. Releases up to 1.5.1 and releases made by the emergency local build have no attestation.
+- Release files are built by GitHub Actions from a tagged commit of `main` and each of the 12 files gets a build provenance attestation. Check a download with `gh attestation verify <file> --repo rensda/remote-army-knife`; see "Verify a download" in the README. RAK 1.6.0 is the first release built this way. Releases up to 1.5.1 and releases made by the emergency local build have no attestation.
 - The update signature stays local: the key never reaches GitHub. CI only creates a draft; `npm run release:finish -- <version>` verifies every attestation and checksum, signs and publishes after your "ja".
 - `npm run check` runs on Windows and macOS for every push to `main` and every pull request. A weekly audit (`cargo audit`, `cargo deny`, `npm audit`) opens an issue labelled `security-audit`, and Dependabot proposes updates for cargo, npm and GitHub Actions.
 - Rust 1.100.1 and the build tools (tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2, cargo-cyclonedx 0.5.10) are pinned.
 - New `SECURITY.md`: report vulnerabilities privately through the Security tab.
+
+### Not yet verified on real hardware
+
+- The serial console on macOS (`/dev/cu.*` ports, Break) has not been tried with a real USB serial adapter on a Mac. On Windows it has (console, input and output, Break, unplugging during a session).
 
 ## 1.5.1 – 2026-12-02
 

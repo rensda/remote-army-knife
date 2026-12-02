@@ -187,6 +187,18 @@ test("rdp login tab explains domain accounts", async () => {
   expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
 });
 
+test("hyperv shows the domain account hint and the rdp options, which the core applies", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  expect(screen.getByLabelText("Resolution")).toHaveValue("fit");
+  expect(screen.getByLabelText("Colour depth")).toHaveValue("32");
+  expect(screen.getByLabelText("Share clipboard")).toBeChecked();
+});
+
 const sessions = [
   { id: "ssh-1", folderId: null, name: "unraid-ssh", protocol: "ssh", host: "192.168.1.17", port: 22, username: "root", favorite: false, authKind: "password" },
   { id: "rdp-1", folderId: null, name: "dc01", protocol: "rdp", host: "dc01", port: 3389, username: null, favorite: false, authKind: "password" },
@@ -242,6 +254,15 @@ test("vnc password hint about 8 characters", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
   await user.click(screen.getByRole("tab", { name: "Login" }));
   expect(screen.getByText(/first 8 characters/)).toBeInTheDocument();
+});
+
+test("vnc_user_field_with_mac_sign_in_hint", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  expect(screen.getByLabelText(/^User name/)).toBeInTheDocument();
+  expect(screen.getByText(/Mac sign-in of Apple Screen Sharing/)).toBeInTheDocument();
 });
 
 test("deleted_tunnel_is_shown_and_must_be_replaced_before_saving", async () => {
@@ -314,7 +335,7 @@ test("vnc_shows_only_password_capable_hint", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "vnc");
   await user.click(screen.getByRole("tab", { name: "Login" }));
   await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
-  expect(screen.getByText(/VNC uses only the password/)).toBeInTheDocument();
+  expect(screen.getByText(/VNC uses the password of the entry/)).toBeInTheDocument();
 });
 
 test("log_options_only_for_ssh_and_telnet", async () => {
@@ -393,4 +414,75 @@ test("editor_shows_username_for_credential_without_username", async () => {
   expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Credentials"), "c1");
   expect(screen.queryByLabelText("User name")).not.toBeInTheDocument();
+});
+
+test("editor hides host and port for serial", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  expect(screen.getByLabelText("Host")).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  expect(screen.queryByLabelText("Host")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Port")).not.toBeInTheDocument();
+});
+
+test("serial editor saves the line values with host empty and port 0", async () => {
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  await user.selectOptions(screen.getByLabelText("Baud rate"), "115200");
+  await user.selectOptions(screen.getByLabelText("Parity"), "even");
+  await user.selectOptions(screen.getByLabelText("Flow control"), "rtscts");
+  await user.selectOptions(screen.getByLabelText("Line ending on Enter"), "crlf");
+  await user.click(screen.getByLabelText("Local echo"));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      protocol: "serial",
+      host: "",
+      port: 0,
+      options: expect.objectContaining({
+        serial: { baud: 115200, dataBits: 8, parity: "even", stopBits: 1, flow: "rtscts", lineEnd: "crlf", localEcho: true },
+      }),
+    }),
+  );
+  expect(onClose).toHaveBeenCalled();
+});
+
+const VM = "0a1b2c3d-0000-4000-8000-000000000001";
+
+it("editor shows VM field and PowerShell hint for hyperv", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  expect(screen.queryByLabelText("Virtual machine (ID)")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  expect(screen.getByLabelText("Virtual machine (ID)")).toBeInTheDocument();
+  expect(screen.getByText("Get-VM | Select-Object Name, Id")).toBeInTheDocument();
+  expect(screen.getByLabelText("Port")).toHaveValue(2179);
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith("Get-VM | Select-Object Name, Id");
+});
+
+it("hyperv editor needs a GUID and saves it", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "vm");
+  await user.type(screen.getByLabelText("Host"), "hv.example");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Virtual machine (ID)"), "Win11");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  expect(screen.getByText(/Get-VM \| Select-Object Name, Id/, { selector: ".error-text" })).toBeInTheDocument();
+  await user.clear(screen.getByLabelText("Virtual machine (ID)"));
+  await user.type(screen.getByLabelText("Virtual machine (ID)"), VM);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ protocol: "hyperv", port: 2179, options: expect.objectContaining({ hypervVm: VM }) }),
+  );
 });

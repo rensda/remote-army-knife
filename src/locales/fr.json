@@ -30,7 +30,8 @@
       "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères.",
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
       "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
-      "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée."
+      "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée.",
+      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -91,7 +92,9 @@
       "protocol": "La connexion RDP a échoué à cause d'une erreur de protocole.",
       "not_connected": "L'onglet n'est pas connecté.",
       "disconnected": "La session distante a été déconnectée.",
-      "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré."
+      "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré.",
+      "hyperv_vm": "L’hôte Hyper-V a fermé la connexion. Vérifiez que l’ID de la VM est correct et que la VM est démarrée.\nÀ exécuter sur l’hôte : Get-VM | Select-Object Name, Id",
+      "hyperv_auth_failed": "Échec de la connexion : nom d'utilisateur ou mot de passe incorrect. Le compte doit en outre appartenir au groupe Administrateurs Hyper-V sur l’hôte."
     },
     "vnc": {
       "unreachable": "Le serveur VNC est injoignable.",
@@ -130,6 +133,14 @@
       "cancelled": "Importation annulée.",
       "stale": "Le fichier ou le coffre a changé depuis l’aperçu. Actualisez l’aperçu.",
       "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez."
+    },
+    "serial": {
+      "port_needed": "Aucun port série n’a encore été choisi pour cette session sur ce PC.",
+      "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
+      "not_connected": "Non connecté.",
+      "not_found": "Le port série est introuvable. L’appareil est-il branché ?",
+      "busy": "Le port série est utilisé par un autre programme.",
+      "io": "Une erreur s’est produite sur le port série."
     }
   },
   "welcome": {
@@ -240,6 +251,7 @@
     "sftp": "SFTP · {{target}}",
     "scp": "Mode SCP · {{target}}",
     "telnet": "Telnet · {{target}}",
+    "serial": "Série · {{target}}",
     "unencrypted": "⚠ Non chiffré",
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificat ✔ (AC)",
@@ -270,7 +282,9 @@
     "autolock_never": "Jamais",
     "minutes": "{{count}} minutes",
     "copy_on_select": "Copier automatiquement le texte sélectionné du terminal",
-    "update_on_start": "Rechercher des mises à jour au démarrage. RAK demande à GitHub la dernière version ; GitHub voit alors votre adresse IP."
+    "update_on_start": "Rechercher des mises à jour au démarrage. RAK demande à GitHub la dernière version ; GitHub voit alors votre adresse IP.",
+    "kerberos_kdc": "Serveur Kerberos",
+    "kerberos_kdc_hint": "Pour RDP et Hyper-V avec un compte de domaine. Laissez vide pour trouver le serveur via le DNS du domaine. Nom ou nom:port."
   },
   "about": {
     "title": "À propos de Remote Army Knife",
@@ -345,19 +359,40 @@
     "vnc_quality_low": "Basse (16 bits, moins de bande passante)",
     "vnc_view_only": "Affichage seul",
     "vnc_password_hint": "VNC n'utilise que les 8 premiers caractères du mot de passe.",
+    "vnc_user_hint": "Uniquement pour la connexion Mac du partage d'écran Apple (nom d'utilisateur et mot de passe du compte Mac).",
     "vnc_tunnel_deleted": "(supprimée)",
     "tunnel_missing": "Cette session SSH n'existe plus. Choisissez un autre tunnel ou aucun.",
     "credential": "Identifiants",
     "credential_own": "Identifiants propres",
     "credential_user": "Nom d'utilisateur : {{user}}",
     "credential_manage": "Gérer les identifiants…",
-    "credential_vnc_hint": "VNC n'utilise que le mot de passe de l'identifiant.",
+    "credential_vnc_hint": "VNC utilise le mot de passe de l'identifiant ; la connexion Mac du partage d'écran Apple utilise aussi son nom d'utilisateur.",
     "log_enabled": "Session Log à chaque connexion",
     "log_dir": "Dossier des Session Logs",
     "log_dir_default": "Par défaut : Documents\\RAK\\Logs",
     "log_hint": "Chaque connexion est écrite dans un fichier texte nommé d'après l'hôte, la date et l'heure. Le fichier n'est pas chiffré : il contient ce qu'affiche le serveur, y compris les commandes renvoyées par le serveur. Les mots de passe enregistrés sont masqués.",
     "open_in_window": "Toujours ouvrir dans une fenêtre séparée",
-    "credential_no_user": "Cette entrée n'a pas de nom d'utilisateur ; celui saisi ici est utilisé."
+    "credential_no_user": "Cette entrée n'a pas de nom d'utilisateur ; celui saisi ici est utilisé.",
+    "serial_port_hint": "Le port (p. ex. COM3 ou /dev/ttyUSB0) est choisi pour ce PC à la première connexion.",
+    "serial_password_hint": "Jamais envoyé automatiquement, uniquement via « Envoyer le mot de passe » dans le menu de l’onglet.",
+    "serial_baud": "Vitesse (bauds)",
+    "serial_data_bits": "Bits de données",
+    "serial_parity": "Parité",
+    "serial_parity_none": "Aucune",
+    "serial_parity_even": "Paire",
+    "serial_parity_odd": "Impaire",
+    "serial_stop_bits": "Bits d’arrêt",
+    "serial_flow": "Contrôle de flux",
+    "serial_flow_none": "Aucun",
+    "serial_flow_rtscts": "Matériel (RTS/CTS)",
+    "serial_flow_xonxoff": "Logiciel (XON/XOFF)",
+    "serial_line_end": "Fin de ligne avec Entrée",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Écho local",
+    "hyperv_vm": "Machine virtuelle (ID)",
+    "hyperv_hint": "La VM est désignée par son ID. Exécutez ceci sur l’hôte Hyper-V et copiez l’Id :",
+    "vm_invalid": "L’ID de la VM doit être un GUID. À exécuter sur l’hôte : Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "Nouveau dossier",
@@ -581,7 +616,9 @@
     "confirm_close_others": "Fermer les autres onglets ? {{count}} connexions seront terminées.",
     "ended": "Session terminée.",
     "fullscreen": "Plein écran (F11)",
-    "open_in_window": "Ouvrir dans une nouvelle fenêtre"
+    "open_in_window": "Ouvrir dans une nouvelle fenêtre",
+    "send_break": "Envoyer un Break",
+    "send_password": "Envoyer le mot de passe"
   },
   "recording": {
     "active": "Session Log en cours",
@@ -739,6 +776,7 @@
   "format4": {
     "title": "Nouveau format du coffre",
     "text": "Ce coffre va être converti pour RAK 1.5. Les collègues avec RAK 1.4 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
+    "text_v5": "Ce coffre va être converti pour RAK 1.6. Les collègues avec RAK 1.5 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
     "hint": "Non ou plus tard : la modification n’est pas enregistrée tant que vous ne convertissez pas. La question revient à la prochaine sauvegarde."
   },
   "import": {
@@ -809,5 +847,14 @@
       "password_removed": "Le mot de passe enregistré de « {{detail}} » sera supprimé.",
       "key_removed": "La clé enregistrée de « {{detail}} » sera supprimée."
     }
+  },
+  "serial": {
+    "port_title": "Choisir le port série",
+    "port_text": "Aucun port n’a encore été choisi pour cette session sur ce PC. Le choix est enregistré sur ce PC uniquement.",
+    "port_none": "Le système ne signale aucun port série.",
+    "port_other": "Autre port",
+    "port_other_placeholder": "p. ex. COM3 ou /dev/ttyUSB0",
+    "refresh": "Actualiser",
+    "use_port": "Utiliser le port"
   }
 }

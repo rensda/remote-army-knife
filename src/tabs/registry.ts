@@ -13,4 +13,7 @@ export const tabRenderers: Record<Protocol, FC<{ tab: Tab }>> = {
   telnet: TerminalTab,
   rdp: RdpTab,
   vnc: VncTab,
+  serial: TerminalTab,
+  // A Hyper-V console is RDP to the host with the VM named in the preconnection PDU.
+  hyperv: RdpTab,
 };

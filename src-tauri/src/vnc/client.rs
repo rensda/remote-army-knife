@@ -23,6 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
 use zeroize::Zeroizing;
 
+use super::ard::{ard_response, SysRng};
 use super::auth::vnc_response;
 use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
@@ -35,6 +36,8 @@ pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Version, security and ServerInit, without the time the user needs for a password.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_AUTH_FAILURES: u32 = 3;
+/// Largest Diffie-Hellman key (bytes) accepted for the Apple sign-in; macOS uses 128.
+const MAX_ARD_KEY: usize = 1024;
 /// Largest compressed ZRLE rectangle.
 pub const MAX_ZRLE: usize = 64 << 20;
 
@@ -96,8 +99,19 @@ impl From<std::io::Error> for VncError {
 /// What the connection needs from the user.
 #[async_trait]
 pub trait VncUi: Send + Sync {
-    /// The VNC password; `failed` = attempts that failed so far. `None` = cancelled.
-    async fn ask_password(&self, failed: u32) -> Option<(Zeroizing<String>, bool)>;
+    /// The VNC password; `failed` = attempts that failed so far. `user`: the Mac sign-in
+    /// (security type 30) needs a user name too; `Some` = ask for it, pre-filled with this
+    /// (the session's user, possibly empty). `None` = cancelled.
+    async fn ask_password(&self, failed: u32, user: Option<&str>) -> Option<PasswordAnswer>;
+}
+
+/// What the user answered. `user` is only set when it was asked for; it is used for this
+/// connection only.
+pub struct PasswordAnswer {
+    pub user: Option<String>,
+    pub password: Zeroizing<String>,
+    /// Save the password with the session.
+    pub save: bool,
 }
 
 /// The password that worked. `Debug` hides it.
@@ -169,13 +183,15 @@ pub struct Handshaked<S> {
 
 enum Attempt<S> {
     Done(Handshaked<S>),
-    NeedPassword,
-    AuthFailed,
+    /// `ard`: the Mac sign-in (type 30) is in play, so the prompt also asks for the user.
+    NeedPassword { ard: bool },
+    AuthFailed { ard: bool },
 }
 
 async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     stream: S,
     keep: KeepAlive,
+    username: Option<&str>,
     password: Option<&str>,
     pf: PixelFormat,
 ) -> Result<Attempt<S>, VncError> {
@@ -184,31 +200,68 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("12 bytes");
     let version = parse_version(&ver)?;
     w.write_all(version.reply()).await?;
-    let use_auth = if version == Version::V3_3 {
+    #[derive(PartialEq)]
+    enum Auth {
+        None,
+        Vnc,
+        /// Apple Remote Desktop (type 30) with this user name.
+        Ard(String),
+    }
+    let auth = if version == Version::V3_3 {
         match rd.parse(parse_security_v33).await? {
-            1 => false,
-            2 => true,
+            1 => Auth::None,
+            2 => Auth::Vnc,
             _ => return Err(VncError::UnsupportedSecurity),
         }
     } else {
         let types = rd.parse(parse_security_types).await?;
+        let user = username.filter(|u| !u.is_empty());
         if types.contains(&1) {
             w.write_all(&[1]).await?;
-            false
+            Auth::None
+        } else if let (Some(user), true) = (user, types.contains(&30)) {
+            if password.is_none() {
+                return Ok(Attempt::NeedPassword { ard: true });
+            }
+            w.write_all(&[30]).await?;
+            Auth::Ard(user.to_string())
         } else if types.contains(&2) {
             if password.is_none() {
-                return Ok(Attempt::NeedPassword);
+                return Ok(Attempt::NeedPassword { ard: false });
             }
             w.write_all(&[2]).await?;
-            true
+            Auth::Vnc
+        } else if types.contains(&30) {
+            // Only the Mac sign-in is offered and the session has no user: ask for it.
+            return Ok(Attempt::NeedPassword { ard: true });
         } else {
             return Err(VncError::UnsupportedSecurity);
         }
     };
-    if use_auth {
-        let Some(pw) = password else { return Ok(Attempt::NeedPassword) };
-        let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
-        w.write_all(&vnc_response(pw, &challenge)).await?;
+    let use_auth = auth != Auth::None;
+    match &auth {
+        Auth::None => {}
+        Auth::Vnc => {
+            let Some(pw) = password else { return Ok(Attempt::NeedPassword { ard: false }) };
+            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
+            w.write_all(&vnc_response(pw, &challenge)).await?;
+        }
+        Auth::Ard(user) => {
+            let Some(pw) = password else { return Ok(Attempt::NeedPassword { ard: true }) };
+            let head = rd.exact(4).await?;
+            let key_len = u16::from_be_bytes([head[2], head[3]]) as usize;
+            if key_len == 0 || key_len > MAX_ARD_KEY {
+                return Err(VncError::Protocol("ard key length".into()));
+            }
+            let generator = head[..2].to_vec();
+            let prime = rd.exact(key_len).await?;
+            let server_pub = rd.exact(key_len).await?;
+            let (cipher, client_pub) = ard_response(&generator, &prime, &server_pub, user, pw, &mut SysRng)
+                .map_err(|e| VncError::Protocol(format!("ard: {e:?}")))?;
+            let cipher = Zeroizing::new(cipher);
+            w.write_all(&cipher).await?;
+            w.write_all(&client_pub).await?;
+        }
     }
     if use_auth || version == Version::V3_8 {
         let result = match rd.parse(|b| parse_security_result(b, version)).await {
@@ -218,7 +271,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
             Err(e) => return Err(e),
         };
         if let Err(reason) = result {
-            return if use_auth { Ok(Attempt::AuthFailed) } else { Err(VncError::Refused(reason)) };
+            return if use_auth { Ok(Attempt::AuthFailed { ard: matches!(auth, Auth::Ard(_)) }) } else { Err(VncError::Refused(reason)) };
         }
     }
     w.write_all(&[1]).await?; // shared session: do not disconnect other viewers
@@ -238,31 +291,39 @@ where
         rm_vault::VncQuality::Low => PixelFormat::low(),
     };
     let mut password = p.password.clone();
+    let mut username = p.username.clone();
     let mut save = false;
     let mut failed = 0;
     loop {
         let (stream, keep) = factory().await?;
         let pw = password.as_ref().map(|z| z.as_str());
-        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, pw, pf))
+        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, username.as_deref(), pw, pf))
             .await
             .map_err(|_| VncError::Timeout)??;
-        match attempt {
+        let ard = match attempt {
             Attempt::Done(h) => return Ok((h, Login { password, save })),
-            Attempt::NeedPassword => {}
-            Attempt::AuthFailed => {
+            Attempt::NeedPassword { ard } => ard,
+            Attempt::AuthFailed { ard } => {
                 failed += 1;
                 if failed >= MAX_AUTH_FAILURES {
                     return Err(VncError::AuthFailed);
                 }
+                ard
+            }
+        };
+        let prefill = ard.then(|| username.clone().unwrap_or_default());
+        let Some(answer) = ui.ask_password(failed, prefill.as_deref()).await else {
+            return Err(VncError::NoPassword);
+        };
+        if ard {
+            // The typed user counts for this connection only (not stored anywhere).
+            match answer.user.filter(|u| !u.is_empty()) {
+                Some(u) => username = Some(u),
+                None => return Err(VncError::NoPassword),
             }
         }
-        match ui.ask_password(failed).await {
-            Some((pw, s)) => {
-                password = Some(pw);
-                save = s;
-            }
-            None => return Err(VncError::NoPassword),
-        }
+        password = Some(answer.password);
+        save = answer.save;
     }
 }
 
@@ -306,7 +367,8 @@ pub enum VncInput {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VncEvent {
     Connecting,
-    Credentials { prompt_id: u64, failed: u32 },
+    /// `username`: `Some` = the prompt also asks for the user (Mac sign-in), pre-filled with it.
+    Credentials { prompt_id: u64, failed: u32, username: Option<String> },
     /// `tunnel`: name of the SSH session used as tunnel, if any.
     Connected { width: u16, height: u16, name: String, encrypted: bool, tunnel: Option<String> },
     /// `physical`: the server takes scan codes (QEMU); otherwise keysyms.
@@ -898,8 +960,221 @@ mod tests {
     async fn v38_failure_without_reason_is_a_wrong_password() {
         let (client, server) = tokio::io::duplex(1024);
         tokio::spawn(server_failing_without_reason(server));
-        let r = handshake(client, None, Some("wrong"), PixelFormat::high()).await;
-        assert!(matches!(r, Ok(Attempt::AuthFailed)), "{:?}", r.err());
+        let r = handshake(client, None, None, Some("wrong"), PixelFormat::high()).await;
+        assert!(matches!(r, Ok(Attempt::AuthFailed { .. })), "{:?}", r.err());
+    }
+
+    /// RFB 3.8 server offering `types`; returns the type the client chose, then closes.
+    async fn chosen_type(types: &[u8], user: Option<&str>, password: Option<&str>) -> (Option<u8>, Result<Attempt<tokio::io::DuplexStream>, VncError>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut server) = tokio::io::duplex(4096);
+        let types = types.to_vec();
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 12];
+            server.write_all(b"RFB 003.008\n").await.unwrap();
+            server.read_exact(&mut buf).await.unwrap();
+            let mut offer = vec![types.len() as u8];
+            offer.extend(&types);
+            server.write_all(&offer).await.unwrap();
+            let mut t = [0u8; 1];
+            server.read_exact(&mut t).await.ok().map(|_| t[0])
+        });
+        let r = handshake(client, None, user, password, PixelFormat::high()).await;
+        (srv.await.unwrap(), r)
+    }
+
+    #[tokio::test]
+    async fn picks_type_30_with_username() {
+        // Server stalls after the choice, so the handshake times out of its own accord: cut it.
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2, 30], Some("rene"), Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(30));
+    }
+
+    #[tokio::test]
+    async fn picks_type_2_without_username() {
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2, 30], None, Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(2));
+    }
+
+    #[tokio::test]
+    async fn only_type_2_with_username_uses_2() {
+        let (t, _) = tokio::time::timeout(Duration::from_millis(300), chosen_type(&[2], Some("rene"), Some("pw")))
+            .await
+            .unwrap_or((None, Err(VncError::Timeout)));
+        assert_eq!(t, Some(2));
+    }
+
+    #[tokio::test]
+    async fn type_30_without_password_asks_for_it() {
+        let (t, r) = chosen_type(&[30], Some("rene"), None).await;
+        assert_eq!(t, None, "nothing chosen yet");
+        assert!(matches!(r, Ok(Attempt::NeedPassword { ard: true })));
+    }
+
+    #[tokio::test]
+    async fn only_type_30_without_username_prompts_with_user_field() {
+        let (t, r) = chosen_type(&[30], None, Some("pw")).await;
+        assert_eq!(t, None);
+        assert!(matches!(r, Ok(Attempt::NeedPassword { ard: true })));
+    }
+
+    /// RFB 3.8 server offering `types`: expects type 30, runs the Diffie-Hellman exchange,
+    /// decrypts what the client sent and answers "failed". Returns (user, password).
+    async fn ard_server(mut server: tokio::io::DuplexStream, types: Vec<u8>) -> Option<(String, String)> {
+        use aes::cipher::{BlockCipherDecrypt, KeyInit};
+        use md5::{Digest, Md5};
+        use num_bigint::BigUint;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 12];
+        server.write_all(b"RFB 003.008\n").await.ok()?;
+        server.read_exact(&mut buf).await.ok()?;
+        let mut offer = vec![types.len() as u8];
+        offer.extend(&types);
+        server.write_all(&offer).await.ok()?;
+        let mut t = [0u8; 1];
+        server.read_exact(&mut t).await.ok()?;
+        if t[0] != 30 {
+            return None;
+        }
+        let mut p = vec![0xFFu8; 16];
+        p[0] = 0x7F;
+        let pn = BigUint::from_bytes_be(&p);
+        let sp = BigUint::from(0xabcdef12345u64);
+        let pad = |n: BigUint| {
+            let b = n.to_bytes_be();
+            let mut v = vec![0u8; 16 - b.len()];
+            v.extend(&b);
+            v
+        };
+        let mut msg = vec![0, 2, 0, 16];
+        msg.extend(&p);
+        msg.extend(pad(BigUint::from(2u8).modpow(&sp, &pn)));
+        server.write_all(&msg).await.ok()?;
+        let mut cipher = [0u8; 128];
+        server.read_exact(&mut cipher).await.ok()?;
+        let mut cpub = [0u8; 16];
+        server.read_exact(&mut cpub).await.ok()?;
+        let key = Md5::digest(pad(BigUint::from_bytes_be(&cpub).modpow(&sp, &pn)));
+        let aes = aes::Aes128::new_from_slice(&key[..]).unwrap();
+        for b in cipher.as_chunks_mut::<16>().0.iter_mut() {
+            aes.decrypt_block(b.into());
+        }
+        let nul = |s: &[u8]| String::from_utf8(s[..s.iter().position(|b| *b == 0).unwrap()].to_vec()).unwrap();
+        let got = (nul(&cipher[..64]), nul(&cipher[64..]));
+        server.write_all(&[0, 0, 0, 1, 0, 0, 0, 4, b'n', b'o', b'p', b'e']).await.ok();
+        Some(got)
+    }
+
+    /// Whole type 30 exchange on the wire: the server decrypts what the client sent.
+    #[tokio::test]
+    async fn type_30_exchange_delivers_user_and_password_to_the_server() {
+        let (client, server) = tokio::io::duplex(4096);
+        let srv = tokio::spawn(ard_server(server, vec![2, 30]));
+        let r = handshake(client, None, Some("rene"), Some("Geheim-ä1"), PixelFormat::high()).await;
+        assert!(matches!(r, Ok(Attempt::AuthFailed { ard: true })), "server answers 'failed' here");
+        assert_eq!(srv.await.unwrap(), Some(("rene".to_string(), "Geheim-ä1".to_string())));
+    }
+
+    type Script = Vec<Option<(Option<&'static str>, &'static str)>>;
+
+    /// Records what the prompt was asked and answers from a list.
+    struct ScriptUi {
+        asked: std::sync::Mutex<Vec<(u32, Option<String>)>>,
+        answers: std::sync::Mutex<Script>,
+    }
+
+    impl ScriptUi {
+        fn new(answers: Script) -> Self {
+            ScriptUi { asked: Default::default(), answers: std::sync::Mutex::new(answers) }
+        }
+    }
+
+    #[async_trait]
+    impl VncUi for ScriptUi {
+        async fn ask_password(&self, failed: u32, user: Option<&str>) -> Option<PasswordAnswer> {
+            self.asked.lock().unwrap().push((failed, user.map(str::to_string)));
+            let a = self.answers.lock().unwrap().remove(0)?;
+            Some(PasswordAnswer { user: a.0.map(str::to_string), password: Zeroizing::new(a.1.to_string()), save: false })
+        }
+    }
+
+    fn params(user: Option<&str>) -> VncParams {
+        VncParams {
+            host: "h".into(),
+            port: 5900,
+            username: user.map(str::to_string),
+            password: None,
+            quality: rm_vault::VncQuality::High,
+            view_only: false,
+            clipboard: false,
+            tunnel: None,
+            tunnel_name: None,
+            tunnel_session_id: None,
+            session_id: None,
+        }
+    }
+
+    /// `connect` against `n` successive scripted servers; returns what each decrypted.
+    async fn connect_ard(
+        types: Vec<u8>,
+        p: &VncParams,
+        ui: &ScriptUi,
+    ) -> (Result<(), VncError>, Vec<Option<(String, String)>>) {
+        let handles = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = handles.clone();
+        let factory = move || -> BoxFut<Result<(tokio::io::DuplexStream, KeepAlive), VncError>> {
+            let (client, server) = tokio::io::duplex(4096);
+            h.lock().unwrap().push(tokio::spawn(ard_server(server, types.clone())));
+            Box::pin(async move { Ok((client, None)) })
+        };
+        let r = connect(factory, p, ui).await.map(|_| ());
+        let mut got = Vec::new();
+        let hs: Vec<_> = handles.lock().unwrap().drain(..).collect();
+        for h in hs {
+            got.push(h.await.unwrap());
+        }
+        (r, got)
+    }
+
+    #[tokio::test]
+    async fn prompt_has_user_field_prefilled_for_type_30() {
+        let ui = ScriptUi::new(vec![None]);
+        let (r, _) = connect_ard(vec![2, 30], &params(Some("rene")), &ui).await;
+        assert_eq!(r.err(), Some(VncError::NoPassword));
+        assert_eq!(*ui.asked.lock().unwrap(), vec![(0, Some("rene".to_string()))]);
+    }
+
+    #[tokio::test]
+    async fn prompt_has_no_user_field_for_type_2() {
+        let ui = ScriptUi::new(vec![None]);
+        let (r, _) = connect_ard(vec![2], &params(Some("rene")), &ui).await;
+        assert_eq!(r.err(), Some(VncError::NoPassword));
+        assert_eq!(*ui.asked.lock().unwrap(), vec![(0, None)]);
+    }
+
+    /// Type 30 only, session without user: the prompt asks for it (empty), and what the user
+    /// typed reaches the server.
+    #[tokio::test]
+    async fn type_30_only_without_session_user_prompts_and_typed_user_reaches_server() {
+        let ui = ScriptUi::new(vec![Some((Some("anna"), "Geheim-ä1")), None]);
+        let (r, got) = connect_ard(vec![30], &params(None), &ui).await;
+        assert_eq!(r.err(), Some(VncError::NoPassword), "the scripted server answers 'failed', second prompt cancelled");
+        assert_eq!(ui.asked.lock().unwrap()[0], (0, Some(String::new())));
+        // After the failure the prompt comes again with the typed user pre-filled.
+        assert_eq!(ui.asked.lock().unwrap()[1], (1, Some("anna".to_string())));
+        assert_eq!(got.last().unwrap(), &Some(("anna".to_string(), "Geheim-ä1".to_string())));
+    }
+
+    #[tokio::test]
+    async fn empty_user_in_type_30_prompt_ends_the_connection() {
+        let ui = ScriptUi::new(vec![Some((Some(""), "pw"))]);
+        let (r, _) = connect_ard(vec![30], &params(None), &ui).await;
+        assert_eq!(r.err(), Some(VncError::NoPassword));
+        assert_eq!(ui.asked.lock().unwrap().len(), 1);
     }
 
     #[test]

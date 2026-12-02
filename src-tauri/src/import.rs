@@ -412,7 +412,7 @@ impl<'a> Planner<'a> {
                 auth,
                 favorite: false,
                 notes: xs.notes.clone(),
-                options: SessionOptions::default(),
+                options: SessionOptions { serial: xs.serial.clone(), hyperv_vm: xs.hyperv_vm.clone(), ..SessionOptions::default() },
                 modified_ms: self.now,
                 modified_by: None,
             };
@@ -444,6 +444,8 @@ impl<'a> Planner<'a> {
             ("user", o.username != xs.user),
             ("login", o.auth != auth),
             ("notes", o.notes != xs.notes),
+            ("serial", o.options.serial != xs.serial),
+            ("hyperv_vm", o.options.hyperv_vm != xs.hyperv_vm),
         ] {
             if differs {
                 fields.push(name);
@@ -453,7 +455,7 @@ impl<'a> Planner<'a> {
             self.preview.unchanged += 1;
             return;
         }
-        let mut options = o.options.clone();
+        let mut options = SessionOptions { serial: xs.serial.clone(), hyperv_vm: xs.hyperv_vm.clone(), ..o.options.clone() };
         if !same_target {
             // A new target: the Telnet warning comes again, as after an editor save.
             options.insecure_ack = false;

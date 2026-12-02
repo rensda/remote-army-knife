@@ -5,7 +5,7 @@ import { filterTree } from "../lib/treeFilter";
 import { parseQuickConnect, type QuickTarget } from "../lib/quickConnect";
 import { useVault } from "../stores/vault";
 import { FolderIcon } from "../lib/folderIcons";
-import { PROTOCOL_BADGE, type FolderDto, type SessionSummary } from "../types";
+import { PROTOCOL_BADGE, serialLabel, type FolderDto, type SessionSummary } from "../types";
 
 export type Selection = { kind: "session" | "folder"; id: string } | null;
 
@@ -174,7 +174,7 @@ export default function SessionTree(props: Props) {
       aria-selected={isSelected("session", s.id)}
       className={`tree-row session${isSelected("session", s.id) ? " selected" : ""}`}
       style={{ paddingLeft: 20 + depth * 14 }}
-      title={`${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
+      title={s.protocol === "serial" ? serialLabel(s.serial) : `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`}
       {...dragItem({ kind: "session", id: s.id, fromFavorites })}
       onClick={() => props.onSelect({ kind: "session", id: s.id })}
       onDoubleClick={() => props.onConnect(s.id)}

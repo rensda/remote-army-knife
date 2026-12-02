@@ -337,9 +337,15 @@ impl UnlockedVault {
     }
 
     /// The format version of the file as we last read or wrote it (every write makes it
-    /// the current one, 4).
+    /// the current one: 4, or 5 with serial/Hyper-V sessions).
     pub fn file_version(&self) -> u16 {
         self.header.version
+    }
+
+    /// The format version the next write produces: 4, or 5 when the data holds a serial or
+    /// Hyper-V session (what [`Self::file_version`] returns after that write).
+    pub fn next_file_version(&self) -> u16 {
+        self.header.for_data(&self.data).map_or(self.header.version, |h| h.version)
     }
 
     /// Tests: create a vault file at `path` holding `data` in the older format `version`

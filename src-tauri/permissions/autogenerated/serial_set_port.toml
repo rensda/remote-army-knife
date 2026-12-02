@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-serial-set-port"
+description = "Enables the serial_set_port command without any pre-configured scope."
+commands.allow = ["serial_set_port"]
+
+[[permission]]
+identifier = "deny-serial-set-port"
+description = "Denies the serial_set_port command without any pre-configured scope."
+commands.deny = ["serial_set_port"]

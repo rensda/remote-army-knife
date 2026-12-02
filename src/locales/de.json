@@ -30,7 +30,8 @@
       "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein.",
       "rolled_back": "Die Tresor-Datei ist älter als der zuletzt auf diesem PC gesehene Stand.",
       "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor.",
-      "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann."
+      "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann.",
+      "format5_question": "Der Tresor muss auf das Format von RAK 1.6 umgestellt werden, bevor diese Änderung gespeichert werden kann."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -91,7 +92,9 @@
       "protocol": "Die RDP-Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
       "not_connected": "Der Tab ist nicht verbunden.",
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
-      "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen."
+      "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen.",
+      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.\nAuf dem Host ausführen: Get-VM | Select-Object Name, Id",
+      "hyperv_auth_failed": "Anmeldung fehlgeschlagen: Benutzername oder Passwort falsch. Das Konto muss außerdem auf dem Host zur Gruppe Hyper-V-Administratoren gehören."
     },
     "vnc": {
       "unreachable": "Der VNC-Server ist nicht erreichbar.",
@@ -130,6 +133,14 @@
       "cancelled": "Import abgebrochen.",
       "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
       "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
+    },
+    "serial": {
+      "port_needed": "Für diese Sitzung ist an diesem PC noch kein serieller Anschluss gewählt.",
+      "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",
+      "not_connected": "Nicht verbunden.",
+      "not_found": "Der serielle Anschluss wurde nicht gefunden. Ist das Gerät angeschlossen?",
+      "busy": "Der serielle Anschluss wird von einem anderen Programm verwendet.",
+      "io": "Am seriellen Anschluss ist ein Fehler aufgetreten."
     }
   },
   "welcome": {
@@ -240,6 +251,7 @@
     "sftp": "SFTP · {{target}}",
     "scp": "SCP-Modus · {{target}}",
     "telnet": "Telnet · {{target}}",
+    "serial": "Seriell · {{target}}",
     "unencrypted": "⚠ Unverschlüsselt",
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Zertifikat ✔ (CA)",
@@ -270,7 +282,9 @@
     "autolock_never": "Nie",
     "minutes": "{{count}} Minuten",
     "copy_on_select": "Markierten Terminal-Text automatisch kopieren",
-    "update_on_start": "Beim Start nach Updates suchen. RAK fragt dazu GitHub nach der neuesten Version; dabei sieht GitHub Ihre IP-Adresse."
+    "update_on_start": "Beim Start nach Updates suchen. RAK fragt dazu GitHub nach der neuesten Version; dabei sieht GitHub Ihre IP-Adresse.",
+    "kerberos_kdc": "Kerberos-Server",
+    "kerberos_kdc_hint": "Für RDP und Hyper-V mit Domänenkonto. Leer lassen, um den Server über das DNS der Domäne zu finden. Name oder Name:Port."
   },
   "about": {
     "title": "Über Remote Army Knife",
@@ -345,19 +359,40 @@
     "vnc_quality_low": "Niedrig (16 Bit, weniger Bandbreite)",
     "vnc_view_only": "Nur ansehen",
     "vnc_password_hint": "VNC verwendet nur die ersten 8 Zeichen des Passworts.",
+    "vnc_user_hint": "Nur für die Mac-Anmeldung der Apple-Bildschirmfreigabe (Benutzername und Passwort des Mac-Kontos).",
     "vnc_tunnel_deleted": "(gelöscht)",
     "tunnel_missing": "Diese SSH-Sitzung gibt es nicht mehr. Wählen Sie einen anderen Tunnel oder keinen.",
     "credential": "Anmeldedaten",
     "credential_own": "Eigene Anmeldedaten",
     "credential_user": "Benutzername: {{user}}",
     "credential_manage": "Anmeldedaten verwalten…",
-    "credential_vnc_hint": "VNC verwendet nur das Passwort des Eintrags.",
+    "credential_vnc_hint": "VNC verwendet das Passwort des Eintrags; die Mac-Anmeldung der Apple-Bildschirmfreigabe auch dessen Benutzernamen.",
     "log_enabled": "Session Log bei jeder Verbindung",
     "log_dir": "Ordner für Session Logs",
     "log_dir_default": "Standard: Dokumente\\RAK\\Logs",
     "log_hint": "Jede Verbindung wird in eine Textdatei geschrieben, benannt nach Host, Datum und Uhrzeit. Die Datei ist nicht verschlüsselt: Sie enthält, was der Server anzeigt, auch Befehle, die der Server zurückgibt. Gespeicherte Passwörter werden maskiert.",
     "open_in_window": "Immer in eigenem Fenster öffnen",
-    "credential_no_user": "Dieser Eintrag hat keinen Benutzernamen; es gilt der hier eingetragene."
+    "credential_no_user": "Dieser Eintrag hat keinen Benutzernamen; es gilt der hier eingetragene.",
+    "serial_port_hint": "Der Anschluss (z. B. COM3 oder /dev/ttyUSB0) wird beim ersten Verbinden für diesen PC gewählt.",
+    "serial_password_hint": "Wird nie automatisch gesendet, nur über „Passwort senden“ im Tab-Menü.",
+    "serial_baud": "Baudrate",
+    "serial_data_bits": "Datenbits",
+    "serial_parity": "Parität",
+    "serial_parity_none": "Keine",
+    "serial_parity_even": "Gerade",
+    "serial_parity_odd": "Ungerade",
+    "serial_stop_bits": "Stoppbits",
+    "serial_flow": "Flusssteuerung",
+    "serial_flow_none": "Keine",
+    "serial_flow_rtscts": "Hardware (RTS/CTS)",
+    "serial_flow_xonxoff": "Software (XON/XOFF)",
+    "serial_line_end": "Zeilenende bei Eingabetaste",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Lokales Echo",
+    "hyperv_vm": "Virtuelle Maschine (ID)",
+    "hyperv_hint": "Die VM wird über ihre ID angegeben. Führen Sie dies auf dem Hyper-V-Host aus und kopieren Sie die Id:",
+    "vm_invalid": "Die VM-ID muss eine GUID sein. Auf dem Host ausführen: Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "Neuer Ordner",
@@ -581,7 +616,9 @@
     "confirm_close_others": "Die anderen Tabs schließen? {{count}} Verbindungen werden beendet.",
     "ended": "Sitzung beendet.",
     "fullscreen": "Vollbild (F11)",
-    "open_in_window": "In neuem Fenster öffnen"
+    "open_in_window": "In neuem Fenster öffnen",
+    "send_break": "Break senden",
+    "send_password": "Passwort senden"
   },
   "recording": {
     "active": "Session Log läuft",
@@ -739,6 +776,7 @@
   "format4": {
     "title": "Neues Tresor-Format",
     "text": "Dieser Tresor wird für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
+    "text_v5": "Dieser Tresor wird für RAK 1.6 umgestellt. Kollegen mit RAK 1.5 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
     "hint": "Nein oder später: Die Änderung wird nicht gespeichert, bis Sie umstellen. Beim nächsten Speichern werden Sie erneut gefragt."
   },
   "import": {
@@ -809,5 +847,14 @@
       "password_removed": "Das gespeicherte Passwort von „{{detail}}“ wird entfernt.",
       "key_removed": "Der gespeicherte Schlüssel von „{{detail}}“ wird entfernt."
     }
+  },
+  "serial": {
+    "port_title": "Serielle Schnittstelle wählen",
+    "port_text": "Für diese Sitzung ist an diesem PC noch kein Anschluss gewählt. Die Wahl wird nur auf diesem PC gespeichert.",
+    "port_none": "Das System meldet keine seriellen Schnittstellen.",
+    "port_other": "Anderer Anschluss",
+    "port_other_placeholder": "z. B. COM3 oder /dev/ttyUSB0",
+    "refresh": "Aktualisieren",
+    "use_port": "Anschluss verwenden"
   }
 }

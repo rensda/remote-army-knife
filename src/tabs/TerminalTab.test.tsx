@@ -110,6 +110,13 @@ vi.mock("../api", async (orig) => {
       sessionSetFontSize: fn(),
       telnetInput: fn(),
       telnetSendPassword: fn(),
+      serialConnect: fn(),
+      serialClose: fn(),
+      serialInput: fn(),
+      serialSetPort: fn(),
+      serialSendBreak: fn(),
+      serialSendPassword: fn(),
+      serialListPorts: vi.fn(async () => [{ name: "/dev/cu.usbserial-1", label: "FTDI USB Serial" }]),
       sessionConfirmTarget: vi.fn(async () => true),
       sessionAckInsecure: fn(),
       clipboardReadText: vi.fn(async () => ""),
@@ -677,4 +684,116 @@ test("colleague_text_is_neutralised_in_the_dialog", async () => {
   expect(dialog.textContent).toContain("evilexe.example" + "x".repeat(100));
   expect(dialog.textContent).toContain("…");
   expect(dialog.textContent).not.toContain("y".repeat(80));
+});
+
+// ----- serial -----------------------------------------------------------------------------
+
+const serialDetail = (over: Partial<SessionDetail> = {}) =>
+  detail({ protocol: "serial", host: "", port: 0, username: null, ...over });
+const openSerial = () => open({ protocol: "serial", title: "console" });
+const serialEvents = () =>
+  (vi.mocked(api.serialConnect).mock.calls.at(-1)![0].events as unknown as { onmessage: (e: SshEvent) => void });
+
+test("serial tab connects with the serial commands and no insecure warning", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  openSerial();
+  await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(1));
+  expect(api.serialConnect).toHaveBeenCalledWith(expect.objectContaining({ tabId: "t1", sessionId: "s1" }));
+  expect(api.telnetConnect).not.toHaveBeenCalled();
+  expect(api.sshConnect).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+test("connect error serial.port_needed opens port dialog", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.port_needed"));
+  openSerial();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("Choose serial port");
+  expect(await screen.findByText("FTDI USB Serial")).toBeInTheDocument();
+});
+
+test("choosing a port saves it and connects", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.port_needed"));
+  openSerial();
+  await screen.findByRole("dialog");
+  await userEvent.click(await screen.findByRole("radio", { name: /usbserial-1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Use port" }));
+  await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
+  expect(api.serialSetPort).toHaveBeenCalledWith("s1", "/dev/cu.usbserial-1");
+  expect(vi.mocked(api.serialSetPort).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(api.serialConnect).mock.invocationCallOrder[1],
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("cancelling the port dialog leaves the tab disconnected with a reconnect button", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.port_needed"));
+  openSerial();
+  await screen.findByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.serialSetPort).not.toHaveBeenCalled();
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});
+
+test.each([
+  ["serial.not_found", /port.*not found/i],
+  ["serial.busy", /in use/i],
+  ["serial.io", /serial port/i],
+])("connect failure %s is shown like a telnet connect error", async (code, text) => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  vi.mocked(api.serialConnect).mockImplementationOnce(async (args) => {
+    (args.events as unknown as { onmessage: (e: SshEvent) => void }).onmessage({ type: "error", code });
+  });
+  openSerial();
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});
+
+test("serial connection loss shows connection lost and reconnect connects again", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => serialEvents().onmessage({ type: "closed", reason: "network", message: "device removed" }));
+  expect(await screen.findByText("The connection was lost: device removed")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
+});
+
+test("serial break and password commands go to the core", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "sendBreak"));
+  expect(api.serialSendBreak).toHaveBeenCalledWith("t1");
+  act(() => tabCommands.send("t1", "sendPassword"));
+  expect(api.serialSendPassword).toHaveBeenCalledWith("t1");
+});
+
+test("serial send password without a stored secret shows the telnet-style message", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail({ hasPassword: false }));
+  connectsAndReportsConnected(api.serialConnect as never);
+  vi.mocked(api.serialSendPassword).mockRejectedValueOnce(new ApiError("serial.no_password"));
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "sendPassword"));
+  expect(await screen.findByText("No password is stored for this session.")).toBeInTheDocument();
+});
+
+test("serial break while disconnected shows not connected", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  vi.mocked(api.serialSendBreak).mockRejectedValueOnce(new ApiError("serial.not_connected"));
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "sendBreak"));
+  expect(await screen.findByText("Not connected.")).toBeInTheDocument();
 });

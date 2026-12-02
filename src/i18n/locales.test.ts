@@ -66,6 +66,7 @@ test("every core error code has a translation", () => {
     "clipboard.unavailable",
     "vault.upgrade_question",
     "vault.format4_question",
+    "vault.format5_question",
     "vault.merge_conflict",
     "vault.busy",
     "vault.password_changed",
@@ -101,4 +102,10 @@ test("audit_texts_are_the_fixed_ones", () => {
   expect(lookup(de, "audit.secret_password")).toBe("Passwort geändert");
   expect(lookup(de, "team.kind_AuditPolicy")).toBe("Aufbewahrung des Änderungsprotokolls");
   expect(lookup(de, "audit.limits")).toMatch(/^Benutzer@Rechner wird vom jeweiligen Rechner selbst gemeldet\./);
+});
+
+test("the Hyper-V connect error names the PowerShell line to find the VM id", () => {
+  for (const [name, l] of Object.entries({ en, de, fr, es, it })) {
+    expect(lookup(l, "errors.rdp.hyperv_vm") as string, name).toContain("Get-VM | Select-Object Name, Id");
+  }
 });

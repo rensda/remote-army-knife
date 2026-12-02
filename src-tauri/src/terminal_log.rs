@@ -134,7 +134,12 @@ impl TerminalLogs {
         if let Some(name) = &target.session_name {
             r.line(&format!("Session: {name}"))?;
         }
-        r.line(&format!("Host: {}:{} ({})", target.host, target.port, target.protocol.to_uppercase()))?;
+        if target.protocol == "serial" {
+            // the port stands where the host does, and there is no network port
+            r.line(&format!("Host: {} (Seriell)", target.host))?;
+        } else {
+            r.line(&format!("Host: {}:{} ({})", target.host, target.port, target.protocol.to_uppercase()))?;
+        }
         if let Some(user) = target.user.as_deref().filter(|u| !u.is_empty()) {
             r.line(&format!("User: {user}"))?;
         }
@@ -255,6 +260,19 @@ mod tests {
         assert!(text.contains("Ended: 2026-11-29 16:40:12 (disconnected)\r\n"));
         assert!(!text.replace("\r\n", "").contains('\n'), "only CRLF line ends");
         assert!(!logs.is_recording("t1"));
+    }
+
+    #[test]
+    fn serial_header_names_the_port_and_has_no_network_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let t = LogTarget { protocol: "serial".into(), host: "/dev/cu.usbserial-1".into(), port: 0, user: None, ..target() };
+        let path = logs.start("t1", &t, dir.path(), Vec::new(), AT, "1.6.0").unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Host: /dev/cu.usbserial-1 (Seriell)\r\n"), "{text}");
+        assert!(!text.contains(":0"), "{text}");
+        assert!(!path.file_name().unwrap().to_string_lossy().contains('/'));
     }
 
     #[test]

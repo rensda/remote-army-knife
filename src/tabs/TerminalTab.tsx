@@ -16,6 +16,7 @@ import { keepsChange, useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
 import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
+import SerialPortDialog from "../dialogs/SerialPortDialog";
 import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
@@ -28,11 +29,12 @@ import { useTabCommand } from "../stores/tabCommands";
 
 const RESIZE_DELAY_MS = 100;
 
-/** SSH or Telnet terminal of one tab. Stays mounted while the tab exists (also when hidden/locked). */
+/** SSH, Telnet or serial terminal of one tab. Stays mounted while the tab exists (also when hidden/locked). */
 export default function TerminalTab({ tab }: { tab: Tab }) {
   const { t } = useTranslation();
   const isTelnet = tab.protocol === "telnet";
-  const backend = useMemo(() => terminalBackend(isTelnet ? "telnet" : "ssh"), [isTelnet]);
+  const isSerial = tab.protocol === "serial";
+  const backend = useMemo(() => terminalBackend(isSerial ? "serial" : isTelnet ? "telnet" : "ssh"), [isTelnet, isSerial]);
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -42,6 +44,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   /** Telnet: the "unencrypted" question is open. */
   const [warning, setWarning] = useState(false);
   const acknowledged = useRef(false);
+  /** Serial: this PC has no port for the session yet; the picker is open. */
+  const [portDialog, setPortDialog] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -111,7 +115,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       const path = await api.terminalLogStart(tab.id, {
         sessionId: tab.sessionId,
         sessionName: d?.name ?? null,
-        protocol: isTelnet ? "telnet" : "ssh",
+        protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
         host: d?.host ?? tab.target?.host ?? "",
         port: d?.port ?? tab.target?.port ?? 0,
         user: d?.username ?? tab.target?.user ?? null,
@@ -128,7 +132,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       // the user closed the folder dialog: nothing to report
       if (code !== "log.cancelled") setNotice(t(errorKey(code)));
     }
-  }, [tab.id, tab.sessionId, tab.target, isTelnet, queueLog, writeFailed, update, t]);
+  }, [tab.id, tab.sessionId, tab.target, isTelnet, isSerial, queueLog, writeFailed, update, t]);
 
   const stopRecording = useCallback(
     (reason: "disconnected" | "closed" | "stopped") => {
@@ -233,7 +237,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
-          setFailure(e.code);
+          if (e.code === "serial.port_needed") setPortDialog(true);
+          else setFailure(e.code);
           break;
       }
     };
@@ -250,6 +255,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
+        // Serial: no port for this PC yet. Not a failure, the picker asks.
+        if (err instanceof ApiError && err.code === "serial.port_needed") {
+          setPortDialog(true);
+          return;
+        }
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
@@ -298,6 +308,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         // The target is unconfirmed: ask; after "Senden und merken" send again.
         if (!confirm.handle(e, sendPassword)) setBannerError(e instanceof ApiError ? e.code : "unknown");
       })
+      .finally(() => term.current?.focus());
+  };
+
+  /** Serial menu commands. The core types the password itself; it never passes through the UI. */
+  const serialCommand = (run: () => Promise<void>) => {
+    setNotice(null);
+    run()
+      .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))))
       .finally(() => term.current?.focus());
   };
 
@@ -432,6 +450,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           if (keepsChange(e)) baseFontSize.current = size;
           else setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown")));
         });
+    } else if (cmd === "sendBreak" && isSerial) {
+      serialCommand(() => api.serialSendBreak(tab.id));
+    } else if (cmd === "sendPassword" && isSerial) {
+      serialCommand(() => api.serialSendPassword(tab.id));
     } else if (cmd === "recordStart" && tab.state === "connected") {
       void startRecording(true);
     } else if (cmd === "recordStop") {
@@ -522,6 +544,20 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
       {confirm.dialog}
+      {portDialog && tab.sessionId && (
+        <SerialPortDialog
+          sessionId={tab.sessionId}
+          onChosen={(port) => {
+            setPortDialog(false);
+            update(tab.id, { info: { target: port } });
+            connect();
+          }}
+          onCancel={() => {
+            setPortDialog(false);
+            setFailure("serial.port_needed");
+          }}
+        />
+      )}
       {warning && (
         <InsecureWarningDialog
           target={detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 23}`}

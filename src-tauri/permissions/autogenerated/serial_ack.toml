@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-serial-ack"
+description = "Enables the serial_ack command without any pre-configured scope."
+commands.allow = ["serial_ack"]
+
+[[permission]]
+identifier = "deny-serial-ack"
+description = "Denies the serial_ack command without any pre-configured scope."
+commands.deny = ["serial_ack"]

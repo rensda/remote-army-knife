@@ -11,13 +11,14 @@ import type { Settings, TreeDto, VaultStatus } from "../types";
  * - `conflict`, `missing`: as in 1.1 (file changed by an old version, file gone)
  * - `merge`: a colleague changed the same records (`vault_conflicts`)
  * - `upgrade`: the first save asks whether to convert the vault for team use
+ * - `format5`: the same question when the waiting save also writes format 5 (serial or Hyper-V session, RAK 1.6)
  * - `format4`: the first save of a team vault below format 4 asks to convert it for RAK 1.5
  * - `busy`: a colleague is writing the file right now (`problemWho`)
  * - `password`: a colleague changed the master password
  * - `rolledBack`: the file is older than the newest state this PC saw (`rollback`); the state
  *   in memory is kept and saving stays blocked until it is written back
  */
-export type SaveProblem = "conflict" | "missing" | "merge" | "upgrade" | "format4" | "busy" | "password" | "rolledBack" | null;
+export type SaveProblem = "conflict" | "missing" | "merge" | "upgrade" | "format4" | "format5" | "busy" | "password" | "rolledBack" | null;
 
 /** The revisions a rollback names: the file's and the newest this PC saw. */
 export interface Rollback {
@@ -101,6 +102,8 @@ export function saveProblemOf(code: string): SaveProblem {
       return "upgrade";
     case "vault.format4_question":
       return "format4";
+    case "vault.format5_question":
+      return "format5";
     case "vault.busy":
       return "busy";
     case "vault.password_changed":

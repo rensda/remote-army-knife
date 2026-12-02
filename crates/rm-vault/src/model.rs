@@ -21,6 +21,11 @@ pub enum Protocol {
     Sftp,
     Rdp,
     Vnc,
+    /// Serial console (format 5).
+    Serial,
+    /// Hyper-V VM console (format 5).
+    #[serde(rename = "hyperv")]
+    HyperV,
 }
 
 impl Protocol {
@@ -30,6 +35,8 @@ impl Protocol {
             Protocol::Telnet => 23,
             Protocol::Rdp => 3389,
             Protocol::Vnc => 5900,
+            Protocol::Serial => 0,
+            Protocol::HyperV => 2179,
         }
     }
 }
@@ -151,6 +158,67 @@ pub struct SessionOptions {
     pub log_dir: Option<String>,
     /// Connect in a window of its own instead of a tab in the main window.
     pub open_in_window: bool,
+    /// Serial: the line settings (format 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<SerialLine>,
+    /// Hyper-V: the VM (name or id) on the session's host (format 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperv_vm: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Parity {
+    #[default]
+    None,
+    Even,
+    Odd,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowControl {
+    #[default]
+    None,
+    RtsCts,
+    XonXoff,
+}
+
+/// What the Enter key (and a sent password) appends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineEnd {
+    #[default]
+    Cr,
+    CrLf,
+}
+
+/// Serial line settings. The port itself is not part of the session: it is chosen on
+/// connect, as device names differ from PC to PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SerialLine {
+    pub baud: u32,
+    pub data_bits: u8,
+    pub parity: Parity,
+    pub stop_bits: u8,
+    pub flow: FlowControl,
+    pub line_end: LineEnd,
+    pub local_echo: bool,
+}
+
+impl Default for SerialLine {
+    fn default() -> Self {
+        SerialLine {
+            baud: 9600,
+            data_bits: 8,
+            parity: Parity::None,
+            stop_bits: 1,
+            flow: FlowControl::None,
+            line_end: LineEnd::Cr,
+            local_echo: false,
+        }
+    }
 }
 
 /// RDP desktop size: follow the tab, or a fixed size that is only scaled.
@@ -191,6 +259,8 @@ impl Default for SessionOptions {
             log_enabled: false,
             log_dir: None,
             open_in_window: false,
+            serial: None,
+            hyperv_vm: None,
         }
     }
 }

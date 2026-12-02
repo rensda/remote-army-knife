@@ -21,3 +21,8 @@ test.each(["", "   ", "ssh", "host:99999", "rdp host:0", "a b c", "@host", "user
     expect(parseQuickConnect(input)).toBeNull();
   },
 );
+
+test("serial is not offered by quick connect", () => {
+  expect(parseQuickConnect("serial com3")).toBeNull();
+  expect(parseQuickConnect("hyperv vm1")).toBeNull();
+});

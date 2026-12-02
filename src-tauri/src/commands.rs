@@ -29,6 +29,8 @@ use crate::settings::Settings;
 use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
 use crate::ssh::manager::SshManager;
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
+use crate::serial::client::{connect as serial_connect_raw, SerialError};
+use crate::serial::SerialTab;
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
 use crate::ssh::manager::ConnManager;
@@ -47,6 +49,7 @@ pub struct AppState {
     pub ssh: SshManager,
     pub files: FileManager,
     pub telnet: ConnManager<TelnetTab>,
+    pub serial: ConnManager<SerialTab>,
     pub rdp: ConnManager<RdpTab>,
     pub vnc: ConnManager<VncTab>,
     /// Files dropped from the OS file manager, redeemable by id.
@@ -227,6 +230,11 @@ pub fn suggested_file_name(purpose: &str, name: &str) -> String {
     }
 }
 
+/// The restore waits for the answer to the format question and is repeated with the same pick.
+fn restore_is_repeated(e: &CommandError) -> bool {
+    matches!(e.code.as_str(), "vault.format4_question" | "vault.format5_question")
+}
+
 /// Apply the kept backup if it is still exactly the pick the user confirmed in the native
 /// question (`shown`), not just one with the same revision. Runs under the service lock.
 pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &BackupPick) -> Res<()> {
@@ -234,8 +242,8 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
         return Err(CommandError::invalid());
     }
     let r = svc.vault_restore_confirm();
-    // After the format-4 question the restore is repeated with the same pick.
-    if !r.as_ref().is_err_and(|e| e.code == "vault.format4_question") {
+    // After the format-4 or format-5 question the restore is repeated with the same pick.
+    if !r.as_ref().err().is_some_and(restore_is_repeated) {
         state.drop_backup_pick();
     }
     r
@@ -368,6 +376,7 @@ impl AppState {
             ssh: SshManager::new(prompts.clone()),
             files: FileManager::new(prompts.clone()),
             telnet: ConnManager::new(prompts.clone()),
+            serial: ConnManager::new(prompts.clone()),
             rdp: ConnManager::new(prompts.clone()),
             vnc: ConnManager::new(prompts),
             drops: DropStore::default(),
@@ -424,9 +433,10 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
 /// write lock busy, merge conflict, master password changed, file put back below the
 /// high-water mark): code and `who`.
 pub fn kept_change_problem(e: &CommandError) -> Option<(String, Option<String>)> {
-    const WAITING: [&str; 6] = [
+    const WAITING: [&str; 7] = [
         "vault.upgrade_question",
         "vault.format4_question",
+        "vault.format5_question",
         "vault.busy",
         "vault.merge_conflict",
         "vault.password_changed",
@@ -590,7 +600,7 @@ pub fn vault_team_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bo
     saving(&app, &state, |svc| svc.vault_team_upgrade(accept))
 }
 
-/// The answer to `vault.format4_question` (plan 13). No writes nothing; the change waits.
+/// The answer to `vault.format4_question` or `vault.format5_question` (plan 13). No writes nothing; the change waits.
 #[tauri::command(async)]
 pub fn vault_format4_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bool) -> Res<()> {
     saving(&app, &state, |svc| svc.vault_format4_upgrade(accept))
@@ -2093,6 +2103,88 @@ pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<(
         .ok_or_else(telnet_not_connected)
 }
 
+// ----- Serial -----------------------------------------------------------------------------
+
+fn serial_not_connected() -> CommandError {
+    CommandError::new("serial.not_connected")
+}
+
+/// The serial ports of this PC, for the picker.
+#[tauri::command(async)]
+pub fn serial_list_ports(state: State<'_, AppState>) -> Vec<crate::dto::PortInfoDto> {
+    state.svc().serial_list_ports().into_iter().map(Into::into).collect()
+}
+
+/// Remember this PC's port for a session: only `settings.json`, never the vault.
+#[tauri::command(async)]
+pub fn serial_set_port(state: State<'_, AppState>, session_id: String, port: String) -> Res<()> {
+    state.svc().serial_set_port(&session_id, &port)
+}
+
+/// Open (or re-open) the serial line of a tab. Same channels as `telnet_connect`; no port
+/// for this PC yet: `serial.port_needed`, the UI shows the picker.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn serial_connect(
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+    data: Channel<InvokeResponseBody>,
+    events: Channel<SshEvent>,
+) -> Res<()> {
+    let _ = (cols, rows); // a serial line has no window size
+    let params = state.svc().serial_params(&session_id)?;
+    let ui = Arc::new(TauriTermUi { events, data });
+    ui.send(SshEvent::Connecting);
+    let ui2 = ui.clone();
+    state.serial.start(
+        tab_id,
+        async move {
+            let conn = serial_connect_raw(params, ui.clone()).await?;
+            Ok(SerialTab { conn, session_id })
+        },
+        move |e: SerialError| ui2.send(SshEvent::Error { code: e.code().to_string() }),
+    );
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn serial_input(state: State<'_, AppState>, tab_id: String, data: String) {
+    state.serial.with(&tab_id, |t| t.conn.input(data.into_bytes()));
+}
+
+#[tauri::command(async)]
+pub fn serial_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.serial.with(&tab_id, |t| t.conn.ack(bytes));
+}
+
+#[tauri::command(async)]
+pub fn serial_close(state: State<'_, AppState>, tab_id: String) {
+    state.serial.close(&tab_id);
+}
+
+#[tauri::command(async)]
+pub fn serial_send_break(state: State<'_, AppState>, tab_id: String) -> Res<()> {
+    state.serial.with(&tab_id, |t| t.conn.send_break()).ok_or_else(serial_not_connected)
+}
+
+/// Type the session's stored password (and Enter) on explicit request, like
+/// `telnet_send_password` but without a target to confirm.
+#[tauri::command(async)]
+pub fn serial_send_password(state: State<'_, AppState>, tab_id: String) -> Res<()> {
+    serial_send_password_in(&state, &tab_id)
+}
+
+/// The line end is added by the connection (the session's setting), not here.
+fn serial_send_password_in(state: &AppState, tab_id: &str) -> Res<()> {
+    let session_id = state.serial.with(tab_id, |t| t.session_id.clone()).ok_or_else(serial_not_connected)?;
+    let password = state.svc().serial_password(&session_id)?;
+    let bytes = Zeroizing::new(password.as_bytes().to_vec());
+    state.serial.with(tab_id, move |t| t.conn.input_secret(bytes)).ok_or_else(serial_not_connected)
+}
+
 #[tauri::command(async)]
 pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     saving(&app, &state, |svc| svc.session_ack_insecure(&id))
@@ -2115,6 +2207,8 @@ fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
         Some(rm_vault::Protocol::Telnet) => "Telnet",
         Some(rm_vault::Protocol::Rdp) => "RDP",
         Some(rm_vault::Protocol::Vnc) => "VNC",
+        Some(rm_vault::Protocol::Serial) => "Serial",
+        Some(rm_vault::Protocol::HyperV) => "Hyper-V",
         None => "?",
     };
     let entry = || name(t.secret_name.as_deref().unwrap_or("?"));
@@ -2336,7 +2430,7 @@ mod lock_tests {
 
     #[test]
     fn saves_while_connecting_report_the_problems_the_user_must_decide() {
-        for code in ["vault.upgrade_question", "vault.format4_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
+        for code in ["vault.upgrade_question", "vault.format4_question", "vault.format5_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
         }
         let rolled_back = CommandError::from(rm_vault::VaultError::RolledBack { file: 4, mark: 7, other_key: false });
@@ -2821,6 +2915,13 @@ mod path_tests {
     }
 
     #[test]
+    fn restore_keeps_its_pick_for_both_format_questions() {
+        assert!(restore_is_repeated(&CommandError::new("vault.format4_question")));
+        assert!(restore_is_repeated(&CommandError::new("vault.format5_question")));
+        assert!(!restore_is_repeated(&CommandError::new("vault.locked")));
+    }
+
+    #[test]
     fn restore_applies_only_the_confirmed_revision() {
         let (d, state) = state();
         let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
@@ -2834,6 +2935,62 @@ mod path_tests {
         let confirmed = state.check_restore_revision(7).unwrap();
         assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "vault.locked");
         assert!(state.picked_backup.lock().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod serial_password_tests {
+    use super::*;
+    use crate::dto::{AuthInput, AuthKind, SerialLineDto, SessionInput, SessionOptionsDto};
+    use crate::serial::client::SerialConnection;
+    use rm_vault::{KdfParams, LineEnd, Protocol};
+
+    async fn sent(line_end: LineEnd) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.svc().vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let id = state
+            .svc()
+            .session_save(SessionInput {
+                id: None,
+                folder_id: None,
+                name: "console".into(),
+                protocol: Protocol::Serial,
+                host: String::new(),
+                port: 0,
+                username: None,
+                favorite: false,
+                notes: String::new(),
+                auth: AuthInput {
+                    kind: AuthKind::Password,
+                    password: Some("pw".into()),
+                    private_key: None,
+                    passphrase: None,
+                    credential_id: None,
+                },
+                options: SessionOptionsDto {
+                    serial: Some(SerialLineDto { line_end, ..SerialLineDto::default() }),
+                    ..SessionOptionsDto::default()
+                },
+                base_modified_ms: None,
+                overwrite: false,
+            })
+            .unwrap();
+        let (conn, take) = SerialConnection::detached(line_end);
+        state.serial.start("tab".into(), async move { Ok::<_, ()>(SerialTab { conn, session_id: id }) }, |_| {});
+        while state.serial.with("tab", |_| ()).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        serial_send_password_in(&state, "tab").unwrap();
+        let first = take().expect("one input");
+        assert!(take().is_none());
+        first
+    }
+
+    #[tokio::test]
+    async fn password_gets_the_line_end_once() {
+        assert_eq!(sent(LineEnd::Cr).await, b"pw\r");
+        assert_eq!(sent(LineEnd::CrLf).await, b"pw\r\n");
     }
 }
 

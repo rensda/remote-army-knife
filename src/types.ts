@@ -1,10 +1,11 @@
 // Mirrors src-tauri/src/dto.rs and settings.rs (serde camelCase).
 
-export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc";
+export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc" | "serial" | "hyperv";
 export type AuthKind = "none" | "password" | "key" | "agent" | "credential";
 export type SecretField = "password" | "privateKey" | "passphrase";
 
-export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc"];
+/** The protocols the session editor offers. */
+export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc", "serial", "hyperv"];
 
 export const DEFAULT_PORT: Record<Protocol, number> = {
   ssh: 22,
@@ -12,6 +13,10 @@ export const DEFAULT_PORT: Record<Protocol, number> = {
   telnet: 23,
   rdp: 3389,
   vnc: 5900,
+  /** No network port: the serial port is picked per PC. */
+  serial: 0,
+  /** RDP to the Hyper-V host (VM Connect port). */
+  hyperv: 2179,
 };
 
 /** Short protocol labels used in the tree and on tabs. */
@@ -21,6 +26,8 @@ export const PROTOCOL_BADGE: Record<Protocol, string> = {
   telnet: "TEL",
   rdp: "RDP",
   vnc: "VNC",
+  serial: "SER",
+  hyperv: "HV",
 };
 
 export interface SessionSummary {
@@ -37,6 +44,41 @@ export interface SessionSummary {
   credentialId?: string | null;
   /** Connects in a window of its own (session option). */
   openInWindow?: boolean;
+  /** Serial sessions: the line settings (the tree shows them instead of a host). */
+  serial?: SerialLine;
+}
+
+/** Line settings of a serial session (src-tauri dto `SerialLineDto`). */
+export interface SerialLine {
+  baud: number;
+  dataBits: 5 | 6 | 7 | 8;
+  parity: "none" | "even" | "odd";
+  stopBits: 1 | 2;
+  flow: "none" | "rtscts" | "xonxoff";
+  lineEnd: "cr" | "crlf";
+  localEcho: boolean;
+}
+
+export const DEFAULT_SERIAL: SerialLine = {
+  baud: 9600,
+  dataBits: 8,
+  parity: "none",
+  stopBits: 1,
+  flow: "none",
+  lineEnd: "cr",
+  localEcho: false,
+};
+
+/** One entry of the serial port picker. */
+export interface PortInfo {
+  name: string;
+  label: string;
+}
+
+/** Short form of the line: "9600 8N1". */
+export function serialLabel(line: SerialLine | undefined): string {
+  const l = line ?? DEFAULT_SERIAL;
+  return `${l.baud} ${l.dataBits}${l.parity === "even" ? "E" : l.parity === "odd" ? "O" : "N"}${l.stopBits}`;
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized";
@@ -65,6 +107,10 @@ export interface SessionOptions {
   logDir?: string | null;
   /** Connect in a window of its own instead of a tab in the main window. */
   openInWindow?: boolean;
+  /** Serial sessions (missing otherwise → core defaults 9600 8N1). */
+  serial?: SerialLine;
+  /** Hyper-V VM id (GUID, `Get-VM | Select-Object Name, Id`). */
+  hypervVm?: string;
 }
 
 /** What a separate tab window shows (it connects on its own). */
@@ -376,6 +422,8 @@ export interface Settings {
   sidebarVisible?: boolean;
   /** The virtual Favorites folder is collapsed (default off). */
   favoritesCollapsed?: boolean;
+  /** "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); null = DNS SRV. */
+  kerberosKdc?: string | null;
 }
 
 /** Result of `update_check` and payload of the `update-available` event (src-tauri/src/update). */
@@ -469,7 +517,8 @@ export type RdpInput =
 /** Events of a VNC tab (core → UI). */
 export type VncEvent =
   | { type: "connecting" }
-  | { type: "credentials"; promptId: number; failed: number }
+  /** `username`: not null = the prompt also asks for the user (Mac sign-in), pre-filled. */
+  | { type: "credentials"; promptId: number; failed: number; username: string | null }
   | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }
   | { type: "keyboard"; physical: boolean }
   | { type: "resized"; width: number; height: number }

@@ -156,6 +156,9 @@ pub struct Settings {
     /// favorites group's `"__favorites"`). Only for team vaults; never in the shared file.
     #[serde(deserialize_with = "lenient_map")]
     pub tree_collapsed: HashMap<String, Vec<String>>,
+    /// "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); `None` = DNS SRV
+    /// `_kerberos._tcp.<domain>`. For Macs whose DNS does not know the domain.
+    pub kerberos_kdc: Option<String>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -364,6 +367,10 @@ pub struct PersonalSession {
     /// The Telnet warning was confirmed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insecure_ack: Option<bool>,
+    /// The serial port of this PC for a serial session (port names differ per PC, so never
+    /// in the shared vault).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_port: Option<String>,
     /// The target this PC confirmed for the session's stored secret (M5).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_binding")]
     pub binding: Option<Binding>,
@@ -386,6 +393,7 @@ impl Default for Settings {
             sidebar_visible: true,
             favorites_collapsed: false,
             tree_collapsed: HashMap::new(),
+            kerberos_kdc: None,
         }
     }
 }
@@ -508,9 +516,22 @@ impl Settings {
             t.favorite = p.favorite.or(t.favorite);
             t.font_size = p.font_size.or(t.font_size);
             t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
+            t.serial_port = p.serial_port.or(t.serial_port.take());
             t.binding = p.binding.or(t.binding.take());
         }
         true
+    }
+
+    /// The serial port this PC uses for `session` under `scope` ([`binding_scope`]).
+    pub fn serial_port(&self, scope: &str, session: Uuid) -> Option<&str> {
+        self.personal.get(scope)?.get(&session.to_string())?.serial_port.as_deref()
+    }
+
+    /// Remember (or, empty, forget) the serial port of `session` under `scope`.
+    pub fn set_serial_port(&mut self, scope: &str, session: Uuid, port: &str) {
+        let port = port.trim();
+        let slot = &mut self.personal.entry(scope.to_string()).or_default().entry(session.to_string()).or_default().serial_port;
+        *slot = (!port.is_empty()).then(|| port.to_string());
     }
 
     /// The target this PC confirmed for `session` under `scope` ([`binding_scope`]).
@@ -835,6 +856,7 @@ mod tests {
                 "bindingBaseline",
                 "copyOnSelect",
                 "favoritesCollapsed",
+                "kerberosKdc",
                 "language",
                 "marks",
                 "pendingRecovery",

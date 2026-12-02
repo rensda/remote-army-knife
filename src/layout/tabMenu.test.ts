@@ -32,8 +32,8 @@ test("ssh_menu_has_end_session_record_and_font_size", () => {
   expect(labels(tabMenuItems(tab({}), { ...ctx, recording: true }, actions(), t))).toContain("tabmenu.record_stop");
 });
 
-test("rdp_and_vnc_menus_have_ctrl_alt_del", () => {
-  for (const protocol of ["rdp", "vnc"] as const) {
+test("rdp_vnc_and_hyperv_menus_have_ctrl_alt_del", () => {
+  for (const protocol of ["rdp", "vnc", "hyperv"] as const) {
     const a = actions();
     const items = tabMenuItems(tab({ protocol }), ctx, a, t);
     expect(labels(items)).toContain("tabmenu.ctrl_alt_del");
@@ -122,4 +122,28 @@ test("mac_ctrl_alt_del_entry_shows_ctrl_option_forward_delete", () => {
     ua.mockRestore();
   }
   expect(item(tabMenuItems(tab({ protocol: "rdp" }), ctx, actions(), t), "tabmenu.ctrl_alt_del")?.shortcut).toBeUndefined();
+});
+
+test("tab menu offers Break for serial only", () => {
+  const serial = tabMenuItems(tab({ protocol: "serial" }), ctx, actions(), t);
+  expect(labels(serial)).toContain("tabmenu.send_break");
+  expect(labels(serial)).toContain("tabmenu.send_password");
+  expect(labels(serial)).toContain("tabmenu.record_start");
+  for (const protocol of ["ssh", "telnet", "rdp", "vnc", "sftp"] as const) {
+    const l = labels(tabMenuItems(tab({ protocol }), ctx, actions(), t));
+    expect(l).not.toContain("tabmenu.send_break");
+    expect(l).not.toContain("tabmenu.send_password");
+  }
+});
+
+test("serial break and password are greyed out while not connected and send their commands", () => {
+  const off = tabMenuItems(tab({ protocol: "serial", state: "disconnected" }), ctx, actions(), t);
+  expect(item(off, "tabmenu.send_break")!.disabled).toBe(true);
+  expect(item(off, "tabmenu.send_password")!.disabled).toBe(true);
+  const a = actions();
+  const on = tabMenuItems(tab({ protocol: "serial" }), ctx, a, t);
+  item(on, "tabmenu.send_break")!.onSelect();
+  item(on, "tabmenu.send_password")!.onSelect();
+  expect(a.send).toHaveBeenCalledWith("sendBreak");
+  expect(a.send).toHaveBeenCalledWith("sendPassword");
 });

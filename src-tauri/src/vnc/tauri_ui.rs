@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tauri::ipc::Channel;
 use zeroize::Zeroizing;
 
-use super::client::{VncConn, VncError, VncEvent, VncUi};
+use super::client::{PasswordAnswer, VncConn, VncError, VncEvent, VncUi};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 use crate::rdp::creds::TabCreds;
 use crate::ssh::manager::{Closeable, ConnManager};
@@ -40,9 +40,11 @@ pub fn vnc_tab_after_failure(e: &VncError, carried: TabCreds, session_id: Option
     VncTab { conn: None, session_id, creds: carried }
 }
 
-/// The password from a credentials answer.
-pub fn password_answer(values: Vec<Zeroizing<String>>, save: bool) -> Option<(Zeroizing<String>, bool)> {
-    values.into_iter().next().map(|p| (p, save))
+/// The answer of the prompt: `[password]`, or `[user, password]` when the user was asked for.
+pub fn password_answer(values: Vec<Zeroizing<String>>, save: bool, with_user: bool) -> Option<PasswordAnswer> {
+    let mut it = values.into_iter();
+    let user = if with_user { Some(it.next()?.to_string()) } else { None };
+    it.next().map(|password| PasswordAnswer { user, password, save })
 }
 
 pub struct TauriVncUi {
@@ -59,11 +61,11 @@ impl TauriVncUi {
 
 #[async_trait]
 impl VncUi for TauriVncUi {
-    async fn ask_password(&self, failed: u32) -> Option<(Zeroizing<String>, bool)> {
+    async fn ask_password(&self, failed: u32, user: Option<&str>) -> Option<PasswordAnswer> {
         let (id, rx) = self.prompts.ask(&self.tab);
-        self.send(VncEvent::Credentials { prompt_id: id, failed });
+        self.send(VncEvent::Credentials { prompt_id: id, failed, username: user.map(str::to_string) });
         match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
-            Ok(Ok(PromptAnswer::Credentials { values, save })) => password_answer(values, save),
+            Ok(Ok(PromptAnswer::Credentials { values, save })) => password_answer(values, save, user.is_some()),
             Ok(Ok(_)) => None,
             _ => {
                 self.prompts.forget(id);
@@ -114,7 +116,16 @@ mod tests {
 
     #[test]
     fn password_answer_takes_the_first_value() {
-        assert_eq!(password_answer(vec![Zeroizing::new("pw".into())], true).map(|(p, s)| (p.to_string(), s)), Some(("pw".into(), true)));
-        assert!(password_answer(Vec::new(), true).is_none());
+        let a = password_answer(vec![Zeroizing::new("pw".into())], true, false).unwrap();
+        assert_eq!((a.password.as_str(), a.save, a.user), ("pw", true, None));
+        assert!(password_answer(Vec::new(), true, false).is_none());
+    }
+
+    #[test]
+    fn password_answer_with_user_takes_user_then_password() {
+        let v = || vec![Zeroizing::new("rene".to_string()), Zeroizing::new("pw".to_string())];
+        let a = password_answer(v(), false, true).unwrap();
+        assert_eq!((a.user.as_deref(), a.password.as_str()), (Some("rene"), "pw"));
+        assert!(password_answer(vec![Zeroizing::new("pw".to_string())], false, true).is_none(), "user missing");
     }
 }

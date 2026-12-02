@@ -30,7 +30,8 @@
       "password_too_short": "The master password must be at least 12 characters long.",
       "rolled_back": "The vault file is older than the last state seen on this PC.",
       "backup_foreign": "This backup belongs to a different vault.",
-      "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved."
+      "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved.",
+      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -91,7 +92,9 @@
       "protocol": "The RDP connection failed because of a protocol error.",
       "not_connected": "The tab is not connected.",
       "disconnected": "The remote session was disconnected.",
-      "account_restricted": "The account is locked, disabled or its password has expired."
+      "account_restricted": "The account is locked, disabled or its password has expired.",
+      "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.\nRun on the host: Get-VM | Select-Object Name, Id",
+      "hyperv_auth_failed": "Login failed: wrong user name or password. The account must also be a member of the Hyper-V Administrators group on the host."
     },
     "vnc": {
       "unreachable": "The VNC server cannot be reached.",
@@ -130,6 +133,14 @@
       "cancelled": "Import cancelled.",
       "stale": "The file or the vault changed since the preview. Refresh the preview.",
       "unsaved": "A change is still waiting to be saved. Save or resolve it first, then import."
+    },
+    "serial": {
+      "port_needed": "No serial port has been chosen for this session on this PC yet.",
+      "no_password": "No password is stored for this session.",
+      "not_connected": "Not connected.",
+      "not_found": "The serial port was not found. Is the device plugged in?",
+      "busy": "The serial port is in use by another program.",
+      "io": "An error occurred on the serial port."
     }
   },
   "welcome": {
@@ -240,6 +251,7 @@
     "sftp": "SFTP · {{target}}",
     "scp": "SCP mode · {{target}}",
     "telnet": "Telnet · {{target}}",
+    "serial": "Serial · {{target}}",
     "unencrypted": "⚠ Unencrypted",
     "rdp": "RDP · {{target}} · TLS + NLA",
     "cert_ca": "Certificate ✔ (CA)",
@@ -270,7 +282,9 @@
     "autolock_never": "Never",
     "minutes": "{{count}} minutes",
     "copy_on_select": "Copy selected terminal text automatically",
-    "update_on_start": "Check for updates on start. RAK asks GitHub for the latest version; GitHub sees your IP address."
+    "update_on_start": "Check for updates on start. RAK asks GitHub for the latest version; GitHub sees your IP address.",
+    "kerberos_kdc": "Kerberos server",
+    "kerberos_kdc_hint": "For RDP and Hyper-V with a domain account. Leave empty to find the server through the domain's DNS. Name or name:port."
   },
   "about": {
     "title": "About Remote Army Knife",
@@ -345,19 +359,40 @@
     "vnc_quality_low": "Low (16 bit, less bandwidth)",
     "vnc_view_only": "View only",
     "vnc_password_hint": "VNC only uses the first 8 characters of the password.",
+    "vnc_user_hint": "Only for the Mac sign-in of Apple Screen Sharing (user name and password of the Mac account).",
     "vnc_tunnel_deleted": "(deleted)",
     "tunnel_missing": "This SSH session no longer exists. Choose another tunnel or none.",
     "credential": "Credentials",
     "credential_own": "Own credentials",
     "credential_user": "User name: {{user}}",
     "credential_manage": "Manage credentials…",
-    "credential_vnc_hint": "VNC uses only the password of the entry.",
+    "credential_vnc_hint": "VNC uses the password of the entry; the Mac sign-in of Apple Screen Sharing also uses its user name.",
     "log_enabled": "Session Log on every connection",
     "log_dir": "Session Log folder",
     "log_dir_default": "Default: Documents\\RAK\\Logs",
     "log_hint": "Every connection is written to a text file named after host, date and time. The file is not encrypted: it contains what the server shows, including commands the server echoes. Stored passwords are masked.",
     "open_in_window": "Always open in its own window",
-    "credential_no_user": "This entry has no user name; the one entered here is used."
+    "credential_no_user": "This entry has no user name; the one entered here is used.",
+    "serial_port_hint": "The port (e.g. COM3 or /dev/ttyUSB0) is chosen for this PC when you first connect.",
+    "serial_password_hint": "Never sent automatically, only via “Send password” in the tab menu.",
+    "serial_baud": "Baud rate",
+    "serial_data_bits": "Data bits",
+    "serial_parity": "Parity",
+    "serial_parity_none": "None",
+    "serial_parity_even": "Even",
+    "serial_parity_odd": "Odd",
+    "serial_stop_bits": "Stop bits",
+    "serial_flow": "Flow control",
+    "serial_flow_none": "None",
+    "serial_flow_rtscts": "Hardware (RTS/CTS)",
+    "serial_flow_xonxoff": "Software (XON/XOFF)",
+    "serial_line_end": "Line ending on Enter",
+    "serial_line_end_cr": "CR",
+    "serial_line_end_crlf": "CR + LF",
+    "serial_local_echo": "Local echo",
+    "hyperv_vm": "Virtual machine (ID)",
+    "hyperv_hint": "The VM is named by its ID. Run this on the Hyper-V host and copy the Id:",
+    "vm_invalid": "Enter the VM id as a GUID. Run on the host: Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "New folder",
@@ -581,7 +616,9 @@
     "confirm_close_others": "Close the other tabs? {{count}} connections will be ended.",
     "ended": "Session ended.",
     "fullscreen": "Full screen (F11)",
-    "open_in_window": "Open in new window"
+    "open_in_window": "Open in new window",
+    "send_break": "Send break",
+    "send_password": "Send password"
   },
   "recording": {
     "active": "Session Log running",
@@ -739,6 +776,7 @@
   "format4": {
     "title": "New vault format",
     "text": "This vault will be converted for RAK 1.5. Colleagues with RAK 1.4 or older cannot open it afterwards until they update.",
+    "text_v5": "This vault will be converted for RAK 1.6. Colleagues with RAK 1.5 or older cannot open it afterwards until they update.",
     "hint": "No or later: the change is not saved until you convert. You are asked again with the next save."
   },
   "import": {
@@ -809,5 +847,14 @@
       "password_removed": "The stored password of “{{detail}}” will be removed.",
       "key_removed": "The stored key of “{{detail}}” will be removed."
     }
+  },
+  "serial": {
+    "port_title": "Choose serial port",
+    "port_text": "No port has been chosen for this session on this PC yet. The choice is saved on this PC only.",
+    "port_none": "The system reports no serial ports.",
+    "port_other": "Other port",
+    "port_other_placeholder": "e.g. COM3 or /dev/ttyUSB0",
+    "refresh": "Refresh",
+    "use_port": "Use port"
   }
 }

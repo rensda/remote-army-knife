@@ -29,6 +29,23 @@ type Res<T> = Result<T, CommandError>;
 /// The vault format of RAK 1.5 (audit log, folder icons): RAK 1.4 and older refuse it.
 const FORMAT4: u16 = 4;
 
+/// The error code of the question before a team vault below format 4 is written: the one
+/// for RAK 1.5, or, when this very save also needs format 5 (a serial or Hyper-V session),
+/// the one that names RAK 1.6.
+fn format_question(next_version: u16) -> &'static str {
+    if next_version > FORMAT4 {
+        "vault.format5_question"
+    } else {
+        "vault.format4_question"
+    }
+}
+
+/// A save made older RAK versions unable to open the vault: the file went from below 4 to 4
+/// (1.5), or from 4 to 5 (first serial or Hyper-V session, 1.6).
+fn format_was_raised(before: u16, after: u16) -> bool {
+    after > before && after >= FORMAT4
+}
+
 /// Delay before an unlock attempt after `failures` wrong passwords in a row:
 /// 0, 250 ms, 500 ms, 1 s, … capped at 8 s.
 pub fn backoff(failures: u32) -> Duration {
@@ -128,6 +145,8 @@ pub struct VaultService {
     /// The last import preview without errors (plan 13), until applied, previewed again or
     /// the vault is locked or another opened. Holds the state the preview saw.
     import_pending: Option<Box<ImportPending>>,
+    /// The serial ports of this PC; replaced in tests so they do not depend on hardware.
+    port_lister: fn() -> Vec<crate::serial::ports::PortInfo>,
 }
 
 /// Key of the virtual Favorites folder in the tree (never a vault id); see `SessionTree.tsx`.
@@ -392,6 +411,12 @@ fn parse_id(s: &str) -> Res<Uuid> {
     Uuid::parse_str(s).map_err(|_| CommandError::invalid())
 }
 
+/// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).
+fn valid_vm_id(v: &str) -> bool {
+    let v = v.trim();
+    v.len() == 36 && Uuid::parse_str(v).is_ok()
+}
+
 /// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
 fn valid_rdp_options(o: &SessionOptionsDto) -> bool {
     let size_ok = match o.rdp_resolution {
@@ -442,6 +467,7 @@ fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
             _ => None,
         },
         open_in_window: s.options.open_in_window,
+        serial: s.options.serial.clone().filter(|_| s.protocol == Protocol::Serial).map(Into::into),
     }
 }
 
@@ -524,6 +550,7 @@ impl VaultService {
             picked_backup: None,
             bound_scope: None,
             import_pending: None,
+            port_lister: crate::serial::ports::list_ports,
         }
     }
 
@@ -561,7 +588,7 @@ impl VaultService {
         if Self::asks_format4(v) && !self.format4_accepted {
             self.unsaved = true;
             self.format4_pending = true;
-            return Err((CommandError::new("vault.format4_question"), true));
+            return Err((CommandError::new(format_question(v.next_file_version())), true));
         }
         self.format4_pending = false;
         self.write_with(|v| v.save_with(picks))
@@ -581,8 +608,9 @@ impl VaultService {
     fn format4_first(&mut self) -> Res<()> {
         let v = self.vault()?;
         if Self::asks_format4(v) && !self.format4_accepted {
+            let code = format_question(v.next_file_version());
             self.format4_pending = true;
-            return Err(CommandError::new("vault.format4_question"));
+            return Err(CommandError::new(code));
         }
         Ok(())
     }
@@ -600,7 +628,7 @@ impl VaultService {
         let result = write(v);
         match result {
             Ok(outcome) => {
-                self.format_raised |= version_before < FORMAT4 && v.file_version() >= FORMAT4;
+                self.format_raised |= format_was_raised(version_before, v.file_version());
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.rolled_back = false;
@@ -784,13 +812,14 @@ impl VaultService {
             return Ok(());
         }
         let v = self.vault_mut()?;
-        let from = v.file_version();
+        // The version this save writes: 5 when it also adds a serial or Hyper-V session.
+        let (from, to) = (v.file_version(), v.next_file_version());
         v.push_event(PendingEntry {
             action: AuditAction::FormatUpgraded,
             kind: AuditKind::Vault,
             record: None,
             name: String::new(),
-            fields: vec![audit::plain("version", Some(from.to_string()), Some(FORMAT4.to_string()))],
+            fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
             note: None,
         });
         self.format4_accepted = true;
@@ -1327,7 +1356,7 @@ impl VaultService {
         let version_before = self.vault()?.file_version();
         let changed = self.vault_mut()?.change_password(new, kdf);
         // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
-        self.format_raised |= version_before < FORMAT4 && self.vault()?.file_version() >= FORMAT4;
+        self.format_raised |= format_was_raised(version_before, self.vault()?.file_version());
         // Also after `vault.backup_not_rotated`: the file uses the new key already.
         self.raise_mark();
         if let Err(e) = changed {
@@ -1554,7 +1583,7 @@ impl VaultService {
     /// team-upgrade question) ends the wait; any other (busy, put back again, a share
     /// error) is tried again at the next poll.
     fn needs_the_user(code: &str) -> bool {
-        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question")
+        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question")
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -1644,8 +1673,10 @@ impl VaultService {
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
         let valid = !input.name.trim().is_empty()
-            && !host.is_empty()
-            && input.port != 0
+            // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
+            && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
+            // a serial session has no host and no port: its port is picked per PC
+            && (input.protocol == Protocol::Serial || (!host.is_empty() && input.port != 0))
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
@@ -1714,6 +1745,7 @@ impl VaultService {
                 // Only `session_ack_insecure` sets this; the editor cannot change it. A new
                 // target (host, port, protocol) means the user is warned again.
                 insecure_ack: same_target && prev.as_ref().is_some_and(|p| p.options.insecure_ack),
+                hyperv_vm: input.options.hyperv_vm.as_deref().map(|v| v.trim().to_lowercase()).filter(|_| input.protocol == Protocol::HyperV),
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
@@ -2384,12 +2416,69 @@ impl VaultService {
         }
     }
 
+    // ----- Serial ------------------------------------------------------------------------
+
+    #[cfg(test)]
+    pub(crate) fn set_port_lister(&mut self, f: fn() -> Vec<crate::serial::ports::PortInfo>) {
+        self.port_lister = f;
+    }
+
+    pub fn serial_list_ports(&self) -> Vec<crate::serial::ports::PortInfo> {
+        (self.port_lister)()
+    }
+
+    /// The (valid) serial session `session_id` of the open vault.
+    fn serial_session(&self, session_id: &str) -> Res<&Session> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Serial {
+            return Err(CommandError::invalid());
+        }
+        Ok(s)
+    }
+
+    /// Remember this PC's port for a serial session (empty: forget it). Only the local
+    /// settings are written, never the vault.
+    pub fn serial_set_port(&mut self, session_id: &str, port: &str) -> Res<()> {
+        let id = self.serial_session(session_id)?.id;
+        let scope = self.bound_scope.clone().ok_or_else(CommandError::invalid)?;
+        self.settings.set_serial_port(&scope, id, port);
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
+    }
+
+    /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
+    /// none set, or one that is not here (the session came from another PC), asks for one
+    /// (`serial.port_needed`).
+    pub fn serial_params(&self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
+        let s = self.serial_session(session_id)?;
+        let port = self
+            .bound_scope
+            .as_deref()
+            .and_then(|scope| self.settings.serial_port(scope, s.id))
+            .filter(|p| (self.port_lister)().iter().any(|i| i.name == *p))
+            .ok_or_else(|| CommandError::new("serial.port_needed"))?;
+        Ok(crate::serial::client::SerialParams {
+            port: port.to_string(),
+            line: s.options.serial.clone().unwrap_or_default(),
+            charset: s.options.charset,
+        })
+    }
+
+    /// The stored password of a serial session, for an explicit "send password". Like
+    /// [`Self::telnet_password`] without the target check: the line has no network target.
+    pub fn serial_password(&self, session_id: &str) -> Res<Zeroizing<String>> {
+        let s = self.serial_session(session_id)?;
+        match self.resolve(s).1 {
+            Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
+            _ => Err(CommandError::new("serial.no_password")),
+        }
+    }
+
     // ----- RDP ---------------------------------------------------------------------------
 
     /// [`Self::check_binding`] first (M5); `without_stored_secret` as in [`Self::connect_params`].
     pub fn rdp_params(&self, session_id: &str, without_stored_secret: bool) -> Res<RdpParams> {
         let s = self.session(session_id)?;
-        if s.protocol != Protocol::Rdp {
+        if !matches!(s.protocol, Protocol::Rdp | Protocol::HyperV) {
             return Err(CommandError::invalid());
         }
         let (username, auth) = if without_stored_secret {
@@ -2412,6 +2501,7 @@ impl VaultService {
             clipboard: s.options.rdp_clipboard,
             session_id: Some(s.id.to_string()),
             keyboard_layout: 0,
+            vm_id: s.options.hyperv_vm.clone().filter(|_| s.protocol == Protocol::HyperV),
         })
     }
 
@@ -2428,6 +2518,7 @@ impl VaultService {
             clipboard: o.rdp_clipboard,
             session_id: None,
             keyboard_layout: 0,
+            vm_id: None,
         })
     }
 
@@ -2440,11 +2531,11 @@ impl VaultService {
         if s.protocol != Protocol::Vnc {
             return Err(CommandError::invalid());
         }
-        let auth = if without_stored_secret {
-            Auth::None
+        let (username, auth) = if without_stored_secret {
+            (s.username.clone(), Auth::None)
         } else {
             self.check_binding(s.id)?;
-            self.resolve(s).1
+            self.resolve(s)
         };
         let password = match &auth {
             Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
@@ -2467,6 +2558,7 @@ impl VaultService {
         Ok(VncParams {
             host: s.host.clone(),
             port: s.port,
+            username: username.filter(|u| !u.is_empty()),
             password,
             quality: s.options.vnc_quality,
             view_only: s.options.vnc_view_only,
@@ -2484,6 +2576,7 @@ impl VaultService {
         Ok(VncParams {
             host: host.to_string(),
             port,
+            username: None,
             password: None,
             quality: o.vnc_quality,
             view_only: o.vnc_view_only,
@@ -3057,6 +3150,67 @@ mod tests {
         assert_eq!(f.svc.known_hosts_raw().unwrap().len(), 2);
     }
 
+    const VM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+    const VM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
+
+    fn hyperv(name: &str, vm: Option<&str>) -> SessionInput {
+        let mut i = input(name, Protocol::HyperV, keep(AuthKind::None));
+        i.options.hyperv_vm = vm.map(Into::into);
+        i
+    }
+
+    #[test]
+    fn hyperv_params_use_port_2179_and_vm() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(hyperv("vm", Some(VM_A))).unwrap();
+        let p = f.svc.rdp_params(&id, false).unwrap();
+        assert_eq!((p.port, p.vm_id.as_deref()), (2179, Some(VM_A)));
+        let rdp = f.svc.session_save(input("rdp", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.rdp_params(&rdp, false).unwrap().vm_id, None);
+    }
+
+    #[test]
+    fn hyperv_without_vm_is_invalid() {
+        let mut f = unlocked();
+        for vm in [None, Some(""), Some("  "), Some("Win11"), Some("0a1b2c3d-0000-4000-8000-00000000000"), Some("{0a1b2c3d-0000-4000-8000-000000000001}x")] {
+            assert_eq!(f.svc.session_save(hyperv("vm", vm)).unwrap_err().code, "input.invalid", "{vm:?}");
+        }
+        f.svc.session_save(hyperv("ok", Some(&VM_A.to_uppercase()))).unwrap();
+        // the VM field is only for Hyper-V sessions
+        let mut ssh = ssh("s");
+        ssh.options.hyperv_vm = Some(VM_A.into());
+        let id = f.svc.session_save(ssh).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().options.hyperv_vm, None);
+    }
+
+    #[test]
+    fn hyperv_params_apply_the_rdp_options() {
+        let mut f = unlocked();
+        let mut i = hyperv("vm", Some(VM_A));
+        i.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 1280, height: 720 };
+        i.options.rdp_color_depth = 16;
+        i.options.rdp_clipboard = false;
+        let id = f.svc.session_save(i).unwrap();
+        let p = f.svc.rdp_params(&id, false).unwrap();
+        assert_eq!(p.resolution, rm_vault::RdpResolution::Fixed { width: 1280, height: 720 });
+        assert_eq!((p.color_depth, p.clipboard), (16, false));
+    }
+
+    #[test]
+    fn hyperv_cert_trust_is_per_host() {
+        let mut f = unlocked();
+        let a = f.svc.session_save(hyperv("a", Some(VM_A))).unwrap();
+        let b = f.svc.session_save(hyperv("b", Some(VM_B))).unwrap();
+        let pa = f.svc.rdp_params(&a, false).unwrap();
+        let pb = f.svc.rdp_params(&b, false).unwrap();
+        assert_eq!((pa.host.as_str(), pa.port), (pb.host.as_str(), pb.port));
+        f.svc.rdp_cert_trust(&pa.host, pa.port, "SHA256:HV").unwrap();
+        let known = f.svc.rdp_cert_known(Some(&b), &pb.host, pb.port).unwrap();
+        assert_eq!(known.status("SHA256:HV"), CertStatus::Trusted, "second VM on the same host does not ask");
+        // another port on the same host is another trust entry
+        assert_ne!(f.svc.rdp_cert_known(None, &pa.host, 3389).unwrap().status("SHA256:HV"), CertStatus::Trusted);
+    }
+
     #[test]
     fn rdp_params_reads_options_and_password() {
         let mut f = unlocked();
@@ -3163,6 +3317,95 @@ mod tests {
         ok.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 8192, height: 200 };
         ok.options.rdp_color_depth = 24;
         assert!(f.svc.session_save(ok).is_ok());
+    }
+
+    // ----- Serial (plan 14, task 3) ------------------------------------------------------
+
+    fn serial_input(name: &str, auth: AuthInput) -> SessionInput {
+        SessionInput { host: String::new(), port: 0, username: None, ..input(name, Protocol::Serial, auth) }
+    }
+
+    fn ports(names: &[&str]) -> Vec<crate::serial::ports::PortInfo> {
+        names.iter().map(|n| crate::serial::ports::PortInfo { name: (*n).into(), label: None }).collect()
+    }
+
+    #[test]
+    fn serial_session_with_empty_host_saves() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.summary.host.as_str(), d.summary.port), ("", 0));
+        // other protocols still need a host and a port
+        let mut bad = input("x", Protocol::Ssh, keep(AuthKind::None));
+        bad.host = String::new();
+        assert_eq!(f.svc.session_save(bad).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_lives_in_settings_not_vault() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.serial_set_port(&id, "/dev/cu.rak-test").unwrap();
+        let settings = fs::read_to_string(f.data_dir.join("settings.json")).unwrap();
+        assert!(settings.contains("/dev/cu.rak-test"), "{settings}");
+        let bytes = format!("{:?}", UnlockedVault::open(&f.path(), "master").unwrap().data);
+        assert!(!bytes.contains("/dev/cu.rak-test"));
+        assert!(!fs::read(f.path()).unwrap().windows(16).any(|w| w == b"/dev/cu.rak-test"));
+        // it is this PC's: the colleague's PC knows nothing of it
+        f.svc.set_port_lister(|| ports(&["/dev/cu.rak-test"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "/dev/cu.rak-test");
+        assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
+        // empty forgets it; another protocol has none
+        f.svc.serial_set_port(&id, "").unwrap();
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_set_port(&ssh, "COM1").unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_also_works_in_a_vault_without_vault_id() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        f.svc.serial_set_port(&id, "/dev/cu.a").unwrap();
+        let p = f.svc.serial_params(&id).unwrap();
+        assert_eq!(p.port, "/dev/cu.a");
+        assert_eq!(p.line, rm_vault::SerialLine::default());
+    }
+
+    #[test]
+    fn serial_connect_without_port_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_params(&ssh).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_of_other_pc_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.serial_set_port(&id, "COM3").unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a", "COM3"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM3");
+    }
+
+    #[test]
+    fn serial_send_password_skips_target_check() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", pw("geheim"))).unwrap();
+        // this PC confirmed nothing: a network session would ask now
+        f.svc.settings.personal.clear();
+        assert!(f.svc.check_binding(Uuid::parse_str(&id).unwrap()).is_err());
+        assert_eq!(f.svc.serial_password(&id).unwrap().as_str(), "geheim");
+        let none = f.svc.session_save(serial_input("leer", keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.serial_password(&none).unwrap_err().code, "serial.no_password");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_password(&ssh).unwrap_err().code, "input.invalid");
     }
 
     #[test]
@@ -6454,6 +6697,29 @@ mod tests {
     }
 
     #[test]
+    fn team_vault_v3_whose_save_needs_format5_names_rak_1_6() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap_err().code, "vault.format5_question");
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.format5_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written before the answer");
+        // a plain save of the same vault still asks the 1.5 question
+        let mut g = team_v3();
+        assert_eq!(g.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 5);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        let upgraded: Vec<_> =
+            v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
+        assert_eq!(upgraded.len(), 1);
+        let version = upgraded[0].fields.iter().find(|x| x.field == "version").unwrap();
+        assert_eq!((version.old.as_deref(), version.new.as_deref()), (Some("3"), Some("5")));
+        assert!(f.svc.take_format_raised());
+    }
+
+    #[test]
     fn declined_format4_writes_nothing_and_keeps_change() {
         let mut f = team_v3();
         let p = f.path();
@@ -6715,6 +6981,40 @@ mod tests {
         f.svc.vault_format4_upgrade(true).unwrap();
         f.svc.vault_lock();
         assert!(!f.svc.take_format_raised(), "reset on lock");
+    }
+
+    #[test]
+    fn switch_to_format_5_raises_notice_once() {
+        let mut f = team();
+        f.svc.folder_save(None, None, "Server".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 4);
+        assert!(!f.svc.take_format_raised(), "a file at 4 stays at 4");
+        // the first serial session in the vault: 4 -> 5, reported once
+        let s = rm_vault::Session {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "console".into(),
+            protocol: Protocol::Serial,
+            host: String::new(),
+            port: 0,
+            username: None,
+            auth: Auth::None,
+            favorite: false,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: 1,
+            modified_by: None,
+        };
+        f.svc.vault_mut().unwrap().data.sessions.push(s);
+        f.svc.folder_save(None, None, "Clients".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 5);
+        assert!(f.svc.take_format_raised());
+        assert!(!f.svc.take_format_raised(), "reported once");
+        f.svc.folder_save(None, None, "More".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 5);
+        assert!(!f.svc.take_format_raised(), "already version 5");
+        // a Hyper-V session needs its VM
+        assert_eq!(f.svc.session_save(input("x", Protocol::HyperV, keep(AuthKind::None))).unwrap_err().code, "input.invalid");
     }
 
     #[test]
