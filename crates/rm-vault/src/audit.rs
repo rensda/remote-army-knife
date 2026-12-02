@@ -317,10 +317,12 @@ impl ChainMark {
 
 /// Checks the chain and the remembered `mark`. A chain break wins over a missing mark.
 ///
-/// A mark inside the retained range must be found with the same hash. A mark below
-/// the retained range is accepted only when the first remaining entry really links to
-/// the anchor of the latest `Pruned` entry and at least `MIN_ENTRIES` entries remain:
-/// [`prune`] never leaves fewer, by count or by age, so a prune below that is not RAK's.
+/// A log that starts after a prune (its first entry links to the anchor of the latest
+/// `Pruned` entry) must hold at least `MIN_ENTRIES` entries whenever there is a mark, also
+/// one inside the retained range: [`prune`] never leaves fewer, by count or by age, so a
+/// prune below that is not RAK's. A mark inside the retained range must be found with the
+/// same hash. A mark below it is accepted only when the first remaining entry really links
+/// to that anchor.
 /// The time a `Pruned` entry claims is not trusted (a PC's clock can be years off).
 ///
 /// Residual limit: someone with the master password who forges a plausible prune
@@ -333,6 +335,12 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     let anchor = latest_anchor(log);
     let anchored = is_anchored(log, anchor.as_ref());
     let Some(m) = mark else { return ChainStatus::Ok };
+    let big_enough = log.len() >= MIN_ENTRIES as usize;
+    // A log that starts after a prune holds at least MIN_ENTRIES entries, wherever the mark
+    // lies: a forged prune keeping only a short tail with every mark in it is no prune of RAK.
+    if anchored && !big_enough {
+        return ChainStatus::MarkMissing { mark_seq: m.seq };
+    }
     let first_seq = log.first().map_or(u64::MAX, |e| e.seq);
     if m.seq >= first_seq {
         return if log.iter().any(|e| e.seq == m.seq && e.hash == m.hash) {
@@ -343,7 +351,6 @@ pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
     }
     if let (true, Some((_, aseq, ahash))) = (anchored, anchor) {
         let hash_ok = m.seq != aseq || m.hash == ahash;
-        let big_enough = log.len() >= MIN_ENTRIES as usize;
         if hash_ok && big_enough {
             return ChainStatus::Ok;
         }
@@ -894,6 +901,36 @@ mod tests {
         assert!(log.len() < 3_003 && log.len() >= MIN_ENTRIES as usize);
         assert!(log.iter().filter(|e| e.who == "bob" && e.action != AuditAction::Pruned).all(|e| 1_001 * DAY_MS - e.at_ms <= 730 * DAY_MS));
         assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn short_tail_after_a_prune_is_flagged_with_the_mark_inside_it() {
+        // A forged prune keeps only the newest entries, every PC's mark among them, and a
+        // Pruned entry with a matching anchor: fewer than MIN_ENTRIES left is never RAK's.
+        let mut log = log_of(5_000);
+        let mark = mk(&log[4_995]);
+        let removed: Vec<AuditEntry> = log.drain(..4_989).collect();
+        let last = removed.last().unwrap();
+        let fake = PendingEntry {
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: anchor_fields(&last.seq.to_string(), &last.hash),
+            note: None,
+        };
+        chain(&mut log, vec![fake], "mallory", 9_000);
+        assert_eq!(log.len(), 12);
+        assert_eq!(verify(&log, None), ChainStatus::Ok, "the chain itself links");
+        assert_eq!(verify(&log, Some(&mark)), ChainStatus::MarkMissing { mark_seq: mark.seq });
+        // A log never pruned may be short; and a sound prune keeps MIN_ENTRIES.
+        let short = log_of(12);
+        assert_eq!(verify(&short, Some(&mk(&short[5]))), ChainStatus::Ok);
+        let mut kept = log_of(1_200);
+        let inside = mk(&kept[1_150]);
+        let p = prune(&mut kept, &policy(730, MIN_ENTRIES), 2_000).unwrap();
+        chain(&mut kept, vec![p], "alice", 2_000);
+        assert_eq!(verify(&kept, Some(&inside)), ChainStatus::Ok);
     }
 
     #[test]
