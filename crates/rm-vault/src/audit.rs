@@ -257,10 +257,48 @@ pub fn chain(log: &mut Vec<AuditEntry>, pending: Vec<PendingEntry>, who: &str, n
 /// The most recent `Pruned` entry with its `(seq, hash)` anchor.
 fn latest_anchor(log: &[AuditEntry]) -> Option<(&AuditEntry, u64, [u8; 32])> {
     let e = log.iter().rev().find(|e| e.action == AuditAction::Pruned)?;
+    let (seq, hash) = anchor_of(e)?;
+    Some((e, seq, hash))
+}
+
+/// The `anchor_seq` and `anchor_hash` a `Pruned` entry carries, if they read.
+fn anchor_of(e: &AuditEntry) -> Option<(u64, [u8; 32])> {
     let field = |name: &str| e.fields.iter().find(|f| f.field == name).and_then(|f| f.new.as_deref());
     let seq = field("anchor_seq")?.parse().ok()?;
     let hash = unhex(field("anchor_hash")?)?;
-    Some((e, seq, hash))
+    Some((seq, hash))
+}
+
+/// Whether the first entry of `log` links through `anchor` (the latest `Pruned` entry's).
+fn is_anchored(log: &[AuditEntry], anchor: Option<&(&AuditEntry, u64, [u8; 32])>) -> bool {
+    match (log.first(), anchor) {
+        (Some(first), Some((_, aseq, ahash))) => aseq.checked_add(1) == Some(first.seq) && first.prev == *ahash,
+        _ => false,
+    }
+}
+
+/// The position of the first entry that does not match its hash or does not follow its
+/// predecessor (the first entry: the genesis, or the anchor of the latest `Pruned` entry);
+/// `None` for a sound chain. A position, not a `seq`: a crafted log may repeat a `seq`.
+pub fn first_break(log: &[AuditEntry]) -> Option<usize> {
+    let anchored = is_anchored(log, latest_anchor(log).as_ref());
+    let mut prev: Option<&AuditEntry> = None;
+    for (i, e) in log.iter().enumerate() {
+        let linked = match prev {
+            Some(p) => p.seq.checked_add(1) == Some(e.seq) && e.prev == p.hash,
+            None => (e.seq == 1 && e.prev == GENESIS) || anchored,
+        };
+        if e.hash != entry_hash(e) || !linked {
+            return Some(i);
+        }
+        prev = Some(e);
+    }
+    None
+}
+
+/// The `(seq, hash)` anchors of every `Pruned` entry in `log` that reads.
+pub fn prune_anchors(log: &[AuditEntry]) -> impl Iterator<Item = (u64, [u8; 32])> + '_ {
+    log.iter().filter(|e| e.action == AuditAction::Pruned).filter_map(anchor_of)
 }
 
 /// The newest entry this PC has seen: its `seq`, `hash` and `at_ms`.
@@ -289,26 +327,11 @@ impl ChainMark {
 /// (at least `MIN_ENTRIES` entries kept, or only history older than `MIN_AGE_DAYS`
 /// removed) is not detected, but the forged `Pruned` entry stays visible in the log.
 pub fn verify(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
-    let anchor = latest_anchor(log);
-    // The anchor counts only when the first entry actually links through it.
-    let anchored = match (log.first(), &anchor) {
-        (Some(first), Some((_, aseq, ahash))) => aseq.checked_add(1) == Some(first.seq) && first.prev == *ahash,
-        _ => false,
-    };
-    let mut prev: Option<&AuditEntry> = None;
-    for e in log {
-        if e.hash != entry_hash(e) {
-            return ChainStatus::Broken { at_seq: e.seq };
-        }
-        let linked = match prev {
-            Some(p) => p.seq.checked_add(1) == Some(e.seq) && e.prev == p.hash,
-            None => (e.seq == 1 && e.prev == GENESIS) || anchored,
-        };
-        if !linked {
-            return ChainStatus::Broken { at_seq: e.seq };
-        }
-        prev = Some(e);
+    if let Some(i) = first_break(log) {
+        return ChainStatus::Broken { at_seq: log[i].seq };
     }
+    let anchor = latest_anchor(log);
+    let anchored = is_anchored(log, anchor.as_ref());
     let Some(m) = mark else { return ChainStatus::Ok };
     let first_seq = log.first().map_or(u64::MAX, |e| e.seq);
     if m.seq >= first_seq {
