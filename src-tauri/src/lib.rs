@@ -275,6 +275,14 @@ pub fn run() {
             commands::telnet_ack,
             commands::telnet_close,
             commands::telnet_send_password,
+            commands::serial_list_ports,
+            commands::serial_set_port,
+            commands::serial_connect,
+            commands::serial_input,
+            commands::serial_ack,
+            commands::serial_close,
+            commands::serial_send_break,
+            commands::serial_send_password,
             commands::rdp_connect,
             commands::rdp_input,
             commands::rdp_ack,
@@ -348,6 +356,7 @@ pub fn run() {
             handle.state::<AppState>().ssh.close_all();
             handle.state::<AppState>().files.close_all();
             handle.state::<AppState>().telnet.close_all();
+            handle.state::<AppState>().serial.close_all();
             handle.state::<AppState>().rdp.close_all();
             handle.state::<AppState>().vnc.close_all();
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());

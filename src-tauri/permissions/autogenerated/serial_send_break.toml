@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-serial-send-break"
+description = "Enables the serial_send_break command without any pre-configured scope."
+commands.allow = ["serial_send_break"]
+
+[[permission]]
+identifier = "deny-serial-send-break"
+description = "Denies the serial_send_break command without any pre-configured scope."
+commands.deny = ["serial_send_break"]

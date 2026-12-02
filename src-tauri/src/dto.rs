@@ -757,3 +757,16 @@ mod serial_dto_tests {
         assert_eq!(SessionOptions::from(back), options);
     }
 }
+
+/// A serial port of this PC for the picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortInfoDto {
+    pub name: String,
+    pub label: Option<String>,
+}
+
+impl From<crate::serial::ports::PortInfo> for PortInfoDto {
+    fn from(p: crate::serial::ports::PortInfo) -> Self {
+        PortInfoDto { name: p.name, label: p.label }
+    }
+}

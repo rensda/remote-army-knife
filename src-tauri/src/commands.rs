@@ -29,6 +29,8 @@ use crate::settings::Settings;
 use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
 use crate::ssh::manager::SshManager;
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
+use crate::serial::client::{connect as serial_connect_raw, SerialError};
+use crate::serial::SerialTab;
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
 use crate::ssh::manager::ConnManager;
@@ -47,6 +49,7 @@ pub struct AppState {
     pub ssh: SshManager,
     pub files: FileManager,
     pub telnet: ConnManager<TelnetTab>,
+    pub serial: ConnManager<SerialTab>,
     pub rdp: ConnManager<RdpTab>,
     pub vnc: ConnManager<VncTab>,
     /// Files dropped from the OS file manager, redeemable by id.
@@ -368,6 +371,7 @@ impl AppState {
             ssh: SshManager::new(prompts.clone()),
             files: FileManager::new(prompts.clone()),
             telnet: ConnManager::new(prompts.clone()),
+            serial: ConnManager::new(prompts.clone()),
             rdp: ConnManager::new(prompts.clone()),
             vnc: ConnManager::new(prompts),
             drops: DropStore::default(),
@@ -2091,6 +2095,85 @@ pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<(
         .telnet
         .with(&tab_id, move |t| t.conn.input_secret(bytes))
         .ok_or_else(telnet_not_connected)
+}
+
+// ----- Serial -----------------------------------------------------------------------------
+
+fn serial_not_connected() -> CommandError {
+    CommandError::new("serial.not_connected")
+}
+
+/// The serial ports of this PC, for the picker.
+#[tauri::command(async)]
+pub fn serial_list_ports(state: State<'_, AppState>) -> Vec<crate::dto::PortInfoDto> {
+    state.svc().serial_list_ports().into_iter().map(Into::into).collect()
+}
+
+/// Remember this PC's port for a session: only `settings.json`, never the vault.
+#[tauri::command(async)]
+pub fn serial_set_port(state: State<'_, AppState>, session_id: String, port: String) -> Res<()> {
+    state.svc().serial_set_port(&session_id, &port)
+}
+
+/// Open (or re-open) the serial line of a tab. Same channels as `telnet_connect`; no port
+/// for this PC yet: `serial.port_needed`, the UI shows the picker.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn serial_connect(
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+    data: Channel<InvokeResponseBody>,
+    events: Channel<SshEvent>,
+) -> Res<()> {
+    let _ = (cols, rows); // a serial line has no window size
+    let params = state.svc().serial_params(&session_id)?;
+    let ui = Arc::new(TauriTermUi { events, data });
+    ui.send(SshEvent::Connecting);
+    let ui2 = ui.clone();
+    state.serial.start(
+        tab_id,
+        async move {
+            let conn = serial_connect_raw(params, ui.clone()).await?;
+            Ok(SerialTab { conn, session_id })
+        },
+        move |e: SerialError| ui2.send(SshEvent::Error { code: e.code().to_string() }),
+    );
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn serial_input(state: State<'_, AppState>, tab_id: String, data: String) {
+    state.serial.with(&tab_id, |t| t.conn.input(data.into_bytes()));
+}
+
+#[tauri::command(async)]
+pub fn serial_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
+    state.serial.with(&tab_id, |t| t.conn.ack(bytes));
+}
+
+#[tauri::command(async)]
+pub fn serial_close(state: State<'_, AppState>, tab_id: String) {
+    state.serial.close(&tab_id);
+}
+
+#[tauri::command(async)]
+pub fn serial_send_break(state: State<'_, AppState>, tab_id: String) -> Res<()> {
+    state.serial.with(&tab_id, |t| t.conn.send_break()).ok_or_else(serial_not_connected)
+}
+
+/// Type the session's stored password (and Enter) on explicit request, like
+/// `telnet_send_password` but without a target to confirm.
+#[tauri::command(async)]
+pub fn serial_send_password(state: State<'_, AppState>, tab_id: String) -> Res<()> {
+    let session_id = state.serial.with(&tab_id, |t| t.session_id.clone()).ok_or_else(serial_not_connected)?;
+    let password = state.svc().serial_password(&session_id)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() + 1));
+    bytes.extend_from_slice(password.as_bytes());
+    bytes.push(b'\r');
+    state.serial.with(&tab_id, move |t| t.conn.input_secret(bytes)).ok_or_else(serial_not_connected)
 }
 
 #[tauri::command(async)]

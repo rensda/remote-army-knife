@@ -134,6 +134,8 @@ pub struct VaultService {
     /// The last import preview without errors (plan 13), until applied, previewed again or
     /// the vault is locked or another opened. Holds the state the preview saw.
     import_pending: Option<Box<ImportPending>>,
+    /// The serial ports of this PC; replaced in tests so they do not depend on hardware.
+    port_lister: fn() -> Vec<crate::serial::ports::PortInfo>,
 }
 
 /// Key of the virtual Favorites folder in the tree (never a vault id); see `SessionTree.tsx`.
@@ -530,6 +532,7 @@ impl VaultService {
             picked_backup: None,
             bound_scope: None,
             import_pending: None,
+            port_lister: crate::serial::ports::list_ports,
         }
     }
 
@@ -1650,10 +1653,10 @@ impl VaultService {
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
         let valid = !input.name.trim().is_empty()
-            // serial and Hyper-V sessions cannot be saved before their own editors exist
-            && !matches!(input.protocol, Protocol::Serial | Protocol::HyperV)
-            && !host.is_empty()
-            && input.port != 0
+            // Hyper-V sessions cannot be saved before their own editor exists
+            && input.protocol != Protocol::HyperV
+            // a serial session has no host and no port: its port is picked per PC
+            && (input.protocol == Protocol::Serial || (!host.is_empty() && input.port != 0))
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
@@ -2389,6 +2392,63 @@ impl VaultService {
         match self.resolve(s).1 {
             Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
             _ => Err(CommandError::new("telnet.no_password")),
+        }
+    }
+
+    // ----- Serial ------------------------------------------------------------------------
+
+    #[cfg(test)]
+    pub(crate) fn set_port_lister(&mut self, f: fn() -> Vec<crate::serial::ports::PortInfo>) {
+        self.port_lister = f;
+    }
+
+    pub fn serial_list_ports(&self) -> Vec<crate::serial::ports::PortInfo> {
+        (self.port_lister)()
+    }
+
+    /// The (valid) serial session `session_id` of the open vault.
+    fn serial_session(&self, session_id: &str) -> Res<&Session> {
+        let s = self.session(session_id)?;
+        if s.protocol != Protocol::Serial {
+            return Err(CommandError::invalid());
+        }
+        Ok(s)
+    }
+
+    /// Remember this PC's port for a serial session (empty: forget it). Only the local
+    /// settings are written, never the vault.
+    pub fn serial_set_port(&mut self, session_id: &str, port: &str) -> Res<()> {
+        let id = self.serial_session(session_id)?.id;
+        let scope = self.bound_scope.clone().ok_or_else(CommandError::invalid)?;
+        self.settings.set_serial_port(&scope, id, port);
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
+    }
+
+    /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
+    /// none set, or one that is not here (the session came from another PC), asks for one
+    /// (`serial.port_needed`).
+    pub fn serial_params(&self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
+        let s = self.serial_session(session_id)?;
+        let port = self
+            .bound_scope
+            .as_deref()
+            .and_then(|scope| self.settings.serial_port(scope, s.id))
+            .filter(|p| (self.port_lister)().iter().any(|i| i.name == *p))
+            .ok_or_else(|| CommandError::new("serial.port_needed"))?;
+        Ok(crate::serial::client::SerialParams {
+            port: port.to_string(),
+            line: s.options.serial.clone().unwrap_or_default(),
+            charset: s.options.charset,
+        })
+    }
+
+    /// The stored password of a serial session, for an explicit "send password". Like
+    /// [`Self::telnet_password`] without the target check: the line has no network target.
+    pub fn serial_password(&self, session_id: &str) -> Res<Zeroizing<String>> {
+        let s = self.serial_session(session_id)?;
+        match self.resolve(s).1 {
+            Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
+            _ => Err(CommandError::new("serial.no_password")),
         }
     }
 
@@ -3171,6 +3231,95 @@ mod tests {
         ok.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 8192, height: 200 };
         ok.options.rdp_color_depth = 24;
         assert!(f.svc.session_save(ok).is_ok());
+    }
+
+    // ----- Serial (plan 14, task 3) ------------------------------------------------------
+
+    fn serial_input(name: &str, auth: AuthInput) -> SessionInput {
+        SessionInput { host: String::new(), port: 0, username: None, ..input(name, Protocol::Serial, auth) }
+    }
+
+    fn ports(names: &[&str]) -> Vec<crate::serial::ports::PortInfo> {
+        names.iter().map(|n| crate::serial::ports::PortInfo { name: (*n).into(), label: None }).collect()
+    }
+
+    #[test]
+    fn serial_session_with_empty_host_saves() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        let d = f.svc.session_get(&id).unwrap();
+        assert_eq!((d.summary.host.as_str(), d.summary.port), ("", 0));
+        // other protocols still need a host and a port
+        let mut bad = input("x", Protocol::Ssh, keep(AuthKind::None));
+        bad.host = String::new();
+        assert_eq!(f.svc.session_save(bad).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_lives_in_settings_not_vault() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.serial_set_port(&id, "/dev/cu.rak-test").unwrap();
+        let settings = fs::read_to_string(f.data_dir.join("settings.json")).unwrap();
+        assert!(settings.contains("/dev/cu.rak-test"), "{settings}");
+        let bytes = format!("{:?}", UnlockedVault::open(&f.path(), "master").unwrap().data);
+        assert!(!bytes.contains("/dev/cu.rak-test"));
+        assert!(!fs::read(f.path()).unwrap().windows(16).any(|w| w == b"/dev/cu.rak-test"));
+        // it is this PC's: the colleague's PC knows nothing of it
+        f.svc.set_port_lister(|| ports(&["/dev/cu.rak-test"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "/dev/cu.rak-test");
+        assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
+        // empty forgets it; another protocol has none
+        f.svc.serial_set_port(&id, "").unwrap();
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_set_port(&ssh, "COM1").unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_also_works_in_a_vault_without_vault_id() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        f.svc.serial_set_port(&id, "/dev/cu.a").unwrap();
+        let p = f.svc.serial_params(&id).unwrap();
+        assert_eq!(p.port, "/dev/cu.a");
+        assert_eq!(p.line, rm_vault::SerialLine::default());
+    }
+
+    #[test]
+    fn serial_connect_without_port_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_params(&ssh).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_port_of_other_pc_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.serial_set_port(&id, "COM3").unwrap();
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+        f.svc.set_port_lister(|| ports(&["/dev/cu.a", "COM3"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM3");
+    }
+
+    #[test]
+    fn serial_send_password_skips_target_check() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", pw("geheim"))).unwrap();
+        // this PC confirmed nothing: a network session would ask now
+        f.svc.settings.personal.clear();
+        assert!(f.svc.check_binding(Uuid::parse_str(&id).unwrap()).is_err());
+        assert_eq!(f.svc.serial_password(&id).unwrap().as_str(), "geheim");
+        let none = f.svc.session_save(serial_input("leer", keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.serial_password(&none).unwrap_err().code, "serial.no_password");
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_password(&ssh).unwrap_err().code, "input.invalid");
     }
 
     #[test]
@@ -6755,10 +6904,8 @@ mod tests {
         f.svc.folder_save(None, None, "More".into(), None, None).unwrap();
         assert_eq!(format_version(&f.path()), 5);
         assert!(!f.svc.take_format_raised(), "already version 5");
-        // the editor cannot make serial or Hyper-V sessions yet
-        for p in [Protocol::Serial, Protocol::HyperV] {
-            assert_eq!(f.svc.session_save(input("x", p, keep(AuthKind::None))).unwrap_err().code, "input.invalid");
-        }
+        // the editor cannot make Hyper-V sessions yet
+        assert_eq!(f.svc.session_save(input("x", Protocol::HyperV, keep(AuthKind::None))).unwrap_err().code, "input.invalid");
     }
 
     #[test]
