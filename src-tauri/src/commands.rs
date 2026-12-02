@@ -230,6 +230,11 @@ pub fn suggested_file_name(purpose: &str, name: &str) -> String {
     }
 }
 
+/// The restore waits for the answer to the format question and is repeated with the same pick.
+fn restore_is_repeated(e: &CommandError) -> bool {
+    matches!(e.code.as_str(), "vault.format4_question" | "vault.format5_question")
+}
+
 /// Apply the kept backup if it is still exactly the pick the user confirmed in the native
 /// question (`shown`), not just one with the same revision. Runs under the service lock.
 pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &BackupPick) -> Res<()> {
@@ -237,8 +242,8 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
         return Err(CommandError::invalid());
     }
     let r = svc.vault_restore_confirm();
-    // After the format-4 question the restore is repeated with the same pick.
-    if !r.as_ref().is_err_and(|e| e.code == "vault.format4_question") {
+    // After the format-4 or format-5 question the restore is repeated with the same pick.
+    if !r.as_ref().err().is_some_and(restore_is_repeated) {
         state.drop_backup_pick();
     }
     r
@@ -428,9 +433,10 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
 /// write lock busy, merge conflict, master password changed, file put back below the
 /// high-water mark): code and `who`.
 pub fn kept_change_problem(e: &CommandError) -> Option<(String, Option<String>)> {
-    const WAITING: [&str; 6] = [
+    const WAITING: [&str; 7] = [
         "vault.upgrade_question",
         "vault.format4_question",
+        "vault.format5_question",
         "vault.busy",
         "vault.merge_conflict",
         "vault.password_changed",
@@ -594,7 +600,7 @@ pub fn vault_team_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bo
     saving(&app, &state, |svc| svc.vault_team_upgrade(accept))
 }
 
-/// The answer to `vault.format4_question` (plan 13). No writes nothing; the change waits.
+/// The answer to `vault.format4_question` or `vault.format5_question` (plan 13). No writes nothing; the change waits.
 #[tauri::command(async)]
 pub fn vault_format4_upgrade(app: AppHandle, state: State<'_, AppState>, accept: bool) -> Res<()> {
     saving(&app, &state, |svc| svc.vault_format4_upgrade(accept))
@@ -2424,7 +2430,7 @@ mod lock_tests {
 
     #[test]
     fn saves_while_connecting_report_the_problems_the_user_must_decide() {
-        for code in ["vault.upgrade_question", "vault.format4_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
+        for code in ["vault.upgrade_question", "vault.format4_question", "vault.format5_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
         }
         let rolled_back = CommandError::from(rm_vault::VaultError::RolledBack { file: 4, mark: 7, other_key: false });
@@ -2906,6 +2912,13 @@ mod path_tests {
         state.keep_backup_pick(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
         state.lock_vault();
         assert!(state.picked_backup.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_keeps_its_pick_for_both_format_questions() {
+        assert!(restore_is_repeated(&CommandError::new("vault.format4_question")));
+        assert!(restore_is_repeated(&CommandError::new("vault.format5_question")));
+        assert!(!restore_is_repeated(&CommandError::new("vault.locked")));
     }
 
     #[test]
