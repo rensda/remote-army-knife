@@ -39,6 +39,8 @@ jobs:
       dry_run: ${{ steps.mode.outputs.dry_run }}
       version: ${{ steps.mode.outputs.version }}
       tag: ${{ steps.mode.outputs.tag }}
+      windows_files: ${{ steps.mode.outputs.windows_files }}
+      macos_files: ${{ steps.mode.outputs.macos_files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,14 +86,20 @@ jobs:
             tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
           fi
           node scripts/release-guard.mjs "$tag"
+          # The CHANGELOG section must exist before any build: after the attestations the tag cannot move.
+          node scripts/release-notes.mjs "${tag#v}" > /dev/null
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "tag has an unexpected format" >&2
             exit 1
           fi
+          v="${tag#v}"
           {
             echo "dry_run=$dry_run"
             echo "tag=$tag"
             echo "version=${tag#v}"
+            # The release file names (no spaces); every later job checks against them.
+            echo "windows_files=RAK_${v}_x64_de-DE.msi RAK_${v}_x64_en-US.msi RAK_${v}_x64_es-ES.msi RAK_${v}_x64_fr-FR.msi RAK_${v}_x64_it-IT.msi RAK_${v}_x64_portable.zip SHA256SUMS.txt sbom-npm.cdx.json sbom-rust.cdx.json"
+            echo "macos_files=RAK_${v}_universal.dmg SHA256SUMS-macos.txt sbom-rust-macos.cdx.json"
           } >> "$GITHUB_OUTPUT"
           echo "mode: dry_run=$dry_run tag=$tag commit=$GITHUB_SHA"
       - name: Tag points at the commit being built
@@ -158,10 +166,11 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
         run: |
           set -euo pipefail
           dir="dist-release/$VERSION"
-          expected="$(printf '%s\n' "RAK_${VERSION}_x64_de-DE.msi" "RAK_${VERSION}_x64_en-US.msi" "RAK_${VERSION}_x64_es-ES.msi" "RAK_${VERSION}_x64_fr-FR.msi" "RAK_${VERSION}_x64_it-IT.msi" "RAK_${VERSION}_x64_portable.zip" SHA256SUMS.txt sbom-npm.cdx.json sbom-rust.cdx.json | LC_ALL=C sort)"
+          expected="$(printf '%s\n' $WINDOWS_FILES | LC_ALL=C sort)"
           actual="$(ls -A "$dir" | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
@@ -205,10 +214,11 @@ jobs:
       - name: Check the files and list their SHA-256
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
         run: |
           set -euo pipefail
           dir="dist-release/$VERSION-macos"
-          expected="$(printf '%s\n' "RAK_${VERSION}_universal.dmg" SHA256SUMS-macos.txt sbom-rust-macos.cdx.json | LC_ALL=C sort)"
+          expected="$(printf '%s\n' $MACOS_FILES | LC_ALL=C sort)"
           actual="$(ls -A "$dir" | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
@@ -253,10 +263,11 @@ jobs:
       - name: Check the files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
         run: |
           set -euo pipefail
           dir="release-windows"
-          expected="$(printf '%s\n' "RAK_${VERSION}_x64_de-DE.msi" "RAK_${VERSION}_x64_en-US.msi" "RAK_${VERSION}_x64_es-ES.msi" "RAK_${VERSION}_x64_fr-FR.msi" "RAK_${VERSION}_x64_it-IT.msi" "RAK_${VERSION}_x64_portable.zip" SHA256SUMS.txt sbom-npm.cdx.json sbom-rust.cdx.json | LC_ALL=C sort)"
+          expected="$(printf '%s\n' $WINDOWS_FILES | LC_ALL=C sort)"
           actual="$(ls -A "$dir" | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
@@ -286,10 +297,11 @@ jobs:
       - name: Check the files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
         run: |
           set -euo pipefail
           dir="release-macos"
-          expected="$(printf '%s\n' "RAK_${VERSION}_universal.dmg" SHA256SUMS-macos.txt sbom-rust-macos.cdx.json | LC_ALL=C sort)"
+          expected="$(printf '%s\n' $MACOS_FILES | LC_ALL=C sort)"
           actual="$(ls -A "$dir" | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
@@ -328,9 +340,11 @@ jobs:
       - name: Check the 12 files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+          MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
         run: |
           set -euo pipefail
-          expected="$(printf '%s\n' "windows/RAK_${VERSION}_x64_de-DE.msi" "windows/RAK_${VERSION}_x64_en-US.msi" "windows/RAK_${VERSION}_x64_es-ES.msi" "windows/RAK_${VERSION}_x64_fr-FR.msi" "windows/RAK_${VERSION}_x64_it-IT.msi" "windows/RAK_${VERSION}_x64_portable.zip" windows/SHA256SUMS.txt windows/sbom-npm.cdx.json windows/sbom-rust.cdx.json "macos/RAK_${VERSION}_universal.dmg" macos/SHA256SUMS-macos.txt macos/sbom-rust-macos.cdx.json | LC_ALL=C sort)"
+          expected="$({ printf 'windows/%s\n' $WINDOWS_FILES; printf 'macos/%s\n' $MACOS_FILES; } | LC_ALL=C sort)"
           actual="$(cd release && find . -mindepth 1 | sed 's|^\./||' | grep -v -x -e windows -e macos | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files:\n%s\n' "$actual" >&2
