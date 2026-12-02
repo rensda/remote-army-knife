@@ -43,7 +43,8 @@
     "input": {
       "invalid": "Controlla i dati inseriti.",
       "duplicate_name": "Questo nome è già in uso.",
-      "path_not_chosen": "Questo file non è stato scelto nella finestra di dialogo."
+      "path_not_chosen": "Questo file non è stato scelto nella finestra di dialogo.",
+      "vault_file": "Qui si trova la cassaforte o uno dei suoi file. Scegliere un altro nome o un'altra posizione."
     },
     "clipboard": {
       "unavailable": "Gli appunti non sono disponibili."

@@ -43,7 +43,8 @@
     "input": {
       "invalid": "Please check your input.",
       "duplicate_name": "This name is already used.",
-      "path_not_chosen": "This file was not chosen in the dialog."
+      "path_not_chosen": "This file was not chosen in the dialog.",
+      "vault_file": "The vault or one of its files is at this place. Please choose another name or location."
     },
     "clipboard": {
       "unavailable": "The clipboard is not available."

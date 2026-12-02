@@ -43,7 +43,8 @@
     "input": {
       "invalid": "Revise los datos introducidos.",
       "duplicate_name": "Este nombre ya está en uso.",
-      "path_not_chosen": "Este archivo no se eligió en el cuadro de diálogo."
+      "path_not_chosen": "Este archivo no se eligió en el cuadro de diálogo.",
+      "vault_file": "Aquí está la bóveda o uno de sus archivos. Elija otro nombre u otra ubicación."
     },
     "clipboard": {
       "unavailable": "El portapapeles no está disponible."

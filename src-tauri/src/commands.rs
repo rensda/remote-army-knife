@@ -202,18 +202,28 @@ pub fn restore_question(info: &BackupInfo) -> String {
     )
 }
 
-/// The file name the save dialog proposes: a plain file name or `connections.rmvault`. The UI
-/// only suggests a name; a path (UNC share, drive, directories, `..`) must never get through.
-pub fn suggested_file_name(name: &str) -> String {
-    const FALLBACK: &str = "connections.rmvault";
+/// The file name the save dialog for `purpose` proposes: a plain file name with an extension
+/// that fits the purpose, or its fallback (`connections.rmvault` for a vault, `sitzungen.xml`
+/// for a session export, `aenderungsprotokoll.csv` or `.json` for the change log). The UI
+/// only suggests a name; a path (UNC share, drive, directories, `..`) must never get through,
+/// and an export never proposes a vault's name (the dialog opens next to the team vault).
+pub fn suggested_file_name(purpose: &str, name: &str) -> String {
+    let lower = name.to_lowercase();
+    let (fallback, extensions): (&str, &[&str]) = match purpose {
+        "sessions-export" => ("sitzungen.xml", &[".xml"]),
+        "audit-export" if lower.ends_with(".json") => ("aenderungsprotokoll.json", &[".json"]),
+        "audit-export" => ("aenderungsprotokoll.csv", &[".csv", ".json"]),
+        _ => ("connections.rmvault", &[]),
+    };
     let plain = !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.chars().any(|c| matches!(c, '\\' | '/' | ':') || c.is_control());
+        && !name.chars().any(|c| matches!(c, '\\' | '/' | ':') || c.is_control())
+        && (extensions.is_empty() || extensions.iter().any(|e| lower.ends_with(e)));
     if plain {
         name.to_string()
     } else {
-        FALLBACK.to_string()
+        fallback.to_string()
     }
 }
 
@@ -644,11 +654,38 @@ pub fn audit_who(state: State<'_, AppState>) -> Res<Vec<String>> {
     state.svc().audit_who()
 }
 
+/// `path` as it compares with another: the file resolved if it exists, else its directory
+/// resolved and its name appended (an export target need not exist yet), then like the marks
+/// (case on Windows, `\\?\`).
+fn resolved(path: &Path) -> String {
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => {
+            std::fs::canonicalize(dir).map(|d| d.join(name)).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    });
+    crate::settings::canonical_text(&full.to_string_lossy(), cfg!(windows))
+}
+
+/// `input.vault_file` when `dest` is the open vault file, its `.bak` or one of its lock
+/// files ([`VaultService::vault_files`]): the save dialog asked to overwrite, but an export
+/// must never replace the team's vault.
+fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
+    let target = resolved(dest);
+    if svc.vault_files().iter().any(|f| resolved(f) == target) {
+        return Err(CommandError::new("input.vault_file"));
+    }
+    Ok(())
+}
+
 /// Writes the filtered audit log to `dest` (a path from the core's own "audit-export" dialog)
 /// as `"csv"` or `"json"`.
 pub fn audit_export_to(state: &AppState, filter: &AuditFilter, format: &str, dest: &Path) -> Res<()> {
     state.check_path("audit-export", dest)?;
-    let bytes = crate::audit_cmd::export_bytes(&state.svc(), filter, format)?;
+    let svc = state.svc();
+    refuse_vault_file(&svc, dest)?;
+    let bytes = crate::audit_cmd::export_bytes(&svc, filter, format)?;
+    drop(svc);
     std::fs::write(dest, bytes).map_err(|_| CommandError::new("vault.io"))
 }
 
@@ -656,7 +693,11 @@ pub fn audit_export_to(state: &AppState, filter: &AuditFilter, format: &str, des
 /// from the core's own "sessions-export" dialog. No secrets are in the file.
 pub fn sessions_export_to(state: &AppState, folder_id: Option<&str>, dest: &Path) -> Res<()> {
     state.check_path("sessions-export", dest)?;
-    let xml = state.svc().sessions_export_xml(folder_id)?;
+    let xml = {
+        let svc = state.svc();
+        refuse_vault_file(&svc, dest)?;
+        svc.sessions_export_xml(folder_id)?
+    };
     std::fs::write(dest, xml).map_err(|_| CommandError::new("vault.io"))
 }
 
@@ -923,7 +964,7 @@ pub async fn vault_pick_new(
         state.remember_pick(purpose, path.clone());
         return Ok(Some(path.to_string_lossy().into_owned()));
     }
-    let mut dialog = app.dialog().file().set_file_name(suggested_file_name(&default_name));
+    let mut dialog = app.dialog().file().set_file_name(suggested_file_name(purpose, &default_name));
     dialog = match purpose {
         "audit-export" => dialog.add_filter("CSV / JSON", &["csv", "json"]),
         "sessions-export" => dialog.add_filter("XML", &["xml"]),
@@ -2708,10 +2749,20 @@ mod path_tests {
             "a\u{0}b.rmvault",
             "x.rmvault:stream",
         ] {
-            assert_eq!(suggested_file_name(bad), "connections.rmvault", "{bad:?}");
+            assert_eq!(suggested_file_name("create", bad), "connections.rmvault", "{bad:?}");
+            assert_eq!(suggested_file_name("sessions-export", bad), "sitzungen.xml", "{bad:?}");
+            assert_eq!(suggested_file_name("audit-export", bad), "aenderungsprotokoll.csv", "{bad:?}");
         }
-        assert_eq!(suggested_file_name("connections-copy.rmvault"), "connections-copy.rmvault");
-        assert_eq!(suggested_file_name("Firma-backup.rmvault"), "Firma-backup.rmvault");
+        assert_eq!(suggested_file_name("copy", "connections-copy.rmvault"), "connections-copy.rmvault");
+        assert_eq!(suggested_file_name("export", "Firma-backup.rmvault"), "Firma-backup.rmvault");
+        // An export never proposes a vault's name: a fallback per purpose and format.
+        assert_eq!(suggested_file_name("sessions-export", "Kunden.xml"), "Kunden.xml");
+        assert_eq!(suggested_file_name("sessions-export", "ab.xml"), "sitzungen.xml");
+        assert_eq!(suggested_file_name("sessions-export", "connections.rmvault"), "sitzungen.xml");
+        assert_eq!(suggested_file_name("audit-export", "aenderungsprotokoll.json"), "aenderungsprotokoll.json");
+        assert_eq!(suggested_file_name("audit-export", "x.JSON"), "aenderungsprotokoll.json");
+        assert_eq!(suggested_file_name("audit-export", "x.csv"), "aenderungsprotokoll.csv");
+        assert_eq!(suggested_file_name("audit-export", "connections.rmvault"), "aenderungsprotokoll.csv");
     }
 
     #[test]
@@ -2955,6 +3006,30 @@ mod audit_command_tests {
         audit_export_to(&state, &f, "json", &json).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
         assert_eq!(v.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exports_never_overwrite_the_vault_its_backup_or_its_locks() {
+        let (dir, state, path) = open();
+        let before = std::fs::read(&path).unwrap();
+        let bak = rm_vault::store::bak_path(&path);
+        let lock = rm_vault::lockfile::lock_path(&path);
+        let writing = rm_vault::writelock::writing_path(&path);
+        let spelled = if cfg!(windows) { PathBuf::from(path.to_string_lossy().to_uppercase()) } else { path.clone() };
+        let dotted = dir.path().join(".").join("v.rmvault");
+        let f = AuditFilter::default();
+        for dest in [path.clone(), bak.clone(), lock.clone(), writing.clone(), spelled, dotted] {
+            state.remember_pick("audit-export", dest.clone());
+            assert_eq!(audit_export_to(&state, &f, "csv", &dest).unwrap_err().code, "input.vault_file", "{dest:?}");
+            state.remember_pick("sessions-export", dest.clone());
+            assert_eq!(sessions_export_to(&state, None, &dest).unwrap_err().code, "input.vault_file", "{dest:?}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the vault is untouched");
+        assert!(!writing.exists());
+        // Next to it is fine.
+        let other = dir.path().join("v.rmvault.xml");
+        state.remember_pick("sessions-export", other.clone());
+        sessions_export_to(&state, None, &other).unwrap();
     }
 
     #[test]

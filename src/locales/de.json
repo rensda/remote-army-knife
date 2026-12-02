@@ -43,7 +43,8 @@
     "input": {
       "invalid": "Bitte die Eingaben prüfen.",
       "duplicate_name": "Dieser Name ist schon vergeben.",
-      "path_not_chosen": "Diese Datei wurde nicht über den Dialog gewählt."
+      "path_not_chosen": "Diese Datei wurde nicht über den Dialog gewählt.",
+      "vault_file": "Hier liegt der Tresor oder eine seiner Dateien. Bitte einen anderen Namen oder Ort wählen."
     },
     "clipboard": {
       "unavailable": "Die Zwischenablage ist nicht verfügbar."

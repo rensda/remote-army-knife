@@ -1415,6 +1415,19 @@ impl VaultService {
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
+    /// The open vault's file and the files beside it that belong to it: its `.bak`, the
+    /// advisory `.lock` and the write lock. An export must never be written over any of them.
+    pub fn vault_files(&self) -> Vec<PathBuf> {
+        let Some(v) = self.vault.as_ref() else { return Vec::new() };
+        let path = v.path();
+        vec![
+            path.to_path_buf(),
+            rm_vault::store::bak_path(path),
+            lockfile::lock_path(path),
+            rm_vault::writelock::writing_path(path),
+        ]
+    }
+
     /// Where the background poll looks: the vault file and the stamp it was last read at.
     /// `None` while locked or while an own change is not saved yet (nothing is taken over),
     /// except after a rollback: then the poll keeps looking until the file is repaired.
