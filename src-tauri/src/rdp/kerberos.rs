@@ -3,8 +3,11 @@
 //! RAK talks to the KDC itself ([`KdcClient`]), so it works the same on Windows and macOS.
 //! Kerberos is used only when the user name has a domain, the host is a name and a KDC
 //! answers within [`KDC_CONNECT_TIMEOUT`]; otherwise NTLM as before. A KDC that rejects the
-//! sign-in (wrong password, locked account) ends the attempt with that error: no second try
-//! with NTLM, which would only lock accounts faster.
+//! sign-in (wrong password, locked account, expired password) ends the attempt with that
+//! error: no second try with NTLM, which would only lock accounts faster. Any other Kerberos
+//! failure ([`CredsspFailure::Kerberos`]) makes the caller redo the attempt with NTLM on a
+//! fresh connection with the same certificate. sspi cannot fall back by itself: once the
+//! server picked Kerberos in SPNEGO, sspi has NTLM switched off.
 //!
 //! Everything here runs after the TLS certificate was accepted and a password exists, so a
 //! rejected certificate sends neither Kerberos nor NTLM data.
@@ -136,9 +139,11 @@ async fn reachable(host: &str, port: u16) -> Option<SocketAddr> {
 /// TCP client for the KDC (RFC 4120 7.2.2: each message has a 4-byte length prefix, which sspi
 /// puts in the request and expects in the reply). One connection per request.
 ///
-/// A KRB-ERROR that refuses the user (wrong password, locked or expired account) comes back
-/// as a login error, before sspi sees it: sspi would fall back to NTLM on some of them. A KDC
-/// that cannot be reached is reported as [`sspi::ErrorKind::NoAuthenticatingAuthority`].
+/// A KRB-ERROR that refuses the user (wrong password, locked or disabled account, expired
+/// password) comes back as a login error with its NTSTATUS, before sspi sees it (sspi would
+/// report a locked account as unknown credentials, i.e. a wrong password). Other KRB-ERRORs
+/// go to sspi. A KDC that cannot be reached is reported as
+/// [`sspi::ErrorKind::NoAuthenticatingAuthority`] without NTSTATUS.
 #[derive(Debug, Default)]
 pub struct KdcClient;
 
@@ -202,13 +207,29 @@ fn unreachable_err(text: &str) -> ConnectorError {
     ConnectorError::new("Kerberos", ConnectorErrorKind::Credssp(err))
 }
 
-/// The KDC could not be reached during the exchange; sspi may still fall back to NTLM.
-fn is_unreachable(e: &ConnectorError) -> bool {
-    matches!(e.kind(), ConnectorErrorKind::Credssp(s) if s.error_type == sspi::ErrorKind::NoAuthenticatingAuthority && s.nstatus.is_none())
+/// The KDC refused the login ([`rejection`]): a login error, never a reason for NTLM.
+fn is_kdc_rejection(e: &ConnectorError) -> bool {
+    matches!(e.kind(), ConnectorErrorKind::Credssp(s) if s.nstatus.is_some())
 }
 
-/// CredSSP with Kerberos (SPNEGO, NTLM allowed only where sspi falls back because the KDC
-/// is gone or does not know the service). Replaces the CredSSP step of
+/// Why the Kerberos CredSSP step did not finish.
+#[derive(Debug)]
+pub enum CredsspFailure {
+    /// Kerberos itself failed, not the login: another KRB-ERROR (unknown service, clock skew
+    /// …), a KDC that is gone or answers nonsense, any other sspi error without NTSTATUS. The
+    /// caller redoes the attempt with NTLM.
+    Kerberos(String),
+    /// As from `connect_finalize`: a refused login (by the KDC or the server), I/O, protocol.
+    Connector(ConnectorError),
+}
+
+impl From<ConnectorError> for CredsspFailure {
+    fn from(e: ConnectorError) -> Self {
+        CredsspFailure::Connector(e)
+    }
+}
+
+/// CredSSP with Kerberos (SPNEGO). Replaces the CredSSP step of
 /// `ironrdp_tokio::connect_finalize`, which always asks for `TERMSRV/<host>`; afterwards the
 /// connector is past CredSSP and `connect_finalize` goes on with the rest.
 pub async fn credssp<S>(
@@ -217,15 +238,15 @@ pub async fn credssp<S>(
     kdc: SocketAddr,
     spn: &str,
     server_public_key: Vec<u8>,
-) -> ConnectorResult<()>
+) -> Result<(), CredsspFailure>
 where
     S: FramedRead + FramedWrite,
 {
     let ClientConnectorState::Credssp { selected_protocol, .. } = connector.state else {
-        return Err(general_err!("invalid connector state for CredSSP"));
+        return Err(general_err!("invalid connector state for CredSSP").into());
     };
     let Credentials::UsernamePassword { username, password } = &connector.config.credentials else {
-        return Err(general_err!("Kerberos needs a user name and a password"));
+        return Err(general_err!("Kerberos needs a user name and a password").into());
     };
     let username = sspi::Username::new(username, connector.config.domain.as_deref())
         .map_err(|e| custom_err!("invalid username", e))?;
@@ -251,7 +272,8 @@ where
             ClientState::ReplyNeeded(r) => (r, false),
             ClientState::FinalMessage(r) => (r, true),
         };
-        let mut out = Vec::with_capacity(usize::from(reply.buffer_len().map_err(credssp_err)?));
+        let len = reply.buffer_len().map_err(credssp_err)?;
+        let mut out = Vec::with_capacity(usize::from(len));
         reply.encode_ts_request(&mut out).map_err(|e| custom_err!("TsRequest", e))?;
         framed.write_all(&out).await.map_err(|e| custom_err!("write all", e))?;
         if last {
@@ -259,7 +281,7 @@ where
                 let pdu = framed.read_by_hint(&EarlyUserAuthHint).await.map_err(|e| custom_err!("read frame by hint", e))?;
                 let result = EarlyUserAuthResult::from_buffer(&pdu[..]).map_err(|e| custom_err!("EarlyUserAuthResult", e))?;
                 if let EarlyUserAuthResult::AccessDenied = result {
-                    return Err(ConnectorError::new("CredSSP", ConnectorErrorKind::AccessDenied));
+                    return Err(ConnectorError::new("CredSSP", ConnectorErrorKind::AccessDenied).into());
                 }
             }
             break;
@@ -275,25 +297,22 @@ fn credssp_err(e: sspi::Error) -> ConnectorError {
     ConnectorError::new("CredSSP", ConnectorErrorKind::Credssp(e))
 }
 
-/// Run sspi until it has the next CredSSP message, sending its KDC requests. An unreachable
-/// KDC goes back to sspi (which may fall back to NTLM); a rejection ends the exchange.
-async fn resolve(generator: &mut CredsspProcessGenerator<'_>) -> ConnectorResult<ClientState> {
+/// Run sspi until it has the next CredSSP message, sending its KDC requests. A refused login
+/// (by the KDC, or reported by the server with an NTSTATUS) is a login error; any other
+/// failure is [`CredsspFailure::Kerberos`].
+async fn resolve(generator: &mut CredsspProcessGenerator<'_>) -> Result<ClientState, CredsspFailure> {
     let mut kdc = KdcClient;
     let mut state = generator.start();
     loop {
         match state {
-            GeneratorState::Suspended(request) => {
-                let reply = match kdc.send(&request).await {
-                    Ok(r) => Ok(r),
-                    Err(e) if is_unreachable(&e) => match e.kind() {
-                        ConnectorErrorKind::Credssp(s) => Err(s.clone()),
-                        _ => unreachable!("is_unreachable checked the kind"),
-                    },
-                    Err(e) => return Err(e),
-                };
-                state = generator.resume(reply);
-            }
-            GeneratorState::Completed(r) => return r.map_err(credssp_err),
+            GeneratorState::Suspended(request) => match kdc.send(&request).await {
+                Ok(reply) => state = generator.resume(Ok(reply)),
+                Err(e) if is_kdc_rejection(&e) => return Err(CredsspFailure::Connector(e)),
+                Err(e) => return Err(CredsspFailure::Kerberos(e.to_string())),
+            },
+            GeneratorState::Completed(Ok(s)) => return Ok(s),
+            GeneratorState::Completed(Err(e)) if e.nstatus.is_some() => return Err(credssp_err(e).into()),
+            GeneratorState::Completed(Err(e)) => return Err(CredsspFailure::Kerberos(e.to_string())),
         }
     }
 }
@@ -470,7 +489,7 @@ mod tests {
             let (addr, _) = fake_kdc(krb_error(code)).await;
             let e = ironrdp_tokio::NetworkClient::send(&mut KdcClient, &request(addr)).await.unwrap_err();
             assert_eq!(login_error(&e), Some(want), "KDC error {code}");
-            assert!(!is_unreachable(&e), "a rejection is not a reason to fall back to NTLM");
+            assert!(is_kdc_rejection(&e), "a rejection is never a reason for NTLM");
         }
     }
 
@@ -483,9 +502,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unreachable_kdc_during_the_exchange_lets_sspi_fall_back() {
+    async fn unreachable_kdc_during_the_exchange_is_not_a_rejection() {
         let e = ironrdp_tokio::NetworkClient::send(&mut KdcClient, &request("127.0.0.1:1".parse().unwrap())).await.unwrap_err();
-        assert!(is_unreachable(&e));
+        assert!(!is_kdc_rejection(&e));
+        assert_eq!(super::super::connect::login_error(&e), None, "not a wrong password");
     }
 
     #[test]

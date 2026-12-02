@@ -279,7 +279,10 @@ async fn real_host_tls_without_credentials() {
 
 // ----- Kerberos (plan 14) ------------------------------------------------------------------
 
-use support::fake_kdc::{self, KDC_ERR_CLIENT_REVOKED, KDC_ERR_PREAUTH_FAILED, KDC_ERR_PREAUTH_REQUIRED};
+use support::fake_kdc::{
+    self, CLOSE, KDC_ERR_CLIENT_REVOKED, KDC_ERR_PREAUTH_FAILED, KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_S_PRINCIPAL_UNKNOWN,
+    KRB_AP_ERR_SKEW,
+};
 
 /// The KDC refuses the password: the login fails as a wrong password (the user is asked
 /// again), and no NTLM message (nor anything else) goes to the server.
@@ -300,10 +303,12 @@ async fn kdc_rejection_does_not_retry_ntlm() {
     assert!(contains(&first, b"TERMSRV") && contains(&first, b"localhost"), "Kerberos TGT request for TERMSRV/localhost");
     assert!(!contains(&first, b"NTLMSSP"), "no NTLM message");
     assert_eq!(server.bytes_after_reply(), 0, "nothing after the KDC rejected the login, no NTLM");
+    assert_eq!(server.first_requests().len(), 1, "no second connection for NTLM");
 }
 
-/// A locked or disabled account (KDC_ERR_CLIENT_REVOKED): sspi alone would retry with NTLM
-/// here; RAK reports the account problem and sends nothing more.
+/// A locked or disabled account (KDC_ERR_CLIENT_REVOKED): sspi alone would report it as
+/// unknown credentials (shown as a wrong password); RAK reports the account problem and
+/// sends nothing more, no NTLM.
 #[tokio::test]
 async fn locked_account_at_the_kdc_does_not_fall_back_to_ntlm() {
     let kdc = fake_kdc::start(vec![KDC_ERR_CLIENT_REVOKED]).await;
@@ -317,6 +322,58 @@ async fn locked_account_at_the_kdc_does_not_fall_back_to_ntlm() {
     assert_eq!(server.tls_ok_eventually(1).await, 1);
     assert!(!server.first_request().is_empty());
     assert_eq!(server.bytes_after_reply(), 0, "no NTLM");
+    assert_eq!(server.first_requests().len(), 1, "no second connection for NTLM");
+}
+
+/// Kerberos fails for a reason other than a refused login: the same attempt is redone with
+/// NTLM over a fresh connection with the same certificate, without asking for the password.
+/// The fake server speaks no NTLM, so the attempt then ends in a protocol error.
+async fn kerberos_failure_redone_with_ntlm(script: Vec<u8>) {
+    let kdc = fake_kdc::start(script).await;
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::HybridKerberos, vec![cert]).await;
+    let ui = TestUi { confirm: true, password: Some("pw"), kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let r = connect(&kerberos_params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert!(matches!(r, Err(RdpError::Protocol(_))), "{:?}", r.err());
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}")], "no password prompt");
+    assert_eq!(server.connections(), 3, "certificate question, Kerberos, NTLM");
+    let requests = server.first_requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(!contains(&requests[0], b"NTLMSSP"), "first session: Kerberos");
+    assert!(contains(&requests[1], b"NTLMSSP"), "second session: NTLM");
+}
+
+#[tokio::test]
+async fn unknown_service_at_the_kdc_redoes_the_attempt_with_ntlm() {
+    kerberos_failure_redone_with_ntlm(vec![KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_S_PRINCIPAL_UNKNOWN]).await;
+}
+
+#[tokio::test]
+async fn clock_skew_redoes_the_attempt_with_ntlm() {
+    kerberos_failure_redone_with_ntlm(vec![KDC_ERR_PREAUTH_REQUIRED, KRB_AP_ERR_SKEW]).await;
+}
+
+#[tokio::test]
+async fn kdc_closing_mid_exchange_redoes_the_attempt_with_ntlm() {
+    kerberos_failure_redone_with_ntlm(vec![KDC_ERR_PREAUTH_REQUIRED, CLOSE]).await;
+}
+
+/// The NTLM connection after a Kerberos failure shows another certificate: certificate error,
+/// no question, and no credentials go to it.
+#[tokio::test]
+async fn ntlm_redo_with_a_different_certificate_is_refused() {
+    let kdc = fake_kdc::start(vec![KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_S_PRINCIPAL_UNKNOWN]).await;
+    let (a, b) = (self_signed(), self_signed());
+    let fp = fingerprint(&a.der);
+    let server = start(Select::HybridKerberos, vec![a.clone(), a, b]).await;
+    let ui = TestUi { confirm: true, password: Some("pw"), kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let r = connect(&kerberos_params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}")], "asked once, for the first certificate");
+    assert_eq!(server.connections(), 3);
+    assert_eq!(server.tls_ok_eventually(1).await, 1, "no TLS session with the other certificate");
+    assert_eq!(server.first_requests().len(), 1, "only the Kerberos request, nothing to the other certificate");
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {

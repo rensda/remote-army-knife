@@ -9,9 +9,13 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+pub const KDC_ERR_S_PRINCIPAL_UNKNOWN: u8 = 7;
 pub const KDC_ERR_CLIENT_REVOKED: u8 = 18;
 pub const KDC_ERR_PREAUTH_FAILED: u8 = 24;
 pub const KDC_ERR_PREAUTH_REQUIRED: u8 = 25;
+pub const KRB_AP_ERR_SKEW: u8 = 37;
+/// Script entry: read the request, then close without an answer.
+pub const CLOSE: u8 = 0;
 
 #[derive(Default)]
 pub struct Counters {
@@ -55,7 +59,8 @@ pub fn krb_error(code: u8) -> Vec<u8> {
     tlv(0x7e, &tlv(0x30, &seq))
 }
 
-/// Request `n` is answered with the error code `script[n]` (the last one repeats).
+/// Request `n` is answered with the error code `script[n]` (the last one repeats); [`CLOSE`]
+/// drops the connection instead.
 pub async fn start(script: Vec<u8>) -> FakeKdc {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -73,7 +78,11 @@ pub async fn start(script: Vec<u8>) -> FakeKdc {
                 continue;
             }
             let n = c.requests.fetch_add(1, Ordering::SeqCst);
-            let reply = krb_error(script[n.min(script.len() - 1)]);
+            let code = script[n.min(script.len() - 1)];
+            if code == CLOSE {
+                continue;
+            }
+            let reply = krb_error(code);
             let mut out = (reply.len() as u32).to_be_bytes().to_vec();
             out.extend_from_slice(&reply);
             let _ = s.write_all(&out).await;

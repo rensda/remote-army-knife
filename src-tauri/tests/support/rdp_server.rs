@@ -21,7 +21,8 @@ pub enum Select {
     /// RDP_NEG_FAILURE with this code.
     Failure(u32),
     /// PROTOCOL_HYBRID, and after TLS one CredSSP round for Kerberos: the client's first
-    /// TSRequest is kept, the answer selects Kerberos (SPNEGO accept-incomplete, no token).
+    /// TSRequest is kept; to Kerberos the answer selects Kerberos (SPNEGO accept-incomplete,
+    /// no token), an NTLM message is only kept and the connection closed.
     /// What the client sends after that is counted in `bytes_after_reply`.
     HybridKerberos,
 }
@@ -46,8 +47,9 @@ pub struct Counters {
     pub connections: AtomicUsize,
     pub tls_ok: AtomicUsize,
     pub bytes_after_tls: AtomicUsize,
-    /// [`Select::HybridKerberos`]: the client's first TSRequest, and what came after the reply.
-    pub first_request: std::sync::Mutex<Vec<u8>>,
+    /// [`Select::HybridKerberos`]: the client's first TSRequest of each TLS session, and what
+    /// came after the reply.
+    pub first_requests: std::sync::Mutex<Vec<Vec<u8>>>,
     pub bytes_after_reply: AtomicUsize,
 }
 
@@ -77,7 +79,10 @@ impl FakeRdp {
         self.counters.bytes_after_tls.load(Ordering::SeqCst)
     }
     pub fn first_request(&self) -> Vec<u8> {
-        self.counters.first_request.lock().unwrap().clone()
+        self.first_requests().into_iter().next().unwrap_or_default()
+    }
+    pub fn first_requests(&self) -> Vec<Vec<u8>> {
+        self.counters.first_requests.lock().unwrap().clone()
     }
     pub fn bytes_after_reply(&self) -> usize {
         self.counters.bytes_after_reply.load(Ordering::SeqCst)
@@ -165,7 +170,12 @@ async fn kerberos_round(mut tls: tokio_rustls::server::TlsStream<TcpStream>, c: 
             _ => return,
         }
     }
-    *c.first_request.lock().unwrap() = got;
+    let ntlm = got.windows(7).any(|w| w == b"NTLMSSP");
+    c.first_requests.lock().unwrap().push(got);
+    if ntlm {
+        // Only recorded: this fake speaks no NTLM.
+        return;
+    }
     let reply = sspi::credssp::TsRequest { nego_tokens: Some(NEG_TOKEN_RESP_KERBEROS.to_vec()), ..Default::default() };
     let mut out = Vec::new();
     reply.encode_ts_request(&mut out).unwrap();

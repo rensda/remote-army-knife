@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use super::cert::{CertAsk, CertGate, CertState, CertStatusLookup};
 pub use crate::hostkeys::KnownCert;
 use super::config::{build_config, split_account};
-use super::kerberos::{self, plan_auth, AuthPlan};
+use super::kerberos::{self, plan_auth, AuthPlan, CredsspFailure};
 use rm_vault::Protocol;
 use super::RdpParams;
 
@@ -278,10 +278,41 @@ pub async fn attempt(
     username: String,
     password: Option<Zeroizing<String>>,
 ) -> Result<Step<Connected>, RdpError> {
-    match tokio::time::timeout(ATTEMPT_TIMEOUT, attempt_inner(p, size, scale, ui, channels, confirmed, username, password)).await {
+    let run = async {
+        let first =
+            attempt_inner(p, size, scale, ui, channels, confirmed.clone(), username.clone(), password.clone(), None).await?;
+        match first {
+            Conn::Step(step) => Ok(step),
+            // Kerberos failed without refusing the login: the same attempt again with NTLM, on a
+            // fresh connection that must show the certificate the Kerberos session had.
+            Conn::KerberosFailed { fingerprint } => {
+                match attempt_inner(p, size, scale, ui, channels, confirmed, username, password, Some(fingerprint)).await? {
+                    Conn::Step(step) => Ok(step),
+                    Conn::KerberosFailed { .. } => Err(RdpError::Protocol("Kerberos on the NTLM connection".into())),
+                }
+            }
+        }
+    };
+    match tokio::time::timeout(ATTEMPT_TIMEOUT, run).await {
         Ok(r) => r,
         Err(_) => Err(RdpError::Timeout),
     }
+}
+
+/// What one connection of an [`attempt`] ended with. Passed back once per connection, like
+/// [`Step`], so the size of the connected variant does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Conn {
+    Step(Step<Connected>),
+    /// Kerberos failed for a reason other than a refused login (KDC error, KDC gone, sspi
+    /// error); the TLS session had the certificate with this fingerprint.
+    KerberosFailed { fingerprint: String },
+}
+
+/// SHA-256 fingerprint of the certificate the server showed in this TLS session.
+fn peer_fingerprint(tls: &ironrdp_tls::TlsStream<TcpStream>) -> Option<String> {
+    let der = tls.get_ref().1.peer_certificates()?.first()?;
+    Some(super::cert::fingerprint(der.as_ref()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,7 +325,9 @@ async fn attempt_inner(
     confirmed: Option<String>,
     username: String,
     password: Option<Zeroizing<String>>,
-) -> Result<Step<Connected>, RdpError> {
+    // `Some`: redo with NTLM after a Kerberos failure, only with the certificate of this fingerprint.
+    ntlm_with_cert: Option<String>,
+) -> Result<Conn, RdpError> {
     let tcp = match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((p.host.as_str(), p.port))).await {
         Err(_) => return Err(RdpError::Timeout),
         Ok(Err(_)) => return Err(RdpError::Unreachable),
@@ -331,22 +364,31 @@ async fn attempt_inner(
         Ok(v) => v,
         Err(_) => {
             return match gate.take_question() {
-                Some(ask) => Ok(Step::AskCert(ask)),
+                // The NTLM redo never asks: another certificate is refused.
+                Some(_) if ntlm_with_cert.is_some() => Err(RdpError::CertRejected),
+                Some(ask) => Ok(Conn::Step(Step::AskCert(ask))),
                 None => Err(RdpError::TlsFailed),
             }
         }
     };
     let cert_state = if gate.pinned() { CertState::Pinned } else { CertState::Ca };
-    // A fingerprint the user confirmed is remembered as soon as a TLS session with it
-    // succeeded, even if the login fails afterwards.
-    if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
-        ui.trust_cert(&p.host, p.port, fp);
-    }
-    if let Some(fp) = gate.accepted() {
-        ui.cert_accepted(&p.host, p.port, &fp);
+    let shown = peer_fingerprint(&tls);
+    if let Some(want) = &ntlm_with_cert {
+        if shown.as_deref() != Some(want.as_str()) {
+            return Err(RdpError::CertRejected);
+        }
+    } else {
+        // A fingerprint the user confirmed is remembered as soon as a TLS session with it
+        // succeeded, even if the login fails afterwards.
+        if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
+            ui.trust_cert(&p.host, p.port, fp);
+        }
+        if let Some(fp) = gate.accepted() {
+            ui.cert_accepted(&p.host, p.port, &fp);
+        }
     }
     let Some(password) = password else {
-        return Ok(Step::AskPassword);
+        return Ok(Conn::Step(Step::AskPassword));
     };
     connector.config.credentials =
         Credentials::UsernamePassword { username: account.username.clone(), password: password.as_str().to_owned() };
@@ -356,7 +398,10 @@ async fn attempt_inner(
     // Kerberos or NTLM is decided only now, after the certificate check: a rejected
     // certificate sends nothing to the KDC either.
     let protocol = if p.vm_id.is_some() { Protocol::HyperV } else { Protocol::Rdp };
-    let plan = plan_auth(&username, &p.host, protocol, ui.kerberos_kdc().as_deref()).await;
+    let plan = match ntlm_with_cert {
+        Some(_) => AuthPlan::Ntlm,
+        None => plan_auth(&username, &p.host, protocol, ui.kerberos_kdc().as_deref()).await,
+    };
     tracing::debug!(kerberos = matches!(plan, AuthPlan::Kerberos { .. }), "RDP sign-in");
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_tokio::TokioFramed::new(tls);
@@ -376,6 +421,7 @@ async fn attempt_inner(
             None,
         )
         .await
+        .map_err(CredsspFailure::Connector)
     }
     .await;
     match outcome {
@@ -383,11 +429,16 @@ async fn attempt_inner(
             // The activation factory keeps a copy of the config for later reactivations;
             // it must not keep the password for the whole session.
             result.activation_factory = scrubbed_activation(&result.activation_factory, p, &account, size, scale);
-            Ok(Step::Done(Connected { framed, result, cert: cert_state }))
+            Ok(Conn::Step(Step::Done(Connected { framed, result, cert: cert_state })))
         }
         Ok(_) => Err(RdpError::Protocol("server redirection is not supported".into())),
-        Err(e) => match login_error(&e) {
-            Some(LoginError::Retry) => Ok(Step::AuthFailed),
+        Err(CredsspFailure::Kerberos(why)) => {
+            tracing::debug!(%why, "Kerberos failed, redoing the attempt with NTLM");
+            let fingerprint = shown.ok_or_else(|| RdpError::Protocol("no server certificate".into()))?;
+            Ok(Conn::KerberosFailed { fingerprint })
+        }
+        Err(CredsspFailure::Connector(e)) => match login_error(&e) {
+            Some(LoginError::Retry) => Ok(Conn::Step(Step::AuthFailed)),
             Some(LoginError::Account) => Err(RdpError::AccountRestricted),
             None => Err(RdpError::Protocol(e.to_string())),
         },
