@@ -1,0 +1,36 @@
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    # third_party/patched/* (picky, sspi, winscard) are vendored through `[patch.crates-io]`
+    # with `path = ...` in the workspace Cargo.toml. They are path dependencies, which
+    # Dependabot does not update, so no ignore rule is needed. Their registry versions are
+    # bumped by hand together with the patches (see third_party/patched/README.md).
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch

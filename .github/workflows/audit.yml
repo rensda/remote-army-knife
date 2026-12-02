@@ -1,0 +1,99 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
+      - name: Prepare output directory
+        run: mkdir -p "$RUNNER_TEMP/audit-out"
+      # The three audits use the same thresholds as `npm run check`. Each one keeps going on
+      # failure so that one run reports every finding; the job is failed at the end.
+      - name: cargo audit
+        id: cargo_audit
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo audit --deny warnings 2>&1 | tee "$RUNNER_TEMP/audit-out/cargo-audit.txt"
+      - name: cargo deny
+        id: cargo_deny
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo deny check 2>&1 | tee "$RUNNER_TEMP/audit-out/cargo-deny.txt"
+      - name: npm audit
+        id: npm_audit
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm audit --omit=dev --audit-level=moderate 2>&1 | tee "$RUNNER_TEMP/audit-out/npm-audit.txt"
+      # The audit output is untrusted text. It only ever travels through files (--body-file),
+      # never through a ${{ }} expression inside a script.
+      - name: Open or update the security-audit issue
+        if: steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CARGO_AUDIT_OUTCOME: ${{ steps.cargo_audit.outcome }}
+          CARGO_DENY_OUTCOME: ${{ steps.cargo_deny.outcome }}
+          NPM_AUDIT_OUTCOME: ${{ steps.npm_audit.outcome }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/audit-out"
+          body="$RUNNER_TEMP/issue-body.md"
+          {
+            echo "The weekly dependency audit found problems."
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            for entry in "cargo audit:$CARGO_AUDIT_OUTCOME:cargo-audit.txt" "cargo deny:$CARGO_DENY_OUTCOME:cargo-deny.txt" "npm audit:$NPM_AUDIT_OUTCOME:npm-audit.txt"; do
+              name="${entry%%:*}"
+              rest="${entry#*:}"
+              outcome="${rest%%:*}"
+              file="${rest#*:}"
+              echo "### $name: $outcome"
+              if [ "$outcome" = "failure" ]; then
+                echo
+                echo '````text'
+                tail -c 12000 "$out/$file" | sed 's/\x1b\[[0-9;]*m//g'
+                echo '````'
+              fi
+              echo
+            done
+            echo "The issue stays open until a person closes it."
+          } > "$body"
+          gh label create security-audit --force --color B60205 --description "Findings of the weekly dependency audit"
+          number="$(gh issue list --label security-audit --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$body"
+          else
+            gh issue create --label security-audit --title "Weekly dependency audit found problems" --body-file "$body"
+          fi
+      - name: Fail the job when an audit failed
+        if: steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        run: |
+          echo "At least one audit failed, see the steps above and the security-audit issue." >&2
+          exit 1
