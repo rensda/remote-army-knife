@@ -147,6 +147,10 @@ export const api = {
     call<ImportPreview>("sessions_import_preview", { path, mode, scopeFolderId }),
   /** Asks natively when it deletes or removes secrets; declined: error `import.cancelled`. */
   sessionsImportApply: (token: string) => call<ImportResult>("sessions_import_apply", { token }),
+  /** The folders collapsed in the tree of the open vault (this PC only). */
+  treeCollapsed: () => call<string[]>("tree_collapsed"),
+  /** Ids that are no folder of the open vault are dropped by the core. */
+  treeSetCollapsed: (ids: string[]) => call<void>("tree_set_collapsed", { ids }),
   auditPolicyGet: () => call<AuditPolicy>("audit_policy_get"),
   /** Lowering asks natively in the core; declined: error `audit.cancelled`. */
   auditPolicySet: (maxAgeDays: number, maxEntries: number) => call<void>("audit_policy_set", { maxAgeDays, maxEntries }),

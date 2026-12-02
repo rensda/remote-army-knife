@@ -39,6 +39,8 @@ function setup() {
     onContextMenu: vi.fn(),
     onMoveSession: vi.fn(),
     onMoveFolder: vi.fn(),
+    collapsed: new Set<string>(),
+    onCollapsedChange: vi.fn(),
   };
   render(<SessionTree {...props} />);
   return props;
@@ -89,6 +91,8 @@ test("tree renders folder SVG icon and colour class", () => {
       onContextMenu={vi.fn()}
       onMoveSession={vi.fn()}
       onMoveFolder={vi.fn()}
+      collapsed={new Set<string>()}
+      onCollapsedChange={vi.fn()}
     />,
   );
   const icon = container.querySelector(".folder-icon");
@@ -113,6 +117,8 @@ test("unknown icon key renders default folder icon", () => {
       onContextMenu={vi.fn()}
       onMoveSession={vi.fn()}
       onMoveFolder={vi.fn()}
+      collapsed={new Set<string>()}
+      onCollapsedChange={vi.fn()}
     />,
   );
   const icon = container.querySelector(".folder-icon");
@@ -143,6 +149,8 @@ function setupFav(sessions: SessionSummary[], settings: Partial<import("../types
     onContextMenu: vi.fn(),
     onMoveSession: vi.fn(),
     onMoveFolder: vi.fn(),
+    collapsed: new Set<string>(),
+    onCollapsedChange: vi.fn(),
     onFavorite: vi.fn(),
   };
   const view = render(<SessionTree {...props} />);
@@ -215,4 +223,34 @@ test("search filters the Favorites folder too", () => {
   expect(screen.getAllByText("zzz")).toHaveLength(2);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nomatch" } });
   expect(screen.queryByText("Favorites")).not.toBeInTheDocument();
+});
+
+test("collapsed folders come from the props and a toggle reports the new set", () => {
+  useVault.setState({
+    tree: {
+      folders: [
+        { id: "f1", parentId: null, name: "Prod" },
+        { id: "f2", parentId: "f1", name: "Web" },
+      ],
+      sessions: [],
+    },
+  });
+  const onCollapsedChange = vi.fn();
+  render(
+    <SessionTree
+      searchRef={createRef<HTMLInputElement>()}
+      selection={null}
+      onSelect={vi.fn()}
+      onConnect={vi.fn()}
+      onQuickConnect={vi.fn()}
+      onContextMenu={vi.fn()}
+      onMoveSession={vi.fn()}
+      onMoveFolder={vi.fn()}
+      collapsed={new Set(["f1"])}
+      onCollapsedChange={onCollapsedChange}
+    />,
+  );
+  expect(screen.queryByText("Web")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
+  expect(onCollapsedChange).toHaveBeenCalledWith(new Set());
 });

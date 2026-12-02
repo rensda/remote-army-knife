@@ -113,6 +113,29 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   );
   const [width, setWidth] = useState(loadSidebarWidth);
 
+  // Collapsed folders are remembered per vault in the core (this PC only).
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    setCollapsed(new Set()); // nothing of the previous vault may stay (it would be saved into the new one)
+    if (locked || !status.unlocked) return;
+    let live = true;
+    api
+      .treeCollapsed()
+      .then((ids) => live && setCollapsed(new Set(ids)))
+      .catch(() => {});
+    return () => {
+      live = false;
+      // Drop, don't flush, a pending save: treeSetCollapsed acts on the core's current vault.
+      clearTimeout(saveTimer.current);
+    };
+  }, [locked, status.unlocked, status.path]);
+  const changeCollapsed = (next: Set<string>) => {
+    setCollapsed(next);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => api.treeSetCollapsed([...next]).catch(() => {}), 300);
+  };
+
   const run = useCallback(
     async (fn: () => Promise<unknown>) => {
       try {
@@ -522,6 +545,8 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
                 searchRef={searchRef}
                 selection={selection}
                 onSelect={setSelection}
+                collapsed={collapsed}
+                onCollapsedChange={changeCollapsed}
                 onConnect={connect}
                 onQuickConnect={quickConnect}
                 onContextMenu={openContextMenu}

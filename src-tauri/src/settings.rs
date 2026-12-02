@@ -152,6 +152,10 @@ pub struct Settings {
     pub sidebar_visible: bool,
     /// The virtual "Favorites" folder at the top of the tree is collapsed. Default off.
     pub favorites_collapsed: bool,
+    /// The folders this user collapsed in the tree: `vault_id` → folder ids (and the
+    /// favorites group's `"__favorites"`). Only for team vaults; never in the shared file.
+    #[serde(deserialize_with = "lenient_map")]
+    pub tree_collapsed: HashMap<String, Vec<String>>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -381,6 +385,7 @@ impl Default for Settings {
             update_last_check_ms: None,
             sidebar_visible: true,
             favorites_collapsed: false,
+            tree_collapsed: HashMap::new(),
         }
     }
 }
@@ -836,6 +841,7 @@ mod tests {
                 "personal",
                 "recentVaults",
                 "sidebarVisible",
+                "treeCollapsed",
                 "updateCheckOnStart",
                 "updateLastCheckMs"
             ]

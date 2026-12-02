@@ -22,6 +22,8 @@ const COMMANDS: &[&str] = &[
     "sessions_export",
     "sessions_import_preview",
     "sessions_import_apply",
+    "tree_collapsed",
+    "tree_set_collapsed",
     "audit_policy_get",
     "audit_policy_set",
     "vault_reopen",

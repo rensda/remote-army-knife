@@ -18,6 +18,9 @@ interface Props {
   onContextMenu: (s: Selection, x: number, y: number) => void;
   onMoveSession: (sessionId: string, folderId: string | null) => void;
   onMoveFolder: (folderId: string, parentId: string | null) => void;
+  /** Ids of the collapsed folders; owned by the parent, which remembers them per vault. */
+  collapsed: ReadonlySet<string>;
+  onCollapsedChange: (next: Set<string>) => void;
   /** A session was dropped on the Favorites folder: mark it favourite. */
   onFavorite?: (sessionId: string) => void;
 }
@@ -52,7 +55,7 @@ export default function SessionTree(props: Props) {
   const [query, setQuery] = useState("");
   const settings = useVault((s) => s.settings);
   const saveSettings = useVault((s) => s.saveSettings);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const { collapsed } = props;
   const [favCollapsed, setFavCollapsed] = useState(settings?.favoritesCollapsed ?? false);
   useEffect(() => setFavCollapsed(settings?.favoritesCollapsed ?? false), [settings?.favoritesCollapsed]);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -83,13 +86,12 @@ export default function SessionTree(props: Props) {
     if (target) props.onQuickConnect(target);
   };
 
-  const toggle = (id: string) =>
-    setCollapsed((c) => {
-      const n = new Set(c);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  const toggle = (id: string) => {
+    const n = new Set(collapsed);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    props.onCollapsedChange(n);
+  };
 
   const toggleFavorites = () => {
     const next = !favCollapsed;

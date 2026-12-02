@@ -207,6 +207,8 @@ pub fn run() {
             commands::sessions_export,
             commands::sessions_import_preview,
             commands::sessions_import_apply,
+            commands::tree_collapsed,
+            commands::tree_set_collapsed,
             commands::audit_policy_get,
             commands::audit_policy_set,
             commands::vault_reopen,

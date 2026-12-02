@@ -806,6 +806,16 @@ pub fn audit_export(state: State<'_, AppState>, filter: AuditFilter, format: Str
 }
 
 #[tauri::command(async)]
+pub fn tree_collapsed(state: State<'_, AppState>) -> Res<Vec<String>> {
+    state.svc().tree_collapsed()
+}
+
+#[tauri::command(async)]
+pub fn tree_set_collapsed(state: State<'_, AppState>, ids: Vec<String>) -> Res<()> {
+    state.svc().tree_set_collapsed(ids)
+}
+
+#[tauri::command(async)]
 pub fn audit_policy_get(state: State<'_, AppState>) -> Res<AuditPolicyDto> {
     state.svc().audit_policy_get()
 }

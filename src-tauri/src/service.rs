@@ -127,6 +127,9 @@ pub struct VaultService {
     import_pending: Option<Box<ImportPending>>,
 }
 
+/// Key of the virtual Favorites folder in the tree (never a vault id); see `SessionTree.tsx`.
+const FAVORITES_GROUP: &str = "__favorites";
+
 /// What `sessions_import_apply` checks a token against: the file (its SHA-256), the mode
 /// and scope, the vault state and the preview the user saw.
 struct ImportPending {
@@ -1078,6 +1081,33 @@ impl VaultService {
     /// The vault's `vault_id` if it is a team vault.
     fn team_id(&self) -> Res<Option<Uuid>> {
         Ok(self.vault()?.data.vault_id)
+    }
+
+    /// The folders this user collapsed in the tree (per team vault, this PC only).
+    pub fn tree_collapsed(&self) -> Res<Vec<String>> {
+        let Some(id) = self.team_id()? else { return Ok(Vec::new()) };
+        Ok(self.settings.tree_collapsed.get(&id.to_string()).cloned().unwrap_or_default())
+    }
+
+    /// Remember the collapsed folders; ids that are no folder of the vault (nor the favorites
+    /// group) are dropped. Without `vault_id` nothing is kept.
+    pub fn tree_set_collapsed(&mut self, ids: Vec<String>) -> Res<()> {
+        let Some(vault_id) = self.team_id()? else { return Ok(()) };
+        let folders = &self.vault()?.data.folders;
+        let mut kept: Vec<String> = Vec::new();
+        for id in ids {
+            let known = id == FAVORITES_GROUP || Uuid::parse_str(&id).is_ok_and(|u| folders.iter().any(|f| f.id == u));
+            if known && !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        let key = vault_id.to_string();
+        if kept.is_empty() {
+            self.settings.tree_collapsed.remove(&key);
+        } else {
+            self.settings.tree_collapsed.insert(key, kept);
+        }
+        self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
     /// This user's own values for `s`, if it belongs to a team vault and any are set.
@@ -3917,6 +3947,33 @@ mod tests {
         assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "geheim"));
         let rdp = session_via(&mut f, "rdp", Protocol::Rdp, &c);
         assert_eq!(f.svc.rdp_params(&rdp, false).unwrap().username, "ignored");
+    }
+
+    #[test]
+    fn tree_collapsed_per_vault_and_drops_unknown_ids() {
+        let mut f = team();
+        let f1 = f.svc.folder_save(None, None, "F1".into(), None, None).unwrap();
+        f.svc.tree_set_collapsed(vec![f1.clone(), "weg".into(), "__favorites".into(), Uuid::new_v4().to_string()]).unwrap();
+        assert_eq!(f.svc.tree_collapsed().unwrap(), [f1.clone(), "__favorites".to_string()]);
+        assert_eq!(Settings::load(&f.data_dir).tree_collapsed.len(), 1, "written, under the vault_id");
+        // another vault has its own list
+        let other = f.vault_dir.join("zwei.rmvault");
+        f.svc.vault_create(&other, "master").unwrap();
+        assert!(f.svc.tree_collapsed().unwrap().is_empty());
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.tree_collapsed().unwrap().len(), 2, "kept across reopening");
+        // an empty result removes the key
+        f.svc.tree_set_collapsed(vec![]).unwrap();
+        assert!(Settings::load(&f.data_dir).tree_collapsed.is_empty());
+    }
+
+    #[test]
+    fn tree_collapsed_without_vault_id_is_empty_and_not_written() {
+        let mut f = unlocked();
+        let f1 = f.svc.folder_save(None, None, "F1".into(), None, None).unwrap();
+        f.svc.tree_set_collapsed(vec![f1]).unwrap();
+        assert!(f.svc.tree_collapsed().unwrap().is_empty());
+        assert!(Settings::load(&f.data_dir).tree_collapsed.is_empty());
     }
 
     #[test]

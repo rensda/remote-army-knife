@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import MainWindow from "./MainWindow";
@@ -28,6 +28,8 @@ vi.mock("../api", async (orig) => {
       credentialMergeCandidates: vi.fn(async () => []),
       openTabWindow: vi.fn(async () => {}),
       sessionSetFavorite: vi.fn(async () => {}),
+      treeCollapsed: vi.fn(async () => [] as string[]),
+      treeSetCollapsed: vi.fn(async () => {}),
       sessionGet: vi.fn(),
       vaultPickNew: vi.fn(),
       vaultExport: vi.fn(async () => {}),
@@ -453,4 +455,68 @@ test("sidebar state is saved and restored from settings", async () => {
   cleanup();
   sidebarSetup({ sidebarVisible: false });
   expect(document.querySelector(".sidebar")).toBeNull();
+});
+
+// ---- Collapsed folders are remembered per vault ----
+
+function withFolder(path: string) {
+  useVault.setState({
+    status: { unlocked: true, path, name: "main", recovery: null },
+    tree: { folders: [{ id: "f1", parentId: null, name: "Prod" }], sessions: [] },
+    settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+  });
+}
+const collapseProd = () =>
+  fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
+
+describe("collapsed folders", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(api.treeSetCollapsed).mockClear();
+    vi.mocked(api.treeCollapsed).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  test("collapsing writes once, 300 ms after the last change", async () => {
+    withFolder("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await act(async () => {});
+    expect(api.treeCollapsed).toHaveBeenCalledTimes(1);
+    collapseProd();
+    await act(async () => void vi.advanceTimersByTime(299));
+    expect(api.treeSetCollapsed).not.toHaveBeenCalled();
+    await act(async () => void vi.advanceTimersByTime(1));
+    expect(api.treeSetCollapsed).toHaveBeenCalledTimes(1);
+    expect(api.treeSetCollapsed).toHaveBeenCalledWith(["f1"]);
+  });
+
+  test("the saved list is shown when the vault opens", async () => {
+    vi.mocked(api.treeCollapsed).mockResolvedValueOnce(["f1"]);
+    withFolder("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await act(async () => {});
+    expect(screen.getByText("Prod").closest("[role=treeitem]")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("switching the vault drops the pending save", async () => {
+    withFolder("a.rmvault");
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await act(async () => {});
+    collapseProd();
+    await act(async () => void vi.advanceTimersByTime(100));
+    act(() => useVault.setState({ status: { unlocked: true, path: "b.rmvault", name: "other", recovery: null } }));
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(api.treeSetCollapsed).not.toHaveBeenCalled();
+    expect(api.treeCollapsed).toHaveBeenCalledTimes(2);
+  });
+
+  test("locking drops the pending save", async () => {
+    withFolder("a.rmvault");
+    const { rerender } = render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+    await act(async () => {});
+    collapseProd();
+    rerender(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} locked />);
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(api.treeSetCollapsed).not.toHaveBeenCalled();
+  });
 });
