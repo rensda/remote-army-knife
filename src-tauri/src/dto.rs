@@ -588,7 +588,11 @@ impl AuditEntryDto {
             fields: e
                 .fields
                 .iter()
-                .map(|f| AuditFieldDto { field: f.field.clone(), old: f.old.clone(), new: f.new.clone(), secret: f.secret })
+                .map(|f| {
+                    // A secret field never shows a value, even one a crafted vault stored.
+                    let value = |v: &Option<String>| if f.secret { None } else { v.clone() };
+                    AuditFieldDto { field: f.field.clone(), old: value(&f.old), new: value(&f.new), secret: f.secret }
+                })
                 .collect(),
             note: e.note.clone(),
             prev: rm_vault::audit::hex(&e.prev),

@@ -210,6 +210,20 @@ mod tests {
     }
 
     #[test]
+    fn dto_json_carries_no_values_of_secret_fields() {
+        // A crafted vault can store values on a secret field (the chain only strips its own).
+        let mut log = Vec::new();
+        chain(&mut log, vec![pend("web", 1, vec![plain("host", Some("a".into()), Some("b".into()))])], "alice", 1);
+        let mut e = log[0].clone();
+        e.fields.push(FieldChange { field: "password".into(), old: Some("OLD-SECRET".into()), new: Some("NEW-SECRET".into()), secret: true });
+        let json = serde_json::to_string(&AuditEntryDto::of(&e)).unwrap();
+        assert!(!json.contains("SECRET"), "{json}");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["fields"][1], serde_json::json!({ "field": "password", "old": null, "new": null, "secret": true }));
+        assert_eq!(v["fields"][0]["new"], "b", "plain fields keep their values");
+    }
+
+    #[test]
     fn csv_quotes_and_never_contains_secret_values() {
         let mut e = pend(
             "Server; \"Prod\"\nzwei",
