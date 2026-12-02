@@ -115,6 +115,9 @@ for (const [file, cmd] of [["release.ps1", "Get-ChildItem"], ["release-macos.sh"
 // --- update-test-server ------------------------------------------------------
 run(process.execPath, ["scripts/test-update-test-server.mjs"]);
 
+// --- workflow policy check ---------------------------------------------------
+run(process.execPath, ["scripts/test-check-workflows.mjs"]);
+
 if (failed > 0) {
   console.log(`${failed} script test(s) failed`);
   process.exit(1);
