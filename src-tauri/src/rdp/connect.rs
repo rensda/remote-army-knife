@@ -288,7 +288,7 @@ pub async fn attempt(
             Conn::KerberosFailed { fingerprint } => {
                 match attempt_inner(p, size, scale, ui, channels, confirmed, username, password, Some(fingerprint)).await? {
                     Conn::Step(step) => Ok(step),
-                    Conn::KerberosFailed { .. } => Err(RdpError::Protocol("Kerberos on the NTLM connection".into())),
+                    Conn::KerberosFailed { .. } => Err(RdpError::Protocol(KERBEROS_REDO_FAILED.into())),
                 }
             }
         }
@@ -445,11 +445,16 @@ async fn attempt_inner(
     }
 }
 
+/// The detail of the protocol error when Kerberos was chosen again on the NTLM redo.
+const KERBEROS_REDO_FAILED: &str = "Kerberos on the NTLM connection";
+
 /// On a Hyper-V connection (`hyperv`) a refused login and a connection the host drops are
 /// reported with texts that name the account group and the VM.
 pub fn hyperv_error(hyperv: bool, e: RdpError) -> RdpError {
     match (hyperv, e) {
         (true, RdpError::AuthFailed) => RdpError::HyperVAuthFailed,
+        // a sign-in problem, not a bad VM id
+        (true, RdpError::Protocol(m)) if m == KERBEROS_REDO_FAILED => RdpError::Protocol(m),
         (true, RdpError::Protocol(_) | RdpError::Disconnected) => RdpError::HyperVVm,
         (_, e) => e,
     }
@@ -848,6 +853,8 @@ mod preconnection_tests {
         assert_eq!(hv(RdpError::Unreachable).code(), "rdp.unreachable");
         assert_eq!(hyperv_error(false, RdpError::AuthFailed).code(), "rdp.auth_failed");
         assert_eq!(hyperv_error(false, RdpError::Protocol("x".into())).code(), "rdp.protocol");
+        // Kerberos failing again on the NTLM redo says nothing about the VM id
+        assert_eq!(hv(RdpError::Protocol(KERBEROS_REDO_FAILED.into())).code(), "rdp.protocol");
     }
 
     /// UI that trusts whatever certificate the host shows (probe only).
