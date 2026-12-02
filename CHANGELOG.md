@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.0 – unreleased
+## 1.6.0 – 2026-12-02
 
 Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan 14). Releases are built and attested by GitHub Actions, and dependency warnings arrive on their own (plan 15).
 
