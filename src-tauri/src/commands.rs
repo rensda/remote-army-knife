@@ -2115,6 +2115,8 @@ fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
         Some(rm_vault::Protocol::Telnet) => "Telnet",
         Some(rm_vault::Protocol::Rdp) => "RDP",
         Some(rm_vault::Protocol::Vnc) => "VNC",
+        Some(rm_vault::Protocol::Serial) => "Serial",
+        Some(rm_vault::Protocol::HyperV) => "Hyper-V",
         None => "?",
     };
     let entry = || name(t.secret_name.as_deref().unwrap_or("?"));

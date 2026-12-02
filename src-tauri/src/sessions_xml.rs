@@ -1,13 +1,14 @@
 //! The session tree as an XML file (plan 13): [`emit`] writes it, [`parse`] (submodule
 //! `parse`) reads it strictly. The file carries structure and connection data only; passwords, keys, passphrases, credential
 //! contents (only the credential's name), known hosts, favourites and options never leave
-//! the vault.
+//! the vault. The serial line settings and the Hyper-V VM of a session are connection data and
+//! do travel; a serial port (device) is not stored anywhere and so never appears.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use rm_vault::{Auth, Folder, Protocol, Session, Uuid, VaultData};
+use rm_vault::{Auth, FlowControl, Folder, LineEnd, Parity, Protocol, Session, Uuid, VaultData};
 
 mod parse;
 pub use parse::{parse, ImportDoc, ParseError, XAuth, XFolder, XSession, MAX_BYTES, MAX_DEPTH, MAX_ERRORS, MAX_FOLDERS, MAX_SESSIONS};
@@ -76,6 +77,31 @@ fn protocol_key(p: Protocol) -> &'static str {
         Protocol::Sftp => "sftp",
         Protocol::Rdp => "rdp",
         Protocol::Vnc => "vnc",
+        Protocol::Serial => "serial",
+        Protocol::HyperV => "hyperv",
+    }
+}
+
+fn parity_key(p: Parity) -> &'static str {
+    match p {
+        Parity::None => "none",
+        Parity::Even => "even",
+        Parity::Odd => "odd",
+    }
+}
+
+fn flow_key(f: FlowControl) -> &'static str {
+    match f {
+        FlowControl::None => "none",
+        FlowControl::RtsCts => "rtscts",
+        FlowControl::XonXoff => "xonxoff",
+    }
+}
+
+fn line_end_key(l: LineEnd) -> &'static str {
+    match l {
+        LineEnd::Cr => "cr",
+        LineEnd::CrLf => "crlf",
     }
 }
 
@@ -124,15 +150,33 @@ impl Emitter<'_> {
         let pad = "  ".repeat(depth);
         let _ = write!(
             self.out,
-            "{pad}<session id=\"{}\" name=\"{}\" protocol=\"{}\" host=\"{}\" port=\"{}\"",
+            "{pad}<session id=\"{}\" name=\"{}\" protocol=\"{}\"",
             s.id,
             attr(&s.name),
-            protocol_key(s.protocol),
-            attr(&s.host),
-            s.port
+            protocol_key(s.protocol)
         );
+        // A serial session has no host and no port; the device is picked on connect.
+        if s.protocol != Protocol::Serial {
+            let _ = write!(self.out, " host=\"{}\" port=\"{}\"", attr(&s.host), s.port);
+        }
         if let Some(user) = s.username.as_deref().filter(|u| !u.is_empty()) {
             let _ = write!(self.out, " user=\"{}\"", attr(user));
+        }
+        if let Some(l) = s.options.serial.as_ref().filter(|_| s.protocol == Protocol::Serial) {
+            let _ = write!(
+                self.out,
+                " baud=\"{}\" data_bits=\"{}\" parity=\"{}\" stop_bits=\"{}\" flow=\"{}\" line_end=\"{}\" local_echo=\"{}\"",
+                l.baud,
+                l.data_bits,
+                parity_key(l.parity),
+                l.stop_bits,
+                flow_key(l.flow),
+                line_end_key(l.line_end),
+                l.local_echo
+            );
+        }
+        if let Some(vm) = s.options.hyperv_vm.as_deref().filter(|v| !v.is_empty() && s.protocol == Protocol::HyperV) {
+            let _ = write!(self.out, " hyperv_vm=\"{}\"", attr(vm));
         }
         // Only the credential's name.
         let auth = match &s.auth {
@@ -268,6 +312,47 @@ mod tests {
             modified_by: None,
         }];
         d
+    }
+
+    #[test]
+    fn xml_export_import_keeps_serial_and_hyperv() {
+        use rm_vault::{FlowControl, LineEnd, Parity, SerialLine};
+        let line = SerialLine {
+            baud: 115_200,
+            data_bits: 7,
+            parity: Parity::Odd,
+            stop_bits: 2,
+            flow: FlowControl::XonXoff,
+            line_end: LineEnd::CrLf,
+            local_echo: true,
+        };
+        let mut console = session(1, None, "Konsole", Protocol::Serial, "", 0, None, Auth::None);
+        console.options.serial = Some(line.clone());
+        let mut vm = session(2, None, "VM", Protocol::HyperV, "hv.example", 2179, None, Auth::None);
+        vm.options.hyperv_vm = Some("Win11 <Test>".into());
+        let mut d = VaultData::default();
+        d.sessions = vec![console, vm];
+        let xml = emit(&d, None);
+        assert!(xml.contains("protocol=\"serial\"") && xml.contains("protocol=\"hyperv\""), "{xml}");
+        assert!(xml.contains("hyperv_vm=\"Win11 &lt;Test&gt;\""), "{xml}");
+        let serial_line = xml.lines().find(|l| l.contains("protocol=\"serial\"")).unwrap();
+        assert!(!serial_line.contains("host=") && !serial_line.contains("port="), "no device or port: {serial_line}");
+        let doc = parse(xml.as_bytes()).unwrap();
+        let sessions = &doc.folders[0].sessions;
+        assert_eq!((sessions[0].protocol, sessions[0].serial.as_ref(), sessions[0].hyperv_vm.as_deref()), (Protocol::Serial, Some(&line), None));
+        assert_eq!((sessions[1].protocol, sessions[1].serial.as_ref(), sessions[1].hyperv_vm.as_deref()), (Protocol::HyperV, None, Some("Win11 <Test>")));
+        // a serial session without attributes gets the defaults; wrong attributes are errors
+        let bare = "<rak-sessions version=\"1\"><session name=\"s\" protocol=\"serial\"/></rak-sessions>";
+        assert_eq!(parse(bare.as_bytes()).unwrap().folders[0].sessions[0].serial, Some(SerialLine::default()));
+        for bad in [
+            "<session name=\"s\" protocol=\"serial\" baud=\"fast\"/>",
+            "<session name=\"s\" protocol=\"serial\" host=\"h\" port=\"1\"/>",
+            "<session name=\"s\" protocol=\"ssh\" host=\"h\" baud=\"9600\"/>",
+            "<session name=\"s\" protocol=\"ssh\" host=\"h\" hyperv_vm=\"vm\"/>",
+        ] {
+            let xml = format!("<rak-sessions version=\"1\">{bad}</rak-sessions>");
+            assert!(parse(xml.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

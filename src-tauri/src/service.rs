@@ -29,6 +29,12 @@ type Res<T> = Result<T, CommandError>;
 /// The vault format of RAK 1.5 (audit log, folder icons): RAK 1.4 and older refuse it.
 const FORMAT4: u16 = 4;
 
+/// A save made older RAK versions unable to open the vault: the file went from below 4 to 4
+/// (1.5), or from 4 to 5 (first serial or Hyper-V session, 1.6).
+fn format_was_raised(before: u16, after: u16) -> bool {
+    after > before && after >= FORMAT4
+}
+
 /// Delay before an unlock attempt after `failures` wrong passwords in a row:
 /// 0, 250 ms, 500 ms, 1 s, … capped at 8 s.
 pub fn backoff(failures: u32) -> Duration {
@@ -600,7 +606,7 @@ impl VaultService {
         let result = write(v);
         match result {
             Ok(outcome) => {
-                self.format_raised |= version_before < FORMAT4 && v.file_version() >= FORMAT4;
+                self.format_raised |= format_was_raised(version_before, v.file_version());
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.rolled_back = false;
@@ -1327,7 +1333,7 @@ impl VaultService {
         let version_before = self.vault()?.file_version();
         let changed = self.vault_mut()?.change_password(new, kdf);
         // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
-        self.format_raised |= version_before < FORMAT4 && self.vault()?.file_version() >= FORMAT4;
+        self.format_raised |= format_was_raised(version_before, self.vault()?.file_version());
         // Also after `vault.backup_not_rotated`: the file uses the new key already.
         self.raise_mark();
         if let Err(e) = changed {
@@ -1644,6 +1650,8 @@ impl VaultService {
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
         let valid = !input.name.trim().is_empty()
+            // serial and Hyper-V sessions cannot be saved before their own editors exist
+            && !matches!(input.protocol, Protocol::Serial | Protocol::HyperV)
             && !host.is_empty()
             && input.port != 0
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
@@ -6715,6 +6723,42 @@ mod tests {
         f.svc.vault_format4_upgrade(true).unwrap();
         f.svc.vault_lock();
         assert!(!f.svc.take_format_raised(), "reset on lock");
+    }
+
+    #[test]
+    fn switch_to_format_5_raises_notice_once() {
+        let mut f = team();
+        f.svc.folder_save(None, None, "Server".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 4);
+        assert!(!f.svc.take_format_raised(), "a file at 4 stays at 4");
+        // the first serial session in the vault: 4 -> 5, reported once
+        let s = rm_vault::Session {
+            id: Uuid::new_v4(),
+            folder: None,
+            name: "console".into(),
+            protocol: Protocol::Serial,
+            host: String::new(),
+            port: 0,
+            username: None,
+            auth: Auth::None,
+            favorite: false,
+            notes: String::new(),
+            options: SessionOptions::default(),
+            modified_ms: 1,
+            modified_by: None,
+        };
+        f.svc.vault_mut().unwrap().data.sessions.push(s);
+        f.svc.folder_save(None, None, "Clients".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 5);
+        assert!(f.svc.take_format_raised());
+        assert!(!f.svc.take_format_raised(), "reported once");
+        f.svc.folder_save(None, None, "More".into(), None, None).unwrap();
+        assert_eq!(format_version(&f.path()), 5);
+        assert!(!f.svc.take_format_raised(), "already version 5");
+        // the editor cannot make serial or Hyper-V sessions yet
+        for p in [Protocol::Serial, Protocol::HyperV] {
+            assert_eq!(f.svc.session_save(input("x", p, keep(AuthKind::None))).unwrap_err().code, "input.invalid");
+        }
     }
 
     #[test]

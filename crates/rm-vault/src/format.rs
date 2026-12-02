@@ -3,7 +3,7 @@
 //! ```text
 //! off  len  field
 //! 0    8    magic          b"RMVAULT\0"
-//! 8    2    version        = 1..4 (4 = 1.5: audit log and folder icons)
+//! 8    2    version        = 1..5 (4 = 1.5: audit log and folder icons, 5 = 1.6: serial/Hyper-V sessions)
 //! 10   1    kdf_id         = 1 (Argon2id v1.3)
 //! 11   4    m_cost_kib
 //! 15   4    t_cost
@@ -24,7 +24,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
 use crate::kdf::derive_kek;
-use crate::{KdfParams, VaultData, VaultError};
+use crate::{KdfParams, Protocol, VaultData, VaultError};
 
 pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// 1: original format. 2: same layout, used for vaults with central credentials so that
@@ -32,7 +32,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
 /// 3: team vaults (`vault_id` set), so that older versions refuse them.
 /// 4: 1.5: audit log and folder icons. Every save writes 4, so that 1.4 refuses the file
 /// instead of dropping the new fields.
-pub(crate) const FORMAT_VERSION: u16 = 4;
+/// 5: 1.6: serial and Hyper-V sessions. Written only when the vault holds one (see
+/// [`needs_v5`]), so that a vault without them stays readable by 1.5.
+pub(crate) const FORMAT_VERSION: u16 = 5;
+/// The version every save writes unless [`needs_v5`].
+const BASE_VERSION: u16 = 4;
 /// The format version of team vaults (1.4); files at this version are still recognised
 /// as team files when reading and merging.
 pub(crate) const TEAM_VERSION: u16 = 3;
@@ -59,7 +63,16 @@ pub(crate) struct Header {
     pub revision: u64,
     /// Wrap per format version (index = version - 1). The one of `version` is always
     /// present; the others only where the KEK was known (create, open, password change).
-    pub wraps: [Option<Wrap>; 4],
+    pub wraps: [Option<Wrap>; 5],
+}
+
+/// Whether `data` holds something a 1.5 reader would drop: a serial or Hyper-V session.
+pub(crate) fn needs_v5(data: &VaultData) -> bool {
+    data.sessions.iter().any(|s| {
+        matches!(s.protocol, Protocol::Serial | Protocol::HyperV)
+            || s.options.serial.is_some()
+            || s.options.hyperv_vm.is_some()
+    })
 }
 
 impl Header {
@@ -67,10 +80,10 @@ impl Header {
         self.wraps[usize::from(self.version) - 1].as_ref().expect("wrap of the header's own version")
     }
 
-    /// The header to write `data` with: every save writes version 4 (1.5), for team and
-    /// personal vaults alike.
-    pub(crate) fn for_data(&self, _data: &VaultData) -> Result<Header, VaultError> {
-        let version = FORMAT_VERSION;
+    /// The header to write `data` with: version 4 (1.5), or 5 when `data` holds a serial or
+    /// Hyper-V session; for team and personal vaults alike.
+    pub(crate) fn for_data(&self, data: &VaultData) -> Result<Header, VaultError> {
+        let version = if needs_v5(data) { FORMAT_VERSION } else { BASE_VERSION };
         if self.wraps[usize::from(version) - 1].is_none() {
             return Err(VaultError::Corrupt);
         }
@@ -103,7 +116,7 @@ impl Header {
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
-        let mut wraps = [None, None, None, None];
+        let mut wraps = [None, None, None, None, None];
         wraps[usize::from(version) - 1] =
             Some(Wrap { nonce: bytes[55..79].try_into().unwrap(), wrapped: bytes[79..127].try_into().unwrap() });
         Ok(Header {
@@ -164,6 +177,7 @@ pub(crate) fn new_header(
         Some(wrap_for(2, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(3, &kek, &dek, &kdf, &salt)?),
         Some(wrap_for(4, &kek, &dek, &kdf, &salt)?),
+        Some(wrap_for(5, &kek, &dek, &kdf, &salt)?),
     ];
     Ok((Header { version: 1, kdf, salt, revision: 0, wraps }, dek))
 }
@@ -240,7 +254,7 @@ pub(crate) fn decode(
     dek.copy_from_slice(&dek_vec);
     let (mut header, data) = decode_with_dek(bytes, &dek)?;
     // The KEK is known only now: prepare the wraps of the other versions, so a later save
-    // can switch between 1 to 4 without asking for the password.
+    // can switch between 1 to 5 without asking for the password.
     for other in (1..=FORMAT_VERSION).filter(|v| *v != header.version) {
         header.wraps[usize::from(other) - 1] = Some(wrap_for(other, &kek, &dek, &header.kdf, &header.salt)?);
     }
@@ -407,8 +421,8 @@ mod tests {
     #[test]
     fn future_version_rejected() {
         let mut b = sealed("pw", &data_with(1));
-        b[8] = 5;
-        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion( 5))));
+        b[8] = 6;
+        assert!(matches!(decode(&b, "pw"), Err(VaultError::UnsupportedVersion(6))));
     }
 
     fn version_of(bytes: &[u8]) -> u16 {
@@ -529,6 +543,55 @@ mod tests {
             assert_eq!(h.for_data(&d).unwrap().version, 4);
             assert_eq!(version_of(&encode(&h.for_data(&d).unwrap(), &dek, &d).unwrap()), 4);
         }
+    }
+
+    fn data_with_protocol(protocol: Protocol) -> VaultData {
+        let mut d = data_with(1);
+        d.sessions[0].protocol = protocol;
+        d
+    }
+
+    fn written(d: &VaultData) -> Vec<u8> {
+        let (h, dek) = new_header("pw", fast()).unwrap();
+        encode(&h.for_data(d).unwrap(), &dek, d).unwrap()
+    }
+
+    #[test]
+    fn plain_vault_stays_format_4() {
+        let mut d = VaultData::default();
+        for p in [Protocol::Ssh, Protocol::Telnet, Protocol::Sftp, Protocol::Rdp, Protocol::Vnc] {
+            d.sessions.push(data_with_protocol(p).sessions.remove(0));
+        }
+        d.sessions[4].username = Some("admin".into()); // VNC with a username
+        assert!(!needs_v5(&d));
+        assert_eq!(version_of(&written(&d)), 4);
+        assert_eq!(version_of(&written(&team_data())), 4);
+    }
+
+    #[test]
+    fn serial_session_writes_format_5() {
+        let d = data_with_protocol(Protocol::Serial);
+        assert!(needs_v5(&d));
+        assert_eq!(version_of(&written(&d)), 5);
+        assert_eq!(version_of(&written(&data_with_protocol(Protocol::HyperV))), 5);
+    }
+
+    #[test]
+    fn hyperv_vm_writes_format_5() {
+        let mut d = data_with(1);
+        d.sessions[0].options.hyperv_vm = Some("vm01".into());
+        assert_eq!(version_of(&written(&d)), 5);
+        let mut d = data_with(1);
+        d.sessions[0].options.serial = Some(SerialLine::default());
+        assert_eq!(version_of(&written(&d)), 5);
+    }
+
+    #[test]
+    fn rak_15_reader_refuses_format_5() {
+        let b = written(&data_with_protocol(Protocol::Serial));
+        assert!(matches!(Header::parse_with_max(&b, 4), Err(VaultError::UnsupportedVersion(5))));
+        let b = written(&data_with(1));
+        assert!(Header::parse_with_max(&b, 4).is_ok());
     }
 
     #[test]

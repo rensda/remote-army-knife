@@ -73,6 +73,12 @@ pub struct SessionOptionsDto {
     /// Connect in a window of its own instead of a tab in the main window.
     #[serde(default)]
     pub open_in_window: bool,
+    /// Serial line settings (format 5); the editor for them comes with the serial tab.
+    #[serde(default)]
+    pub serial: Option<rm_vault::SerialLine>,
+    /// Hyper-V VM name or id (format 5).
+    #[serde(default)]
+    pub hyperv_vm: Option<String>,
 }
 
 impl Default for SessionOptionsDto {
@@ -99,6 +105,8 @@ impl From<SessionOptions> for SessionOptionsDto {
             log_enabled: o.log_enabled,
             log_dir: o.log_dir,
             open_in_window: o.open_in_window,
+            serial: o.serial,
+            hyperv_vm: o.hyperv_vm,
         }
     }
 }
@@ -121,6 +129,8 @@ impl From<SessionOptionsDto> for SessionOptions {
             log_enabled: o.log_enabled,
             log_dir: o.log_dir.filter(|d| !d.trim().is_empty()),
             open_in_window: o.open_in_window,
+            serial: o.serial,
+            hyperv_vm: o.hyperv_vm.filter(|v| !v.trim().is_empty()),
         }
     }
 }

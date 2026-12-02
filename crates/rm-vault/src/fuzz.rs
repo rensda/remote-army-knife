@@ -38,6 +38,7 @@ fn header_v(version: u16) -> Header {
             Some(Wrap { nonce: [5; 24], wrapped: [6; 48] }),
             Some(Wrap { nonce: [8; 24], wrapped: [9; 48] }),
             Some(Wrap { nonce: [11; 24], wrapped: [12; 48] }),
+            Some(Wrap { nonce: [14; 24], wrapped: [15; 48] }),
         ],
     }
 }
@@ -90,7 +91,7 @@ fn sample() -> VaultData {
     data
 }
 
-/// Seeds: valid files of version 2 and 3, and one with an unknown version (5).
+/// Seeds: valid files of version 2 and 3, and one with an unknown version (6).
 pub fn seeds_header() -> Vec<Vec<u8>> {
     let file = format::encode(&header_v(2), &DEK, &sample()).expect("encode");
     let mut team = sample();
@@ -99,7 +100,7 @@ pub fn seeds_header() -> Vec<Vec<u8>> {
     team.folders[0].modified_by = Some("anna@PC1".into());
     let v3 = format::encode(&header_v(3), &DEK, &team).expect("encode");
     let mut newer = file.clone();
-    newer[8] = 5;
+    newer[8] = 6;
     vec![file, v3, newer]
 }
 

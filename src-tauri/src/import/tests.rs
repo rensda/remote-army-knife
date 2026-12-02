@@ -664,3 +664,23 @@ fn secret_removal_requires_native_confirmation() {
     assert!(!f.svc.session_get(&a).unwrap().has_password);
     assert_eq!(f.svc.session_get(&b).unwrap().summary.auth_kind, AuthKind::Credential);
 }
+
+#[test]
+fn import_creates_and_updates_serial_and_hyperv_sessions() {
+    let mut f = fx();
+    let xml = doc("  <session id=\"00000000-0000-0000-0000-0000000000a1\" name=\"konsole\" protocol=\"serial\" baud=\"115200\" parity=\"even\"/>\n  \
+                   <session name=\"vm\" protocol=\"hyperv\" host=\"hv.example\" hyperv_vm=\"Win11\"/>\n");
+    let r = f.import(&xml, ImportMode::Merge, None);
+    assert_eq!(r.created, 2);
+    let console = f.svc.session_get(&f.one("konsole").id).unwrap();
+    assert_eq!((console.summary.protocol, console.summary.host.as_str(), console.summary.port), (Protocol::Serial, "", 0));
+    let line = console.options.serial.unwrap();
+    assert_eq!((line.baud, line.parity, line.data_bits), (115_200, rm_vault::Parity::Even, 8));
+    let vm = f.svc.session_get(&f.one("vm").id).unwrap();
+    assert_eq!((vm.summary.port, vm.options.hyperv_vm.as_deref()), (2179, Some("Win11")));
+    // the same file again changes nothing; another VM is a change
+    assert_eq!(f.import(&xml, ImportMode::Merge, None).created, 0);
+    let moved = xml.replace("Win11", "Win12");
+    assert_eq!(f.import(&moved, ImportMode::Merge, None).changed, 1);
+    assert_eq!(f.svc.session_get(&f.one("vm").id).unwrap().options.hyperv_vm.as_deref(), Some("Win12"));
+}

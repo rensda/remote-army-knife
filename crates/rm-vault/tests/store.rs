@@ -1584,3 +1584,52 @@ fn a_clock_ahead_of_the_log_does_not_wipe_it() {
     assert!(d.audit.iter().all(|e| e.action != AuditAction::Pruned));
     assert_eq!(d.audit[0].seq, 1);
 }
+
+#[test]
+fn format_5_vault_reopens_and_keeps_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut serial = session("console");
+    serial.protocol = Protocol::Serial;
+    serial.host = String::new();
+    serial.port = 0;
+    let line = SerialLine {
+        baud: 115_200,
+        data_bits: 7,
+        parity: Parity::Even,
+        stop_bits: 2,
+        flow: FlowControl::RtsCts,
+        line_end: LineEnd::CrLf,
+        local_echo: true,
+    };
+    serial.options.serial = Some(line.clone());
+    let mut vm = session("vm");
+    vm.protocol = Protocol::HyperV;
+    vm.port = 2179;
+    vm.options.hyperv_vm = Some("Win11 Test".into());
+    v.data.sessions.push(serial.clone());
+    v.data.sessions.push(vm.clone());
+    v.save().unwrap();
+    assert_eq!(v.file_version(), 5);
+    let back = UnlockedVault::open(&p, "pw").unwrap();
+    assert_eq!(back.file_version(), 5);
+    assert_eq!(back.data.sessions, v.data.sessions);
+    assert_eq!(back.data.sessions[1].options.hyperv_vm.as_deref(), Some("Win11 Test"));
+    assert_eq!(back.data.sessions[0].options.serial, Some(line));
+}
+
+#[test]
+fn format_drops_back_to_4_when_the_last_serial_session_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut v = UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut s = session("console");
+    s.protocol = Protocol::Serial;
+    v.data.sessions.push(s);
+    v.save().unwrap();
+    assert_eq!(v.file_version(), 5);
+    v.data.sessions.clear();
+    v.save().unwrap();
+    assert_eq!(v.file_version(), 4);
+}

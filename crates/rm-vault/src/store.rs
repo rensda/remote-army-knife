@@ -337,7 +337,7 @@ impl UnlockedVault {
     }
 
     /// The format version of the file as we last read or wrote it (every write makes it
-    /// the current one, 4).
+    /// the current one: 4, or 5 with serial/Hyper-V sessions).
     pub fn file_version(&self) -> u16 {
         self.header.version
     }
