@@ -30,7 +30,8 @@
       "password_too_short": "The master password must be at least 12 characters long.",
       "rolled_back": "The vault file is older than the last state seen on this PC.",
       "backup_foreign": "This backup belongs to a different vault.",
-      "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved."
+      "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved.",
+      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -774,6 +775,7 @@
   "format4": {
     "title": "New vault format",
     "text": "This vault will be converted for RAK 1.5. Colleagues with RAK 1.4 or older cannot open it afterwards until they update.",
+    "text_v5": "This vault will be converted for RAK 1.6. Colleagues with RAK 1.5 or older cannot open it afterwards until they update.",
     "hint": "No or later: the change is not saved until you convert. You are asked again with the next save."
   },
   "import": {

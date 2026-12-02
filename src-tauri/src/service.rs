@@ -29,6 +29,17 @@ type Res<T> = Result<T, CommandError>;
 /// The vault format of RAK 1.5 (audit log, folder icons): RAK 1.4 and older refuse it.
 const FORMAT4: u16 = 4;
 
+/// The error code of the question before a team vault below format 4 is written: the one
+/// for RAK 1.5, or, when this very save also needs format 5 (a serial or Hyper-V session),
+/// the one that names RAK 1.6.
+fn format_question(next_version: u16) -> &'static str {
+    if next_version > FORMAT4 {
+        "vault.format5_question"
+    } else {
+        "vault.format4_question"
+    }
+}
+
 /// A save made older RAK versions unable to open the vault: the file went from below 4 to 4
 /// (1.5), or from 4 to 5 (first serial or Hyper-V session, 1.6).
 fn format_was_raised(before: u16, after: u16) -> bool {
@@ -577,7 +588,7 @@ impl VaultService {
         if Self::asks_format4(v) && !self.format4_accepted {
             self.unsaved = true;
             self.format4_pending = true;
-            return Err((CommandError::new("vault.format4_question"), true));
+            return Err((CommandError::new(format_question(v.next_file_version())), true));
         }
         self.format4_pending = false;
         self.write_with(|v| v.save_with(picks))
@@ -597,8 +608,9 @@ impl VaultService {
     fn format4_first(&mut self) -> Res<()> {
         let v = self.vault()?;
         if Self::asks_format4(v) && !self.format4_accepted {
+            let code = format_question(v.next_file_version());
             self.format4_pending = true;
-            return Err(CommandError::new("vault.format4_question"));
+            return Err(CommandError::new(code));
         }
         Ok(())
     }
@@ -800,13 +812,14 @@ impl VaultService {
             return Ok(());
         }
         let v = self.vault_mut()?;
-        let from = v.file_version();
+        // The version this save writes: 5 when it also adds a serial or Hyper-V session.
+        let (from, to) = (v.file_version(), v.next_file_version());
         v.push_event(PendingEntry {
             action: AuditAction::FormatUpgraded,
             kind: AuditKind::Vault,
             record: None,
             name: String::new(),
-            fields: vec![audit::plain("version", Some(from.to_string()), Some(FORMAT4.to_string()))],
+            fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
             note: None,
         });
         self.format4_accepted = true;
@@ -1570,7 +1583,7 @@ impl VaultService {
     /// team-upgrade question) ends the wait; any other (busy, put back again, a share
     /// error) is tried again at the next poll.
     fn needs_the_user(code: &str) -> bool {
-        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question")
+        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question")
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -6668,6 +6681,29 @@ mod tests {
         // Asked once: the vault is at version 4 now.
         f.svc.session_save(ssh("db")).unwrap();
         assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
+    }
+
+    #[test]
+    fn team_vault_v3_whose_save_needs_format5_names_rak_1_6() {
+        let mut f = team_v3();
+        let p = f.path();
+        let before = fs::read(&p).unwrap();
+        assert_eq!(f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap_err().code, "vault.format5_question");
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.format5_question");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written before the answer");
+        // a plain save of the same vault still asks the 1.5 question
+        let mut g = team_v3();
+        assert_eq!(g.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 5);
+        let v = UnlockedVault::open(&p, "master").unwrap();
+        let upgraded: Vec<_> =
+            v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
+        assert_eq!(upgraded.len(), 1);
+        let version = upgraded[0].fields.iter().find(|x| x.field == "version").unwrap();
+        assert_eq!((version.old.as_deref(), version.new.as_deref()), (Some("3"), Some("5")));
+        assert!(f.svc.take_format_raised());
     }
 
     #[test]

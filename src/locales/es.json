@@ -30,7 +30,8 @@
       "password_too_short": "La contraseña maestra debe tener al menos 12 caracteres.",
       "rolled_back": "El archivo de la bóveda es más antiguo que el último estado visto en este PC.",
       "backup_foreign": "Esta copia de seguridad pertenece a otra bóveda.",
-      "format4_question": "La bóveda debe convertirse al formato de RAK 1.5 antes de poder guardar este cambio."
+      "format4_question": "La bóveda debe convertirse al formato de RAK 1.5 antes de poder guardar este cambio.",
+      "format5_question": "La bóveda debe convertirse al formato de RAK 1.6 antes de poder guardar este cambio."
     },
     "session": {
       "not_found": "La sesión ya no existe.",
@@ -774,6 +775,7 @@
   "format4": {
     "title": "Nuevo formato de la bóveda",
     "text": "Esta bóveda se convertirá para RAK 1.5. Los compañeros con RAK 1.4 o anterior ya no podrán abrirla hasta que actualicen.",
+    "text_v5": "Esta bóveda se convertirá para RAK 1.6. Los compañeros con RAK 1.5 o anterior ya no podrán abrirla hasta que actualicen.",
     "hint": "No o más tarde: el cambio no se guarda hasta que convierta. Se le preguntará de nuevo en el próximo guardado."
   },
   "import": {

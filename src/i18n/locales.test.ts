@@ -66,6 +66,7 @@ test("every core error code has a translation", () => {
     "clipboard.unavailable",
     "vault.upgrade_question",
     "vault.format4_question",
+    "vault.format5_question",
     "vault.merge_conflict",
     "vault.busy",
     "vault.password_changed",

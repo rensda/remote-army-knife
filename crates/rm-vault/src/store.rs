@@ -342,6 +342,12 @@ impl UnlockedVault {
         self.header.version
     }
 
+    /// The format version the next write produces: 4, or 5 when the data holds a serial or
+    /// Hyper-V session (what [`Self::file_version`] returns after that write).
+    pub fn next_file_version(&self) -> u16 {
+        self.header.for_data(&self.data).map_or(self.header.version, |h| h.version)
+    }
+
     /// Tests: create a vault file at `path` holding `data` in the older format `version`
     /// (1 to 3), as an earlier RAK left it. Fails if the file already exists.
     #[cfg(any(test, feature = "test-util"))]

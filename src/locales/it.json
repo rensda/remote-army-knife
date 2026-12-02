@@ -30,7 +30,8 @@
       "password_too_short": "La password principale deve contenere almeno 12 caratteri.",
       "rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo PC.",
       "backup_foreign": "Questo backup appartiene a un'altra cassaforte.",
-      "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica."
+      "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica.",
+      "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -774,6 +775,7 @@
   "format4": {
     "title": "Nuovo formato della cassaforte",
     "text": "Questa cassaforte verrà convertita per RAK 1.5. I colleghi con RAK 1.4 o precedente non potranno più aprirla finché non aggiornano.",
+    "text_v5": "Questa cassaforte verrà convertita per RAK 1.6. I colleghi con RAK 1.5 o precedente non potranno più aprirla finché non aggiornano.",
     "hint": "No o più tardi: la modifica non viene salvata finché non converti. Al prossimo salvataggio viene richiesto di nuovo."
   },
   "import": {

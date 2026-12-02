@@ -30,7 +30,8 @@
       "password_too_short": "Le mot de passe maître doit comporter au moins 12 caractères.",
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
       "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
-      "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée."
+      "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée.",
+      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -774,6 +775,7 @@
   "format4": {
     "title": "Nouveau format du coffre",
     "text": "Ce coffre va être converti pour RAK 1.5. Les collègues avec RAK 1.4 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
+    "text_v5": "Ce coffre va être converti pour RAK 1.6. Les collègues avec RAK 1.5 ou plus ancien ne pourront ensuite plus l’ouvrir tant qu’ils n’ont pas mis à jour.",
     "hint": "Non ou plus tard : la modification n’est pas enregistrée tant que vous ne convertissez pas. La question revient à la prochaine sauvegarde."
   },
   "import": {

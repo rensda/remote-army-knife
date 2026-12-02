@@ -30,7 +30,8 @@
       "password_too_short": "Das Master-Passwort muss mindestens 12 Zeichen lang sein.",
       "rolled_back": "Die Tresor-Datei ist älter als der zuletzt auf diesem PC gesehene Stand.",
       "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor.",
-      "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann."
+      "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann.",
+      "format5_question": "Der Tresor muss auf das Format von RAK 1.6 umgestellt werden, bevor diese Änderung gespeichert werden kann."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -774,6 +775,7 @@
   "format4": {
     "title": "Neues Tresor-Format",
     "text": "Dieser Tresor wird für RAK 1.5 umgestellt. Kollegen mit RAK 1.4 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
+    "text_v5": "Dieser Tresor wird für RAK 1.6 umgestellt. Kollegen mit RAK 1.5 oder älter können ihn danach nicht mehr öffnen, bis sie aktualisieren.",
     "hint": "Nein oder später: Die Änderung wird nicht gespeichert, bis Sie umstellen. Beim nächsten Speichern werden Sie erneut gefragt."
   },
   "import": {

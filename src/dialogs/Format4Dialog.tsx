@@ -9,9 +9,11 @@ import { useVault } from "../stores/vault";
  * The first save of a team vault below format 4 (`vault.format4_question`). Yes: the vault is
  * written in format 4 (RAK 1.5; colleagues with 1.4 or older cannot open it). No or later:
  * nothing is written, the change waits in memory (`status.unsaved`) and the next save asks
- * again; a version-3 file is never written by 1.5.
+ * again; a version-3 file is never written by 1.5. `version` 5: the same save also adds a
+ * serial or Hyper-V session, so the file becomes format 5 (RAK 1.6; colleagues with 1.5 or older
+ * cannot open it).
  */
-export default function Format4Dialog() {
+export default function Format4Dialog({ version = 4 }: { version?: 4 | 5 }) {
   const { t } = useTranslation();
   const answer = useVault((s) => s.answer);
   const dismissProblem = useVault((s) => s.dismissProblem);
@@ -32,7 +34,7 @@ export default function Format4Dialog() {
 
   return (
     <Modal title={t("format4.title")} onClose={dismissProblem}>
-      <p>{t("format4.text")}</p>
+      <p>{t(version === 5 ? "format4.text_v5" : "format4.text")}</p>
       <p className="muted small">{t("format4.hint")}</p>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
