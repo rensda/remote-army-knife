@@ -156,6 +156,9 @@ pub struct Settings {
     /// favorites group's `"__favorites"`). Only for team vaults; never in the shared file.
     #[serde(deserialize_with = "lenient_map")]
     pub tree_collapsed: HashMap<String, Vec<String>>,
+    /// "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); `None` = DNS SRV
+    /// `_kerberos._tcp.<domain>`. For Macs whose DNS does not know the domain.
+    pub kerberos_kdc: Option<String>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -390,6 +393,7 @@ impl Default for Settings {
             sidebar_visible: true,
             favorites_collapsed: false,
             tree_collapsed: HashMap::new(),
+            kerberos_kdc: None,
         }
     }
 }
@@ -852,6 +856,7 @@ mod tests {
                 "bindingBaseline",
                 "copyOnSelect",
                 "favoritesCollapsed",
+                "kerberosKdc",
                 "language",
                 "marks",
                 "pendingRecovery",

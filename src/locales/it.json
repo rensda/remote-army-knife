@@ -280,7 +280,9 @@
     "autolock_never": "Mai",
     "minutes": "{{count}} minuti",
     "copy_on_select": "Copia automaticamente il testo selezionato nel terminale",
-    "update_on_start": "Cerca aggiornamenti all'avvio. RAK chiede a GitHub l'ultima versione; GitHub vede il suo indirizzo IP."
+    "update_on_start": "Cerca aggiornamenti all'avvio. RAK chiede a GitHub l'ultima versione; GitHub vede il suo indirizzo IP.",
+    "kerberos_kdc": "Server Kerberos",
+    "kerberos_kdc_hint": "Per RDP e Hyper-V con un account di dominio. Lasciare vuoto per trovare il server tramite il DNS del dominio. Nome o nome:porta."
   },
   "about": {
     "title": "Informazioni su Remote Army Knife",

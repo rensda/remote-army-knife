@@ -44,6 +44,11 @@ ironrdp-displaycontrol = "0.10"
 ironrdp-cliprdr = "0.9"
 ironrdp-tokio = "0.12"
 ironrdp-tls = { version = "0.3", features = ["rustls-ring"] }
+# Kerberos (plan 14): reading KRB-ERROR replies of the KDC and its URL; all three already come
+# with sspi, no new crates.
+picky-krb = "0.12"
+picky-asn1-der = "0.5"
+url = "2"
 sha2 = "0.11"
 # Serial ports (plan 14): Windows + macOS, USB info, break; no libudev (Linux is not a target).
 serialport = { version = "4", default-features = false }

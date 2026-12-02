@@ -177,6 +177,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [autolock, setAutolock] = useState<number>(settings?.autolockMinutes ?? 0);
   const [copyOnSelect, setCopyOnSelect] = useState(settings?.copyOnSelect ?? true);
   const [updateOnStart, setUpdateOnStart] = useState(settings?.updateCheckOnStart ?? true);
+  const [kerberosKdc, setKerberosKdc] = useState(settings?.kerberosKdc ?? "");
   if (!settings) return null;
 
   const save = async () => {
@@ -186,6 +187,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       autolockMinutes: autolock || null,
       copyOnSelect,
       updateCheckOnStart: updateOnStart,
+      kerberosKdc: kerberosKdc.trim() || null,
     });
     await i18n.changeLanguage(detectLanguage(navigator.language, language || null));
     document.documentElement.lang = i18n.language;
@@ -224,6 +226,19 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <input type="checkbox" checked={updateOnStart} onChange={(e) => setUpdateOnStart(e.target.checked)} />
         <span>{t("settings.update_on_start")}</span>
       </label>
+      <label className="field">
+        <span>{t("settings.kerberos_kdc")}</span>
+        <input
+          type="text"
+          value={kerberosKdc}
+          placeholder="dc1.example.local"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          onChange={(e) => setKerberosKdc(e.target.value)}
+        />
+      </label>
+      <p className="muted small">{t("settings.kerberos_kdc_hint")}</p>
       <div className="actions">
         <button onClick={onClose}>{t("common.cancel")}</button>
         <button className="primary" onClick={save}>

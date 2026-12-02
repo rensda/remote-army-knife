@@ -25,6 +25,7 @@ pub struct RdpParams {
 pub mod cert;
 pub mod config;
 pub mod connect;
+pub mod kerberos;
 
 pub mod input;
 pub mod session;

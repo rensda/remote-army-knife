@@ -20,6 +20,10 @@ pub enum Select {
     Ssl,
     /// RDP_NEG_FAILURE with this code.
     Failure(u32),
+    /// PROTOCOL_HYBRID, and after TLS one CredSSP round for Kerberos: the client's first
+    /// TSRequest is kept, the answer selects Kerberos (SPNEGO accept-incomplete, no token).
+    /// What the client sends after that is counted in `bytes_after_reply`.
+    HybridKerberos,
 }
 
 #[derive(Clone)]
@@ -42,6 +46,9 @@ pub struct Counters {
     pub connections: AtomicUsize,
     pub tls_ok: AtomicUsize,
     pub bytes_after_tls: AtomicUsize,
+    /// [`Select::HybridKerberos`]: the client's first TSRequest, and what came after the reply.
+    pub first_request: std::sync::Mutex<Vec<u8>>,
+    pub bytes_after_reply: AtomicUsize,
 }
 
 pub struct FakeRdp {
@@ -69,6 +76,12 @@ impl FakeRdp {
     pub fn bytes_after_tls(&self) -> usize {
         self.counters.bytes_after_tls.load(Ordering::SeqCst)
     }
+    pub fn first_request(&self) -> Vec<u8> {
+        self.counters.first_request.lock().unwrap().clone()
+    }
+    pub fn bytes_after_reply(&self) -> usize {
+        self.counters.bytes_after_reply.load(Ordering::SeqCst)
+    }
 }
 
 /// Start the server. Connection `n` uses `certs[n]` (the last one repeats).
@@ -90,7 +103,7 @@ pub async fn start(select: Select, certs: Vec<TestCert>) -> FakeRdp {
 
 fn connection_confirm(select: Select) -> Vec<u8> {
     let (kind, value) = match select {
-        Select::Hybrid => (0x02u8, 0x02u32),
+        Select::Hybrid | Select::HybridKerberos => (0x02u8, 0x02u32),
         Select::Ssl => (0x02, 0x01),
         Select::Failure(code) => (0x03, code),
     };
@@ -110,7 +123,7 @@ async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counte
     if tcp.read_exact(&mut rest).await.is_err() {
         return;
     }
-    if tcp.write_all(&connection_confirm(select)).await.is_err() || !matches!(select, Select::Hybrid) {
+    if tcp.write_all(&connection_confirm(select)).await.is_err() || !matches!(select, Select::Hybrid | Select::HybridKerberos) {
         return;
     }
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -122,8 +135,44 @@ async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counte
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
     c.tls_ok.fetch_add(1, Ordering::SeqCst);
+    if matches!(select, Select::HybridKerberos) {
+        return kerberos_round(tls, c).await;
+    }
     let mut buf = [0u8; 4096];
     if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(1500), tls.read(&mut buf)).await {
         c.bytes_after_tls.fetch_add(n, Ordering::SeqCst);
+    }
+}
+
+/// SPNEGO NegTokenResp: negState accept-incomplete, supportedMech MS Kerberos
+/// (1.2.840.48018.1.2.2), no response token.
+const NEG_TOKEN_RESP_KERBEROS: [u8; 22] = [
+    0xa1, 0x14, 0x30, 0x12, 0xa0, 0x03, 0x0a, 0x01, 0x01, 0xa1, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01,
+    0x02, 0x02,
+];
+
+async fn kerberos_round(mut tls: tokio_rustls::server::TlsStream<TcpStream>, c: Arc<Counters>) {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Ok(len) = sspi::credssp::TsRequest::read_length(&got[..]) {
+            if got.len() >= len {
+                break;
+            }
+        }
+        match tokio::time::timeout(Duration::from_millis(1500), tls.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+    }
+    *c.first_request.lock().unwrap() = got;
+    let reply = sspi::credssp::TsRequest { nego_tokens: Some(NEG_TOKEN_RESP_KERBEROS.to_vec()), ..Default::default() };
+    let mut out = Vec::new();
+    reply.encode_ts_request(&mut out).unwrap();
+    if tls.write_all(&out).await.is_err() {
+        return;
+    }
+    if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(1500), tls.read(&mut buf)).await {
+        c.bytes_after_reply.fetch_add(n, Ordering::SeqCst);
     }
 }

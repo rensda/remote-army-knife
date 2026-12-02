@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 use super::cert::{CertAsk, CertGate, CertState, CertStatusLookup};
 pub use crate::hostkeys::KnownCert;
 use super::config::{build_config, split_account};
+use super::kerberos::{self, plan_auth, AuthPlan};
+use rm_vault::Protocol;
 use super::RdpParams;
 
 /// TCP connect (spec: 15 s).
@@ -87,6 +89,10 @@ pub trait RdpUi: Send + Sync {
     fn known_cert(&self, host: &str, port: u16) -> KnownCert;
     /// A TLS session with this pinned certificate (known or just confirmed) succeeded.
     fn cert_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
+    /// The per-PC setting "Kerberos-Server" (`host` or `host:port`); `None` = DNS SRV.
+    fn kerberos_kdc(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Outcome of one network attempt.
@@ -188,7 +194,8 @@ where
     }
 }
 
-/// Kerberos is not supported (spec 4); sspi falls back to NTLM.
+/// The network client of the NTLM path: NTLM never contacts a KDC, so any request is an
+/// error. Kerberos runs through [`kerberos::credssp`] with its own [`kerberos::KdcClient`].
 struct NoNetwork;
 
 impl ironrdp_tokio::NetworkClient for NoNetwork {
@@ -346,17 +353,30 @@ async fn attempt_inner(
     let public_key = ironrdp_tls::extract_tls_server_public_key(&cert)
         .ok_or_else(|| RdpError::Protocol("no server public key".into()))?
         .to_owned();
+    // Kerberos or NTLM is decided only now, after the certificate check: a rejected
+    // certificate sends nothing to the KDC either.
+    let protocol = if p.vm_id.is_some() { Protocol::HyperV } else { Protocol::Rdp };
+    let plan = plan_auth(&username, &p.host, protocol, ui.kerberos_kdc().as_deref()).await;
+    tracing::debug!(kerberos = matches!(plan, AuthPlan::Kerberos { .. }), "RDP sign-in");
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_tokio::TokioFramed::new(tls);
-    let outcome = ironrdp_tokio::connect_finalize(
-        upgraded,
-        connector,
-        &mut framed,
-        &mut NoNetwork,
-        ServerName::new(p.host.clone()),
-        public_key,
-        None,
-    )
+    let outcome = async {
+        if let AuthPlan::Kerberos { kdc, spn, .. } = &plan {
+            kerberos::credssp(&mut framed, &mut connector, *kdc, spn, public_key.clone()).await?;
+        }
+        // After a Kerberos CredSSP the connector is past CredSSP and this only finishes the
+        // connection; otherwise it runs the NTLM CredSSP as before.
+        ironrdp_tokio::connect_finalize(
+            upgraded,
+            connector,
+            &mut framed,
+            &mut NoNetwork,
+            ServerName::new(p.host.clone()),
+            public_key,
+            None,
+        )
+        .await
+    }
     .await;
     match outcome {
         Ok(ConnectionOutcome::Connected(mut result)) => {

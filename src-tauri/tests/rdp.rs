@@ -25,6 +25,8 @@ struct TestUi {
     /// `changed_by` of each question; fingerprints reported as accepted.
     asked_by: Mutex<Vec<Option<String>>>,
     accepted: Mutex<Vec<String>>,
+    /// The per-PC setting "Kerberos-Server".
+    kdc: Option<String>,
 }
 
 impl TestUi {
@@ -58,6 +60,9 @@ impl RdpUi for TestUi {
     fn cert_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.accepted.lock().unwrap().push(fingerprint.to_string());
     }
+    fn kerberos_kdc(&self) -> Option<String> {
+        self.kdc.clone()
+    }
 }
 
 fn params(port: u16, password: Option<&str>) -> RdpParams {
@@ -73,6 +78,11 @@ fn params(port: u16, password: Option<&str>) -> RdpParams {
         keyboard_layout: 0,
         vm_id: None,
     }
+}
+
+/// A domain user on a host name: the Kerberos path, if a KDC answers.
+fn kerberos_params(port: u16, password: Option<&str>) -> RdpParams {
+    RdpParams { host: "localhost".into(), username: "CORP\\rene".into(), ..params(port, password) }
 }
 
 fn no_channels() -> ChannelSetup {
@@ -265,4 +275,65 @@ async fn real_host_tls_without_credentials() {
     println!("log: {log:?}");
     assert_eq!(r.err(), Some(RdpError::NoPassword), "got to the password prompt");
     assert!(log.iter().any(|l| l.starts_with("password failed=0")));
+}
+
+// ----- Kerberos (plan 14) ------------------------------------------------------------------
+
+use support::fake_kdc::{self, KDC_ERR_CLIENT_REVOKED, KDC_ERR_PREAUTH_FAILED, KDC_ERR_PREAUTH_REQUIRED};
+
+/// The KDC refuses the password: the login fails as a wrong password (the user is asked
+/// again), and no NTLM message (nor anything else) goes to the server.
+#[tokio::test]
+async fn kdc_rejection_does_not_retry_ntlm() {
+    let kdc = fake_kdc::start(vec![KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_PREAUTH_FAILED]).await;
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::HybridKerberos, vec![cert]).await;
+    let ui = TestUi { confirm: true, password: None, kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let r = connect(&kerberos_params(server.port, Some("wrong")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::NoPassword), "asked again after the rejection, then cancelled");
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}"), "password failed=1".into()]);
+    assert_eq!(kdc.requests(), 2, "AS-REQ without and with pre-authentication, no second try");
+    assert_eq!(server.tls_ok_eventually(1).await, 1);
+    // CredSSP asks for user-to-user Kerberos: the first message names the service, no secret.
+    let first = server.first_request();
+    assert!(contains(&first, b"TERMSRV") && contains(&first, b"localhost"), "Kerberos TGT request for TERMSRV/localhost");
+    assert!(!contains(&first, b"NTLMSSP"), "no NTLM message");
+    assert_eq!(server.bytes_after_reply(), 0, "nothing after the KDC rejected the login, no NTLM");
+}
+
+/// A locked or disabled account (KDC_ERR_CLIENT_REVOKED): sspi alone would retry with NTLM
+/// here; RAK reports the account problem and sends nothing more.
+#[tokio::test]
+async fn locked_account_at_the_kdc_does_not_fall_back_to_ntlm() {
+    let kdc = fake_kdc::start(vec![KDC_ERR_CLIENT_REVOKED]).await;
+    let cert = self_signed();
+    let server = start(Select::HybridKerberos, vec![cert]).await;
+    let ui = TestUi { confirm: true, password: Some("pw"), kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let r = connect(&kerberos_params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::AccountRestricted));
+    assert!(!ui.log().iter().any(|l| l.starts_with("password")), "not asked again: {:?}", ui.log());
+    assert_eq!(kdc.requests(), 1);
+    assert_eq!(server.tls_ok_eventually(1).await, 1);
+    assert!(!server.first_request().is_empty());
+    assert_eq!(server.bytes_after_reply(), 0, "no NTLM");
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// A declined certificate: neither Kerberos nor NTLM data leaves the PC, the KDC is not even
+/// contacted.
+#[tokio::test]
+async fn rejected_cert_sends_no_credentials() {
+    let kdc = fake_kdc::start(vec![KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_PREAUTH_FAILED]).await;
+    let server = start(Select::Hybrid, vec![self_signed()]).await;
+    let ui = TestUi { confirm: false, password: Some("pw"), kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let r = connect(&kerberos_params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log().len(), 1, "only the question: {:?}", ui.log());
+    assert_eq!(kdc.connections(), 0, "no connection to the KDC");
+    assert_eq!(server.tls_ok(), 0);
+    assert_eq!(server.bytes_after_tls(), 0);
 }

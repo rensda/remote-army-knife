@@ -422,6 +422,8 @@ export interface Settings {
   sidebarVisible?: boolean;
   /** The virtual Favorites folder is collapsed (default off). */
   favoritesCollapsed?: boolean;
+  /** "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); null = DNS SRV. */
+  kerberosKdc?: string | null;
 }
 
 /** Result of `update_check` and payload of the `update-available` event (src-tauri/src/update). */
