@@ -86,10 +86,17 @@ jobs:
               file="${rest#*:}"
               echo "### $name: $outcome"
               if [ "$outcome" = "failure" ]; then
+                tail -c 12000 "$out/$file" | sed 's/\x1b\[[0-9;]*m//g' > "$out/clean.txt"
+                # Fence longer than the longest backtick run in the text, so it cannot break out.
+                longest="$({ grep -o '`*' "$out/clean.txt" || true; } | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')"
+                width=$((longest + 1))
+                if [ "$width" -lt 3 ]; then width=3; fi
+                fence="$(printf '`%.0s' $(seq 1 "$width"))"
                 echo
-                echo '````text'
-                tail -c 12000 "$out/$file" | sed 's/\x1b\[[0-9;]*m//g'
-                echo '````'
+                echo "${fence}text"
+                cat "$out/clean.txt"
+                echo
+                echo "$fence"
               fi
               echo
             done
