@@ -5,10 +5,14 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    # third_party/patched/* (picky, sspi, winscard) are vendored through `[patch.crates-io]`
-    # with `path = ...` in the workspace Cargo.toml. They are path dependencies, which
-    # Dependabot does not update, so no ignore rule is needed. Their registry versions are
-    # bumped by hand together with the patches (see third_party/patched/README.md).
+    # sspi, picky and winscard are patched: vendored copies under third_party/patched/ are
+    # wired in through `[patch.crates-io]` in the workspace Cargo.toml, and src-tauri/Cargo.toml
+    # pins sspi exactly (=0.23.0). A Dependabot bump would conflict with the patch, so they are
+    # excluded and updated by hand together with the patches (see third_party/patched/README.md).
+    ignore:
+      - dependency-name: "sspi"
+      - dependency-name: "picky"
+      - dependency-name: "winscard"
     groups:
       minor-and-patch:
         update-types:

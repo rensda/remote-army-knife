@@ -26,25 +26,34 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
-      - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
       - name: Prepare output directory
         run: mkdir -p "$RUNNER_TEMP/audit-out"
+      # A failed install must also reach the issue, so it does not stop the job directly.
+      - name: Install audit tools
+        id: install
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          bash scripts/install-ci-tools.sh cargo-audit cargo-deny 2>&1 | tee "$RUNNER_TEMP/audit-out/install.txt"
       # The three audits use the same thresholds as `npm run check`. Each one keeps going on
       # failure so that one run reports every finding; the job is failed at the end.
       - name: cargo audit
         id: cargo_audit
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: |
           set -o pipefail
           cargo audit --deny warnings 2>&1 | tee "$RUNNER_TEMP/audit-out/cargo-audit.txt"
       - name: cargo deny
         id: cargo_deny
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: |
           set -o pipefail
           cargo deny check 2>&1 | tee "$RUNNER_TEMP/audit-out/cargo-deny.txt"
       - name: npm audit
         id: npm_audit
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: |
           set -o pipefail
@@ -52,11 +61,12 @@ jobs:
       # The audit output is untrusted text. It only ever travels through files (--body-file),
       # never through a ${{ }} expression inside a script.
       - name: Open or update the security-audit issue
-        if: steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
           CARGO_AUDIT_OUTCOME: ${{ steps.cargo_audit.outcome }}
           CARGO_DENY_OUTCOME: ${{ steps.cargo_deny.outcome }}
           NPM_AUDIT_OUTCOME: ${{ steps.npm_audit.outcome }}
@@ -69,7 +79,7 @@ jobs:
             echo
             echo "Run: $RUN_URL"
             echo
-            for entry in "cargo audit:$CARGO_AUDIT_OUTCOME:cargo-audit.txt" "cargo deny:$CARGO_DENY_OUTCOME:cargo-deny.txt" "npm audit:$NPM_AUDIT_OUTCOME:npm-audit.txt"; do
+            for entry in "tool install:$INSTALL_OUTCOME:install.txt" "cargo audit:$CARGO_AUDIT_OUTCOME:cargo-audit.txt" "cargo deny:$CARGO_DENY_OUTCOME:cargo-deny.txt" "npm audit:$NPM_AUDIT_OUTCOME:npm-audit.txt"; do
               name="${entry%%:*}"
               rest="${entry#*:}"
               outcome="${rest%%:*}"
@@ -93,7 +103,7 @@ jobs:
             gh issue create --label security-audit --title "Weekly dependency audit found problems" --body-file "$body"
           fi
       - name: Fail the job when an audit failed
-        if: steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
         run: |
-          echo "At least one audit failed, see the steps above and the security-audit issue." >&2
+          echo "At least one step failed, see the steps above and the security-audit issue." >&2
           exit 1
