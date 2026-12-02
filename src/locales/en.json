@@ -91,7 +91,9 @@
       "protocol": "The RDP connection failed because of a protocol error.",
       "not_connected": "The tab is not connected.",
       "disconnected": "The remote session was disconnected.",
-      "account_restricted": "The account is locked, disabled or its password has expired."
+      "account_restricted": "The account is locked, disabled or its password has expired.",
+      "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.",
+      "hyperv_denied": "The account must be a member of the Hyper-V Administrators group on the host."
     },
     "vnc": {
       "unreachable": "The VNC server cannot be reached.",
@@ -383,7 +385,10 @@
     "serial_line_end": "Line ending on Enter",
     "serial_line_end_cr": "CR",
     "serial_line_end_crlf": "CR + LF",
-    "serial_local_echo": "Local echo"
+    "serial_local_echo": "Local echo",
+    "hyperv_vm": "Virtual machine (ID)",
+    "hyperv_hint": "The VM is named by its ID. Run this on the Hyper-V host and copy the Id:",
+    "vm_invalid": "Enter the VM id as a GUID. Run on the host: Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "New folder",

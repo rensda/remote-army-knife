@@ -91,7 +91,9 @@
       "protocol": "Die RDP-Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
       "not_connected": "Der Tab ist nicht verbunden.",
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
-      "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen."
+      "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen.",
+      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.",
+      "hyperv_denied": "Das Konto muss auf dem Host zur Gruppe Hyper-V-Administratoren gehören."
     },
     "vnc": {
       "unreachable": "Der VNC-Server ist nicht erreichbar.",
@@ -383,7 +385,10 @@
     "serial_line_end": "Zeilenende bei Eingabetaste",
     "serial_line_end_cr": "CR",
     "serial_line_end_crlf": "CR + LF",
-    "serial_local_echo": "Lokales Echo"
+    "serial_local_echo": "Lokales Echo",
+    "hyperv_vm": "Virtuelle Maschine (ID)",
+    "hyperv_hint": "Die VM wird über ihre ID angegeben. Führen Sie dies auf dem Hyper-V-Host aus und kopieren Sie die Id:",
+    "vm_invalid": "Die VM-ID muss eine GUID sein. Auf dem Host ausführen: Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "Neuer Ordner",

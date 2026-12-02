@@ -47,6 +47,10 @@ pub enum RdpError {
     /// Internal detail for logs; only [`RdpError::code`] reaches the UI.
     Protocol(String),
     Disconnected,
+    /// Hyper-V host: the VM is unknown, not running, or the host closed after the PCB.
+    HyperVVm,
+    /// Hyper-V host: the account may not connect to the VM (not a Hyper-V administrator).
+    HyperVDenied,
 }
 
 impl RdpError {
@@ -62,6 +66,8 @@ impl RdpError {
             RdpError::AccountRestricted => "rdp.account_restricted",
             RdpError::Protocol(_) => "rdp.protocol",
             RdpError::Disconnected => "rdp.disconnected",
+            RdpError::HyperVVm => "rdp.hyperv_vm",
+            RdpError::HyperVDenied => "rdp.hyperv_denied",
         }
     }
 }
@@ -367,6 +373,16 @@ async fn attempt_inner(
     }
 }
 
+/// On a Hyper-V connection (`hyperv`) a refused login and a connection the host drops are
+/// reported with texts that name the account group and the VM.
+pub fn hyperv_error(hyperv: bool, e: RdpError) -> RdpError {
+    match (hyperv, e) {
+        (true, RdpError::AuthFailed) => RdpError::HyperVDenied,
+        (true, RdpError::Protocol(_) | RdpError::Disconnected) => RdpError::HyperVVm,
+        (_, e) => e,
+    }
+}
+
 /// Connect with the full policy: [`drive`] over [`attempt`].
 pub async fn connect(
     p: &RdpParams,
@@ -380,6 +396,7 @@ pub async fn connect(
         async move { attempt(p, size, scale, ui, &channels, confirmed, username, password).await }
     })
     .await
+    .map_err(|e| hyperv_error(p.vm_id.is_some(), e))
 }
 
 #[cfg(test)]
@@ -728,6 +745,37 @@ mod preconnection_tests {
         let want = preconnection_bytes(vm);
         let got = first_bytes(Some(vm)).await;
         assert!(got.starts_with(&want), "PCB is the first thing on the wire");
+    }
+
+    /// A host that does not know the VM drops the connection right after the PCB.
+    #[tokio::test]
+    async fn hyperv_unknown_vm_fails_fast() {
+        let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; preconnection_bytes(vm).len()];
+            s.read_exact(&mut buf).await.unwrap();
+            // dropped: the connection closes
+        });
+        let setup: ChannelSetup = Arc::new(|c| c);
+        let started = std::time::Instant::now();
+        let r = tokio::time::timeout(ATTEMPT_TIMEOUT, connect(&params(port, Some(vm)), (800, 600), 100, &NoUi, setup)).await;
+        let e = r.expect("fails within the attempt timeout").err().expect("an error");
+        assert_eq!(e.code(), "rdp.hyperv_vm");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn hyperv_errors_have_their_own_codes() {
+        let hv = |e| hyperv_error(true, e);
+        assert_eq!(hv(RdpError::AuthFailed).code(), "rdp.hyperv_denied");
+        assert_eq!(hv(RdpError::Protocol("x".into())).code(), "rdp.hyperv_vm");
+        assert_eq!(hv(RdpError::Unreachable).code(), "rdp.unreachable");
+        assert_eq!(hyperv_error(false, RdpError::AuthFailed).code(), "rdp.auth_failed");
+        assert_eq!(hyperv_error(false, RdpError::Protocol("x".into())).code(), "rdp.protocol");
     }
 
     /// UI that trusts whatever certificate the host shows (probe only).

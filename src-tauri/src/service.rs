@@ -401,6 +401,12 @@ fn parse_id(s: &str) -> Res<Uuid> {
 }
 
 /// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
+/// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).
+fn valid_vm_id(v: &str) -> bool {
+    let v = v.trim();
+    v.len() == 36 && Uuid::parse_str(v).is_ok()
+}
+
 fn valid_rdp_options(o: &SessionOptionsDto) -> bool {
     let size_ok = match o.rdp_resolution {
         rm_vault::RdpResolution::Fit => true,
@@ -1654,8 +1660,8 @@ impl VaultService {
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
         let valid = !input.name.trim().is_empty()
-            // Hyper-V sessions cannot be saved before their own editor exists
-            && input.protocol != Protocol::HyperV
+            // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
+            && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
             // a serial session has no host and no port: its port is picked per PC
             && (input.protocol == Protocol::Serial || (!host.is_empty() && input.port != 0))
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
@@ -1726,6 +1732,7 @@ impl VaultService {
                 // Only `session_ack_insecure` sets this; the editor cannot change it. A new
                 // target (host, port, protocol) means the user is warned again.
                 insecure_ack: same_target && prev.as_ref().is_some_and(|p| p.options.insecure_ack),
+                hyperv_vm: input.options.hyperv_vm.as_deref().map(|v| v.trim().to_lowercase()).filter(|_| input.protocol == Protocol::HyperV),
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
@@ -2458,7 +2465,7 @@ impl VaultService {
     /// [`Self::check_binding`] first (M5); `without_stored_secret` as in [`Self::connect_params`].
     pub fn rdp_params(&self, session_id: &str, without_stored_secret: bool) -> Res<RdpParams> {
         let s = self.session(session_id)?;
-        if s.protocol != Protocol::Rdp {
+        if !matches!(s.protocol, Protocol::Rdp | Protocol::HyperV) {
             return Err(CommandError::invalid());
         }
         let (username, auth) = if without_stored_secret {
@@ -2481,7 +2488,7 @@ impl VaultService {
             clipboard: s.options.rdp_clipboard,
             session_id: Some(s.id.to_string()),
             keyboard_layout: 0,
-            vm_id: None,
+            vm_id: s.options.hyperv_vm.clone().filter(|_| s.protocol == Protocol::HyperV),
         })
     }
 
@@ -3128,6 +3135,54 @@ mod tests {
         f.svc.known_host_trust("dc01", 3389, "ssh-ed25519", "SHA256:SSH").unwrap();
         f.svc.rdp_cert_trust("dc01", 3389, "SHA256:CC").unwrap();
         assert_eq!(f.svc.known_hosts_raw().unwrap().len(), 2);
+    }
+
+    const VM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+    const VM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
+
+    fn hyperv(name: &str, vm: Option<&str>) -> SessionInput {
+        let mut i = input(name, Protocol::HyperV, keep(AuthKind::None));
+        i.options.hyperv_vm = vm.map(Into::into);
+        i
+    }
+
+    #[test]
+    fn hyperv_params_use_port_2179_and_vm() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(hyperv("vm", Some(VM_A))).unwrap();
+        let p = f.svc.rdp_params(&id, false).unwrap();
+        assert_eq!((p.port, p.vm_id.as_deref()), (2179, Some(VM_A)));
+        let rdp = f.svc.session_save(input("rdp", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.rdp_params(&rdp, false).unwrap().vm_id, None);
+    }
+
+    #[test]
+    fn hyperv_without_vm_is_invalid() {
+        let mut f = unlocked();
+        for vm in [None, Some(""), Some("  "), Some("Win11"), Some("0a1b2c3d-0000-4000-8000-00000000000"), Some("{0a1b2c3d-0000-4000-8000-000000000001}x")] {
+            assert_eq!(f.svc.session_save(hyperv("vm", vm)).unwrap_err().code, "input.invalid", "{vm:?}");
+        }
+        f.svc.session_save(hyperv("ok", Some(&VM_A.to_uppercase()))).unwrap();
+        // the VM field is only for Hyper-V sessions
+        let mut ssh = ssh("s");
+        ssh.options.hyperv_vm = Some(VM_A.into());
+        let id = f.svc.session_save(ssh).unwrap();
+        assert_eq!(f.svc.session_get(&id).unwrap().options.hyperv_vm, None);
+    }
+
+    #[test]
+    fn hyperv_cert_trust_is_per_host() {
+        let mut f = unlocked();
+        let a = f.svc.session_save(hyperv("a", Some(VM_A))).unwrap();
+        let b = f.svc.session_save(hyperv("b", Some(VM_B))).unwrap();
+        let pa = f.svc.rdp_params(&a, false).unwrap();
+        let pb = f.svc.rdp_params(&b, false).unwrap();
+        assert_eq!((pa.host.as_str(), pa.port), (pb.host.as_str(), pb.port));
+        f.svc.rdp_cert_trust(&pa.host, pa.port, "SHA256:HV").unwrap();
+        let known = f.svc.rdp_cert_known(Some(&b), &pb.host, pb.port).unwrap();
+        assert_eq!(known.status("SHA256:HV"), CertStatus::Trusted, "second VM on the same host does not ask");
+        // another port on the same host is another trust entry
+        assert_ne!(f.svc.rdp_cert_known(None, &pa.host, 3389).unwrap().status("SHA256:HV"), CertStatus::Trusted);
     }
 
     #[test]
@@ -6909,7 +6964,7 @@ mod tests {
         f.svc.folder_save(None, None, "More".into(), None, None).unwrap();
         assert_eq!(format_version(&f.path()), 5);
         assert!(!f.svc.take_format_raised(), "already version 5");
-        // the editor cannot make Hyper-V sessions yet
+        // a Hyper-V session needs its VM
         assert_eq!(f.svc.session_save(input("x", Protocol::HyperV, keep(AuthKind::None))).unwrap_err().code, "input.invalid");
     }
 

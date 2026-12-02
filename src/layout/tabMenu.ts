@@ -23,7 +23,7 @@ export interface TabMenuContext {
 }
 
 const TERMINAL = ["ssh", "telnet", "serial"];
-const DESKTOP = ["rdp", "vnc"];
+const DESKTOP = ["rdp", "vnc", "hyperv"];
 
 /** Right-click menu of a tab: only the entries that make sense for its protocol and state. */
 export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t: (key: string) => string): MenuItem[] {

@@ -91,7 +91,9 @@
       "protocol": "La connexion RDP a échoué à cause d'une erreur de protocole.",
       "not_connected": "L'onglet n'est pas connecté.",
       "disconnected": "La session distante a été déconnectée.",
-      "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré."
+      "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré.",
+      "hyperv_vm": "L’hôte Hyper-V a fermé la connexion. Vérifiez que l’ID de la VM est correct et que la VM est démarrée.",
+      "hyperv_denied": "Le compte doit appartenir au groupe Administrateurs Hyper-V sur l’hôte."
     },
     "vnc": {
       "unreachable": "Le serveur VNC est injoignable.",
@@ -383,7 +385,10 @@
     "serial_line_end": "Fin de ligne avec Entrée",
     "serial_line_end_cr": "CR",
     "serial_line_end_crlf": "CR + LF",
-    "serial_local_echo": "Écho local"
+    "serial_local_echo": "Écho local",
+    "hyperv_vm": "Machine virtuelle (ID)",
+    "hyperv_hint": "La VM est désignée par son ID. Exécutez ceci sur l’hôte Hyper-V et copiez l’Id :",
+    "vm_invalid": "L’ID de la VM doit être un GUID. À exécuter sur l’hôte : Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "Nouveau dossier",

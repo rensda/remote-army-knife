@@ -14,6 +14,6 @@ export const tabRenderers: Record<Protocol, FC<{ tab: Tab }>> = {
   rdp: RdpTab,
   vnc: VncTab,
   serial: TerminalTab,
-  // Hyper-V has no tab yet (its own task); a tab of it cannot be opened.
-  hyperv: TerminalTab,
+  // A Hyper-V console is RDP to the host with the VM named in the preconnection PDU.
+  hyperv: RdpTab,
 };

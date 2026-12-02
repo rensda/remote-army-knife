@@ -32,8 +32,8 @@ test("ssh_menu_has_end_session_record_and_font_size", () => {
   expect(labels(tabMenuItems(tab({}), { ...ctx, recording: true }, actions(), t))).toContain("tabmenu.record_stop");
 });
 
-test("rdp_and_vnc_menus_have_ctrl_alt_del", () => {
-  for (const protocol of ["rdp", "vnc"] as const) {
+test("rdp_vnc_and_hyperv_menus_have_ctrl_alt_del", () => {
+  for (const protocol of ["rdp", "vnc", "hyperv"] as const) {
     const a = actions();
     const items = tabMenuItems(tab({ protocol }), ctx, a, t);
     expect(labels(items)).toContain("tabmenu.ctrl_alt_del");

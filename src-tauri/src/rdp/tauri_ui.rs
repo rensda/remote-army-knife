@@ -36,7 +36,11 @@ impl Closeable for RdpTab {
 pub fn tab_after_failure(e: &RdpError, carried: TabCreds, session_id: Option<String>) -> RdpTab {
     let keep = !matches!(
         e,
-        RdpError::AuthFailed | RdpError::NoPassword | RdpError::AccountRestricted | RdpError::CertRejected
+        RdpError::AuthFailed
+            | RdpError::HyperVDenied
+            | RdpError::NoPassword
+            | RdpError::AccountRestricted
+            | RdpError::CertRejected
     );
     if !keep {
         carried.clear();

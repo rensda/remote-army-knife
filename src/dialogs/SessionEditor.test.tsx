@@ -438,3 +438,39 @@ test("serial editor saves the line values with host empty and port 0", async () 
   );
   expect(onClose).toHaveBeenCalled();
 });
+
+const VM = "0a1b2c3d-0000-4000-8000-000000000001";
+
+it("editor shows VM field and PowerShell hint for hyperv", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  expect(screen.queryByLabelText("Virtual machine (ID)")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  expect(screen.getByLabelText("Virtual machine (ID)")).toBeInTheDocument();
+  expect(screen.getByText("Get-VM | Select-Object Name, Id")).toBeInTheDocument();
+  expect(screen.getByLabelText("Port")).toHaveValue(2179);
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith("Get-VM | Select-Object Name, Id");
+});
+
+it("hyperv editor needs a GUID and saves it", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "vm");
+  await user.type(screen.getByLabelText("Host"), "hv.example");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "hyperv");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Virtual machine (ID)"), "Win11");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  expect(screen.getByText(/Get-VM \| Select-Object Name, Id/, { selector: ".error-text" })).toBeInTheDocument();
+  await user.clear(screen.getByLabelText("Virtual machine (ID)"));
+  await user.type(screen.getByLabelText("Virtual machine (ID)"), VM);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ protocol: "hyperv", port: 2179, options: expect.objectContaining({ hypervVm: VM }) }),
+  );
+});

@@ -135,7 +135,7 @@ export default function StatusBar({
     left = `${left} · ${t("recording.status", { file: activeTab.info.recording })}`;
   }
 
-  if (activeTab?.protocol === "rdp") {
+  if (activeTab?.protocol === "rdp" || activeTab?.protocol === "hyperv") {
     const parts = [t("status.rdp", { target: activeTab.info?.target ?? activeTab.title })];
     if (activeTab.state === "connected") {
       if (activeTab.info?.cert) parts.push(t(activeTab.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));

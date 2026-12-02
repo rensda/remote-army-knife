@@ -4,8 +4,8 @@ export type Protocol = "ssh" | "telnet" | "sftp" | "rdp" | "vnc" | "serial" | "h
 export type AuthKind = "none" | "password" | "key" | "agent" | "credential";
 export type SecretField = "password" | "privateKey" | "passphrase";
 
-/** The protocols the session editor offers (Hyper-V follows in its own task). */
-export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc", "serial"];
+/** The protocols the session editor offers. */
+export const PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "rdp", "vnc", "serial", "hyperv"];
 
 export const DEFAULT_PORT: Record<Protocol, number> = {
   ssh: 22,
@@ -15,7 +15,8 @@ export const DEFAULT_PORT: Record<Protocol, number> = {
   vnc: 5900,
   /** No network port: the serial port is picked per PC. */
   serial: 0,
-  hyperv: 0,
+  /** RDP to the Hyper-V host (VM Connect port). */
+  hyperv: 2179,
 };
 
 /** Short protocol labels used in the tree and on tabs. */
@@ -108,7 +109,7 @@ export interface SessionOptions {
   openInWindow?: boolean;
   /** Serial sessions (missing otherwise → core defaults 9600 8N1). */
   serial?: SerialLine;
-  /** Hyper-V VM name or id. */
+  /** Hyper-V VM id (GUID, `Get-VM | Select-Object Name, Id`). */
   hypervVm?: string;
 }
 

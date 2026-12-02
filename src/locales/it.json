@@ -91,7 +91,9 @@
       "protocol": "La connessione RDP non è riuscita a causa di un errore di protocollo.",
       "not_connected": "La scheda non è connessa.",
       "disconnected": "La sessione remota è stata disconnessa.",
-      "account_restricted": "L'account è bloccato, disattivato o la password è scaduta."
+      "account_restricted": "L'account è bloccato, disattivato o la password è scaduta.",
+      "hyperv_vm": "L’host Hyper-V ha chiuso la connessione. Verifica che l’ID della VM sia corretto e che la VM sia in esecuzione.",
+      "hyperv_denied": "L’account deve appartenere al gruppo Amministratori Hyper-V sull’host."
     },
     "vnc": {
       "unreachable": "Il server VNC non è raggiungibile.",
@@ -383,7 +385,10 @@
     "serial_line_end": "Fine riga con Invio",
     "serial_line_end_cr": "CR",
     "serial_line_end_crlf": "CR + LF",
-    "serial_local_echo": "Eco locale"
+    "serial_local_echo": "Eco locale",
+    "hyperv_vm": "Macchina virtuale (ID)",
+    "hyperv_hint": "La VM viene indicata con il suo ID. Esegui questo sull’host Hyper-V e copia l’Id:",
+    "vm_invalid": "L’ID della VM deve essere un GUID. Da eseguire sull’host: Get-VM | Select-Object Name, Id"
   },
   "folder": {
     "new_title": "Nuova cartella",

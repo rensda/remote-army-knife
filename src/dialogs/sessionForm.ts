@@ -83,8 +83,15 @@ export function onProtocolChange(form: FormState, p: Protocol): FormState {
   let options = KEY_CAPABLE.includes(p) ? form.options : { ...form.options, legacyAlgorithms: false };
   if (p === "serial") options = { ...options, serial: options.serial ?? { ...DEFAULT_SERIAL } };
   else if (options.serial) options = { ...options, serial: undefined };
+  if (p !== "hyperv" && options.hypervVm !== undefined) options = { ...options, hypervVm: undefined };
   return { ...form, protocol: p, host: p === "serial" ? "" : form.host, port, authKind, options };
 }
+
+/** A Hyper-V VM id: a GUID in its usual 36-character form. */
+const VM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What the user runs on the host to find a VM's id. */
+export const VM_LIST_COMMAND = "Get-VM | Select-Object Name, Id";
 
 export function toSessionInput(form: FormState): SessionInput {
   // A serial session has no host, port or user; the port of the line is picked per PC.
@@ -111,7 +118,7 @@ export function toSessionInput(form: FormState): SessionInput {
 }
 
 export type FormErrors = Partial<
-  Record<"name" | "host" | "port" | "rdpSize" | "tunnel", "required" | "port_range" | "rdp_size" | "tunnel_missing">
+  Record<"name" | "host" | "port" | "rdpSize" | "tunnel" | "vm", "required" | "port_range" | "rdp_size" | "tunnel_missing" | "vm_invalid">
 >;
 
 /** `sshSessionIds`: the SSH sessions a VNC tunnel may use; a tunnel not among them was deleted. */
@@ -121,6 +128,11 @@ export function validate(form: FormState, sshSessionIds?: string[]): FormErrors 
   if (form.protocol !== "serial") {
     if (!form.host.trim()) e.host = "required";
     if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) e.port = "port_range";
+  }
+  if (form.protocol === "hyperv") {
+    const vm = form.options.hypervVm?.trim() ?? "";
+    if (!vm) e.vm = "required";
+    else if (!VM_ID.test(vm)) e.vm = "vm_invalid";
   }
   const res = form.options.rdpResolution;
   if (form.protocol === "rdp" && res?.mode === "fixed" && !validRdpSize(res.width, res.height)) e.rdpSize = "rdp_size";

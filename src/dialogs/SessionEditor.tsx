@@ -11,6 +11,7 @@ import CredentialsDialog from "./CredentialsDialog";
 const TERMINAL_PROTOCOLS: Protocol[] = ["ssh", "sftp", "telnet", "serial"];
 import {
   emptyForm,
+  VM_LIST_COMMAND,
   fromDetail,
   KEY_CAPABLE,
   onProtocolChange,
@@ -129,7 +130,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     );
     setErrors(e);
     if (Object.keys(e).length) {
-      setTab(e.name || e.host || e.port ? "general" : "advanced");
+      setTab(e.name || e.host || e.port || e.vm ? "general" : "advanced");
       return;
     }
     setSaving(true);
@@ -303,6 +304,33 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </div>
             )}
             {serial && <p className="muted small">{t("editor.serial_port_hint")}</p>}
+            {form.protocol === "hyperv" && (
+              <>
+                <label className="field">
+                  <span>{t("editor.hyperv_vm")}</span>
+                  <input
+                    aria-label={t("editor.hyperv_vm")}
+                    value={form.options.hypervVm ?? ""}
+                    onChange={(e) => setOpt("hypervVm", e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {fieldError("vm")}
+                </label>
+                <div className="muted small">
+                  <span>{t("editor.hyperv_hint")}</span>
+                  <div className="row">
+                    <code>{VM_LIST_COMMAND}</code>
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard.writeText(VM_LIST_COMMAND).catch(() => {})}
+                    >
+                      {t("editor.copy")}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
             <label className="field">
               <span>{t("editor.folder")}</span>
               <select value={form.folderId ?? ""} onChange={(e) => set("folderId", e.target.value || null)}>
