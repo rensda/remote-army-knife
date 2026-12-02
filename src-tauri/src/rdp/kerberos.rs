@@ -381,11 +381,15 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_kdc_falls_back_to_ntlm() {
-        let started = std::time::Instant::now();
-        assert_eq!(plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some("127.0.0.1:1")).await, AuthPlan::Ntlm);
+        // 127.0.0.1:1 refuses: at once on macOS, after about 2 s of SYN retries on Windows.
         // 192.0.2.0/24 (TEST-NET-1) is never routed: the connect hangs until the timeout.
-        assert_eq!(plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some("192.0.2.1:88")).await, AuthPlan::Ntlm);
-        assert!(started.elapsed() < KDC_CONNECT_TIMEOUT + Duration::from_secs(2), "bounded by the 3 s timeout");
+        // The timeout bounds each lookup, so each is timed on its own.
+        for kdc in ["127.0.0.1:1", "192.0.2.1:88"] {
+            let started = std::time::Instant::now();
+            assert_eq!(plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some(kdc)).await, AuthPlan::Ntlm, "{kdc}");
+            let took = started.elapsed();
+            assert!(took < KDC_CONNECT_TIMEOUT + Duration::from_secs(2), "{kdc}: {took:?}, bounded by the 3 s timeout");
+        }
     }
 
     #[tokio::test]
