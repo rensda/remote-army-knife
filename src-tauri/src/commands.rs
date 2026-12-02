@@ -529,7 +529,11 @@ pub async fn vault_open_accept_older(
     .await
     .map_err(|_| CommandError::new("vault.io"))?;
     if r.is_ok() {
+        let raised = state.svc().take_format_raised();
         let _ = app.emit("vault-unlocked", ());
+        if raised {
+            let _ = app.emit("vault-format-raised", ());
+        }
     }
     r.map(Some)
 }
@@ -1032,12 +1036,12 @@ pub fn vault_problem_cleared(app: AppHandle, origin: String) {
 }
 
 #[tauri::command(async)]
-pub fn vault_change_password(state: State<'_, AppState>, old: String, new: String) -> Res<()> {
+pub fn vault_change_password(app: AppHandle, state: State<'_, AppState>, old: String, new: String) -> Res<()> {
     let (old, new) = (Zeroizing::new(old), Zeroizing::new(new));
     if !master_password_ok(&new) {
         return Err(CommandError::new("vault.password_too_short"));
     }
-    state.svc().vault_change_password(&old, &new)
+    saving(&app, &state, |svc| svc.vault_change_password(&old, &new))
 }
 
 #[tauri::command(async)]

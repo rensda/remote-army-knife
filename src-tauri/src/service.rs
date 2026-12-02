@@ -1270,14 +1270,14 @@ impl VaultService {
             .expect("an unused name exists")
     }
 
-    /// Forget the decrypted vault (the data key is wiped on drop). Changes that could not
-    /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
-    /// like the vault itself, instead of being lost silently.
     /// Whether a save converted the vault file to format 4 since the last call.
     pub fn take_format_raised(&mut self) -> bool {
         std::mem::take(&mut self.format_raised)
     }
 
+    /// Forget the decrypted vault (the data key is wiped on drop). Changes that could not
+    /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
+    /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
         self.rolled_back = false;
         self.upgrade_declined = false;
@@ -1324,7 +1324,10 @@ impl VaultService {
         let copies: Vec<PathBuf> = std::fs::read_dir(self.recovery_dir())
             .map(|d| d.flatten().map(|e| e.path()).filter(|p| self.vault().is_ok_and(|v| v.shares_key_with(p))).collect())
             .unwrap_or_default();
+        let version_before = self.vault()?.file_version();
         let changed = self.vault_mut()?.change_password(new, kdf);
+        // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
+        self.format_raised |= version_before < FORMAT4 && self.vault()?.file_version() >= FORMAT4;
         // Also after `vault.backup_not_rotated`: the file uses the new key already.
         self.raise_mark();
         if let Err(e) = changed {
@@ -6748,6 +6751,20 @@ mod tests {
         f.svc.vault_change_password("master", "neues-passwort").unwrap();
         assert_eq!(format_version(&p), 4);
         assert!(UnlockedVault::open(&p, "neues-passwort").is_ok());
+    }
+
+    #[test]
+    fn change_password_reports_the_conversion_to_format_4() {
+        // a personal vault below 4 converts silently
+        let mut f = fixture();
+        UnlockedVault::create_at_version(&f.path(), "master", KdfParams::MIN, VaultData::default(), 3).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(format_version(&f.path()), 3);
+        assert!(!f.svc.take_format_raised());
+        f.svc.vault_change_password("master", "neues-passwort").unwrap();
+        assert_eq!(format_version(&f.path()), 4);
+        assert!(f.svc.take_format_raised());
+        assert!(!f.svc.take_format_raised(), "reported once");
     }
 
     #[test]
