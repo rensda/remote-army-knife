@@ -739,10 +739,17 @@ impl VaultService {
     }
 
     /// Where this PC keeps the audit chain mark of the open vault file: [`mark_key`] of the
-    /// file's `vault_id` (as last read or written) and its path.
+    /// file's `vault_id` (as last read or written) and its path. Looked up by the path alone
+    /// ([`Self::audit_mark`]), so a changed `vault_id` does not lose it.
     fn audit_key(&self) -> Option<String> {
         let (v, path) = (self.vault.as_ref()?, self.mark_path.as_deref()?);
         Some(mark_key(v.base().vault_id, path))
+    }
+
+    /// This PC's audit chain mark of the open vault file, by its path under any `vault_id`
+    /// (the file's `vault_id` is whatever its last writer put there).
+    fn audit_mark(&self) -> Option<ChainMark> {
+        self.settings.audit_mark_for_path(self.mark_path.as_deref()?)
     }
 
     /// Plan 13 (spec 9.4): check the audit log of the file as last read or written against
@@ -754,7 +761,7 @@ impl VaultService {
         let Some(key) = self.audit_key() else { return };
         let Some(v) = self.vault.as_ref() else { return };
         let log = &v.base().audit;
-        let status = audit_status(log, self.settings.audit_mark(&key).as_ref());
+        let status = audit_status(log, self.audit_mark().as_ref());
         let tip = log.last().map(ChainMark::of);
         self.audit_warning = AuditWarningDto::of(status);
         if let (ChainStatus::Ok, Some(tip)) = (status, tip) {
@@ -772,7 +779,7 @@ impl VaultService {
         self.vault()?;
         let found = self.audit_warning.clone().ok_or_else(CommandError::invalid)?;
         let key = self.audit_key().ok_or_else(CommandError::invalid)?;
-        let remembered = self.settings.audit_mark(&key).map(|m| m.seq.to_string());
+        let remembered = self.audit_mark().map(|m| m.seq.to_string());
         let was_unsaved = self.unsaved;
         let mut fields = vec![
             audit::plain("mark_seq", None, remembered),
@@ -6439,6 +6446,80 @@ mod tests {
         assert!(log.iter().any(|e| e.seq == mark.seq && e.hash == mark.hash));
         assert_eq!(log.last().unwrap().action, rm_vault::audit::AuditAction::Restored);
         assert_eq!(audit_mark(&f), Some(tip(&f)));
+    }
+
+    #[test]
+    fn changed_vault_id_keeps_the_chain_check() {
+        // Someone with the master password rewrites the log and gives the file a new
+        // `vault_id`: the mark is found by the path, the warning shows, the mark stays.
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        let mark = audit_mark(&f).unwrap();
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        other.data.audit.truncate(1);
+        other.data.vault_id = Some(Uuid::new_v4());
+        let copy = f.vault_dir.join("tampered.rmvault");
+        other.save_as_copy(&copy).unwrap();
+        fs::rename(&copy, f.path()).unwrap();
+        let bytes = fs::read(f.path()).unwrap();
+        assert!(matches!(f.svc.apply_refresh(&bytes, stamp_of(&f)).unwrap(), RefreshOutcome::Updated { .. }));
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        assert_eq!(audit_mark(&f), Some(mark), "the mark does not move to the forged tip");
+        // Also after a save and at the next open.
+        f.svc.session_save(ssh("mail")).unwrap();
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), Some(("markMissing".into(), mark.seq)));
+        assert_eq!(audit_mark(&f), Some(mark));
+    }
+
+    #[test]
+    fn another_vault_at_the_same_path_opens_clean_after_forget_mark() {
+        // A genuinely new vault at the same path: made here, the marks of the old file go at
+        // once; made elsewhere, the rollback check stops it and "Marke vergessen" clears both
+        // marks, so it opens without a false audit alarm.
+        let mut f = team();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        f.svc.vault_lock();
+        fs::remove_file(f.path()).unwrap();
+        f.svc.vault_create(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None, "created here");
+        f.svc.session_save(ssh("a")).unwrap();
+        f.svc.session_save(ssh("b")).unwrap();
+        f.svc.session_save(ssh("c")).unwrap();
+        f.svc.vault_lock();
+
+        fs::remove_file(f.path()).unwrap();
+        let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
+        UnlockedVault::create_with(&f.path(), "master", KdfParams::MIN, data).unwrap();
+        assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+        f.svc.vault_forget_mark(&f.path()).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None, "made elsewhere, mark forgotten on purpose");
+    }
+
+    #[test]
+    fn team_upgrade_carries_the_chain_mark() {
+        // The one legitimate change of `vault_id`: none → one (team upgrade). The log goes
+        // on, so the mark kept for the path checks it and moves to the new tip.
+        let mut f = fixture();
+        let p = f.path();
+        UnlockedVault::create_at_version(&p, "master", KdfParams::MIN, VaultData::default(), 4).unwrap();
+        f.svc.vault_open(&p, "master").unwrap();
+        f.svc.upgrade_declined = true;
+        f.svc.session_save(ssh("web")).unwrap();
+        let before = audit_mark(&f).unwrap();
+        f.svc.upgrade_declined = false;
+        f.svc.session_save(ssh("db")).unwrap_err(); // the team upgrade question
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert!(UnlockedVault::open(&p, "master").unwrap().data.vault_id.is_some());
+        assert_eq!(warning(&f), None);
+        let after = audit_mark(&f).unwrap();
+        assert!(after.seq > before.seq);
+        assert_eq!(after, tip(&f));
     }
 
     #[test]

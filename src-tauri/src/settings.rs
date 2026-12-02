@@ -461,16 +461,29 @@ impl Settings {
         self.audit_marks.retain(|k, _| path_of(k) != canonical);
     }
 
-    /// The audit chain mark `key` ([`mark_key`]); `None` without one or if it does not read.
-    pub fn audit_mark(&self, key: &str) -> Option<ChainMark> {
-        self.audit_marks.get(key).and_then(AuditMarkDto::chain_mark)
+    /// The audit chain mark of the vault file at `canonical` ([`canonical_path`]), looked up
+    /// by the path alone like [`Self::mark_for_path`]: whoever writes the file can give it
+    /// another `vault_id`, which must not make this PC forget what it saw there. The highest
+    /// one kept for that path under any `vault_id`; `None` without one or if none reads.
+    pub fn audit_mark_for_path(&self, canonical: &str) -> Option<ChainMark> {
+        self.audit_marks
+            .iter()
+            .filter(|(k, _)| path_of(k) == canonical)
+            .filter_map(|(_, m)| m.chain_mark())
+            .max_by_key(|m| m.seq)
     }
 
-    /// Set the audit chain mark `key` to `mark`. Returns whether it changed.
+    /// Set the audit chain mark of the file at `key` ([`mark_key`]) to `mark`; the marks of
+    /// the same path under another `vault_id` go (the caller checked the log against the
+    /// mark [`Self::audit_mark_for_path`] found). Returns whether anything changed.
     pub fn set_audit_mark(&mut self, key: String, mark: ChainMark) -> bool {
         let dto = AuditMarkDto::from(mark);
+        let path = path_of(&key).to_string();
+        let before = self.audit_marks.len();
+        self.audit_marks.retain(|k, _| *k == key || path_of(k) != path);
+        let removed = self.audit_marks.len() != before;
         if self.audit_marks.get(&key) == Some(&dto) {
-            return false;
+            return removed;
         }
         self.audit_marks.insert(key, dto);
         true
@@ -989,11 +1002,19 @@ mod tests {
         json["auditMarks"]["|y"] = serde_json::json!({ "seq": 1, "hash": "zz", "atMs": 0 });
         fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
         let mut s = Settings::load(dir.path());
-        assert_eq!(s.audit_mark(&a), Some(mark));
+        let path = r"\\server\team\a.rmvault";
+        assert_eq!(s.audit_mark_for_path(path), Some(mark));
         assert_eq!(s.audit_marks.len(), 2, "an entry that does not read is dropped alone");
-        assert_eq!(s.audit_mark("|y"), None, "a hash that is not hex is no mark");
-        s.forget_marks_of_path(r"\\server\team\a.rmvault");
-        assert_eq!(s.audit_mark(&a), None);
+        assert_eq!(s.audit_mark_for_path("y"), None, "a hash that is not hex is no mark");
+        // Found by the path under any `vault_id`; setting it under another one moves it.
+        let b = mark_key(Some(Uuid::from_u128(2)), path);
+        let higher = ChainMark { seq: 12, ..mark };
+        assert!(s.set_audit_mark(b.clone(), higher));
+        assert_eq!(s.audit_mark_for_path(path), Some(higher));
+        assert!(!s.audit_marks.contains_key(&a), "one mark per path");
+        assert!(s.audit_marks.contains_key("|y"), "other paths keep theirs");
+        s.forget_marks_of_path(path);
+        assert_eq!(s.audit_mark_for_path(path), None);
     }
 
     #[test]
