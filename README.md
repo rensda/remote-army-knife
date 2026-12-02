@@ -1,6 +1,6 @@
 # RAK – Remote Army Knife
 
-A free, open-source connection manager for **SSH, Telnet, SCP/SFTP, RDP and VNC** with tabs,
+A free, open-source connection manager for **SSH, Telnet, serial console, SCP/SFTP, RDP, Hyper-V console and VNC** with tabs,
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one
 encrypted vault file** protected by a master password, so you can carry it anywhere.
 
@@ -22,7 +22,12 @@ encrypted vault file** protected by a master password, so you can carry it anywh
   - Login with NLA/CredSSP.
   - Certificates are checked against a system CA, otherwise a pinned fingerprint.
   - Resolution follows the window; text clipboard; Ctrl+Alt+End for Ctrl+Alt+Del.
+  - With a domain user and a host name, RDP signs in with Kerberos and falls back to NTLM when the domain controller is unreachable. A rejected login is shown as such, without a second try.
+  - Per-PC setting "Kerberos-Server" (`host` or `host:port`); empty means DNS SRV lookup.
+- **Hyper-V console:** the basic console of a VM, over RDP to the host on port 2179. The session holds the VM GUID (`Get-VM | Select-Object Name, Id` on the host, with a copy button in the editor). The certificate is confirmed once per host. Uses Kerberos or NTLM like RDP. The enhanced session is not supported.
+- **Serial console:** a serial port (switches, routers, USB adapters) in the terminal, with line settings such as "9600 8N1", Break (300 ms) and send password in the tab menu. The port is stored per PC, never in the vault, and chosen from a port picker (`/dev/cu.*` on macOS, `COM` on Windows).
 - **VNC**: RFB 3.3–3.8 with ZRLE, an optional SSH tunnel through a stored SSH session, and view-only mode.
+  - Apple Screen Sharing (security type 30) with user and password; macOS machines that offer only type 2 use that. The password is protected against eavesdroppers, the picture is not encrypted, so use the SSH tunnel on untrusted networks.
 - **Vault**
   - Encryption: Argon2id with XChaCha20-Poly1305.
   - Writes are atomic and keep a `.bak` copy.
@@ -35,7 +40,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 - **Signed updates:** RAK checks GitHub for new versions and installs them only after verifying an Ed25519-signed file list, also from the unlock screen. See [Updates](#updates).
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
-- **Session recording (SSH, Telnet):** readable text files named after host and time, stored passwords masked.
+- **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked.
 - **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs (⌘ on macOS).
 - **macOS:** Mac shortcuts with ⌘ (⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab switch tab; in the terminal ⌘C/⌘V/⌘F, while Ctrl+C still goes to the server), Mac-style ⌘ in RDP/VNC (⌘C/V/X/A/Z/F act as Ctrl+…, ⌘ alone opens the Start menu), and a native app menu.
 
@@ -59,7 +64,7 @@ Every release provides:
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.5.1_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.6.0_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt`.
@@ -76,7 +81,7 @@ The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an App
 Check the download against `SHA256SUMS-macos.txt` first:
 
 ```sh
-shasum -a 256 RAK_1.5.1_universal.dmg
+shasum -a 256 RAK_1.6.0_universal.dmg
 ```
 
 Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
