@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1 – 2026-12-02
+
+Updates are reachable before unlocking. Vaults and settings are unchanged.
+
+### Updates
+
+- The unlock screen now offers updates. If the vault was saved by a newer RAK ("This vault was created by a newer version…"), an "Update now…" button appears right below the message. If the start check found a newer version, the screen shows "Version … available" with "View". "Check for updates…" is always there next to "Open other vault…" and "Create new vault…". Before, the updater was reachable only after unlocking, so a vault raised to a newer format by a colleague left no way to update from RAK.
+- The checks are the same as before: signed file list, no downgrade, confirmation in a window of RAK, size and SHA-256 of the download. With no vault unlocked, the installation has nothing to lock or save.
+
+> **Coming from 1.4:** RAK 1.4 has no such button. If 1.4 shows "This vault was created by a newer version…", unlock another vault and use Help → "Check for updates…", or download 1.5.1 from the release page.
+
 ## 1.5.0 – 2026-12-02
 
 Folder tree, change log and XML import/export (plan 13). **The vault format changes to 4: update everyone in the team to 1.5 first.**
