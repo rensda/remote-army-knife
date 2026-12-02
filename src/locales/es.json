@@ -250,6 +250,7 @@
     "refreshed": "Bóveda actualizada (por {{who}}, {{time}})",
     "refreshed_unknown": "Bóveda actualizada ({{time}})",
     "restored": "Restaurado porque aún se usa: {{names}}",
+    "format_raised": "Las versiones anteriores de RAK ya no podrán abrir esta bóveda después.",
     "pending": "Un cambio aún no se ha guardado.",
     "save_again": "Guardar de nuevo",
     "weak_password": "La contraseña maestra es débil: cámbiela, por favor",

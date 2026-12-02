@@ -29,7 +29,7 @@ vi.mock("../api", async (orig) => {
   };
 });
 
-beforeEach(() => useVault.setState({ lastRefresh: null, restored: null }));
+beforeEach(() => useVault.setState({ lastRefresh: null, restored: null, formatRaised: null }));
 
 function show(tab: Partial<Tab>) {
   useVault.setState({ status: { unlocked: true, path: "v", name: "main", recovery: null } });
@@ -181,4 +181,25 @@ test("status bar shows no audit warning for an intact log", () => {
   useTabs.setState({ tabs: [], activeId: null });
   render(<StatusBar onShowAudit={() => {}} />);
   expect(screen.queryByText("Change log: integrity warning")).not.toBeInTheDocument();
+});
+
+test("shows_the_format_raised_notice_for_10_seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const stop = await listenForVaultEvents();
+    await act(async () => {
+      await listeners.get("vault-format-raised")!({ payload: null });
+    });
+    show({});
+    await act(async () => {}); // the auto-lock poll answers
+    const text = "Older RAK versions can no longer open this vault afterwards.";
+    expect(screen.getByText(text)).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(9_000));
+    expect(screen.getByText(text)).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -250,6 +250,7 @@
     "refreshed": "Cassaforte aggiornata (da {{who}}, {{time}})",
     "refreshed_unknown": "Cassaforte aggiornata ({{time}})",
     "restored": "Ripristinato perché ancora in uso: {{names}}",
+    "format_raised": "Le versioni precedenti di RAK non potranno più aprire questa cassaforte in seguito.",
     "pending": "Una modifica non è ancora stata salvata.",
     "save_again": "Salva di nuovo",
     "weak_password": "La password principale è debole: la modifichi, per favore",

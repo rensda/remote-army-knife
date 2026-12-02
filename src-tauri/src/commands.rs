@@ -403,14 +403,19 @@ type Res<T> = Result<T, CommandError>;
 
 /// Run a call that may save the vault. Saving can wait up to 5 s for the write lock, so
 /// every such command is `async` (off the main thread). When a merge brought back deleted
-/// records because something still uses them, every window hears `vault-restored`.
+/// records because something still uses them, every window hears `vault-restored`; when a
+/// save converted the file to format version 4, `vault-format-raised`.
 fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultService) -> Res<T>) -> Res<T> {
     let mut svc = state.svc();
     let result = call(&mut svc);
     let names = if result.is_ok() { svc.take_restored() } else { Vec::new() };
+    let raised = svc.take_format_raised();
     drop(svc);
     if !names.is_empty() {
         let _ = app.emit("vault-restored", serde_json::json!({ "names": names }));
+    }
+    if raised {
+        let _ = app.emit("vault-format-raised", ());
     }
     result
 }

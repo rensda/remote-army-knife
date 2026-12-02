@@ -250,6 +250,7 @@
     "refreshed": "Coffre actualisé (par {{who}}, {{time}})",
     "refreshed_unknown": "Coffre actualisé ({{time}})",
     "restored": "Restauré car encore utilisé : {{names}}",
+    "format_raised": "Les anciennes versions de RAK ne pourront plus ouvrir ce coffre ensuite.",
     "pending": "Une modification n’est pas encore enregistrée.",
     "save_again": "Enregistrer à nouveau",
     "weak_password": "Le mot de passe maître est faible – veuillez le modifier",

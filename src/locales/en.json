@@ -250,6 +250,7 @@
     "refreshed": "Vault refreshed (by {{who}}, {{time}})",
     "refreshed_unknown": "Vault refreshed ({{time}})",
     "restored": "Restored because still in use: {{names}}",
+    "format_raised": "Older RAK versions can no longer open this vault afterwards.",
     "pending": "A change has not been saved yet.",
     "save_again": "Save again",
     "weak_password": "The master password is weak – please change it",

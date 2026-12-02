@@ -44,6 +44,8 @@ interface VaultStore {
   lastRefresh: LastRefresh | null;
   /** Deleted records a save brought back because something still uses them. */
   restored: string[] | null;
+  /** A save converted the vault file to format version 4; a new object for every such save. */
+  formatRaised: { at: number } | null;
   /**
    * The file was found older than the mark and the state in memory is not yet written back.
    * Stays after "Später entscheiden" (the status bar shows it); gone once nothing is waiting
@@ -128,6 +130,7 @@ const CLEARED = {
   rollback: null,
   lastRefresh: null,
   restored: null,
+  formatRaised: null,
   weakPassword: false,
 };
 
@@ -169,6 +172,7 @@ export const useVault = create<VaultStore>((set, get) => {
     rollback: null,
     lastRefresh: null,
     restored: null,
+    formatRaised: null,
     weakPassword: false,
     dismissWeakPassword: () => set({ weakPassword: false }),
     refresh: async () => {
@@ -234,6 +238,8 @@ export function listenForVaultEvents(): Promise<() => void> {
       await useVault.getState().refresh().catch(() => {});
       useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
     }),
+    // A save wrote format version 4 over an older file: older RAK versions refuse it now.
+    listen("vault-format-raised", () => useVault.setState({ formatRaised: { at: Date.now() } })),
     listen("vault-password-changed", () => useVault.setState({ saveProblem: "password", problemWho: null })),
     // The background poll found an older file; the core kept the newer state in memory.
     listen<{ file: number; mark: number } | null>("vault-rolled-back", async (e) => {

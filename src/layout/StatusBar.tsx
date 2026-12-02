@@ -39,6 +39,7 @@ export default function StatusBar({
   const { status } = useVault();
   const refreshed = useBriefly(useVault((s) => s.lastRefresh));
   const restored = useBriefly(useVault((s) => s.restored));
+  const formatRaised = useBriefly(useVault((s) => s.formatRaised));
   // A change waits in the core with its dialog closed: until saved, offer to save it again.
   const problemOpen = useVault((s) => s.saveProblem !== null);
   const answer = useVault((s) => s.answer);
@@ -177,6 +178,7 @@ export default function StatusBar({
       {warn && <span className="warn-text">{warn}</span>}
       {refreshLine && <span role="status">{refreshLine}</span>}
       {restored && <span role="status">{t("status.restored", { names: restored.join(", ") })}</span>}
+      {formatRaised && <span role="status">{t("status.format_raised")}</span>}
       {rolledBackPending && (
         <>
           <span className="warn-text">{saveError ? t(errorKey(saveError)) : t("status.rollback_pending")}</span>

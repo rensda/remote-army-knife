@@ -107,6 +107,9 @@ pub struct VaultService {
     format4_accepted: bool,
     /// The last audit check of the open vault failed (plan 13); see [`Self::check_audit`].
     audit_warning: Option<AuditWarningDto>,
+    /// A save converted the vault file from below format 4 to 4 (older RAK versions can no
+    /// longer open it), until [`Self::take_format_raised`].
+    format_raised: bool,
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
     /// Deleted records that saves brought back because something still uses them (names),
@@ -517,6 +520,7 @@ impl VaultService {
             conflicts: Vec::new(),
             restored: Vec::new(),
             mark_path: None,
+            format_raised: false,
             picked_backup: None,
             bound_scope: None,
             import_pending: None,
@@ -592,9 +596,11 @@ impl VaultService {
     ) -> Result<(), (CommandError, bool)> {
         let Some(v) = self.vault.as_mut() else { return Err((CommandError::locked(), false)) };
         let id_before = v.data.vault_id;
+        let version_before = v.file_version();
         let result = write(v);
         match result {
             Ok(outcome) => {
+                self.format_raised |= version_before < FORMAT4 && v.file_version() >= FORMAT4;
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.rolled_back = false;
@@ -1267,12 +1273,18 @@ impl VaultService {
     /// Forget the decrypted vault (the data key is wiped on drop). Changes that could not
     /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
     /// like the vault itself, instead of being lost silently.
+    /// Whether a save converted the vault file to format 4 since the last call.
+    pub fn take_format_raised(&mut self) -> bool {
+        std::mem::take(&mut self.format_raised)
+    }
+
     pub fn vault_lock(&mut self) {
         self.rolled_back = false;
         self.upgrade_declined = false;
         self.upgrade_pending = false;
         self.format4_pending = false;
         self.format4_accepted = false;
+        self.format_raised = false;
         self.audit_warning = None;
         self.conflicts.clear();
         self.restored.clear();
@@ -6660,6 +6672,32 @@ mod tests {
         assert!(v.data.vault_id.is_some());
         assert_eq!(v.data.sessions.len(), 1);
         assert!(!f.svc.vault_status().unsaved);
+    }
+
+    #[test]
+    fn format_raised_reported_once() {
+        // a file already at 4 is never reported
+        let mut f = team();
+        assert_eq!(format_version(&f.path()), 4);
+        f.svc.folder_save(None, None, "Server".into(), None, None).unwrap();
+        assert!(!f.svc.take_format_raised());
+        // a team file at 3: asked first, reported once after the conversion
+        let mut f = team_v3();
+        assert!(!f.svc.take_format_raised());
+        assert_eq!(f.svc.folder_save(None, None, "Server".into(), None, None).unwrap_err().code, "vault.format4_question");
+        assert!(!f.svc.take_format_raised(), "nothing written yet");
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&f.path()), 4);
+        assert!(f.svc.take_format_raised());
+        assert!(!f.svc.take_format_raised(), "reported once");
+        f.svc.folder_save(None, None, "Clients".into(), None, None).unwrap();
+        assert!(!f.svc.take_format_raised(), "already version 4");
+        // a report not yet taken does not survive locking
+        let mut f = team_v3();
+        let _ = f.svc.folder_save(None, None, "A".into(), None, None);
+        f.svc.vault_format4_upgrade(true).unwrap();
+        f.svc.vault_lock();
+        assert!(!f.svc.take_format_raised(), "reset on lock");
     }
 
     #[test]

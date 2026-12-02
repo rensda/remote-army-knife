@@ -250,6 +250,7 @@
     "refreshed": "Tresor aktualisiert (von {{who}}, {{time}})",
     "refreshed_unknown": "Tresor aktualisiert ({{time}})",
     "restored": "Wiederhergestellt, weil noch verwendet: {{names}}",
+    "format_raised": "Ältere RAK-Versionen können diesen Tresor danach nicht mehr öffnen.",
     "pending": "Eine Änderung ist noch nicht gespeichert.",
     "save_again": "Erneut speichern",
     "weak_password": "Das Master-Passwort ist schwach – bitte ändern",
