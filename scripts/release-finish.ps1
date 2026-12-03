@@ -119,7 +119,7 @@ $armDir = Join-Path $root "dist-release\$Version-arm64"
 $macDir = Join-Path $root "dist-release\$Version-macos"
 # Per folder: its own release files (the Windows folder also gets the signed manifest).
 $folders = @(
-    @{ Dir = $winDir; Label = "dist-release\$Version"; Allowed = ($winFiles + $manifestFiles) },
+    @{ Dir = $winDir; Label = "dist-release\$Version"; Allowed = ($allFiles + $manifestFiles) },  # all 20 land here first, then ARM64/macOS files move out
     @{ Dir = $armDir; Label = "dist-release\$Version-arm64"; Allowed = $armFiles },
     @{ Dir = $macDir; Label = "dist-release\$Version-macos"; Allowed = $macFiles }
 )
@@ -246,11 +246,11 @@ if ($runs.Code -eq 0) {
         }
     } catch { }
 }
-if (-not $shown) { Write-Host "WARNUNG: kein release.yml-Lauf für $tag gefunden; die Zeile „DMG SHA-256“ im Log des Jobs build-macos selbst nachsehen." }
+if (-not $shown) { Write-Host "WARNUNG: kein release.yml-Lauf für $tag gefunden; die Zeile `„DMG SHA-256`“ im Log des Jobs build-macos selbst nachsehen." }
 Write-Host ""
 Write-Host "DMG SHA-256 (attestiert, SHA256SUMS-macos.txt):"
 Write-Host "    $($verified["RAK_${Version}_arm64.dmg"])"
-Write-Host "rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen."
+Write-Host "rak-sign fragt gleich nach demselben Wert; mit der Zeile `„DMG SHA-256`“ im Log des Jobs build-macos des Release-Laufs vergleichen."
 Write-Host ""
 
 # rak-sign reads the password and its "ja" from this terminal: no capture, no redirection.

@@ -178,7 +178,7 @@ Check "finish_publishes_20_files" $r { param($r)
     $r.Code -eq 0 -and $r.Signed -and $up -ge 0 -and $ed -gt $up -and $verifies.Count -eq 20 -and
         ([regex]::Matches($dl, "--pattern ")).Count -eq 20 -and $r.Out -like "*alle 17 Dateien passen*" -and
         $r.Served.Count -eq 22 -and $r.Served -ccontains "update-manifest.json" -and $r.Served -ccontains "update-manifest.json.sig" -and
-        $r.Out -like "*Zeile*DMG SHA-256*build-macos*" -and
+        $r.Out -clike "*Zeile ?DMG SHA-256? im Log des Jobs build-macos des Release-Laufs*" -and
         @($verifies | Where-Object { ($_ -join " ") -notmatch "--signer-workflow rensda/remote-army-knife/\.github/workflows/release\.yml" -or
             ($_ -join " ") -notmatch "--source-ref refs/tags/v1\.2\.3" -or ($_ -join " ") -notmatch "--repo rensda/remote-army-knife" -or
             ($_ -join " ") -notmatch "--source-digest [0-9a-f]{40}" }).Count -eq 0
@@ -318,6 +318,16 @@ $r = (Invoke-Case { param($c)
 })[0]
 Check "finish_refuses_foreign_files_in_the_arm64_folder" $r { param($r)
     (Test-Stopped $r "nicht leer") -and (Find-Call $r "release download") -lt 0 -and $r.Prompts.Count -eq 0
+}
+
+$r = (Invoke-Case { param($c)
+    # An interrupted download: all 20 files (and a stray manifest) are still in the x64 folder.
+    $d = Join-Path $c.Repo "dist-release\1.2.3"; New-Item -ItemType Directory $d | Out-Null
+    foreach ($f in Get-ChildItem $c.Serve) { Copy-Item $f.FullName $d }
+})[0]
+Check "finish_cleans_an_interrupted_download" $r { param($r)
+    $r.Code -eq 0 -and $r.Signed -and @($r.Prompts | Where-Object { $_ -like "*dist-release*" }).Count -eq 1 -and
+        $r.Out -notlike "*Fremdes*" -and (Find-Call $r "release edit v$v --draft=false --latest") -ge 0
 }
 
 if ($failures -gt 0) { Write-Host "$failures failed"; exit 1 }
