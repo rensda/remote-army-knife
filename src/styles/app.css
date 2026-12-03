@@ -1276,24 +1276,22 @@ table.audit-table td {
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
-[data-os="mac"] .switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 2px; }
 [data-os="mac"] .switch input:checked + .switch-track { background: var(--accent); }
-[data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 16px; }
-[data-os="mac"] .switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 16px; }
+[data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 14px; }
 
 .segmented {
   display: inline-flex;
   padding: 2px;
   gap: 2px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--input);
+  border-radius: 7px;
+  background: var(--panel);
 }
 .segmented-option {
   padding: 3px 12px;
   border: 0;
-  border-radius: calc(var(--radius) - 2px);
-  background: transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--panel) 93%, var(--fg));
   color: var(--fg);
   font: inherit;
   cursor: pointer;
@@ -1305,6 +1303,7 @@ table.audit-table td {
 
 [data-os="mac"] .segmented { background: var(--border); border-color: transparent; border-radius: 8px; }
 [data-os="mac"] .segmented-option { border-radius: 6px; }
+[data-os="mac"] .segmented-option { background: transparent; }
 [data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) { background: transparent; }
 [data-os="mac"] .segmented-option.is-selected {
   background: #fff;
