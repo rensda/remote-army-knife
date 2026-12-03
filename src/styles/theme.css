@@ -141,7 +141,7 @@ button {
 input,
 textarea,
 select {
-  background: var(--panel);
+  background: var(--input);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 8px;
@@ -156,8 +156,59 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
+/* Text boxes and selects. Windows: 1 px muted bottom line, 2 px accent when focused (as PWGen).
+   Mac: 3 px accent ring at 35 % when focused. :where() keeps the selector as light as `input`. */
+input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"])),
+textarea,
+select {
+  border-bottom-color: var(--muted);
+}
+
+input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"])):focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+[data-os="mac"] input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"])),
+[data-os="mac"] textarea,
+[data-os="mac"] select {
+  border-bottom-color: var(--border);
+}
+
+[data-os="mac"] input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"])):focus,
+[data-os="mac"] textarea:focus,
+[data-os="mac"] select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* The two remaining tick boxes (confirmations, not settings): rounded 4 px, accent fill. */
+.check input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  background: var(--input);
+  cursor: pointer;
+}
+
+.check input[type="checkbox"]:checked {
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+  border-color: var(--accent);
+}
+
+/* Buttons. Neutral: --panel with a border. Primary: accent with white text.
+   The fill goes through --btn-bg so link-like buttons (`background: none` elsewhere) stay flat on hover.
+   Windows hover/pressed as PWGen FluentButton (primary +12 % white / +15 % black); Mac pressed a bit darker. */
 button {
-  background: var(--panel-2);
+  --btn-bg: var(--panel);
+  background: var(--btn-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 12px;
@@ -165,9 +216,29 @@ button {
 }
 
 button.primary {
-  background: var(--accent);
+  --btn-bg: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
+}
+
+:root:not([data-os="mac"]) button:hover:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--panel) 94%, var(--fg));
+}
+:root:not([data-os="mac"]) button:active:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--panel) 88%, var(--fg));
+}
+:root:not([data-os="mac"]) button.primary:hover:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--accent) 88%, white);
+}
+:root:not([data-os="mac"]) button.primary:active:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--accent) 85%, black);
+}
+
+[data-os="mac"] button:active:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--panel) 90%, var(--fg));
+}
+[data-os="mac"] button.primary:active:not(:disabled) {
+  --btn-bg: color-mix(in srgb, var(--accent) 88%, black);
 }
 
 button:disabled {

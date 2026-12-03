@@ -11,14 +11,14 @@
 .screen-card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   padding: 24px;
   width: 100%;
   max-width: 460px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 8px 30px rgb(0 0 0 / 0.12);
+  box-shadow: var(--shadow);
 }
 
 .screen-card h1 {
@@ -136,7 +136,8 @@ button.link {
 .modal {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
   padding: 20px;
   max-width: 100%;
   max-height: 100%;
@@ -144,6 +145,22 @@ button.link {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Windows 11: the buttons sit in a footer band on --bg, edge to edge. */
+:root:not([data-os="mac"]) .modal > .actions:not(.secondary):not(.column) {
+  margin: 8px -20px -20px;
+  padding: 12px 20px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+/* Mac: one sheet; the form sections are inset rounded groups (like .formStyle(.grouped)). */
+[data-os="mac"] .modal .dialog-form,
+[data-os="mac"] .modal .editor-body {
+  background: var(--panel-2);
+  border-radius: 8px;
+  padding: 12px;
 }
 
 .modal h2 {
@@ -185,11 +202,12 @@ button.link {
   flex-direction: column;
 }
 
+/* In-window menu bar: Windows only (on the Mac the native menu bar replaces it). */
 .menubar {
   display: flex;
   gap: 2px;
   padding: 2px 6px;
-  background: var(--panel);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -202,7 +220,7 @@ button.link {
 
 .menubar > button:hover,
 .menubar > button.open {
-  background: var(--panel-2);
+  background: var(--selected);
 }
 
 .main-body {
@@ -220,7 +238,7 @@ button.link {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
+  background: var(--sidebar);
   padding: 8px 6px;
   gap: 8px;
 }
@@ -240,6 +258,7 @@ button.link {
 }
 
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -255,6 +274,30 @@ button.link {
 
 .tree-row.selected {
   background: var(--selected);
+}
+
+/* Windows: selected row = --selected pill with a 3 px accent bar on the left. */
+:root:not([data-os="mac"]) .tree-row.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Mac: radius 5; accent fill with white text while the tree has focus, --selected otherwise. */
+[data-os="mac"] .tree-row {
+  border-radius: 5px;
+}
+[data-os="mac"] .tree:focus-within .tree-row.selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+[data-os="mac"] .tree:focus-within .tree-row.selected .twisty {
+  color: var(--accent-fg);
 }
 
 .tree-row.drop {
@@ -308,7 +351,7 @@ button.link {
 
 .tabbar {
   display: flex;
-  background: var(--panel-2);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   flex: none;
@@ -325,9 +368,11 @@ button.link {
   cursor: default;
 }
 
+/* Active tab: --panel with rounded top corners; the accent line stays on top. */
 .tab.active {
-  background: var(--term-bg);
-  color: #fff;
+  background: var(--panel);
+  color: var(--fg);
+  border-radius: var(--radius) var(--radius) 0 0;
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
@@ -380,7 +425,7 @@ button.link {
   display: flex;
   gap: 16px;
   padding: 3px 10px;
-  background: var(--panel);
+  background: var(--bg);
   border-top: 1px solid var(--border);
   color: var(--muted);
   font-size: 12px;
@@ -405,9 +450,13 @@ button.link {
   min-width: 200px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 4px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  box-shadow: var(--shadow);
+}
+
+[data-os="mac"] .context-menu {
+  border-radius: 6px;
 }
 
 .context-menu button {
@@ -426,6 +475,13 @@ button.link {
 .context-menu button:focus-visible {
   background: var(--selected);
   outline: none;
+}
+
+/* Mac: the highlighted item is accent with white text. */
+[data-os="mac"] .context-menu button:hover:not(:disabled),
+[data-os="mac"] .context-menu button:focus-visible {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .context-menu button.danger {
@@ -1216,6 +1272,7 @@ table.audit-table td {
 /* ---------- controls ---------- */
 
 .switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
