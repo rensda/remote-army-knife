@@ -2,7 +2,7 @@ name: Release
 
 # Builds the Windows (x64 and ARM64) and macOS release files from a v* tag on main, attests every file
 # (build provenance, Sigstore) and creates a DRAFT release. Publishing and the update
-# signature happen locally (scripts/release-finish.ps1, rak-sign); no key reaches GitHub.
+# signature happen locally (scripts/release-finish.mjs, rak-sign); no key reaches GitHub.
 # workflow_dispatch with dry_run (the default) builds all three platforms and runs the MSI
 # install acceptance, but attests nothing and creates no draft.
 #
@@ -542,4 +542,4 @@ jobs:
           set -euo pipefail
           gh release create "$TAG" --draft --verify-tag --title "RAK $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" release/windows/* release/windows-arm64/* release/macos/*
           echo "### Draft release $TAG created" >> "$GITHUB_STEP_SUMMARY"
-          echo "Run scripts/release-finish.ps1 locally to verify, sign and publish." >> "$GITHUB_STEP_SUMMARY"
+          echo "Run npm run release:finish locally to verify, sign and publish." >> "$GITHUB_STEP_SUMMARY"
