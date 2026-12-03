@@ -701,4 +701,28 @@ mod tests {
             Err(UpdateError::TooLarge)
         );
     }
+
+    #[test]
+    fn too_many_legacy_assets_is_too_large() {
+        let assets: Vec<String> = (0..65)
+            .map(|i| asset(&format!("a{i}.msi"), "windows-msi", Some("en-US")))
+            .collect();
+        let files = [file("f.msi", "windows-msi", "x64", Some("en-US"))];
+        let json = format!(
+            r#"{{"format":2,"product":"{PRODUCT}","version":"1.4.0","released":"2026-12-01","notes":"n","assets":[{}],"files":[{}]}}"#,
+            assets.join(","),
+            files.join(",")
+        );
+        let sig = sign_manifest(json.as_bytes(), &key_a());
+        assert_eq!(
+            verify_manifest(
+                json.as_bytes(),
+                sig.as_bytes(),
+                &pubs(),
+                "v1.4.0",
+                &running("1.3.0")
+            ),
+            Err(UpdateError::TooLarge)
+        );
+    }
 }
