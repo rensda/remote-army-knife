@@ -256,7 +256,7 @@ impl Acknowledgements {
 /// there now: its `before_hash` is the stored hash of the entry right before the break (the
 /// chain up to it was found intact, so that hash covers all of them). For a break at the
 /// first entry it is the anchor of a logged prune the break follows (`anchor_seq` is one
-/// below it and the anchor is what the entry links to: the entries before were pruned since), or none when the break was the first
+/// below it: the entries before were pruned since), or none when the break was the first
 /// entry of the log already. A history rewritten before an acknowledged break is reported again.
 fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, mark_seq: u64) -> bool {
     let Some(at) = log.get(pos) else { return false };
@@ -264,7 +264,7 @@ fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, m
     let before = pos.checked_sub(1).map(|i| audit::hex(&log[i].hash));
     let anchors: Vec<String> = if pos == 0 {
         audit::prune_anchors(log)
-            .filter(|(seq, hash)| seq.checked_add(1) == Some(at.seq) && *hash == at.prev)
+            .filter(|(seq, _)| seq.checked_add(1) == Some(at.seq))
             .map(|(_, hash)| audit::hex(&hash))
             .collect()
     } else {
@@ -7417,12 +7417,38 @@ mod tests {
         let (mut log, mark, removed) = acknowledged_break_log(4);
         audit::chain(&mut log, vec![pruned_entry(removed.last().unwrap().seq, &"00".repeat(32))], "alice", 3_000);
         assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
-        // Nor does a Pruned entry with the right hash that the first entry does not link to.
-        let (mut log, mark, removed) = acknowledged_break_log(4);
-        let last = removed.last().unwrap();
-        log[0].prev = [7; 32];
-        audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
-        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+    }
+
+    #[test]
+    fn acknowledged_link_break_survives_pruning_of_its_predecessor() {
+        // Entry 101 is rewritten with its hash recomputed: entry 102 no longer links to it.
+        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let mut log = Vec::new();
+        audit::chain(&mut log, (0..1_100).map(pend).collect(), "alice", 1_000);
+        log[100].name = "umgeschrieben".into();
+        log[100].hash = audit::entry_hash(&log[100]);
+        assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 102 });
+        let ack = PendingEntry {
+            action: AuditAction::CheckAcknowledged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![
+                audit::plain("found", None, Some("broken".into())),
+                audit::plain("found_seq", None, Some("102".into())),
+                audit::plain("before_hash", None, Some(audit::hex(&log[100].hash))),
+            ],
+            note: None,
+        };
+        audit::chain(&mut log, vec![ack], "alice", 2_000);
+        let mark = ChainMark::of(log.last().unwrap());
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        // RAK's own prune removes seq 1..=101, so the break is at the first entry.
+        let policy = audit::AuditPolicy { max_entries: 1_000, ..audit::AuditPolicy::default() };
+        let pruned = audit::prune(&mut log, &policy, 3_000).expect("pruned");
+        assert_eq!(log[0].seq, 102);
+        audit::chain(&mut log, vec![pruned], "alice", 3_000);
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
     }
 
     #[test]
