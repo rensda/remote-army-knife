@@ -169,10 +169,11 @@ From version 1.4 RAK can update itself.
   is reported as "The new version could not be verified." and never installed.
 - **Your CPU:** the signed list names each file with its platform (Windows x64, Windows ARM64,
   macOS arm64), and RAK picks the file for the native CPU of the PC, not for the CPU it is running
-  as. An x64 RAK on a Windows 11 ARM64 PC therefore switches to the native ARM64 version with its
-  next update after this release (the install question says so), and the ARM64 installer replaces
+  as. An x64 RAK 1.7 or newer on a Windows 11 ARM64 PC therefore switches to the native ARM64
+  version with its next update (the install question says so), and the ARM64 installer replaces
   the x64 one: exactly one RAK stays installed. Copies on 1.4 to 1.6 keep working; they only ever
-  see the x64 Windows files.
+  see the x64 Windows files, so on an ARM64 PC they first update to x64 1.7 and switch to ARM64
+  with the following update. Or install the ARM64 MSI by hand.
 - **Install:** "Install now" asks once more in a window of RAK itself. On Windows RAK then downloads
   the MSI in your UI language, starts the installer (Windows asks for administrator rights as
   usual), locks the vault, closes all connections and quits. Unsaved changes end up in the recovery
@@ -182,8 +183,9 @@ From version 1.4 RAK can update itself.
   replaces the files next to `RAK.exe`. The update dialog shows the name and the signed SHA-256 of
   the ZIP that matches your CPU. After the download, compare it with
   `Get-FileHash .\<name>.zip -Algorithm SHA256`.
-- **Macs on 1.6:** the Mac versions up to 1.6 get only a link once and download the arm64 DMG by
-  hand, a single time. From then on RAK updates itself as described above. Intel Macs stay on 1.6.1.
+- **Macs on 1.6:** RAK 1.6 on a Mac shows only a link to this release. Download
+  `RAK_<v>_arm64.dmg` by hand once; from then on RAK updates itself as described above. Intel
+  Macs stay on 1.6.1.
 - **Coming from 1.3:** RAK 1.3 and older have no updater. Install 1.4 once by hand; from then on
   RAK offers the next versions itself.
 - **Limits:**
@@ -307,8 +309,8 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
-  on every push and pull request (Windows x64, Windows ARM64 and macOS), and once a week even without changes;
-  Dependabot proposes updates, which are merged only by hand.
+  on every push and pull request (Windows x64, Windows ARM64 and macOS), and once a week
+  even without changes; Dependabot proposes updates, which are merged only by hand.
 - Updates are installed only with a valid Ed25519 signature from a key that never leaves the
   maintainer's PC. From the first CI-built release on, every file also carries a build provenance
   attestation, see [Verify a download](#verify-a-download).
@@ -351,8 +353,8 @@ build tools" and "C++ Clang Compiler for Windows" (the script finds clang throug
 
 ### macOS
 
-Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust with the Apple Silicon target,
-Node.js ≥ 22, and the same cargo tools as above:
+Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust with the Apple Silicon
+target, Node.js ≥ 22, and the same cargo tools as above:
 
 ```sh
 rustup target add aarch64-apple-darwin
@@ -381,7 +383,9 @@ release.
 
 The workflows (in `.github/workflows/`):
 
-- `ci.yml` runs `npm run check` on Windows x64 and macOS for every push to `main` and every pull request. On `windows-11-arm` it runs the unit tests natively (`check-windows-arm64`) and builds the ARM64 MSI (`msi-windows-arm64`).
+- `ci.yml` runs `npm run check` on Windows x64 and macOS for every push to `main` and every pull
+  request. On `windows-11-arm` it runs the full `npm run check` natively (`check-windows-arm64`) and
+  builds the ARM64 MSI (`msi-windows-arm64`).
 - `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every Monday at 05:00 UTC (and on
   demand). It opens or updates one issue labelled `security-audit`; a person closes it.
 - `release.yml` builds and attests a release (below). It creates only a draft.

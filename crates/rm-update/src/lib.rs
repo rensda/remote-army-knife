@@ -9,6 +9,10 @@ pub mod keys;
 /// Product identifier every manifest must carry.
 pub const PRODUCT: &str = "app.rak.remote-army-knife";
 /// Manifest format this reader understands.
+///
+/// Stability: later formats must never remove or retype fields of `Manifest`, `Asset` or `File`,
+/// only add optional ones (`#[serde(default)]`). A 1.7 client rejects the whole manifest when a
+/// required field is missing, even when `format` is above this value, where it should show a link.
 pub const FORMAT: u32 = 2;
 pub const MAX_MANIFEST_BYTES: usize = 65536;
 pub const MAX_SIG_BYTES: usize = 1024;
@@ -62,6 +66,10 @@ pub enum Arch {
 }
 
 /// One release file with its architecture (format 2 `files` list).
+///
+/// Stability: never remove or retype these fields in later formats, only add optional ones
+/// (`#[serde(default)]`); a 1.7 client rejects the whole manifest when a required field is
+/// missing, even when `format` is above 2, where it should show a link.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct File {
     pub name: String,

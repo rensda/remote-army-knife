@@ -33,7 +33,8 @@ $logRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempP
 $logDir = Join-Path $logRoot "accept-logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
-# Runs msiexec and returns the exit code (0 and 3010 are success; 3010 only gets a note).
+# Runs msiexec; returns nothing. Exit code 0 and 3010 are success (3010 only gets a note),
+# any other exit code calls Fail, which exits the script.
 function Invoke-Msi([string]$step, [string[]]$msiArgs, [string]$logName) {
     $log = Join-Path $logDir $logName
     $argList = @($msiArgs) + @("/qn", "/l*v", ('"' + $log + '"'))

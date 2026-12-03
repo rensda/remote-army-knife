@@ -11,7 +11,7 @@
 
 ## Download (Windows ARM64)
 
-For Windows 11 on ARM PCs. An x64 RAK on such a PC switches to this native version with its next update.
+For Windows 11 on ARM PCs. An x64 RAK 1.7 or newer on such a PC switches to this native version with its next update; RAK 1.4 to 1.6 first update to x64 {{version}} (or install the ARM64 MSI by hand).
 
 | File | What it is |
 |------|------------|

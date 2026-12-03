@@ -224,7 +224,7 @@ mod tests {
         }
     }
 
-    /// Writes fake release files plus a SUMS file into `dir`; returns the SUMS text.
+    /// Writes fake release files plus a SUMS file into `dir`; returns nothing.
     fn write_release(dir: &Path, names: &[String], sums_name: &str) {
         fs::create_dir_all(dir).unwrap();
         let mut sums = String::new();
