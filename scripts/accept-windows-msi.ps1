@@ -84,6 +84,16 @@ if ($oldHash.ToLowerInvariant() -ne $OldSha256.Trim().ToLowerInvariant()) {
     Fail "1 install old" "SHA-256 of the old MSI is $oldHash, expected $OldSha256"
 }
 Install-Msi "1 install old" $OldMsi "1-install-old.log"
+# The old product must be registered under the upgrade code from tauri.conf.json, or the
+# later "one product" checks would prove nothing (a second product could sit beside it).
+$old = Get-Products
+if ($old.Count -ne 1) {
+    Fail "1 install old" "expected exactly 1 product for upgrade code $upgradeCode after installing the old MSI, found $($old.Count)"
+}
+if ($old[0].Version -ne "1.6.1") {
+    Fail "1 install old" "old product version is $($old[0].Version), expected 1.6.1"
+}
+$oldCode = $old[0].Code
 Write-Host "step 1 ok: old MSI installed"
 
 # Step 2: ARM64 MSI over it.
@@ -92,6 +102,8 @@ Write-Host "step 2 ok: ARM64 MSI installed over the old version"
 
 # Step 3: one product, new version, ARM64 binary.
 $product = Assert-OneProduct "3 check result"
+$state = (New-Object -ComObject WindowsInstaller.Installer).ProductState($oldCode)
+if ($state -eq 5) { Fail "3 old product removed" "old product $oldCode is still installed" }
 Assert-Arm64Exe "3 check result"
 Write-Host "step 3 ok: one product $($product.Code) version $($product.Version), RAK.exe is ARM64"
 

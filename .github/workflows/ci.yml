@@ -105,6 +105,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Right after checkout, before any build code runs, so nothing can shadow gh while GH_TOKEN is set.
+      - name: Download the old 1.6.1 MSI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.6.1 --repo rensda/remote-army-knife --pattern RAK_1.6.1_x64_en-US.msi --dir "$env:RUNNER_TEMP\old-msi"
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -130,13 +138,6 @@ jobs:
       - name: Build the ARM64 MSIs
         shell: pwsh
         run: cargo tauri build --target aarch64-pc-windows-msvc
-      - name: Download the old 1.6.1 MSI
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v1.6.1 --repo rensda/remote-army-knife --pattern RAK_1.6.1_x64_en-US.msi --dir "$env:RUNNER_TEMP\old-msi"
-          if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
       - name: Install acceptance
         shell: pwsh
         run: |
