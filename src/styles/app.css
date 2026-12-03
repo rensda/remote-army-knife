@@ -1256,10 +1256,10 @@ table.audit-table td {
   transform: translateY(-50%);
   transition: left 0.12s, width 0.12s, height 0.12s, background 0.12s;
 }
-.switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 3px; }
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 3px; }
 .switch input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
 .switch input:checked + .switch-track::after { background: var(--accent-fg); left: 22px; }
-.switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 21px; }
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 21px; }
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 [data-os="mac"] .switch-track {
