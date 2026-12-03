@@ -56,6 +56,7 @@ test("locked without tabs shows only the unlock screen", async () => {
   render(<App />);
   expect(await screen.findByText("Unlock vault")).toBeInTheDocument();
   expect(document.querySelector(".main-window")).toBeNull();
+  expect(document.querySelector(".mac-drag-strip")).toBeNull();
 });
 
 describe("native Mac menu", () => {
@@ -88,6 +89,11 @@ describe("native Mac menu", () => {
     const un = await listenAppMenu();
     return un;
   }
+
+  test("every_locked_screen_has_a_drag_strip", async () => {
+    await lockedWelcome();
+    expect(document.querySelector(".mac-drag-strip")).toHaveAttribute("data-tauri-drag-region");
+  });
 
   test("locked_model_has_about_updates_and_the_start_screen_vault_items", async () => {
     const un = await lockedWelcome();

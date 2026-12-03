@@ -5,6 +5,7 @@ import ConflictDialog from "./components/ConflictDialog";
 import { AboutDialog } from "./dialogs/SimpleDialogs";
 import UpdateDialog from "./dialogs/UpdateDialog";
 import LockHolderNotice from "./components/LockHolderNotice";
+import MacDragStrip from "./layout/MacDragStrip";
 import MainWindow from "./layout/MainWindow";
 import { lockedAppMenu, publishAppMenu } from "./lib/appMenu";
 import { isMac } from "./lib/platform";
@@ -108,7 +109,12 @@ export default function App() {
         />
       );
     }
-    lockScreen = <div className="screen">{content}</div>;
+    lockScreen = (
+      <>
+        {isMac() && <MacDragStrip floating />}
+        <div className="screen">{content}</div>
+      </>
+    );
   }
 
   // Open tabs keep their connections while locked: the main window stays mounted, but

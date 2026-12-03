@@ -1379,3 +1379,71 @@ table.audit-table td {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 [data-os="mac"][data-theme="dark"] .segmented-option.is-selected { background: #636366; color: #fff; }
+
+/* ---------- Mac overlay title bar: toolbar and drag strips ---------- */
+.mac-toolbar,
+.mac-drag-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  background: var(--panel-2);
+  user-select: none;
+}
+
+.mac-toolbar {
+  height: 52px;
+  padding: 0 12px 0 84px; /* room for the traffic lights */
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mac-drag-strip {
+  height: 28px;
+  padding: 0 12px 0 84px;
+  justify-content: flex-end;
+}
+
+.mac-drag-strip.floating {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: transparent;
+}
+
+.mac-toolbar-spacer {
+  flex: 1;
+  align-self: stretch;
+}
+
+.mac-test-build {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  padding: 0 8px;
+}
+
+.mac-tool {
+  width: 32px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mac-tool:hover:not(:disabled),
+.mac-tool[aria-pressed="true"] {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--panel-2) 85%, var(--fg));
+}
+
+.mac-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

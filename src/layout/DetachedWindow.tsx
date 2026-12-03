@@ -11,6 +11,7 @@ import { useTabs, type Tab } from "../stores/tabs";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
+import MacDragStrip from "./MacDragStrip";
 import PromptLayer from "./PromptLayer";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
@@ -104,6 +105,7 @@ export default function DetachedWindow() {
 
   return (
     <div className="main-window detached-window">
+      {isMac() && <MacDragStrip />}
       <main className="tab-area">
         <TabBar onTabContextMenu={openTabMenu} />
         <div className="tab-content" inert={locked || undefined}>

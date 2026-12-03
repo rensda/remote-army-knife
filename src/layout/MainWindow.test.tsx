@@ -10,8 +10,14 @@ import { listen } from "@tauri-apps/api/event";
 import { __resetAppMenuForTests, listenAppMenu } from "../lib/appMenu";
 import type { AppMenuModel } from "../types";
 
+const winState = vi.hoisted(() => ({ fullscreen: false, title: "RAK" }));
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ close: vi.fn(), setFullscreen: vi.fn(), isFullscreen: async () => false }),
+  getCurrentWindow: () => ({
+    close: vi.fn(),
+    setFullscreen: vi.fn(),
+    isFullscreen: async () => winState.fullscreen,
+    title: async () => winState.title,
+  }),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => null),
@@ -632,6 +638,35 @@ describe("native Mac menu bridge", () => {
     render(<MainWindow {...mainProps} locked />);
     await new Promise((r) => setTimeout(r, 10));
     expect(api.appMenuSet).not.toHaveBeenCalled();
+  });
+
+  test("the_mac_toolbar_shows_while_unlocked_and_hides_in_fullscreen", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(document.querySelector(".mac-toolbar")).toBeInTheDocument();
+    winState.fullscreen = true;
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(document.querySelector(".mac-toolbar")).not.toBeInTheDocument());
+    winState.fullscreen = false;
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(document.querySelector(".mac-toolbar")).toBeInTheDocument());
+  });
+
+  test("the_mac_toolbar_shows_the_test_build_marker_from_the_window_title", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    winState.title = "RAK – TEST-BUILD (Updates)";
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(await screen.findByText("TEST-BUILD")).toBeInTheDocument();
+    winState.title = "RAK";
+  });
+
+  test("on_windows_there_is_no_mac_toolbar", () => {
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(document.querySelector(".mac-toolbar")).not.toBeInTheDocument();
   });
 
   test("on_windows_the_menubar_stays_and_no_model_is_sent", async () => {

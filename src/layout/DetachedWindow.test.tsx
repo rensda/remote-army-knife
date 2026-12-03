@@ -155,6 +155,12 @@ describe("app shortcuts in a detached window on the Mac", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  test("a_28px_drag_strip_sits_on_top_on_the_mac_only", async () => {
+    render(<DetachedWindow />);
+    await screen.findByRole("tab", { name: /dc01/ });
+    expect(document.querySelector(".mac-drag-strip")).toHaveAttribute("data-tauri-drag-region");
+  });
+
   test("cmd_l_and_cmd_shift_b_are_inert_but_cmd_q_still_reaches_the_menu", async () => {
     const { unmount } = render(<DetachedWindow />);
     await screen.findByRole("tab", { name: /dc01/ });
@@ -172,4 +178,10 @@ test("windows_detached_window_leaves_ctrl_l_alone", async () => {
   render(<DetachedWindow />);
   await screen.findByRole("tab", { name: /dc01/ });
   expect(fireEvent.keyDown(window, { key: "l", ctrlKey: true })).toBe(true);
+});
+
+test("windows_detached_window_has_no_drag_strip", async () => {
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /dc01/ });
+  expect(document.querySelector(".mac-drag-strip")).toBeNull();
 });

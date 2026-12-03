@@ -31,7 +31,9 @@ import PromptLayer from "./PromptLayer";
 import { tabMenuItems } from "./tabMenu";
 import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
+import MacToolbar from "./MacToolbar";
 import MenuBar, { type MenuDef } from "./MenuBar";
+import { useTestBuild } from "../lib/testBuild";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
@@ -85,6 +87,22 @@ function newTabId(): string {
 export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
   const { t, i18n } = useTranslation();
   const mac = isMac();
+  const testBuild = useTestBuild();
+  // Mac: the toolbar makes room for the traffic lights, which fullscreen hides.
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!mac) return;
+    const check = () => {
+      try {
+        getCurrentWindow().isFullscreen().then(setFullscreen).catch(() => {});
+      } catch {
+        // no window API (tests without a mock)
+      }
+    };
+    check();
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, [mac]);
   const { tree, status, lock, mutate, settings, saveSettings, saveProblem } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -534,6 +552,17 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   return (
     <div className="main-window" inert={locked || undefined}>
       {!mac && <MenuBar menus={menus} />}
+      {mac && !fullscreen && (
+        <MacToolbar
+          sidebar={sidebar}
+          onToggleSidebar={() => setSidebar((v) => !v)}
+          onNewSession={newSession}
+          onConnect={() => selection?.kind === "session" && connect(selection.id)}
+          connectDisabled={selection?.kind !== "session"}
+          onLock={() => lock()}
+          testBuild={testBuild}
+        />
+      )}
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>

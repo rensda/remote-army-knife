@@ -311,14 +311,20 @@ pub fn run() {
             // their paths (see `on_window_event`). The UI uses pointer events for its own
             // drag & drop, because this handler disables HTML5 drag & drop on Windows.
             let appearance = app.state::<AppState>().svc().settings_get().appearance;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title(window_title())
                 .theme(settings::window_theme(appearance))
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
-                .data_directory(paths.webview_dir.clone())
-                .build()?;
+                .data_directory(paths.webview_dir.clone());
+            // macOS: the traffic lights sit over the UI's own 52 px toolbar.
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0));
+            builder.build()?;
             #[cfg(target_os = "macos")]
             {
                 let lang = app

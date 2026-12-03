@@ -1142,7 +1142,9 @@ pub fn session_set_font_size(app: AppHandle, state: State<'_, AppState>, id: Str
 /// loads the same UI, asks for its tab with `window_tab_spec` and connects by itself.
 #[tauri::command]
 pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: TabWindowSpec) -> Res<()> {
-    let title = format!("{} – RAK", spec.title);
+    // The update-test build says so in every window title (the Mac strip shows it).
+    let suffix = if cfg!(feature = "update-test") { " – TEST-BUILD" } else { "" };
+    let title = format!("{} – RAK{suffix}", spec.title);
     let label = state.remember_tab_window(spec);
     let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
         .title(title)
@@ -1152,6 +1154,9 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: T
     if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         builder = builder.data_directory(dir);
     }
+    // macOS: overlay title bar, the traffic lights stay at their default place.
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     if builder.build().is_err() {
         state.forget_tab_window(&label);
         return Err(CommandError::new("window.open_failed"));
