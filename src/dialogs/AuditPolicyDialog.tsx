@@ -71,28 +71,30 @@ export default function AuditPolicyDialog({ onClose, onSaved }: { onClose: () =>
 
   return (
     <Modal title={t("audit.policy_title")} onClose={busy ? undefined : onClose}>
-      <form onSubmit={save}>
-        <label className="field">
-          <span>{t("audit.policy_days")}</span>
-          <input type="number" value={days} min={policy?.minAgeDays} onChange={(e) => setDays(e.target.value)} disabled={!policy} />
-        </label>
-        <label className="field">
-          <span>{t("audit.policy_entries")}</span>
-          <input
-            type="number"
-            value={entries}
-            min={policy?.minEntries}
-            onChange={(e) => setEntries(e.target.value)}
-            disabled={!policy}
-          />
-        </label>
-        {policy && (
-          <p className="muted small">
-            {t("audit.policy_hint", { days: policy.minAgeDays, entries: policy.minEntries })}
-          </p>
-        )}
-        {modified && <p className="muted small">{modified}</p>}
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+      <form onSubmit={save} className="dialog-form">
+        <div className="form-group">
+          <label className="field">
+            <span>{t("audit.policy_days")}</span>
+            <input type="number" value={days} min={policy?.minAgeDays} onChange={(e) => setDays(e.target.value)} disabled={!policy} />
+          </label>
+          <label className="field">
+            <span>{t("audit.policy_entries")}</span>
+            <input
+              type="number"
+              value={entries}
+              min={policy?.minEntries}
+              onChange={(e) => setEntries(e.target.value)}
+              disabled={!policy}
+            />
+          </label>
+          {policy && (
+            <p className="muted small">
+              {t("audit.policy_hint", { days: policy.minAgeDays, entries: policy.minEntries })}
+            </p>
+          )}
+          {modified && <p className="muted small">{modified}</p>}
+          {error && <p className="error-text">{t(errorKey(error))}</p>}
+        </div>
         <div className="actions">
           <button type="button" onClick={onClose} disabled={busy}>
             {t("common.cancel")}
