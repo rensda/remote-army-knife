@@ -708,7 +708,13 @@
     "cancel": "Cancel",
     "hint": "Version {{version}} available",
     "hint_show": "View",
-    "notes": "What's new"
+    "notes": "What's new",
+    "check_again": "Check again",
+    "downloading_unknown": "Downloading…",
+    "downloading_mb": "{{received}} of {{total}} MB",
+    "file_for_this_pc": "File for this computer: {{name}}",
+    "file_sha256": "SHA-256: {{hash}}",
+    "file_compare": "After the download, compare this value with Get-FileHash in PowerShell."
   },
   "audit": {
     "title": "Change log",

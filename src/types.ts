@@ -439,12 +439,21 @@ export interface UpdateCheck {
   notes?: string | null;
   /** `install`: the core can install it; `link`: only the release page can be opened. */
   action?: "install" | "link" | null;
+  /** With `action: "link"`: the signed ZIP chosen for this CPU (portable copies). */
+  file?: { name: string; sha256: string } | null;
+}
+
+/** Result of `build_info`. */
+export interface BuildInfo {
+  /** True for a build with the `update-test` feature. */
+  testBuild: boolean;
 }
 
 /** Payload of the `update-progress` event. */
 export interface UpdateProgress {
   received: number;
-  total: number;
+  /** Absent or 0 while the size is unknown. */
+  total?: number;
 }
 
 // ----- file tabs (src-tauri/src/files) ---------------------------------------------------

@@ -150,6 +150,88 @@ test("setting_toggles_start_check", async () => {
   expect(api.settingsSet).toHaveBeenCalledWith(expect.objectContaining({ updateCheckOnStart: false, updateLastCheckMs: 5 }));
 });
 
+test("start_check_result_replaces_the_hint", async () => {
+  await listenForUpdateEvents();
+  await act(async () => listeners.get("update-available")!({ payload: found }));
+  expect(useUpdate.getState().available).toEqual(found);
+  await act(async () => listeners.get("update-available")!({ payload: base }));
+  expect(useUpdate.getState().available).toBeNull();
+});
+
+test("manual_check_updates_the_hint", async () => {
+  useUpdate.setState({ available: found });
+  vi.mocked(api.updateCheck).mockResolvedValueOnce(base);
+  const { unmount } = render(<UpdateDialog onClose={() => {}} />);
+  await screen.findByText("RAK is up to date (version 1.3.0).");
+  expect(useUpdate.getState().available).toBeNull();
+  unmount();
+  vi.mocked(api.updateCheck).mockResolvedValueOnce(found);
+  render(<UpdateDialog onClose={() => {}} />);
+  await screen.findByText(/Version 1\.4\.0 from /);
+  expect(useUpdate.getState().available).toEqual(found);
+});
+
+test("later_hides_the_hint", async () => {
+  useUpdate.setState({ available: found });
+  const onClose = vi.fn();
+  render(<UpdateDialog initial={found} onClose={onClose} />);
+  await userEvent.click(screen.getByRole("button", { name: "Later" }));
+  expect(useUpdate.getState().available).toBeNull();
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("dialog_from_the_hint_can_check_again", async () => {
+  useUpdate.setState({ available: found });
+  vi.mocked(api.updateCheck).mockResolvedValueOnce(base);
+  render(<UpdateDialog initial={found} onClose={() => {}} />);
+  expect(api.updateCheck).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect(api.updateCheck).toHaveBeenCalledWith(true);
+  await screen.findByText("RAK is up to date (version 1.3.0).");
+  expect(useUpdate.getState().available).toBeNull();
+});
+
+test("install_after_the_core_forgot_rechecks", async () => {
+  vi.mocked(api.updateInstall).mockRejectedValueOnce(new ApiError("update.not_checked"));
+  vi.mocked(api.updateCheck).mockResolvedValueOnce(found);
+  render(<UpdateDialog initial={found} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Install now" }));
+  await waitFor(() => expect(api.updateCheck).toHaveBeenCalledTimes(1));
+  expect(await screen.findByRole("button", { name: "Install now" })).toBeEnabled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(api.updateInstall).toHaveBeenCalledTimes(1);
+});
+
+test("progress_is_indeterminate_until_the_first_event", async () => {
+  await listenForUpdateEvents();
+  let finish!: () => void;
+  vi.mocked(api.updateInstall).mockReturnValueOnce(new Promise<void>((r) => (finish = r)));
+  const { container } = render(<UpdateDialog initial={found} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Install now" }));
+  const bar = container.querySelector("progress")!;
+  expect(bar).not.toHaveAttribute("value");
+  expect(screen.getByText("Downloading…")).toBeInTheDocument();
+  await act(async () => listeners.get("update-progress")!({ payload: { received: 0, total: 0 } }));
+  expect(container.querySelector("progress")).not.toHaveAttribute("value");
+  await act(async () => listeners.get("update-progress")!({ payload: { received: 1048576, total: 4194304 } }));
+  expect(container.querySelector("progress")).toHaveAttribute("value", "25");
+  expect(screen.getByText("Downloading… 25 %")).toBeInTheDocument();
+  expect(screen.getByText("1.0 of 4.0 MB")).toBeInTheDocument();
+  await act(async () => finish());
+});
+
+test("link_with_file_shows_name_and_hash", async () => {
+  const file = { name: "RAK-1.4.0-portable-x64.zip", sha256: "ab".repeat(32) };
+  const { unmount } = render(<UpdateDialog initial={{ ...found, action: "link", file }} onClose={() => {}} />);
+  expect(screen.getByText("File for this computer: RAK-1.4.0-portable-x64.zip")).toBeInTheDocument();
+  const hash = screen.getByText(`SHA-256: ${file.sha256}`);
+  expect(hash).toHaveClass("selectable");
+  expect(screen.getByText(/Get-FileHash in PowerShell/)).toBeInTheDocument();
+  unmount();
+  render(<UpdateDialog initial={{ ...found, action: "install", file }} onClose={() => {}} />);
+  expect(screen.queryByText(/SHA-256/)).not.toBeInTheDocument();
+});
+
 test("release_date_is_the_same_day_west_of_utc", () => {
   vi.stubEnv("TZ", "America/Los_Angeles");
   try {
