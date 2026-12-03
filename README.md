@@ -303,6 +303,8 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - The web page tells the core whether a link was hidden, so a compromised page could open an
   http(s) address without the question; the protection is aimed at output of a malicious
   server, not at a compromised page.
+- Colours that are only close to the background (not equal), or that the theme draws in the
+  background colour, cannot be detected, so such a link can still look like its shown text.
 - The first time a PC sees a vault (a new `vault_id` at a path it does not know), it takes over
   all connection targets as they are, without asking; only later changes to a target ask.
 - A new RDP certificate or SSH host key (first contact) is asked about on the page only; a

@@ -21,7 +21,7 @@ import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
-import { activateLink, linkKind, rangeText } from "./terminal/links";
+import { activateLink, oscLinkKind } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
@@ -349,13 +349,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       // OSC 8 hyperlinks from the server: same rule as plain-text links.
       linkHandler: {
         activate: (event, uri, range) => {
-          // The shown text (xterm lines are 1-based) tells the core whether the target is hidden.
-          const lines: string[] = [];
-          for (let y = range.start.y; y <= range.end.y; y++) {
-            lines.push(tm.buffer.active.getLine(y - 1)?.translateToString(true) ?? "");
-          }
-          const text = rangeText(lines, range);
-          activateLink(event, uri, (u) => api.linkOpen(linkKind(u, text), u).catch(() => {}));
+          // Whether the target is shown where the user clicked tells the core to ask first or not.
+          activateLink(event, uri, (u) => api.linkOpen(oscLinkKind(tm.buffer.active, tm.cols, range, u), u).catch(() => {}));
         },
         allowNonHttpProtocols: false,
       },
