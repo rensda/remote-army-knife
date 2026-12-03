@@ -46,7 +46,8 @@ const range = (row: number, from: number, to: number) => ({
   end: { x: to + 1, y: row + 1 },
 });
 
-const kind = (term: Terminal, r: ReturnType<typeof range>, uri: string) => oscLinkKind(term.buffer.active, term.cols, r, uri);
+const kind = (term: Terminal, r: ReturnType<typeof range>, uri: string) =>
+  oscLinkKind(term.buffer.active, { cols: term.cols, rows: term.rows }, r, uri);
 
 it("an OSC 8 link whose shown text is its target opens like a plain link", async () => {
   const target = "https://a.example/x";
@@ -107,6 +108,19 @@ it("a link wrapped over two rows opens like a plain link, clicked on either row"
   expect(term.buffer.active.getLine(1)?.isWrapped).toBe(true);
   expect(kind(term, range(0, 0, 19), target)).toBe("terminal");
   expect(kind(term, range(1, 0, 11), target)).toBe("terminal");
+});
+
+it("a wrapped link whose first row has scrolled off the screen asks", async () => {
+  // The server knows the screen size: it prints the link, then just enough lines that only the
+  // second row stays on screen. The user sees "bank.example/login" underlined.
+  const target = "https://evil.example/?x=bank.example/login"; // 24 columns: "https://evil.example/?x=" on row 0
+  const term = await screen(osc8(target, target) + "\r\n".repeat(9), 24);
+  expect(term.buffer.active.viewportY).toBe(1);
+  expect(term.buffer.active.getLine(1)?.isWrapped).toBe(true);
+  expect(kind(term, range(1, 0, 17), target)).toBe("terminal_hidden");
+  // Scrolled back so that the whole target is on screen, it is shown again.
+  term.scrollToTop();
+  expect(kind(term, range(1, 0, 17), target)).toBe("terminal");
 });
 
 it("cells beyond the terminal width do not count as shown", async () => {

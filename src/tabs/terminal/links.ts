@@ -2,6 +2,8 @@ import { isMac } from "../../lib/platform";
 
 /** The parts of xterm's public buffer API (`term.buffer.active`) the OSC 8 check reads. */
 export interface LinkBuffer {
+  /** The buffer row shown at the top of the screen. */
+  readonly viewportY: number;
   getLine(y: number): LinkLine | undefined;
 }
 
@@ -36,11 +38,18 @@ export interface LinkRange {
  * its target is shown, visibly, where the user clicks; otherwise it asks first
  * (`terminal_hidden`). Shown means: the target occurs in the clicked logical line (wrapped rows
  * joined, as xterm 6 offers a wrapped link as one range per row) as one run of whole cells that
- * covers every cell of `range`, and every cell of the run is drawn visibly. The line is read
- * by cell, so wide and combined characters before the link cannot move the check.
+ * covers every cell of `range`, and every cell of the run is drawn visibly and on the screen
+ * (not scrolled off: the server knows the screen size and could leave only part of a wrapped
+ * target in view). The line is read by cell, so wide and combined characters before the link
+ * cannot move the check.
  */
-export function oscLinkKind(buffer: LinkBuffer, cols: number, range: LinkRange, uri: string): "terminal" | "terminal_hidden" {
-  const { text, cells, owner, last } = logicalLine(buffer, cols, range.start.y - 1);
+export function oscLinkKind(
+  buffer: LinkBuffer,
+  screen: { cols: number; rows: number },
+  range: LinkRange,
+  uri: string,
+): "terminal" | "terminal_hidden" {
+  const { text, cells, owner, last } = logicalLine(buffer, screen.cols, range.start.y - 1);
   // xterm's columns and rows are 1-based here, the buffer's 0-based.
   const [from, to] = [range.start, range.end].map((p) => ({ y: p.y - 1, x: p.x - 1 }));
   const clicked = cells.flatMap((c, i) => {
@@ -50,12 +59,14 @@ export function oscLinkKind(buffer: LinkBuffer, cols: number, range: LinkRange, 
   });
   if (!uri || clicked.length === 0 || to.y > last) return "terminal_hidden";
   const [lo, hi] = [clicked[0], clicked[clicked.length - 1]];
+  const top = buffer.viewportY;
+  const shown = (c: (typeof cells)[number]) => c.visible && c.y >= top && c.y < top + screen.rows;
   for (let at = text.indexOf(uri); at !== -1; at = text.indexOf(uri, at + 1)) {
     const end = at + uri.length;
     const [a, b] = [owner[at], owner[end - 1]];
     // Whole cells only: "e" is not shown where the cell shows "é" (e + U+0301).
     const whole = cells[a].at === at && (end === text.length || owner[end] !== b);
-    if (whole && a <= lo && b >= hi && cells.slice(a, b + 1).every((c) => c.visible)) return "terminal";
+    if (whole && a <= lo && b >= hi && cells.slice(a, b + 1).every(shown)) return "terminal";
   }
   return "terminal_hidden";
 }

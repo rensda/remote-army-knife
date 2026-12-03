@@ -350,7 +350,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       linkHandler: {
         activate: (event, uri, range) => {
           // Whether the target is shown where the user clicked tells the core to ask first or not.
-          activateLink(event, uri, (u) => api.linkOpen(oscLinkKind(tm.buffer.active, tm.cols, range, u), u).catch(() => {}));
+          activateLink(event, uri, (u) => api.linkOpen(oscLinkKind(tm.buffer.active, { cols: tm.cols, rows: tm.rows }, range, u), u).catch(() => {}));
         },
         allowNonHttpProtocols: false,
       },
