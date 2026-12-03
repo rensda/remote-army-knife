@@ -118,3 +118,9 @@ test("host_is_shown_in_full_without_hidden_characters", () => {
   expect(text).toContain(`${host}:22`);
   expect(text).not.toContain("\u2029");
 });
+
+test("fingerprints_are_shown_without_hidden_characters", () => {
+  render(<HostKeyDialog event={{ ...changed, oldFingerprint: "SHA256:AA\u202EBB" }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
+  expect(screen.getByText("SHA256:AABB")).toBeInTheDocument();
+  expect(screen.getByRole("dialog").textContent).not.toContain("\u202E");
+});

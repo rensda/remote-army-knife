@@ -6,11 +6,11 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::cert::CertAsk;
+use super::cert::{needs_native_confirm, CertAsk};
 use super::connect::{KnownCert, LoginAnswer, RdpError, RdpUi};
 use super::creds::TabCreds;
 use super::session::{RdpConn, RdpEvent};
-use crate::commands::{save_in_background, AppState};
+use crate::commands::{native_confirm, rdp_cert_change_question, save_in_background, AppState};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 use crate::ssh::manager::{Closeable, ConnManager};
 
@@ -70,6 +70,8 @@ pub fn login_answer(username: &str, mut values: Vec<Zeroizing<String>>, save: bo
 pub struct TauriRdpUi {
     pub app: AppHandle,
     pub tab: String,
+    /// Label of the window `rdp_connect` came from: the native questions attach to it.
+    pub window: String,
     /// The stored session connected (M5: its confirmed certificate), `None` for a quick connect.
     pub session_id: Option<String>,
     pub prompts: Prompts,
@@ -109,7 +111,16 @@ impl RdpUi for TauriRdpUi {
                 changed_by: ask.changed_by.clone(),
             })
             .await;
-        matches!(a, Some(PromptAnswer::HostKey { trust: true }))
+        if !matches!(a, Some(PromptAnswer::HostKey { trust: true })) {
+            return false;
+        }
+        // A changed certificate is also confirmed by the core itself: a script in the page
+        // cannot trust what a colleague put in the vault. First-seen: page only.
+        let Some(old) = ask.old_fingerprint.as_deref().filter(|_| needs_native_confirm(ask)) else { return true };
+        let question = rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref());
+        // `get_window` is behind tauri's `unstable` feature; the webview window holds the window.
+        let window = self.app.get_webview_window(&self.window).map(|w| w.as_ref().window());
+        native_confirm(&self.app, window.as_ref(), question, "Vertrauen", "Abbrechen").await
     }
 
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {

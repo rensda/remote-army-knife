@@ -117,6 +117,7 @@ const COMMANDS: &[&str] = &[
     "update_install",
     "update_cancel",
     "update_open_page",
+    "link_open",
 ];
 
 fn main() {

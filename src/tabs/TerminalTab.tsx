@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -23,6 +22,7 @@ import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
 import { activateLink } from "./terminal/links";
+import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
 import { useTabCommand } from "../stores/tabCommands";
@@ -46,6 +46,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const acknowledged = useRef(false);
   /** Serial: this PC has no port for the session yet; the picker is open. */
   const [portDialog, setPortDialog] = useState(false);
+  /** Serial: the user just picked a port; the next result decides whether "not found" asks again. */
+  const pickedJustNow = useRef(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -216,6 +218,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           setFailure("ssh.host_key_changed");
           break;
         case "connected":
+          pickedJustNow.current = false;
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           tm.focus();
           if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
@@ -237,8 +240,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
-          if (e.code === "serial.port_needed") setPortDialog(true);
-          else setFailure(e.code);
+          {
+            const picked = pickedJustNow.current;
+            pickedJustNow.current = false;
+            if (serialErrorAction(e.code, picked) === "ask") setPortDialog(true);
+            else setFailure(e.code);
+          }
           break;
       }
     };
@@ -255,8 +262,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
-        // Serial: no port for this PC yet. Not a failure, the picker asks.
-        if (err instanceof ApiError && err.code === "serial.port_needed") {
+        const picked = pickedJustNow.current;
+        pickedJustNow.current = false;
+        // Serial: no port for this PC yet, or the saved one is not found. Not a failure, the picker asks.
+        if (err instanceof ApiError && serialErrorAction(err.code, picked) === "ask") {
           setPortDialog(true);
           return;
         }
@@ -337,9 +346,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       scrollback: 10_000,
       cursorBlink: true,
       allowProposedApi: false,
-      // OSC 8 hyperlinks from the server: same rule as plain-text links.
+      // OSC 8 hyperlinks from the server: their target is their own, whatever text they show,
+      // so the core always asks first (natively). Plain-text links below open at once.
       linkHandler: {
-        activate: (event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {})),
+        activate: (event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal_osc8", u).catch(() => {})),
         allowNonHttpProtocols: false,
       },
     });
@@ -348,7 +358,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.loadAddon(fa);
     tm.loadAddon(sa);
     // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
-    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {}))));
+    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal", u).catch(() => {}))));
     tm.open(host.current);
     fa.fit();
     term.current = tm;
@@ -549,6 +559,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           sessionId={tab.sessionId}
           onChosen={(port) => {
             setPortDialog(false);
+            pickedJustNow.current = true;
             update(tab.id, { info: { target: port } });
             connect();
           }}

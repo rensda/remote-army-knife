@@ -63,6 +63,12 @@ pub struct CertAsk {
     pub changed_by: Option<String>,
 }
 
+/// Only a certificate that changed (an old fingerprint exists) gets the core's own native
+/// question, like SSH asks natively only for a changed key; a first-seen one stays page-only.
+pub fn needs_native_confirm(ask: &CertAsk) -> bool {
+    ask.old_fingerprint.is_some()
+}
+
 /// rustls reports a wrong host name as `NotValidForName` (older) or "not valid for name".
 pub fn is_name_mismatch(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
@@ -130,6 +136,14 @@ impl CertGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_changed_certificate_needs_native_confirm() {
+        let mut ask = CertAsk { fingerprint: "SHA256:B".into(), old_fingerprint: None, name_mismatch: false, changed_by: None };
+        assert!(!needs_native_confirm(&ask), "first-seen certificate keeps the page-only flow");
+        ask.old_fingerprint = Some("SHA256:A".into());
+        assert!(needs_native_confirm(&ask));
+    }
 
     #[test]
     fn fingerprint_format() {

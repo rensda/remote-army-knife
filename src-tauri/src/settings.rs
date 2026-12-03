@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rm_vault::audit::ChainMark;
 use rm_vault::{Floor, Protocol, Uuid};
@@ -14,6 +15,8 @@ use serde_json::Value;
 use crate::platform::Os;
 
 const SETTINGS_FILE: &str = "settings.json";
+/// Where an unreadable `settings.json` is kept instead of being silently lost.
+pub const BROKEN_FILE: &str = "settings.broken.json";
 const PORTABLE_FLAG: &str = "portable.flag";
 const DATA_DIR: &str = "RAK";
 const LEGACY_DATA_DIR: &str = "RemoteManager";
@@ -159,6 +162,11 @@ pub struct Settings {
     /// "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); `None` = DNS SRV
     /// `_kerberos._tcp.<domain>`. For Macs whose DNS does not know the domain.
     pub kerberos_kdc: Option<String>,
+    /// `settings.json` was there but could not be read (not even after retrying): these are
+    /// defaults, and [`Settings::save`] must not replace that file and its marks with them.
+    /// Never written; a copy from the UI does not carry it.
+    #[serde(skip)]
+    pub(crate) unreadable: bool,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -394,25 +402,91 @@ impl Default for Settings {
             favorites_collapsed: false,
             tree_collapsed: HashMap::new(),
             kerberos_kdc: None,
+            unreadable: false,
         }
     }
 }
 
+/// Takes each field of a hand-edited file on its own: a field that does not fit keeps the
+/// value it has in `Settings::default()`, and the others are unaffected.
+fn lenient_settings(file: serde_json::Map<String, Value>) -> Settings {
+    let Ok(Value::Object(mut base)) = serde_json::to_value(Settings::default()) else { return Settings::default() };
+    let mut entries: Vec<(String, Value)> = file.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (k, v) in entries {
+        let mut probe = base.clone();
+        probe.insert(k.clone(), v.clone());
+        if serde_json::from_value::<Settings>(Value::Object(probe)).is_ok() {
+            base.insert(k, v);
+        } else {
+            tracing::warn!(field = %k, "settings field ignored");
+        }
+    }
+    serde_json::from_value(Value::Object(base)).unwrap_or_default()
+}
+
+/// How often a read of `settings.json` that failed for another reason than a missing file is
+/// tried again, and how long apart: an antivirus or backup tool may hold the file briefly.
+const READ_RETRIES: u32 = 3;
+const READ_PAUSE: Duration = Duration::from_millis(100);
+
+/// `read(path)`, tried again [`READ_RETRIES`] times `pause` apart while it fails for another
+/// reason than `NotFound`.
+fn read_retrying(path: &Path, pause: Duration, mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
+    let mut result = read(path);
+    for _ in 0..READ_RETRIES {
+        match &result {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(pause);
+                result = read(path);
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
 impl Settings {
-    /// Missing or unreadable settings silently fall back to defaults.
+    /// Missing settings give the defaults. A hand-edited field with a wrong type falls back
+    /// alone; a file that is not a JSON object is kept as `settings.broken.json`. A file that
+    /// is there but cannot be read also gives the defaults, which then never replace it.
     pub fn load(dir: &Path) -> Settings {
-        fs::read(dir.join(SETTINGS_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let path = dir.join(SETTINGS_FILE);
+        let bytes = match read_retrying(&path, READ_PAUSE, |p| fs::read(p)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
+            Err(e) => {
+                tracing::warn!(kind = %e.kind(), "settings.json could not be read; defaults are used and the file is kept as it is");
+                return Settings { unreadable: true, ..Settings::default() };
+            }
+        };
+        let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+        match serde_json::from_slice::<Value>(json) {
+            Ok(Value::Object(file)) => lenient_settings(file),
+            _ => {
+                // Never log the content: it can hold paths and personal data. The copy is
+                // what was read, not the path read again.
+                match fs::write(dir.join(BROKEN_FILE), &bytes) {
+                    Ok(()) => tracing::warn!("settings.json is unreadable; a copy was kept as {BROKEN_FILE}"),
+                    Err(e) => tracing::warn!("settings.json is unreadable and the copy to {BROKEN_FILE} failed: {e}"),
+                }
+                Settings::default()
+            }
+        }
     }
 
     /// Atomic: a crash or full disk mid-write never leaves a truncated `settings.json`.
+    /// Refused (an error, logged) for settings loaded from a file that could not be read:
+    /// replacing it would lose its marks and bindings.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         self.save_with(dir, |tmp, dest| fs::rename(tmp, dest))
     }
 
     fn save_with(&self, dir: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+        if self.unreadable {
+            tracing::warn!("settings.json not saved: it could not be read at the start and is kept as it is");
+            return Err(io::Error::other("settings.json could not be read; not replaced"));
+        }
         fs::create_dir_all(dir)?;
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
@@ -621,6 +695,117 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_field_falls_back_alone_on_a_wrong_type() {
+        let wrong = serde_json::json!([[["x"]]]);
+        let keys: Vec<String> = serde_json::to_value(Settings::default()).unwrap().as_object().unwrap().keys().cloned().collect();
+        for key in keys {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Settings { language: Some("de".into()), ..Settings::default() };
+            s.marks.insert("k".into(), MarkDto { revision: 3, key: "ab".into() });
+            let mut v = serde_json::to_value(&s).unwrap();
+            v[&key] = wrong.clone();
+            fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+            let loaded = Settings::load(dir.path());
+            if key != "marks" { assert!(loaded.marks.contains_key("k"), "{key} cost the marks"); }
+            if key != "language" { assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language"); }
+        }
+    }
+
+    #[test]
+    fn settings_with_utf8_bom_load_normally() {
+        // Notepad writes UTF-8 with a BOM.
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend(br#"{"language":"fr"}"#);
+        fs::write(dir.path().join(SETTINGS_FILE), bytes).unwrap();
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("fr"));
+        assert!(!dir.path().join(BROKEN_FILE).exists());
+    }
+
+    #[test]
+    fn unparseable_settings_are_kept_as_broken_copy() {
+        for raw in [&b"{not json"[..], &b"[1,2]"[..]] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(SETTINGS_FILE), raw).unwrap();
+            let s = Settings::load(dir.path());
+            assert_eq!(s.language, Settings::default().language);
+            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn the_broken_copy_is_written_from_the_bytes_that_failed_to_parse() {
+        // Not copied by path: that reads the file again, and carries its read-only flag along,
+        // which then blocks the next broken copy.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let read_only = |on: bool| {
+            let mut p = fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            fs::set_permissions(&path, p).unwrap();
+        };
+        for raw in [&b"{first"[..], &b"{second"[..]] {
+            if path.exists() {
+                read_only(false);
+            }
+            fs::write(&path, raw).unwrap();
+            read_only(true);
+            let _ = Settings::load(dir.path());
+            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+        }
+        read_only(false);
+    }
+
+    #[test]
+    fn missing_settings_make_no_broken_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let _ = Settings::load(dir.path());
+        assert!(!dir.path().join(BROKEN_FILE).exists());
+    }
+
+    #[test]
+    fn a_settings_file_that_could_not_be_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        // A folder in its place cannot be read as a file, on Windows and macOS alike.
+        fs::create_dir(&path).unwrap();
+        let mut s = Settings::load(dir.path());
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::to_value(Settings::default()).unwrap(), "defaults");
+        assert!(!dir.path().join(BROKEN_FILE).exists());
+        s.language = Some("de".into());
+        assert!(s.save(dir.path()).is_err());
+        assert!(path.is_dir(), "left as it was");
+        // Whatever held the file lets go (an antivirus, a backup tool): it is still not replaced.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, br#"{"language":"fr"}"#).unwrap();
+        assert!(s.save(dir.path()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), br#"{"language":"fr"}"#);
+    }
+
+    #[test]
+    fn a_read_that_fails_is_tried_again_three_times() {
+        let path = Path::new(SETTINGS_FILE);
+        let calls = std::cell::Cell::new(0);
+        let failing = |kind: io::ErrorKind, until: u32| {
+            calls.set(0);
+            let calls = &calls;
+            move |_: &Path| {
+                calls.set(calls.get() + 1);
+                if calls.get() <= until { Err(io::Error::from(kind)) } else { Ok(b"{}".to_vec()) }
+            }
+        };
+        // Held twice (an antivirus scanning it), then readable.
+        assert_eq!(read_retrying(path, Duration::ZERO, failing(io::ErrorKind::PermissionDenied, 2)).unwrap(), b"{}");
+        assert_eq!(calls.get(), 3);
+        // Never readable: the first read and three more.
+        assert!(read_retrying(path, Duration::ZERO, failing(io::ErrorKind::PermissionDenied, u32::MAX)).is_err());
+        assert_eq!(calls.get(), 4);
+        // Not there: not tried again.
+        assert!(read_retrying(path, Duration::ZERO, failing(io::ErrorKind::NotFound, u32::MAX)).is_err());
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn portable_when_flag_present() {

@@ -134,6 +134,9 @@
       "stale": "El archivo o la bóveda han cambiado desde la vista previa. Actualice la vista previa.",
       "unsaved": "Hay un cambio pendiente de guardar. Guárdelo o resuélvalo primero y luego importe."
     },
+    "audit": {
+      "policy_changed": "La regla de conservación ha cambiado entretanto. Compruébela de nuevo."
+    },
     "serial": {
       "port_needed": "Todavía no se ha elegido un puerto serie para esta sesión en este PC.",
       "no_password": "No hay ninguna contraseña guardada para esta sesión.",
@@ -519,7 +522,7 @@
     "delete_confirm": "¿Eliminar {{count}} elemento(s) en el servidor? Las carpetas se eliminan con todo su contenido. No se puede deshacer.",
     "scp_mode": "Modo SCP: el servidor no ofrece SFTP. No se muestran las fechas de modificación.",
     "open_files": "Abrir transferencia de archivos (SFTP)",
-    "drop_here": "Suelte archivos aquí para subirlos a {{dir}}",
+    "drop_here": "Suelte archivos aquí para subirlos a {{folder}}",
     "transfers": "Transferencias",
     "clear_finished": "Quitar terminadas",
     "cancel_transfer": "Cancelar transferencia",

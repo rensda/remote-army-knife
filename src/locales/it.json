@@ -134,6 +134,9 @@
       "stale": "Il file o il vault sono cambiati dopo l’anteprima. Aggiornare l’anteprima.",
       "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare."
     },
+    "audit": {
+      "policy_changed": "La regola di conservazione è cambiata nel frattempo. La controlli di nuovo."
+    },
     "serial": {
       "port_needed": "Per questa sessione non è ancora stata scelta una porta seriale su questo PC.",
       "no_password": "Per questa sessione non è memorizzata alcuna password.",
@@ -519,7 +522,7 @@
     "delete_confirm": "Eliminare {{count}} elemento/i sul server? Le cartelle vengono eliminate con tutto il loro contenuto. L’operazione non può essere annullata.",
     "scp_mode": "Modalità SCP: il server non offre SFTP. Le date di modifica non vengono mostrate.",
     "open_files": "Apri trasferimento file (SFTP)",
-    "drop_here": "Rilascia qui i file per caricarli in {{dir}}",
+    "drop_here": "Rilascia qui i file per caricarli in {{folder}}",
     "transfers": "Trasferimenti",
     "clear_finished": "Rimuovi completati",
     "cancel_transfer": "Annulla trasferimento",

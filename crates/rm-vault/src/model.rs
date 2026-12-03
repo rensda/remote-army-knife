@@ -322,7 +322,8 @@ pub struct VaultData {
     /// Central credentials (missing in vaults written before 1.1).
     #[serde(default)]
     pub credentials: Vec<Credential>,
-    /// Identity of a team vault; set means format version 3.
+    /// Identity of a team vault. Set for every vault this version writes (format 4 or 5);
+    /// `None` only in a file an older RAK wrote and this one has not saved yet.
     #[serde(default)]
     pub vault_id: Option<Uuid>,
     /// The last writer of a team vault.
@@ -337,12 +338,6 @@ pub struct VaultData {
 }
 
 impl VaultData {
-    /// Vaults that use central credentials are written as format version 2, so that
-    /// RAK 1.0 refuses them instead of dropping the entries on its next save.
-    pub fn needs_v2(&self) -> bool {
-        !self.credentials.is_empty() || self.sessions.iter().any(|s| matches!(s.auth, Auth::Credential { .. }))
-    }
-
     pub fn credential(&self, id: Uuid) -> Option<&Credential> {
         self.credentials.iter().find(|c| c.id == id)
     }

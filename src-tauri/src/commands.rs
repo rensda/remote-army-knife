@@ -74,6 +74,8 @@ pub struct AppState {
     pub backup_picks: std::sync::atomic::AtomicU64,
     /// Portable build (`portable.flag`; set from `AppPaths` at start): updates are link only.
     pub portable: std::sync::atomic::AtomicBool,
+    /// The open `rak.lock` of this run; the lock lasts as long as the file is open.
+    pub instance_lock: Mutex<Option<std::fs::File>>,
     /// The last verified update check; the installation uses exactly this.
     pub update: Mutex<crate::update::UpdateState>,
 }
@@ -144,9 +146,19 @@ pub fn dialog_text(s: &str, max: usize) -> String {
     clean[..max.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
 }
 
-/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`].
+/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`]. A name with
+/// non-ASCII characters is followed by its ASCII (`xn--`) form, so a look-alike domain shows.
 pub fn dialog_host(s: &str) -> String {
-    dialog_text(s, DIALOG_HOST_MAX)
+    let shown = dialog_text(s, DIALOG_HOST_MAX);
+    // Cut short (longer than any DNS name): the "…" is no part of a name to convert.
+    let cut = dialog_text(s, usize::MAX).chars().count() > DIALOG_HOST_MAX;
+    if shown.is_ascii() || cut {
+        return shown;
+    }
+    match idna::domain_to_ascii(&shown) {
+        Ok(ascii) => format!("{shown} ({ascii})"),
+        Err(_) => format!("{shown} (ungültiger internationaler Name / invalid international name)"),
+    }
 }
 
 /// Text of the question before an older file replaces the team's state (German, English, file).
@@ -251,7 +263,7 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
 
 /// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
-async fn native_confirm(app: &AppHandle, text: String, ok: &str, cancel: &str) -> bool {
+pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -259,7 +271,9 @@ async fn native_confirm(app: &AppHandle, text: String, ok: &str, cancel: &str) -
         .title("RAK")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into()));
-    if let Some(w) = main_window(app) {
+    if let Some(w) = parent {
+        dialog = dialog.parent(w);
+    } else if let Some(w) = main_window(app) {
         dialog = dialog.parent(&w);
     }
     dialog.show(move |answer| {
@@ -389,6 +403,7 @@ impl AppState {
             picked_backup: Mutex::new(None),
             backup_picks: std::sync::atomic::AtomicU64::new(0),
             portable: std::sync::atomic::AtomicBool::new(false),
+            instance_lock: Mutex::new(None),
             update: Mutex::new(Default::default()),
         }
     }
@@ -514,6 +529,7 @@ pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, pas
 #[tauri::command]
 pub async fn vault_open_accept_older(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     path: PathBuf,
     password: String,
@@ -525,7 +541,7 @@ pub async fn vault_open_accept_older(
     let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
     let mark = mark.ok_or_else(CommandError::invalid)?.revision;
     let question = accept_older_question_for(expected_revision, mark, &path);
-    if !native_confirm(&app, question, "Übernehmen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), question, "Übernehmen", "Abbrechen").await {
         return Ok(None);
     }
     let handle = app.clone();
@@ -648,9 +664,9 @@ pub fn acknowledge_answer(svc: &mut VaultService, shown: &AuditWarningDto, confi
 /// alone must not silence the warning. On "Abbrechen": `audit.cancelled`, nothing changes.
 /// Without a warning: `input.invalid`.
 #[tauri::command]
-pub async fn audit_acknowledge(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+pub async fn audit_acknowledge(app: AppHandle, window: tauri::Window, state: State<'_, AppState>) -> Res<()> {
     let shown = state.svc().vault_status().audit_warning.ok_or_else(CommandError::invalid)?;
-    let confirmed = native_confirm(&app, audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await;
+    let confirmed = native_confirm(&app, Some(&window), audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await;
     let handle = app.clone();
     // Saving can wait for the write lock: off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
@@ -691,7 +707,14 @@ fn resolved(path: &Path) -> String {
 /// must never replace the team's vault.
 fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
     let target = resolved(dest);
-    if svc.vault_files().iter().any(|f| resolved(f) == target) {
+    let files = svc.vault_files();
+    if files.iter().any(|f| resolved(f) == target) {
+        return Err(CommandError::new("input.vault_file"));
+    }
+    // A hard link to the vault under another name has another path but is the same file. A
+    // new file cannot be one; a file that cannot be compared (a vault file that is gone) is
+    // not the same, the path check above has decided on it.
+    if dest.exists() && files.iter().any(|f| same_file::is_same_file(dest, f).unwrap_or(false)) {
         return Err(CommandError::new("input.vault_file"));
     }
     Ok(())
@@ -796,7 +819,7 @@ pub fn import_answer(svc: &mut VaultService, token: &str, bytes: &[u8], asked: &
 /// Deleting records or removing stored passwords and keys asks in a native dialog of the core
 /// first, with the counts and the first names; "Abbrechen": `import.cancelled`.
 #[tauri::command]
-pub async fn sessions_import_apply(app: AppHandle, token: String) -> Res<ImportResultDto> {
+pub async fn sessions_import_apply(app: AppHandle, window: tauri::Window, token: String) -> Res<ImportResultDto> {
     let handle = app.clone();
     let check = token.clone();
     // File and share access off the async workers.
@@ -809,7 +832,7 @@ pub async fn sessions_import_apply(app: AppHandle, token: String) -> Res<ImportR
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
-    let confirmed = asked.is_empty() || native_confirm(&app, import_confirm_question(&asked), "Importieren", "Abbrechen").await;
+    let confirmed = asked.is_empty() || native_confirm(&app, Some(&window), import_confirm_question(&asked), "Importieren", "Abbrechen").await;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
@@ -839,35 +862,52 @@ pub fn audit_policy_get(state: State<'_, AppState>) -> Res<AuditPolicyDto> {
     state.svc().audit_policy_get()
 }
 
-/// The user's answer to the question before a retention is lowered (`needs_confirm`): "Abbrechen"
-/// is `audit.cancelled`, nothing changes. Otherwise the retention is saved.
-pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32, needs_confirm: bool, confirmed: bool) -> Res<()> {
-    if needs_confirm && !confirmed {
+/// The user's answer to the question before a retention is lowered. `asked` is the number of
+/// entries the question named (`None`: nothing was asked). "Abbrechen" is `audit.cancelled`,
+/// nothing changes. The plan is worked out again under the lock: if it now deletes entries
+/// that were not asked about, or more than were, the policy changed meanwhile
+/// (`audit.policy_changed`) and nothing is saved. Fewer or none is fine.
+pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32, asked: Option<usize>, confirmed: bool) -> Res<()> {
+    if !confirmed {
         return Err(CommandError::new("audit.cancelled"));
+    }
+    if let Some(going) = svc.audit_policy_plan(max_age_days, max_entries)? {
+        if asked.is_none_or(|asked| going > asked) {
+            return Err(CommandError::new("audit.policy_changed"));
+        }
     }
     svc.audit_policy_set(max_age_days, max_entries)
 }
 
 /// Sets how long and how many audit entries are kept (plan 13). Values below the minimums:
 /// `input.invalid`. Lowering a limit is asked in a native dialog of the core first, naming
-/// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. The change is
+/// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. If the plan
+/// changed between the question and the answer (`audit.policy_changed`), the whole flow runs
+/// once more with the new plan and a new question; a second change is returned. The change is
 /// logged and saved like any other.
 #[tauri::command]
-pub async fn audit_policy_set(app: AppHandle, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
-    let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
-    let confirmed = match plan {
-        Some(going) => {
-            native_confirm(&app, crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
+    let mut retried = false;
+    loop {
+        let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
+        let confirmed = match plan {
+            Some(going) => {
+                native_confirm(&app, Some(&window), crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+            }
+            None => true,
+        };
+        let handle = app.clone();
+        let done = tauri::async_runtime::spawn_blocking(move || {
+            let state = handle.state::<AppState>();
+            saving(&handle, &state, |svc| policy_answer(svc, max_age_days, max_entries, plan, confirmed))
+        })
+        .await
+        .map_err(|_| CommandError::new("vault.io"))?;
+        match done {
+            Err(e) if e.code == "audit.policy_changed" && !retried => retried = true,
+            done => return done,
         }
-        None => true,
-    };
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        saving(&handle, &state, |svc| policy_answer(svc, max_age_days, max_entries, plan.is_some(), confirmed))
-    })
-    .await
-    .map_err(|_| CommandError::new("vault.io"))?
+    }
 }
 
 /// Continue with the master password a colleague set (after `vault.password_changed`).
@@ -926,9 +966,9 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
 /// because the backup replaces the vault's content for the whole team and a script in the UI
 /// alone must not be able to confirm that. `false`: the user said no, the pick stays.
 #[tauri::command]
-pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
+pub async fn vault_restore_confirm(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
     let shown = state.check_restore_revision(expected_revision)?;
-    if !native_confirm(&app, restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -1027,10 +1067,10 @@ pub fn forget_mark_question(path: &Path) -> String {
 /// forget a mark; `path` must be one the core knows (picked, recent, recovery copy). `false`:
 /// the user said no, nothing changed.
 #[tauri::command]
-pub async fn vault_forget_mark(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<bool> {
+pub async fn vault_forget_mark(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, path: String) -> Res<bool> {
     let path = PathBuf::from(path);
     state.check_path("open", &path)?;
-    if !native_confirm(&app, forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
         return Ok(false);
     }
     state.svc().vault_forget_mark(&path)?;
@@ -1350,7 +1390,7 @@ struct UpdateProgress {
 impl crate::update::install::InstallHost for TauriInstallHost {
     async fn confirm(&self, text: String) -> bool {
         use crate::update::install::{BUTTON_CANCEL, BUTTON_INSTALL};
-        native_confirm(&self.app, text, BUTTON_INSTALL, BUTTON_CANCEL).await
+        native_confirm(&self.app, None, text, BUTTON_INSTALL, BUTTON_CANCEL).await
     }
 
     fn progress(&self, received: u64, total: u64) {
@@ -1394,6 +1434,28 @@ pub fn update_open_page(state: State<'_, AppState>) -> Res<()> {
     let checked = state.update.lock().unwrap_or_else(|e| e.into_inner()).checked.clone();
     crate::update::install::open_page(checked.as_ref(), &crate::update::install::SystemLaunch)?;
     Ok(())
+}
+
+/// Open a link for the page, which has no opener permission of its own (plan 16). `true`: opened.
+/// An OSC 8 link from the terminal is always asked about first, natively.
+#[tauri::command]
+pub async fn link_open(app: AppHandle, window: tauri::Window, kind: crate::links::LinkKind, url: Option<String>) -> Res<bool> {
+    use crate::links::{check_terminal_url, feature_request_mailto, osc8_link_question, LinkKind, SUPPORT_URL};
+    let target = match kind {
+        LinkKind::Support => SUPPORT_URL.to_string(),
+        LinkKind::FeatureRequest => feature_request_mailto(env!("CARGO_PKG_VERSION")),
+        LinkKind::Terminal | LinkKind::TerminalOsc8 => {
+            let checked = check_terminal_url(&url.ok_or_else(CommandError::invalid)?)?;
+            if kind.asks_first()
+                && !native_confirm(&app, Some(&window), osc8_link_question(&checked), "Öffnen", "Abbrechen").await
+            {
+                return Ok(false);
+            }
+            checked.to_string()
+        }
+    };
+    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|_| CommandError::new("unknown"))?;
+    Ok(true)
 }
 
 // ----- SSH ------------------------------------------------------------------------------
@@ -1494,9 +1556,24 @@ pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
     state.svc().known_hosts_list()
 }
 
-#[tauri::command(async)]
-pub fn known_host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    saving(&app, &state, |svc| svc.known_host_delete(&id))
+/// Delete a known host key. It belongs to the whole team, so the core asks in a native
+/// dialog first (a script in the UI cannot confirm it); the lock is not held while it is
+/// open, and a vault that locked meanwhile fails the delete (`vault.locked`). `false`: the
+/// user said no, nothing changed.
+#[tauri::command]
+pub async fn known_host_delete(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String) -> Res<bool> {
+    let (host, port) = state.svc().known_host_target(&id)?;
+    if !native_confirm(&app, Some(&window), known_host_delete_question(&host, port), "Löschen", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        saving(&handle, &state, |svc| svc.known_host_delete(&id))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
 }
 
 #[tauri::command(async)]
@@ -1725,6 +1802,7 @@ pub fn files_close(state: State<'_, AppState>, tab_id: String) {
 #[tauri::command(async)]
 pub fn rdp_connect(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: Option<String>,
@@ -1777,6 +1855,7 @@ pub fn rdp_connect(
     let ui = Arc::new(TauriRdpUi {
         app: app.clone(),
         tab: tab_id.clone(),
+        window: window.label().to_string(),
         session_id: params.session_id.clone(),
         prompts: state.rdp.prompts().clone(),
         events,
@@ -2257,11 +2336,11 @@ pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
 /// `false`: the user said no, nothing changed; `true`: confirmed (or nothing to confirm any
 /// more). Only the local settings change.
 #[tauri::command]
-pub async fn session_confirm_target(app: AppHandle, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
+pub async fn session_confirm_target(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
     // Checked before asking; the lock is not held while the dialog is open.
     let question = state.svc().session_confirm_target_question(&session_id, &token)?;
     let Some(change) = question else { return Ok(true) };
-    if !native_confirm(&app, confirm_target_question(&change), "Senden", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), confirm_target_question(&change), "Senden", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -2290,6 +2369,40 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
     )
 }
 
+/// Text of the core's own question before a known host key is deleted (German, English). The
+/// entry belongs to the whole team: the next connection of anyone asks again.
+pub fn known_host_delete_question(host: &str, port: u16) -> String {
+    let host = dialog_host(host);
+    format!(
+        "Den bekannten Schlüssel von {host}:{port} löschen? Das gilt für das ganze Team: Die nächste Verbindung \
+         zu diesem Host fragt bei jedem neu nach.\n\nDelete the known key of {host}:{port}? This applies to the \
+         whole team: the next connection to this host asks everyone again."
+    )
+}
+
+/// Text of the core's own question before this PC trusts a changed RDP certificate (German,
+/// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
+pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, name_mismatch: bool, changed_by: Option<&str>) -> String {
+    let host = dialog_host(host);
+    let (old, new) = (dialog_text(old, DIALOG_NAME_MAX + 7), dialog_text(new, DIALOG_NAME_MAX + 7));
+    let (mut de, mut en) = (String::new(), String::new());
+    if name_mismatch {
+        de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");
+        en.push_str("\nThe certificate is not issued for this host's name.");
+    }
+    if let Some(by) = changed_by {
+        let by = dialog_text(by, DIALOG_NAME_MAX);
+        de.push_str(&format!("\nIm Tresor geändert von: {by}"));
+        en.push_str(&format!("\nChanged in the vault by: {by}"));
+    }
+    format!(
+        "Das RDP-Zertifikat von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nBisher: {old}\nNeu: {new}{de}\n\n\
+         Nur vertrauen, wenn Sie das Zertifikat geprüft haben (z. B. beim Administrator des Servers).\n\n\
+         The RDP certificate of {host}:{port} differs from the one this PC last trusted.\nBefore: {old}\nNew: {new}{en}\n\n\
+         Only trust it if you have verified the certificate (e.g. with the server's administrator)."
+    )
+}
+
 /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
 /// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Trusting a key
 /// a colleague planted is exactly what M5 guards against, so the core asks in a native dialog
@@ -2298,11 +2411,11 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
 /// connects again. Refused (`input.invalid`) if anything the dialog showed is not so any
 /// more when the user answers. Only the local settings change.
 #[tauri::command]
-pub async fn session_trust_key(app: AppHandle, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
+pub async fn session_trust_key(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
     // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
     let shown = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
     let text = trust_key_question(&shown.host, shown.port, &fingerprint, &shown.changed_by);
-    if !native_confirm(&app, text, "Vertrauen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), text, "Vertrauen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -2721,6 +2834,21 @@ mod path_tests {
     }
 
     #[test]
+    fn dialog_host_shows_ascii_form_of_international_names() {
+        assert_eq!(dialog_host("web01.example"), "web01.example");
+        assert_eq!(dialog_host("bücher.example"), "bücher.example (xn--bcher-kva.example)");
+        let look_alike = dialog_host("\u{0430}pple.com"); // Cyrillic а
+        assert!(look_alike.starts_with("\u{0430}pple.com (xn--"), "{look_alike}");
+    }
+
+    #[test]
+    fn dialog_host_marks_names_that_are_no_valid_idn() {
+        // A label starting with a combining mark is no valid IDN label.
+        let shown = dialog_host("\u{0301}x.example");
+        assert!(shown.ends_with("(ungültiger internationaler Name / invalid international name)"), "{shown}");
+    }
+
+    #[test]
     fn trust_key_question_names_host_fingerprint_and_author() {
         let q = trust_key_question("web01.example", 22, "SHA256:neu", "kollege@pc2");
         assert_eq!(
@@ -2732,6 +2860,27 @@ mod path_tests {
              verified the key (e.g. with the server's administrator)."
         );
         assert!(trust_key_question("h", 2222, "SHA256:x", "?").contains("Im Tresor geändert von: ?\n"));
+    }
+
+    #[test]
+    fn known_host_delete_question_names_host_port_and_team() {
+        let q = known_host_delete_question("web01.example", 22);
+        assert!(q.contains("web01.example:22"), "{q}");
+        assert!(q.contains("ganze Team") && q.contains("whole team"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+    }
+
+    #[test]
+    fn rdp_cert_change_question_names_both_fingerprints() {
+        let q = rdp_cert_change_question("rdp01.example", 3389, "SHA256:AA", "SHA256:BB", true, Some("kollege@pc2\u{202E}"));
+        for part in ["rdp01.example:3389", "SHA256:AA", "SHA256:BB", "kollege@pc2"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains('\u{202E}'));
+        assert!(q.contains("Name") && q.contains("name"), "name mismatch is said in both languages");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        let plain = rdp_cert_change_question("h", 3389, "SHA256:AA", "SHA256:BB", false, None);
+        assert!(!plain.contains("Tresor geändert"), "{plain}");
     }
 
     #[test]
@@ -3215,12 +3364,25 @@ mod audit_command_tests {
     }
 
     #[test]
+    fn export_refuses_a_hard_link_to_the_vault() {
+        let (dir, state, path) = open();
+        let before = std::fs::read(&path).unwrap();
+        let link = dir.path().join("kopie.xml");
+        std::fs::hard_link(&path, &link).unwrap();
+        state.remember_pick("sessions-export", link.clone());
+        assert_eq!(sessions_export_to(&state, None, &link).unwrap_err().code, "input.vault_file");
+        state.remember_pick("audit-export", link.clone());
+        assert_eq!(audit_export_to(&state, &AuditFilter::default(), "csv", &link).unwrap_err().code, "input.vault_file");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the vault is untouched");
+    }
+
+    #[test]
     fn policy_below_minimum_is_invalid() {
         let (_d, state, _) = open();
         let mut svc = state.svc();
         assert_eq!(svc.audit_policy_plan(89, 50_000).unwrap_err().code, "input.invalid");
         assert_eq!(svc.audit_policy_plan(730, 999).unwrap_err().code, "input.invalid");
-        assert_eq!(policy_answer(&mut svc, 89, 50_000, false, true).unwrap_err().code, "input.invalid");
+        assert_eq!(policy_answer(&mut svc, 89, 50_000, None, true).unwrap_err().code, "input.invalid");
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730, "unchanged");
     }
 
@@ -3237,12 +3399,12 @@ mod audit_command_tests {
         assert!(crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 Einträge") && crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 entries"));
         assert_eq!(svc.audit_policy_plan(365, 50_000).unwrap(), Some(0));
         let file_before = std::fs::read(&path).unwrap();
-        assert_eq!(policy_answer(&mut svc, 365, 50_000, true, false).unwrap_err().code, "audit.cancelled");
+        assert_eq!(policy_answer(&mut svc, 365, 50_000, Some(0), false).unwrap_err().code, "audit.cancelled");
         assert_eq!(std::fs::read(&path).unwrap(), file_before, "declined: nothing written");
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730);
         assert!(!svc.vault_status().unsaved);
 
-        policy_answer(&mut svc, 365, 50_000, true, true).unwrap();
+        policy_answer(&mut svc, 365, 50_000, Some(0), true).unwrap();
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 365);
         let log = UnlockedVault::open(&path, "master").unwrap().data.audit;
         let e = log.last().unwrap();
@@ -3251,7 +3413,52 @@ mod audit_command_tests {
         assert_eq!(f, vec![("maxAgeDays", Some("730"), Some("365"))]);
         // The same values again: nothing to save, nothing logged.
         let n = log.len();
-        policy_answer(&mut svc, 365, 50_000, false, false).unwrap();
+        policy_answer(&mut svc, 365, 50_000, None, true).unwrap();
         assert_eq!(UnlockedVault::open(&path, "master").unwrap().data.audit.len(), n);
+    }
+
+    #[test]
+    fn policy_answer_refuses_a_raise_that_became_a_lowering() {
+        let (_d, state, path) = open();
+        let mut svc = state.svc();
+        // Asked as a raise (nothing asked); the plan now lowers (the policy in force is 730 / 50 000).
+        let file_before = std::fs::read(&path).unwrap();
+        assert_eq!(policy_answer(&mut svc, 365, 50_000, None, true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730, "unchanged");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert!(!svc.vault_status().unsaved);
+        // An unchanged plan goes through.
+        policy_answer(&mut svc, 1000, 60_000, None, true).unwrap();
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 1000);
+    }
+
+    #[test]
+    fn policy_answer_refuses_more_entries_than_asked() {
+        let (dir, state, path) = open();
+        let mut svc = state.svc();
+        // A log of 1 100 more entries, written by another program, then opened again.
+        let mut v = UnlockedVault::open(&path, "master").unwrap();
+        let pend = |i: usize| rm_vault::audit::PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: None,
+            name: format!("s{i}"),
+            fields: vec![],
+            note: None,
+        };
+        rm_vault::audit::chain(&mut v.data.audit, (0..1_100).map(pend).collect(), "alice", 1_000);
+        let copy = dir.path().join("long.rmvault");
+        v.save_as_copy(&copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        svc.vault_lock();
+        svc.vault_open(&path, "master").unwrap();
+        let going = svc.audit_policy_plan(730, 1000).unwrap().unwrap();
+        assert!(going > 1, "{going}");
+        assert_eq!(policy_answer(&mut svc, 730, 1000, Some(going - 1), true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(policy_answer(&mut svc, 730, 1000, Some(0), true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(svc.audit_policy_get().unwrap().max_entries, 50_000, "unchanged");
+        // The same or more than now goes is fine.
+        policy_answer(&mut svc, 730, 1000, Some(going), true).unwrap();
+        assert_eq!(svc.audit_policy_get().unwrap().max_entries, 1000);
     }
 }

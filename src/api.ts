@@ -187,8 +187,8 @@ export const api = {
     id: string | null,
     parentId: string | null,
     name: string,
-    icon: string | null = null,
-    color: string | null = null,
+    icon: string | null,
+    color: string | null,
   ) => call<string>("folder_save", { id, parentId, name, icon, color }),
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
@@ -322,7 +322,7 @@ export const api = {
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
-  knownHostDelete: (id: string) => call<void>("known_host_delete", { id }),
+  knownHostDelete: (id: string) => call<boolean>("known_host_delete", { id }),
 
   // File tabs. Local paths never come from the UI: the core opens the dialogs.
   filesConnect: (args: {
@@ -351,6 +351,10 @@ export const api = {
   updateInstall: () => call<void>("update_install"),
   updateCancel: () => call<void>("update_cancel"),
   updateOpenPage: () => call<void>("update_open_page"),
+
+  /** The only way the page opens a link: the core checks it (and asks first for an OSC 8 link). `true`: opened. */
+  linkOpen: (kind: "support" | "feature_request" | "terminal" | "terminal_osc8", url?: string) =>
+    call<boolean>("link_open", { kind, url }),
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),

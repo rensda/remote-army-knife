@@ -13,7 +13,6 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 /** The screen of the last created (mock) terminal: rows, cursor and line-feed listeners. */
 const screenState = vi.hoisted(() => ({
   rows: [] as string[],
@@ -24,6 +23,8 @@ const screenState = vi.hoisted(() => ({
   term: null as { options: Record<string, unknown> } | null,
   selection: "",
   pasted: [] as string[],
+  /** The handler the web-links addon got (plain URLs found in the text). */
+  webLinks: null as ((e: MouseEvent, uri: string) => void) | null,
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -90,7 +91,13 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext() {} findPrevious() {} clearDecorations() {} } }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(handler: (e: MouseEvent, uri: string) => void) {
+      screenState.webLinks = handler;
+    }
+  },
+}));
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -120,6 +127,7 @@ vi.mock("../api", async (orig) => {
       sessionConfirmTarget: vi.fn(async () => true),
       sessionAckInsecure: fn(),
       clipboardReadText: vi.fn(async () => ""),
+      linkOpen: vi.fn(async () => true),
     },
   };
 });
@@ -742,7 +750,6 @@ test("cancelling the port dialog leaves the tab disconnected with a reconnect bu
 });
 
 test.each([
-  ["serial.not_found", /port.*not found/i],
   ["serial.busy", /in use/i],
   ["serial.io", /serial port/i],
 ])("connect failure %s is shown like a telnet connect error", async (code, text) => {
@@ -753,6 +760,20 @@ test.each([
   });
   openSerial();
   expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});
+
+test("a saved port that is not found asks once; not found right after picking shows the error", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.not_found"));
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.not_found"));
+  openSerial();
+  await screen.findByRole("dialog");
+  await userEvent.click(await screen.findByRole("radio", { name: /usbserial-1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Use port" }));
+  await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText(/port.*not found/i)).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
 });
 
@@ -796,4 +817,23 @@ test("serial break while disconnected shows not connected", async () => {
   await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
   act(() => tabCommands.send("t1", "sendBreak"));
   expect(await screen.findByText("Not connected.")).toBeInTheDocument();
+});
+
+test("an OSC 8 link always opens through the native question, a plain link at once", async () => {
+  screenState.term = null;
+  screenState.webLinks = null;
+  const target = "https://a.example/x";
+  // The screen shows exactly the link's target: it asks all the same.
+  screenState.rows = [target];
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.term).not.toBeNull());
+  const click = { ctrlKey: true, metaKey: true } as MouseEvent;
+  const range = { start: { x: 1, y: 1 }, end: { x: target.length, y: 1 } };
+  const osc8 = screenState.term!.options.linkHandler as { activate: (e: MouseEvent, uri: string, r: typeof range) => void };
+  osc8.activate(click, target, range);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
+  screenState.webLinks!(click, target);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal", target);
 });

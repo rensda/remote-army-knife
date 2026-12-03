@@ -134,6 +134,9 @@
       "stale": "The file or the vault changed since the preview. Refresh the preview.",
       "unsaved": "A change is still waiting to be saved. Save or resolve it first, then import."
     },
+    "audit": {
+      "policy_changed": "The retention plan changed in the meantime. Please check it again."
+    },
     "serial": {
       "port_needed": "No serial port has been chosen for this session on this PC yet.",
       "no_password": "No password is stored for this session.",
@@ -519,7 +522,7 @@
     "delete_confirm": "Delete {{count}} item(s) on the server? Folders are deleted with everything in them. This cannot be undone.",
     "scp_mode": "SCP mode: the server does not offer SFTP. Modification times are not shown.",
     "open_files": "Open file transfer (SFTP)",
-    "drop_here": "Drop files here to upload them to {{dir}}",
+    "drop_here": "Drop files here to upload them to {{folder}}",
     "transfers": "Transfers",
     "clear_finished": "Remove finished",
     "cancel_transfer": "Cancel transfer",

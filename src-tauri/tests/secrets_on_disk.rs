@@ -51,15 +51,42 @@ impl SshUi for Ui {
 /// first. Returns the folder.
 fn private_temp() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
+    let dir = DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("rak-secrets-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         for var in ["TEMP", "TMP", "TMPDIR"] {
             std::env::set_var(var, &dir);
         }
         assert_eq!(std::env::temp_dir(), dir, "the temp folder is private to this test");
         dir
-    })
+    });
+    std::fs::create_dir_all(dir).unwrap();
+    dir
+}
+
+/// Held by every test for its whole run. When the last running test ends, also by a panic,
+/// the private temp folder is removed: a failing test must not leave `rak-secrets-<pid>`
+/// (possibly with a canary in it) behind. The next test to start creates it again.
+struct TempGuard;
+
+static RUNNING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+impl TempGuard {
+    fn enter() -> TempGuard {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        *running += 1;
+        private_temp();
+        TempGuard
+    }
+}
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        *running -= 1;
+        if *running == 0 {
+            let _ = std::fs::remove_dir_all(private_temp());
+        }
+    }
 }
 
 fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -141,7 +168,7 @@ fn canary_session(port: u16) -> SessionInput {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_secret_reaches_the_disk() {
-    private_temp();
+    let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
@@ -250,7 +277,7 @@ fn team_vault_round_leaves_no_secret_on_the_disk() {
     use rm_vault::{RecordKind, Side};
     use remote_manager_lib::dto::PickDto;
 
-    private_temp();
+    let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
     let data_a = dir.path().join("data-a");
@@ -312,7 +339,7 @@ fn team_vault_round_leaves_no_secret_on_the_disk() {
 /// The scan itself works: a file with the canary is reported.
 #[test]
 fn scan_finds_a_planted_canary() {
-    private_temp();
+    let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
     // its own canary: tests run in parallel and the other one also scans %TEMP%
@@ -326,6 +353,7 @@ fn scan_finds_a_planted_canary() {
 /// and in a sub folder.
 #[test]
 fn scan_covers_the_private_temp_folder() {
+    let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
     let tmp = private_temp();
     const PLANTED: &str = "Kanarienvogel-im-Temp!";
@@ -346,7 +374,7 @@ fn scan_covers_the_private_temp_folder() {
 /// memory and dropped by the lock leave no backup copy and no clear text behind.
 #[test]
 fn hardening_state_leaves_no_secret_on_the_disk() {
-    private_temp();
+    let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

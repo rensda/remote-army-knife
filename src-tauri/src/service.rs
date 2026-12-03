@@ -574,7 +574,8 @@ impl VaultService {
     /// Write the in-memory state, with `picks` for records both sides changed. A vault
     /// without `vault_id` is not written before the user answered the team upgrade
     /// (`vault.upgrade_question`); a team vault whose file is still below format 4 (RAK 1.4)
-    /// not before the user agreed to the conversion (`vault.format4_question`).
+    /// not before the user agreed to the conversion (`vault.format4_question`). Did a
+    /// colleague convert the file meanwhile, the save merges onto theirs without asking.
     /// `Err((error, kept))`: `kept` = the change stays in memory and `unsaved` is set (see
     /// [`keeps_change`]).
     fn persist(&mut self, picks: &Picks) -> Result<(), (CommandError, bool)> {
@@ -585,7 +586,7 @@ impl VaultService {
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
         self.upgrade_pending = false;
-        if Self::asks_format4(v) && !self.format4_accepted {
+        if Self::asks_format4(v) && !self.format4_accepted && !Self::converted_on_disk(v) {
             self.unsaved = true;
             self.format4_pending = true;
             return Err((CommandError::new(format_question(v.next_file_version())), true));
@@ -600,6 +601,14 @@ impl VaultService {
     /// a team vault (the 1.2 upgrade question was the one question).
     fn asks_format4(v: &UnlockedVault) -> bool {
         v.base().vault_id.is_some() && v.file_version() < FORMAT4
+    }
+
+    /// Whether the file on disk is no longer a team vault below format 4, though `v` still
+    /// knows it as one: a colleague agreed to the conversion and saved while the own change
+    /// waited (the poll takes nothing over then). Told from the header alone. A file that
+    /// cannot be read, or whose header cannot, says no: the question is asked as before.
+    fn converted_on_disk(v: &UnlockedVault) -> bool {
+        std::fs::read(v.path()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
     }
 
     /// Before a write that is no save (write-back, restore, password change): a team vault
@@ -801,8 +810,9 @@ impl VaultService {
         result
     }
 
-    /// The answer to `vault.format4_question`. Yes: a `FormatUpgraded` entry is queued and
-    /// the waiting change saved (as format 4); later saves of this vault do not ask again. No:
+    /// The answer to `vault.format4_question`. Yes: a `FormatUpgraded` entry is queued (none if
+    /// a colleague converted the file meanwhile) and the waiting change saved (as format 4);
+    /// later saves of this vault do not ask again. No:
     /// nothing is written, the change waits (`unsaved`) and the next save asks again; RAK
     /// never writes a version 3 file. Without an open question (answered already, e.g. in
     /// another window) nothing happens.
@@ -814,14 +824,17 @@ impl VaultService {
         let v = self.vault_mut()?;
         // The version this save writes: 5 when it also adds a serial or Hyper-V session.
         let (from, to) = (v.file_version(), v.next_file_version());
-        v.push_event(PendingEntry {
-            action: AuditAction::FormatUpgraded,
-            kind: AuditKind::Vault,
-            record: None,
-            name: String::new(),
-            fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
-            note: None,
-        });
+        // A colleague converted the file while the question was open: their entry stands.
+        if !Self::converted_on_disk(v) {
+            v.push_event(PendingEntry {
+                action: AuditAction::FormatUpgraded,
+                kind: AuditKind::Vault,
+                record: None,
+                name: String::new(),
+                fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
+                note: None,
+            });
+        }
         self.format4_accepted = true;
         self.vault_save()
     }
@@ -1579,11 +1592,15 @@ impl VaultService {
         }
     }
 
-    /// After a repaired rollback, a save error the user has to decide (a conflict, the
-    /// team-upgrade question) ends the wait; any other (busy, put back again, a share
-    /// error) is tried again at the next poll.
+    /// After a repaired rollback, a save error the user has to decide (a conflict, also the
+    /// 1.1 one of a vault that stayed personal after "Nein" to the team upgrade: every later
+    /// poll would only run into it again; the team-upgrade question) ends the wait; any other
+    /// (busy, put back again, a share error) is tried again at the next poll.
     fn needs_the_user(code: &str) -> bool {
-        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question")
+        matches!(
+            code,
+            "vault.merge_conflict" | "vault.conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question"
+        )
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -1672,7 +1689,8 @@ impl VaultService {
         // Host and user name as the core stores them, whatever the editor trimmed already.
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
-        let valid = !input.name.trim().is_empty()
+        // A name of invisible characters only is no name: export and import clean it to nothing.
+        let valid = !clean_name(&input.name).is_empty()
             // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
             && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
             // a serial session has no host and no port: its port is picked per PC
@@ -1850,7 +1868,7 @@ impl VaultService {
         let id = opt_id(&id)?;
         let parent = opt_id(&parent_id)?;
         let name = name.trim().to_string();
-        if name.is_empty() {
+        if clean_name(&name).is_empty() {
             return Err(CommandError::invalid());
         }
         let folders = &self.vault()?.data.folders;
@@ -2445,23 +2463,22 @@ impl VaultService {
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
-    /// This PC's port for a serial session, for the session editor; `None` until one is
-    /// chosen. Unlike [`Self::serial_params`] it is returned while the adapter is unplugged.
+    /// This PC's port for a serial session, for the session editor (also while its adapter is
+    /// unplugged); `None` until one is chosen.
     pub fn serial_get_port(&self, session_id: &str) -> Res<Option<String>> {
         let id = self.serial_session(session_id)?.id;
         Ok(self.bound_scope.as_deref().and_then(|scope| self.settings.serial_port(scope, id)).map(str::to_string))
     }
 
     /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
-    /// none set, or one that is not here (the session came from another PC), asks for one
-    /// (`serial.port_needed`).
+    /// none set asks for one (`serial.port_needed`). A saved port is always tried, even when
+    /// the OS list does not show it (adapters appear late); the connect reports `not_found`.
     pub fn serial_params(&self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
         let s = self.serial_session(session_id)?;
         let port = self
             .bound_scope
             .as_deref()
             .and_then(|scope| self.settings.serial_port(scope, s.id))
-            .filter(|p| (self.port_lister)().iter().any(|i| i.name == *p))
             .ok_or_else(|| CommandError::new("serial.port_needed"))?;
         Ok(crate::serial::client::SerialParams {
             port: port.to_string(),
@@ -2986,6 +3003,14 @@ impl VaultService {
         Ok(v)
     }
 
+    /// Host and port of a known host, for the question before it is deleted.
+    pub fn known_host_target(&self, id: &str) -> Res<(String, u16)> {
+        let id = parse_id(id)?;
+        let vault = self.vault()?;
+        let k = vault.data.known_hosts.iter().find(|k| k.id == id).ok_or_else(CommandError::invalid)?;
+        Ok((k.host.clone(), k.port))
+    }
+
     pub fn known_host_delete(&mut self, id: &str) -> Res<()> {
         let id = parse_id(id)?;
         if !self.vault()?.data.known_hosts.iter().any(|k| k.id == id) {
@@ -3019,6 +3044,8 @@ impl VaultService {
         settings.update_last_check_ms = self.settings.update_last_check_ms;
         // The collapsed folders change through their own command; a UI copy is only as new as its load.
         settings.tree_collapsed = self.settings.tree_collapsed.clone();
+        // A file that could not be read is not replaced by the UI's copy either: `vault.io`.
+        settings.unreadable = self.settings.unreadable;
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -3407,14 +3434,22 @@ mod tests {
     }
 
     #[test]
-    fn serial_port_of_other_pc_asks() {
+    fn serial_params_uses_this_pcs_port_even_when_not_listed() {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.serial_set_port(&id, "COM3").unwrap();
-        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        f.svc.serial_set_port(&id, "COM9").unwrap();
+        f.svc.set_port_lister(|| ports(&["COM3"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM9");
+        // the colleague's PC has no port of its own
+        assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
+    }
+
+    #[test]
+    fn serial_params_without_a_port_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["COM3"]));
         assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
-        f.svc.set_port_lister(|| ports(&["/dev/cu.a", "COM3"]));
-        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM3");
     }
 
     #[test]
@@ -3618,6 +3653,28 @@ mod tests {
     }
 
     #[test]
+    fn known_host_target_finds_host_and_port() {
+        let mut f = unlocked();
+        f.svc.known_host_trust("Web01", 2222, "ssh-ed25519", "SHA256:a").unwrap();
+        let id = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        assert_eq!(f.svc.known_host_target(&id).unwrap(), ("web01".to_string(), 2222));
+        assert_eq!(f.svc.known_host_target(&Uuid::new_v4().to_string()).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.known_host_target("kein-uuid").unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn known_host_delete_after_lock_fails_cleanly() {
+        // The vault locks while the native question is open: the delete must fail, not vanish.
+        let mut f = unlocked();
+        f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:a").unwrap();
+        let id = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        f.svc.vault_lock();
+        assert_eq!(f.svc.known_host_delete(&id).unwrap_err().code, "vault.locked");
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.known_hosts_list().unwrap().len(), 1, "the entry is still there");
+    }
+
+    #[test]
     fn session_options_are_saved_and_validated() {
         let mut f = unlocked();
         let mut i = input("a", Protocol::Ssh, keep(AuthKind::None));
@@ -3768,6 +3825,26 @@ mod tests {
         f.svc.folder_save(Some(id), None, "A".into(), None, None).unwrap();
         let tree = f.svc.tree().unwrap();
         assert_eq!((tree.folders[0].icon.clone(), tree.folders[0].color.clone()), (None, None));
+    }
+
+    #[test]
+    fn a_name_of_invisible_characters_only_is_refused() {
+        // `clean_name` empties it, as export and import do.
+        let mut f = team();
+        assert_eq!(f.svc.session_save(ssh("\u{200B}")).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(None, None, "\u{200B}".into(), None, None).unwrap_err().code, "input.invalid");
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.is_empty() && tree.folders.is_empty());
+    }
+
+    #[test]
+    fn a_name_of_noncharacters_only_is_refused() {
+        // The export's XML drops U+FFFE and U+FFFF: such a name would be written as `name=""`.
+        let mut f = team();
+        assert_eq!(f.svc.session_save(ssh("\u{FFFF}")).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(None, None, "\u{FFFF}".into(), None, None).unwrap_err().code, "input.invalid");
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.is_empty() && tree.folders.is_empty());
     }
 
     #[test]
@@ -3980,6 +4057,30 @@ mod tests {
         assert_eq!(s.language.as_deref(), Some("fr"));
         assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
+    }
+
+    #[test]
+    fn settings_that_could_not_be_read_stay_on_disk_and_the_vault_still_opens() {
+        let f = fixture();
+        let file = f.data_dir.join("settings.json");
+        let kept = r#"{"language":"fr"}"#;
+        // Unreadable when RAK starts (a folder in its place stands in for a held file)…
+        fs::create_dir_all(&file).unwrap();
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        // …and readable again once whatever held it lets go.
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, kept).unwrap();
+        svc.vault_create(&f.path(), "master").unwrap();
+        svc.session_save(ssh("web")).unwrap();
+        svc.vault_lock();
+        svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(svc.tree().unwrap().sessions.len(), 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept, "create, save, lock and open do not replace it");
+        // The settings dialog sends its copy as JSON: the change is reported as not saved.
+        let mut from_ui: Settings = serde_json::from_value(serde_json::to_value(svc.settings_get()).unwrap()).unwrap();
+        from_ui.language = Some("de".into());
+        assert_eq!(svc.settings_set(from_ui).unwrap_err().code, "vault.io");
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept);
     }
 
     #[test]
@@ -4418,7 +4519,8 @@ mod tests {
         let msg = serde_json::to_vec(data).unwrap();
         let hits = msg.windows(b"Einmalig-Geheim".len()).filter(|w| *w == b"Einmalig-Geheim").count();
         assert_eq!(hits, 1, "the password exists exactly once");
-        assert!(UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap().data.needs_v2());
+        let reopened = UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap();
+        assert_eq!(reopened.data.credentials.len(), 1, "the one central entry is on disk");
     }
 
     #[test]
@@ -5552,6 +5654,40 @@ mod tests {
     }
 
     #[test]
+    fn declined_upgrade_after_repaired_rollback_does_not_retry_every_poll() {
+        // "Nein" to the team upgrade: the vault saves like 1.1, a file changed elsewhere is a
+        // conflict and never merged. The own change made while the file was put back cannot
+        // be written onto the repaired file: the poll says so once and does not try again at
+        // every tick; only a save does.
+        let mut f = unlocked();
+        let p = f.path();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f);
+        b.upgrade_declined = true; // "Nein" there too
+        let older = fs::read(&p).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        rolled_back_for_both(&mut f, &mut b, &older);
+        assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.rolled_back");
+        b.vault_write_back().unwrap(); // the colleague repairs the file
+        let repaired = fs::read(&p).unwrap();
+
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::SaveProblem { code: "vault.conflict".into() });
+        assert!(f.svc.watch_target().is_none(), "the conflict waits for the user");
+        // The same bytes again: no save is tried (it would wait for the colleague's write lock).
+        let held = rm_vault::writelock::acquire(&p, "kollege@pc", Duration::ZERO).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::Unchanged);
+        assert!(started.elapsed() < rm_vault::writelock::TIMEOUT, "the poll tried to write");
+        drop(held);
+        assert_eq!(fs::read(&p).unwrap(), repaired, "the file is byte-equal");
+        assert!(f.svc.vault_status().unsaved, "the change waits");
+        assert_eq!(names(&f.svc), ["db", "mail", "web"]);
+        // Saving (the dialog, the status bar) tries again.
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.conflict");
+    }
+
+    #[test]
     fn restore_from_backup_uses_the_current_key_and_a_higher_revision() {
         let mut f = team();
         f.svc.session_save(ssh("aus-sicherung")).unwrap();
@@ -6662,6 +6798,11 @@ mod tests {
         UnlockedVault::open(&f.path(), "master").unwrap().data.audit
     }
 
+    /// How many `FormatUpgraded` entries the log of `f`'s vault file holds.
+    fn upgraded(f: &Fixture) -> usize {
+        file_log(f).iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).count()
+    }
+
     /// The audit chain mark this PC keeps for `f`'s vault (the only one in its settings).
     fn audit_mark(f: &Fixture) -> Option<rm_vault::audit::ChainMark> {
         assert!(f.svc.settings.audit_marks.len() <= 1, "{:?}", f.svc.settings.audit_marks);
@@ -7054,6 +7195,47 @@ mod tests {
     }
 
     #[test]
+    fn no_second_format4_question_when_a_colleague_converted_meanwhile() {
+        // PC A's change waits for the format-4 question (the poll takes nothing over then);
+        // PC B agrees and saves, the file is format 4 now. A's save merges onto it without
+        // asking again, and the log keeps B's one FormatUpgraded entry.
+        let mut f = team_v3();
+        let p = f.path();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        let mut b = colleague(&f);
+        assert_eq!(b.session_save(ssh("db")).unwrap_err().code, "vault.format4_question");
+        b.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+
+        assert_eq!(f.svc.vault_save().map_err(|e| e.code), Ok(()));
+        assert!(!f.svc.vault_status().unsaved);
+        assert_eq!(format_version(&p), 4);
+        assert_eq!(names_on_disk(&p), ["db", "web"]);
+        assert_eq!(upgraded(&f), 1);
+        // The question A still shows is answered by that save: a late "Ja" adds nothing.
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(upgraded(&f), 1);
+    }
+
+    #[test]
+    fn a_yes_after_a_colleague_converted_adds_no_second_format_upgraded_entry() {
+        // PC A shows the format-4 question while PC B agrees and saves; then A answers "Ja".
+        // The file is format 4 already: A saves its change, and the log keeps B's one entry.
+        let mut f = team_v3();
+        let p = f.path();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        let mut b = colleague(&f);
+        assert_eq!(b.session_save(ssh("db")).unwrap_err().code, "vault.format4_question");
+        b.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert!(!f.svc.vault_status().unsaved);
+        assert_eq!(names_on_disk(&p), ["db", "web"]);
+        assert_eq!(upgraded(&f), 1);
+    }
+
+    #[test]
     fn restore_confirm_asks_format4_on_v3_team_file() {
         let mut f = team_v3();
         let p = f.path();
@@ -7248,6 +7430,97 @@ mod tests {
         let i = forged.iter().position(|e| e.action == AuditAction::CheckAcknowledged).unwrap();
         forged[i].fields[2].new = Some("00".repeat(32));
         assert!(matches!(audit_status(&forged, Some(&other)), ChainStatus::Broken { .. }));
+    }
+
+    /// A log of 12 entries with a break at seq 5 that is acknowledged, then the entries 1..=`cut`
+    /// removed. Returns the log (the break first when `cut` is 4), the mark and the removed entries.
+    fn acknowledged_break_log(cut: usize) -> (Vec<AuditEntry>, ChainMark, Vec<AuditEntry>) {
+        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let mut log = Vec::new();
+        audit::chain(&mut log, (0..12).map(pend).collect(), "alice", 1_000);
+        log[4].name = "anders".into(); // seq 5 broken
+        let ack = PendingEntry {
+            action: AuditAction::CheckAcknowledged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![
+                audit::plain("found", None, Some("broken".into())),
+                audit::plain("found_seq", None, Some("5".into())),
+                audit::plain("before_hash", None, Some(audit::hex(&log[3].hash))),
+            ],
+            note: None,
+        };
+        audit::chain(&mut log, vec![ack], "alice", 2_000);
+        let mark = ChainMark::of(log.last().unwrap());
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        let removed: Vec<AuditEntry> = log.drain(..cut).collect();
+        (log, mark, removed)
+    }
+
+    fn pruned_entry(anchor_seq: u64, anchor_hash: &str) -> PendingEntry {
+        PendingEntry {
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![audit::plain("anchor_seq", None, Some(anchor_seq.to_string())), audit::plain("anchor_hash", None, Some(anchor_hash.into()))],
+            note: None,
+        }
+    }
+
+    #[test]
+    fn acknowledgement_survives_pruning_of_the_entry_before_the_break() {
+        // Break at seq 5; pruning removes 1..=4, so seq 4 (k-1) is the anchor of a Pruned entry.
+        let (mut log, mark, removed) = acknowledged_break_log(4);
+        let last = removed.last().unwrap();
+        assert_eq!(last.seq, 4);
+        audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
+        assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 5 });
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
+    }
+
+    #[test]
+    fn prefix_deletion_after_acknowledge_is_still_detected() {
+        // The entries before the break are removed without a Pruned entry: reported again.
+        let (log, mark, _) = acknowledged_break_log(4);
+        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+        // A Pruned entry that names another history does not help.
+        let (mut log, mark, removed) = acknowledged_break_log(4);
+        audit::chain(&mut log, vec![pruned_entry(removed.last().unwrap().seq, &"00".repeat(32))], "alice", 3_000);
+        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+    }
+
+    #[test]
+    fn acknowledged_link_break_survives_pruning_of_its_predecessor() {
+        // Entry 101 is rewritten with its hash recomputed: entry 102 no longer links to it.
+        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let mut log = Vec::new();
+        audit::chain(&mut log, (0..1_100).map(pend).collect(), "alice", 1_000);
+        log[100].name = "umgeschrieben".into();
+        log[100].hash = audit::entry_hash(&log[100]);
+        assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 102 });
+        let ack = PendingEntry {
+            action: AuditAction::CheckAcknowledged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![
+                audit::plain("found", None, Some("broken".into())),
+                audit::plain("found_seq", None, Some("102".into())),
+                audit::plain("before_hash", None, Some(audit::hex(&log[100].hash))),
+            ],
+            note: None,
+        };
+        audit::chain(&mut log, vec![ack], "alice", 2_000);
+        let mark = ChainMark::of(log.last().unwrap());
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        // RAK's own prune removes seq 1..=101, so the break is at the first entry.
+        let policy = audit::AuditPolicy { max_entries: 1_000, ..audit::AuditPolicy::default() };
+        let pruned = audit::prune(&mut log, &policy, 3_000).expect("pruned");
+        assert_eq!(log[0].seq, 102);
+        audit::chain(&mut log, vec![pruned], "alice", 3_000);
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
     }
 
     #[test]

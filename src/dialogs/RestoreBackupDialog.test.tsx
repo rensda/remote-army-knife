@@ -36,6 +36,8 @@ test("restore_from_backup_menu_asks_for_the_backup_password", async () => {
   // the backup is shown before anything is replaced
   expect(await screen.findByText("Revision: 12")).toBeInTheDocument();
   expect(screen.getByText("By: anna@pc1")).toBeInTheDocument();
+  // the local time and, behind it, the same UTC time the native question shows
+  expect(screen.getByText(/^Saved: .* \(2026-01-01 00:00 UTC\)$/)).toBeInTheDocument();
   expect(screen.getByText("Sessions: 3")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Restore" }));
   expect(api.vaultRestoreConfirm).toHaveBeenCalledWith(12);

@@ -35,11 +35,11 @@ export default function RdpCertDialog({ event }: { event: RdpCertQuestionEvent }
         {changed && (
           <>
             <dt>{t("rdp.cert.old")}</dt>
-            <dd className="mono">{event.oldFingerprint}</dd>
+            <dd className="mono">{dialogText(event.oldFingerprint ?? "", 200)}</dd>
           </>
         )}
         <dt>{changed ? t("rdp.cert.new") : t("rdp.cert.fingerprint")}</dt>
-        <dd className="mono">{event.fingerprint}</dd>
+        <dd className="mono">{dialogText(event.fingerprint, 200)}</dd>
       </dl>
       {changed && <p className="muted">{t("rdp.cert.renewal_hint")}</p>}
       <div className="actions">

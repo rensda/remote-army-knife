@@ -15,6 +15,8 @@ pub mod files;
 pub mod fuzz;
 pub mod hostkeys;
 pub mod import;
+pub mod instance;
+pub mod links;
 pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
@@ -37,6 +39,7 @@ use commands::AppState;
 use service::VaultService;
 use settings::AppPaths;
 use serde::Serialize;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 #[derive(Clone, Serialize)]
@@ -183,6 +186,8 @@ pub fn run() {
     state.portable.store(paths.portable, std::sync::atomic::Ordering::Relaxed);
 
     let app = tauri::Builder::default()
+        // First, so a second start hands over before anything else of this app runs.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| instance::focus_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
@@ -303,9 +308,30 @@ pub fn run() {
             commands::update_install,
             commands::update_cancel,
             commands::update_open_page,
+            commands::link_open,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
+            // The hard guarantee for one RAK per data folder (the plugin only covers one session).
+            match instance::acquire(&paths.data_dir) {
+                instance::LockOutcome::Acquired(f) => {
+                    *app.state::<AppState>().instance_lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+                }
+                instance::LockOutcome::Busy => {
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(instance::already_running_text(&paths.data_dir, cfg!(target_os = "macos")))
+                        .title("RAK")
+                        .kind(MessageDialogKind::Error)
+                        .buttons(MessageDialogButtons::Ok)
+                        .show(move |_| handle.exit(0));
+                    // No window, no autolock, vault watch or update check.
+                    return Ok(());
+                }
+                instance::LockOutcome::Unavailable(e) => {
+                    tracing::warn!(target: "remote_manager_lib::instance", "no instance lock: {e}");
+                }
+            }
             // The native drag & drop handler stays on: dropped files reach the core with
             // their paths (see `on_window_event`). The UI uses pointer events for its own
             // drag & drop, because this handler disables HTML5 drag & drop on Windows.
@@ -365,6 +391,16 @@ pub fn run() {
             clipboard::clear_pending();
         }
     });
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn capabilities_grant_the_page_no_opener_permission() {
+        let caps = include_str!("../capabilities/default.json");
+        assert!(!caps.contains("opener:"), "the page opens nothing itself (plan 16)");
+        assert!(caps.contains("allow-link-open"));
+    }
 }
 
 #[cfg(test)]

@@ -544,7 +544,7 @@ fn legacy_vault_without_id_still_reports_conflict() {
 fn legacy_change_on_a_file_a_colleague_converted_is_merged() {
     let dir = tempfile::tempdir().unwrap();
     let p = vault_path(dir.path());
-    let mut setup = UnlockedVault::create(&p, "pw", kdf()).unwrap(); // as RAK 1.1 left it
+    let mut setup = UnlockedVault::create(&p, "pw", kdf()).unwrap(); // no `vault_id`: a personal vault, not yet a team vault
     let (s1, s2) = (session("s1"), session("s2"));
     let (id1, id2) = (s1.id, s2.id);
     setup.data.sessions.extend([s1, s2]);
@@ -709,7 +709,7 @@ fn refresh_from_reports_update_without_last_writer() {
     let p = vault_path(dir.path());
     UnlockedVault::create(&p, "pw", kdf()).unwrap();
     let mut b = opened_by(&p, "b@pc2");
-    // A file as RAK 1.1 writes it: same key, next revision, no `last_writer`.
+    // A file from a writer that records no `last_writer` (RAK 1.1): same key, next revision.
     let mut a = opened_by(&p, "a@pc1");
     a.save().unwrap();
     a.data.sessions.push(session("from-1.1"));

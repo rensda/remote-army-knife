@@ -59,7 +59,7 @@
       "cancelled": "Anmeldung abgebrochen.",
       "unreachable": "Der Server ist nicht erreichbar.",
       "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
-      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktiviere für diese Sitzung „Veraltete Algorithmen erlauben“, wenn du dem Netzwerk vertraust.",
+      "no_common_algorithm": "Der Server unterstützt nur veraltete Verfahren. Aktivieren Sie für diese Sitzung „Veraltete Algorithmen erlauben“, wenn Sie dem Netzwerk vertrauen.",
       "prompt_timeout": "Die Rückfrage wurde nicht rechtzeitig beantwortet. Verbinden Sie erneut, um es nochmals zu versuchen."
     },
     "files": {
@@ -134,6 +134,9 @@
       "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
       "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
     },
+    "audit": {
+      "policy_changed": "Die Aufbewahrungsregel hat sich inzwischen geändert. Bitte prüfen Sie sie erneut."
+    },
     "serial": {
       "port_needed": "Für diese Sitzung ist an diesem PC noch kein serieller Anschluss gewählt.",
       "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",
@@ -145,7 +148,7 @@
   },
   "welcome": {
     "title": "Willkommen bei Remote Army Knife",
-    "subtitle": "Alle Verbindungen in einer verschlüsselten Datei, die du überallhin mitnehmen kannst.",
+    "subtitle": "Alle Verbindungen in einer verschlüsselten Datei, die Sie überallhin mitnehmen können.",
     "create": "Neuen Tresor anlegen…",
     "open": "Vorhandenen Tresor öffnen…"
   },
@@ -178,12 +181,12 @@
   },
   "conflict": {
     "title": "Tresor wurde anderswo geändert",
-    "text": "Die Tresor-Datei wurde von einem anderen Programm oder Rechner geändert. Deine letzte Änderung wurde nicht gespeichert.",
+    "text": "Die Tresor-Datei wurde von einem anderen Programm oder Rechner geändert. Ihre letzte Änderung wurde nicht gespeichert.",
     "reload": "Neu laden (eigene Änderungen verwerfen)",
     "save_copy": "Meine Version als Kopie speichern…",
     "password": "Master-Passwort",
     "missing_title": "Tresor-Datei nicht gefunden",
-    "missing_text": "Die Tresor-Datei wurde nicht gefunden, zum Beispiel weil der USB-Stick abgezogen wurde. Deine Änderungen sind noch da. Laufwerk wieder anschließen und erneut versuchen, oder als Kopie speichern.",
+    "missing_text": "Die Tresor-Datei wurde nicht gefunden, zum Beispiel weil der USB-Stick abgezogen wurde. Ihre Änderungen sind noch da. Laufwerk wieder anschließen und erneut versuchen, oder als Kopie speichern.",
     "retry": "Erneut versuchen",
     "busy_title": "Tresor wird gespeichert",
     "busy_text": "Tresor wird gerade von {{who}} gespeichert. Ihre Änderung ist noch da; versuchen Sie es gleich noch einmal."
@@ -455,19 +458,19 @@
     "search_next": "Weiter",
     "search_previous": "Zurück",
     "paste_title": "Mehrere Zeilen einfügen?",
-    "paste_text": "Du fügst gleich {{count}} Zeilen ein. Jede Zeile kann als Befehl ausgeführt werden.",
+    "paste_text": "Sie fügen gleich {{count}} Zeilen ein. Jede Zeile kann als Befehl ausgeführt werden.",
     "paste_more": "… und {{count}} weitere Zeilen",
     "paste": "Einfügen"
   },
   "hostkey": {
     "title_unknown": "Unbekannter Server",
-    "text_unknown": "Die Identität von {{host}}:{{port}} kann noch nicht bestätigt werden. Vergleiche den Fingerabdruck mit dem des Server-Administrators, bevor du fortfährst.",
+    "text_unknown": "Die Identität von {{host}}:{{port}} kann noch nicht bestätigt werden. Vergleichen Sie den Fingerabdruck mit dem des Server-Administrators, bevor Sie fortfahren.",
     "other_known": "Für diesen Server ist bereits ein Schlüssel eines anderen Typs bekannt.",
     "algorithm": "Schlüsseltyp",
     "fingerprint": "Fingerabdruck",
     "trust": "Vertrauen und verbinden",
     "title_changed": "Warnung: Der Server-Schlüssel hat sich geändert",
-    "text_changed": "Der Schlüssel von {{host}}:{{port}} weicht vom gespeicherten ab. Möglicherweise wird die Verbindung abgefangen. Wurde der Server neu installiert, entferne den alten Schlüssel unter Extras → Bekannte Hosts und verbinde dich erneut.",
+    "text_changed": "Der Schlüssel von {{host}}:{{port}} weicht vom gespeicherten ab. Möglicherweise wird die Verbindung abgefangen. Wurde der Server neu installiert, entfernen Sie den alten Schlüssel unter Extras → Bekannte Hosts und verbinden Sie sich erneut.",
     "old": "Gespeicherter Schlüssel",
     "new": "Vorgelegter Schlüssel",
     "open_known_hosts": "Bekannte Hosts öffnen…",
@@ -492,7 +495,7 @@
     "fingerprint": "Fingerabdruck",
     "added": "Hinzugefügt",
     "remove": "Entfernen",
-    "confirm_remove": "Gespeicherten Schlüssel von {{host}}:{{port}} entfernen? Beim nächsten Verbinden musst du den Schlüssel erneut bestätigen.",
+    "confirm_remove": "Gespeicherten Schlüssel von {{host}}:{{port}} entfernen? Beim nächsten Verbinden müssen Sie den Schlüssel erneut bestätigen.",
     "empty": "Noch keine bekannten Hosts."
   },
   "files": {
@@ -519,7 +522,7 @@
     "delete_confirm": "{{count}} Element(e) auf dem Server löschen? Ordner werden mit allem Inhalt gelöscht. Das lässt sich nicht rückgängig machen.",
     "scp_mode": "SCP-Modus: Der Server bietet kein SFTP an. Änderungszeiten werden nicht angezeigt.",
     "open_files": "Dateitransfer öffnen (SFTP)",
-    "drop_here": "Dateien hier ablegen, um sie nach {{dir}} hochzuladen",
+    "drop_here": "Dateien hier ablegen, um sie nach {{folder}} hochzuladen",
     "transfers": "Übertragungen",
     "clear_finished": "Erledigte entfernen",
     "cancel_transfer": "Übertragung abbrechen",
