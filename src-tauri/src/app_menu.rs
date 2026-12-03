@@ -150,7 +150,6 @@ static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `set_menu` (no `.await` here; a poisoned lock is recovered, not a panic).
 #[cfg(target_os = "macos")]
 pub fn install(app: &tauri::AppHandle, model: &AppMenuModel) -> Result<(), CommandError> {
-    use tauri::Manager as _;
     let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let menu = build(app, model).map_err(|_| CommandError::invalid())?;
     // Cosmetic: a refused menu leaves the previous one in place.
