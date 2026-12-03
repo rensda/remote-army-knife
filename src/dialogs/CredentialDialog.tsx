@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import Modal from "../components/Modal";
+import { Switch } from "../components/Switch";
 import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 
 interface Props {
@@ -48,31 +49,34 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
   return (
     <Modal title={`${heading} – ${title}`} onClose={() => finish({ kind: "cancelled" })}>
       <form className="dialog-form" onSubmit={submit}>
-        {event.instructions && <p>{event.instructions}</p>}
-        {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
-        {event.prompts.map((p, i) => (
-          <label className="field" key={i}>
-            <span>{label(p.text, p.echo)}</span>
-            <input
-              type={p.echo ? "text" : "password"}
-              autoComplete="off"
-              spellCheck={false}
-              value={values[i]}
-              autoFocus={i === (event.defaults?.[0] ? event.prompts.length - 1 : 0)}
-              onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
+        <div className="form-group">
+          {event.instructions && <p>{event.instructions}</p>}
+          {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
+          {event.prompts.map((p, i) => (
+            <label className="field" key={i}>
+              <span>{label(p.text, p.echo)}</span>
+              <input
+                type={p.echo ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                value={values[i]}
+                autoFocus={i === (event.defaults?.[0] ? event.prompts.length - 1 : 0)}
+                onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
+              />
+            </label>
+          ))}
+          {event.canSave && event.kind === "password" && (
+            <Switch
+              checked={save}
+              onChange={setSave}
+              label={
+                sharedEntry
+                  ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count })
+                  : t("credentials.save")
+              }
             />
-          </label>
-        ))}
-        {event.canSave && event.kind === "password" && (
-          <label className="check">
-            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-            <span>
-              {sharedEntry
-                ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count })
-                : t("credentials.save")}
-            </span>
-          </label>
-        )}
+          )}
+        </div>
         <div className="actions">
           <button type="button" onClick={() => finish({ kind: "cancelled" })}>
             {t("common.cancel")}

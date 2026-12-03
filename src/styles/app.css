@@ -11,14 +11,14 @@
 .screen-card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   padding: 24px;
   width: 100%;
   max-width: 460px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 8px 30px rgb(0 0 0 / 0.12);
+  box-shadow: var(--shadow);
 }
 
 .screen-card h1 {
@@ -136,7 +136,8 @@ button.link {
 .modal {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
   padding: 20px;
   max-width: 100%;
   max-height: 100%;
@@ -144,6 +145,31 @@ button.link {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Windows 11: the buttons sit in a footer band on --bg, edge to edge. */
+:root:not([data-os="mac"]) .modal > .actions:not(.secondary):not(.column),
+:root:not([data-os="mac"]) .modal > .dialog-form > .actions {
+  margin: 8px -20px -20px;
+  padding: 12px 20px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+/* .form-group wraps a dialog's fields (never its .actions row). */
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Mac: one sheet; the fields (.form-group, .editor-body) are an inset rounded group
+   (like .formStyle(.grouped)); the .actions row stays outside, bottom right. */
+[data-os="mac"] .modal .form-group,
+[data-os="mac"] .modal .editor-body {
+  background: var(--panel-2);
+  border-radius: 8px;
+  padding: 12px;
 }
 
 .modal h2 {
@@ -185,11 +211,12 @@ button.link {
   flex-direction: column;
 }
 
+/* In-window menu bar: Windows only (on the Mac the native menu bar replaces it). */
 .menubar {
   display: flex;
   gap: 2px;
   padding: 2px 6px;
-  background: var(--panel);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -202,7 +229,7 @@ button.link {
 
 .menubar > button:hover,
 .menubar > button.open {
-  background: var(--panel-2);
+  background: var(--selected);
 }
 
 .main-body {
@@ -220,7 +247,7 @@ button.link {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
+  background: var(--sidebar);
   padding: 8px 6px;
   gap: 8px;
 }
@@ -240,6 +267,7 @@ button.link {
 }
 
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -255,6 +283,30 @@ button.link {
 
 .tree-row.selected {
   background: var(--selected);
+}
+
+/* Windows: selected row = --selected pill with a 3 px accent bar on the left. */
+:root:not([data-os="mac"]) .tree-row.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Mac: radius 5; accent fill with white text while the tree has focus, --selected otherwise. */
+[data-os="mac"] .tree-row {
+  border-radius: 5px;
+}
+[data-os="mac"] .tree:focus-within .tree-row.selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+[data-os="mac"] .tree:focus-within .tree-row.selected .twisty {
+  color: var(--accent-fg);
 }
 
 .tree-row.drop {
@@ -308,7 +360,7 @@ button.link {
 
 .tabbar {
   display: flex;
-  background: var(--panel-2);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   flex: none;
@@ -325,9 +377,11 @@ button.link {
   cursor: default;
 }
 
+/* Active tab: --panel with rounded top corners; the accent line stays on top. */
 .tab.active {
-  background: var(--term-bg);
-  color: #fff;
+  background: var(--panel);
+  color: var(--fg);
+  border-radius: var(--radius) var(--radius) 0 0;
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
@@ -380,7 +434,7 @@ button.link {
   display: flex;
   gap: 16px;
   padding: 3px 10px;
-  background: var(--panel);
+  background: var(--bg);
   border-top: 1px solid var(--border);
   color: var(--muted);
   font-size: 12px;
@@ -405,9 +459,13 @@ button.link {
   min-width: 200px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 4px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  box-shadow: var(--shadow);
+}
+
+[data-os="mac"] .context-menu {
+  border-radius: 6px;
 }
 
 .context-menu button {
@@ -426,6 +484,13 @@ button.link {
 .context-menu button:focus-visible {
   background: var(--selected);
   outline: none;
+}
+
+/* Mac: the highlighted item is accent with white text. */
+[data-os="mac"] .context-menu button:hover:not(:disabled),
+[data-os="mac"] .context-menu button:focus-visible {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .context-menu button.danger {
@@ -1211,4 +1276,234 @@ table.audit-table td {
 .sidebar-toggle:hover,
 .sidebar-toggle[aria-pressed="true"] {
   color: var(--text, inherit);
+}
+
+/* ---------- controls ---------- */
+
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.switch.is-disabled { opacity: 0.5; cursor: default; }
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 20px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--input);
+  border: 1px solid var(--muted);
+  transition: background 0.12s, border-color 0.12s;
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: left 0.12s, width 0.12s, height 0.12s, background 0.12s;
+}
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 3px; }
+.switch input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch input:checked + .switch-track::after { background: var(--accent-fg); left: 22px; }
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 21px; }
+.switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+[data-os="mac"] .switch-track {
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--border);
+  border-color: transparent;
+}
+[data-os="mac"] .switch-track::after {
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+[data-os="mac"] .switch input:checked + .switch-track { background: var(--accent); }
+[data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 14px; }
+
+.segmented {
+  align-self: flex-start;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+.segmented-option {
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--panel) 93%, var(--fg));
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.segmented-option:hover:not(:disabled):not(.is-selected) { background: var(--selected); }
+.segmented-option.is-selected { background: var(--accent); color: var(--accent-fg); }
+.segmented-option:disabled { opacity: 0.5; cursor: default; }
+.segmented-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+[data-os="mac"] .segmented { background: var(--border); border-color: transparent; border-radius: 8px; }
+[data-os="mac"][data-theme="dark"] .segmented { background: var(--input); }
+[data-os="mac"] .segmented-option { border-radius: 6px; }
+[data-os="mac"] .segmented-option { background: transparent; }
+[data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) { background: transparent; }
+[data-os="mac"] .segmented-option.is-selected {
+  background: #fff;
+  color: #000;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+[data-os="mac"][data-theme="dark"] .segmented-option.is-selected { background: #636366; color: #fff; }
+
+/* ---------- Mac overlay title bar: toolbar and drag strips ---------- */
+.mac-toolbar,
+.mac-drag-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  background: var(--panel-2);
+  user-select: none;
+}
+
+.mac-toolbar {
+  height: 52px;
+  padding: 0 12px 0 84px; /* room for the traffic lights */
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mac-drag-strip {
+  height: 28px;
+  padding: 0 12px 0 84px;
+  justify-content: flex-end;
+}
+
+.mac-drag-strip.floating {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: transparent;
+}
+
+.mac-toolbar-spacer {
+  flex: 1;
+  align-self: stretch;
+}
+
+.mac-test-build {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  padding: 0 8px;
+}
+
+.mac-tool {
+  width: 32px;
+  height: 28px;
+  padding: 0; /* the global button padding would leave an 8 px content box */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mac-tool svg {
+  flex: none;
+}
+
+.mac-tool:hover:not(:disabled),
+.mac-tool[aria-pressed="true"] {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--panel-2) 85%, var(--fg));
+}
+
+.mac-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---------- Windows High Contrast / forced colours ----------
+   Forced colours drops background colours, box-shadows and our `outline: none`: the focus cue
+   of text boxes, the switch state and the chosen segment would vanish. System colours only. */
+@media (forced-colors: active) {
+  :root input:focus-visible,
+  :root textarea:focus-visible,
+  :root select:focus-visible,
+  :root button:focus-visible,
+  :root input:focus,
+  :root textarea:focus,
+  :root select:focus,
+  :root .switch input:focus-visible + .switch-track,
+  :root .segmented-option:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  :root .switch-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid ButtonText;
+  }
+  :root .switch-track::after {
+    forced-color-adjust: none;
+    background: ButtonText;
+    box-shadow: none;
+  }
+  :root .switch input:checked + .switch-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  :root .switch input:checked + .switch-track::after {
+    background: HighlightText;
+  }
+  :root .switch.is-disabled { color: GrayText; }
+  :root .switch.is-disabled .switch-track { border-color: GrayText; }
+
+  :root .segmented {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+  }
+  :root .segmented-option {
+    forced-color-adjust: none;
+    border: 1px solid transparent;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  :root .segmented-option.is-selected {
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  :root .segmented-option:disabled { color: GrayText; }
 }

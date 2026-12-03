@@ -26,7 +26,7 @@ test("credential dialog sends values and save flag", async () => {
   const onDone = vi.fn();
   render(<CredentialDialog event={pw()} title="admin@web01" onDone={onDone} />);
   await userEvent.type(screen.getByLabelText("Password"), "s3cret");
-  await userEvent.click(screen.getByRole("checkbox", { name: "Save password in the vault" }));
+  await userEvent.click(screen.getByRole("switch", { name: "Save password in the vault" }));
   await userEvent.keyboard("{Enter}");
   expect(api.promptAnswer).toHaveBeenCalledWith(3, { kind: "credentials", values: ["s3cret"], save: true });
   expect(onDone).toHaveBeenCalled();
@@ -34,9 +34,9 @@ test("credential dialog sends values and save flag", async () => {
 
 test("save checkbox only for password prompts that can be saved", () => {
   const { rerender } = render(<CredentialDialog event={pw({ canSave: false })} title="x" onDone={() => {}} />);
-  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   rerender(<CredentialDialog event={pw({ kind: "passphrase", promptId: 4 })} title="x" onDone={() => {}} />);
-  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch")).not.toBeInTheDocument();
 });
 
 test("interactive prompts: one field per prompt, echo decides the field type", async () => {

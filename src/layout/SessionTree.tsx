@@ -243,6 +243,7 @@ export default function SessionTree(props: Props) {
         ref={listRef}
         className={`tree${dropTarget === "__root" ? " drop" : ""}`}
         role="tree"
+        tabIndex={-1}
         data-drop="root"
         onClick={(e) => e.target === listRef.current && props.onSelect(null)}
         onContextMenu={(e) => {

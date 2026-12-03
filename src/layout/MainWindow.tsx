@@ -12,7 +12,8 @@ import {
 } from "../dialogs/SimpleDialogs";
 import UpdateDialog from "../dialogs/UpdateDialog";
 import { useUpdate } from "../stores/update";
-import type { UpdateCheck } from "../types";
+import type { LockHolder, UpdateCheck } from "../types";
+import LockHolderNotice from "../components/LockHolderNotice";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import AuditLogDialog from "../dialogs/AuditLogDialog";
@@ -31,17 +32,25 @@ import PromptLayer from "./PromptLayer";
 import { tabMenuItems } from "./tabMenu";
 import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
+import MacToolbar from "./MacToolbar";
 import MenuBar, { type MenuDef } from "./MenuBar";
+import { useTestBuild } from "../lib/testBuild";
 import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
 import { isMac, primaryMod, shortcutLabel } from "../lib/platform";
+import { publishAppMenu, toAppMenuModel } from "../lib/appMenu";
+import { PaneActive } from "../lib/paneActive";
+import { useOpenModals } from "../stores/openModals";
 
 interface Props {
   onNewVault: () => void;
   onOpenVault: (path: string) => void;
   /** Vault locked: stay mounted (connections keep running) but take no input. */
   locked?: boolean;
+  /** Another PC/process has the vault open too: a dismissible hint under the menu bar / toolbar. */
+  lockHolder?: LockHolder | null;
+  onDismissLockHolder?: () => void;
 }
 
 /** What the session editor (Task 11) should open: an existing session or a new one in a folder. */
@@ -81,9 +90,26 @@ function newTabId(): string {
   return crypto.randomUUID();
 }
 
-export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
-  const { t } = useTranslation();
-  const { tree, status, lock, mutate, settings, saveSettings } = useVault();
+export default function MainWindow({ onNewVault, onOpenVault, locked = false, lockHolder, onDismissLockHolder }: Props) {
+  const { t, i18n } = useTranslation();
+  const mac = isMac();
+  const testBuild = useTestBuild();
+  // Mac: the toolbar makes room for the traffic lights, which fullscreen hides.
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!mac) return;
+    const check = () => {
+      try {
+        getCurrentWindow().isFullscreen().then(setFullscreen).catch(() => {});
+      } catch {
+        // no window API (tests without a mock)
+      }
+    };
+    check();
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, [mac]);
+  const { tree, status, lock, mutate, settings, saveSettings, saveProblem } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -304,67 +330,78 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     {
       key: "file",
       items: [
-        { label: t("menu.new_vault"), onSelect: onNewVault },
-        { label: t("menu.open_vault"), onSelect: openVault },
-        { label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
-        { label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
+        { id: "file.new_vault", label: t("menu.new_vault"), onSelect: onNewVault },
+        { id: "file.open_vault", label: t("menu.open_vault"), onSelect: openVault },
+        { id: "file.export", label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
+        { id: "file.change_password", label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
         {
+          id: "file.restore",
           label: t("menu.restore_backup"),
           onSelect: () => setDialog({ kind: "restore" }),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.export_sessions",
           label: t("menu.export_sessions"),
           onSelect: () => setDialog({ kind: "exportSessions", folder: null }),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.import_sessions",
           label: t("menu.import_sessions"),
           onSelect: () => void importSessions(null),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.audit",
           label: t("menu.audit"),
           onSelect: () => setDialog({ kind: "audit" }),
           disabled: locked || !status.unlocked,
         },
-        { label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
-        { label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
+        { id: "file.lock", label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
+        { id: "file.quit", label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
       ],
     },
     {
       key: "session",
       items: [
-        { label: t("menu.new_session"), onSelect: newSession },
-        { label: t("menu.new_folder"), onSelect: newFolder },
-        { label: t("menu.edit"), onSelect: editSelected, disabled: !selection, separatorBefore: true },
+        { id: "session.new", label: t("menu.new_session"), onSelect: newSession },
+        { id: "session.new_folder", label: t("menu.new_folder"), onSelect: newFolder },
+        { id: "session.edit", label: t("menu.edit"), onSelect: editSelected, disabled: !selection, separatorBefore: true },
         {
+          id: "session.duplicate",
           label: t("menu.duplicate"),
           onSelect: () => selection && run(() => api.sessionDuplicate(selection.id)),
           disabled: selection?.kind !== "session",
         },
-        { label: t("menu.delete"), onSelect: deleteSelected, disabled: !selection, danger: true },
+        { id: "session.delete", label: t("menu.delete"), onSelect: deleteSelected, disabled: !selection, danger: true },
       ],
     },
     {
       key: "view",
       items: [
-        { label: `${sidebar ? "✓ " : ""}${t("menu.toggle_sidebar")}`, onSelect: () => setSidebar((v) => !v) },
+        {
+          id: "view.sidebar",
+          // The Mac menu shows a check mark of its own; the HTML menu needs the prefix.
+          label: `${sidebar && !mac ? "✓ " : ""}${t("menu.toggle_sidebar")}`,
+          checked: sidebar,
+          onSelect: () => setSidebar((v) => !v),
+        },
       ],
     },
     {
       key: "tools",
       items: [
-        { label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
-        { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
-        { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
+        { id: "tools.credentials", label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
+        { id: "tools.known_hosts", label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
+        { id: "tools.settings", label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
     },
     {
       key: "help",
       items: [
-        { label: t("menu.check_updates"), onSelect: () => setDialog({ kind: "update" }) },
-        { label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) },
+        { id: "app.updates", label: t("menu.check_updates"), onSelect: () => setDialog({ kind: "update" }) },
+        { id: "app.about", label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) },
       ],
     },
   ];
@@ -507,9 +544,34 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const sharedEntry =
     sharedId && sharedName ? { name: sharedName, count: sessions.filter((x) => x.credentialId === sharedId).length } : null;
 
+  // macOS: the native menu bar replaces the HTML one. Only this component publishes while the
+  // vault is unlocked (App publishes the locked model otherwise). It runs after every render
+  // so the handlers always see the current state; the publisher skips an unchanged model.
+  // Every dialog renders through the shared Modal, which counts itself (dialogs in hidden
+  // tabs excluded). The save-problem dialog lives in App, so it stays an explicit term.
+  const openModals = useOpenModals((s) => s.openModals);
+  const modalOpen = openModals > 0 || saveProblem !== null;
+  useEffect(() => {
+    if (!mac || locked) return;
+    const { model, handlers } = toAppMenuModel(menus, { lang: i18n.language, t, dialogOpen: modalOpen });
+    publishAppMenu(model, handlers);
+  });
+
   return (
     <div className="main-window" inert={locked || undefined}>
-      <MenuBar menus={menus} />
+      {!mac && <MenuBar menus={menus} />}
+      {mac && !fullscreen && (
+        <MacToolbar
+          sidebar={sidebar}
+          onToggleSidebar={() => setSidebar((v) => !v)}
+          onNewSession={newSession}
+          onConnect={() => selection?.kind === "session" && connect(selection.id)}
+          connectDisabled={selection?.kind !== "session"}
+          onLock={() => lock()}
+          testBuild={testBuild}
+        />
+      )}
+      {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => onDismissLockHolder?.()} />}
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>
@@ -574,7 +636,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
               const R = tabRenderers[tb.protocol];
               return (
                 <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
-                  <R tab={tb} />
+                  {/* behind the lock screen a tab's dialog is not in front either */}
+                  <PaneActive.Provider value={!locked && tb.id === tabs.activeId}>
+                    <R tab={tb} />
+                  </PaneActive.Provider>
                 </div>
               );
             })}

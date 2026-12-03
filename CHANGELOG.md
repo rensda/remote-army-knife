@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Appearance
+
+- On Windows, RAK has a Windows 11 look: new colours and surfaces, and dialog buttons in a footer band at the bottom.
+- On macOS, RAK has a Mac look. The real macOS menu bar carries RAK's menus (File, Session, View and so on) with the usual shortcuts: ⌘L locks, ⌘⇧B shows or hides the sidebar and ⌘, opens Settings. The title bar is an overlay with the traffic lights on top of a 52 px toolbar holding the sidebar button, New session, Connect and Lock. The start, unlock and create screens and detached tab windows have a 28 px strip you can drag the window by.
+- A test build shows "TEST-BUILD" in the toolbar, or in the strip on screens without a toolbar.
+- New setting "Appearance" in Settings, under Language: System, Light or Dark. It is saved on this PC only (in the local settings, not in the vault) and applies at once, in the main window and in detached windows.
+- Tick boxes are now switches. Six dropdowns are now segmented choices: RDP colour depth, VNC quality, and the serial parity, stop bits, flow control and line ending. Two confirmations stay tick boxes: the "no recovery key" acknowledgement when creating a vault, and "apply to all" in the file transfer conflict dialog.
+
 ### Security
 
 - RAK now runs only once per data folder. A second start brings the open window to the front instead of overwriting the first one's settings.

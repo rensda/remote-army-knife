@@ -5,9 +5,19 @@ import MainWindow from "./MainWindow";
 import { useVault } from "../stores/vault";
 import { api } from "../api";
 import { useTabs } from "../stores/tabs";
+import i18n from "i18next";
+import { listen } from "@tauri-apps/api/event";
+import { __resetAppMenuForTests, listenAppMenu } from "../lib/appMenu";
+import type { AppMenuModel } from "../types";
 
+const winState = vi.hoisted(() => ({ fullscreen: false, title: "RAK" }));
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ close: vi.fn(), setFullscreen: vi.fn(), isFullscreen: async () => false }),
+  getCurrentWindow: () => ({
+    close: vi.fn(),
+    setFullscreen: vi.fn(),
+    isFullscreen: async () => winState.fullscreen,
+    title: async () => winState.title,
+  }),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => null),
@@ -24,6 +34,7 @@ vi.mock("../api", async (orig) => {
       ...real.api,
       autolockRemaining: vi.fn(async () => null),
       credentialsList: vi.fn(async () => []),
+      appMenuSet: vi.fn(async () => {}),
       updateCheck: vi.fn(async () => ({ status: "upToDate", current: "1.3.0", version: null, released: null, notes: null, action: null })),
       credentialMergeCandidates: vi.fn(async () => []),
       openTabWindow: vi.fn(async () => {}),
@@ -530,4 +541,160 @@ test("session context menu opens the history of that session only", async () => 
   await userEvent.click(screen.getByRole("menuitem", { name: "History…" }));
   expect(await screen.findByRole("dialog", { name: "History: Bravo" })).toBeInTheDocument();
   await waitFor(() => expect(api.auditList).toHaveBeenLastCalledWith({ record: "s2" }));
+});
+
+describe("native Mac menu bridge", () => {
+  const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+  const unlock = () =>
+    useVault.setState({
+      status: { unlocked: true, path: "main.rmvault", name: "main", recovery: null },
+      tree: { folders: [], sessions: [] },
+      settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+    });
+  const models = () => vi.mocked(api.appMenuSet).mock.calls.map((c) => c[0] as AppMenuModel);
+  const lastModel = () => models().at(-1)!;
+  const appIds = (m: AppMenuModel) => m.app.map((e) => (e.kind === "item" ? e.id : ""));
+  const allItems = (m: AppMenuModel) => [...m.app, ...m.menus.flatMap((x) => x.entries)].flatMap((e) => (e.kind === "item" ? [e] : []));
+  const mainProps = { onNewVault: () => {}, onOpenVault: () => {} };
+
+  beforeEach(() => {
+    __resetAppMenuForTests();
+    vi.mocked(api.appMenuSet).mockClear();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage("en");
+  });
+
+  /** Click a native item the way the core's `app-menu` event does (through the real listener). */
+  async function nativeClick(id: string) {
+    const un = await listenAppMenu();
+    const cb = vi.mocked(listen).mock.calls.at(-1)![1] as (e: { payload: { id: string } }) => void;
+    act(() => cb({ payload: { id } }));
+    un();
+  }
+
+  test("on_the_mac_there_is_no_menubar_and_the_model_goes_to_the_core", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(screen.queryByRole("menubar")).not.toBeInTheDocument();
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    expect(appIds(lastModel())).toEqual(["app.about", "app.updates", "tools.settings"]);
+    expect(lastModel().menus[0].title).toBe("File");
+  });
+
+  test("view_item_is_a_check_item_without_prefix_on_the_mac", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    const view = lastModel().menus.find((m) => m.title === "View")!;
+    expect(view.entries[0]).toMatchObject({ kind: "item", id: "view.sidebar", checked: true, label: "Show sidebar" });
+  });
+
+  test("an_open_dialog_disables_every_item_in_the_next_model", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    expect(allItems(lastModel()).some((e) => e.enabled)).toBe(true);
+    await nativeClick("tools.settings");
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    await waitFor(() => expect(allItems(lastModel()).every((e) => !e.enabled)).toBe(true));
+  });
+
+  test("an_app_level_save_problem_dialog_disables_every_item", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    expect(allItems(lastModel()).some((e) => e.enabled)).toBe(true);
+    act(() => useVault.setState({ saveProblem: "merge" }));
+    await waitFor(() => expect(allItems(lastModel()).every((e) => !e.enabled)).toBe(true));
+    act(() => useVault.setState({ saveProblem: null }));
+    await waitFor(() => expect(allItems(lastModel()).some((e) => e.enabled)).toBe(true));
+  });
+
+  test("a_language_change_sends_a_new_model", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    await act(async () => {
+      await i18n.changeLanguage("de");
+    });
+    await waitFor(() => expect(lastModel().menus[0].title).toBe("Datei"));
+  });
+
+  test("no_model_is_published_while_locked", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} locked />);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(api.appMenuSet).not.toHaveBeenCalled();
+  });
+
+  test("the_mac_toolbar_shows_while_unlocked_and_hides_in_fullscreen", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(document.querySelector(".mac-toolbar")).toBeInTheDocument();
+    winState.fullscreen = true;
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(document.querySelector(".mac-toolbar")).not.toBeInTheDocument());
+    winState.fullscreen = false;
+    window.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(document.querySelector(".mac-toolbar")).toBeInTheDocument());
+  });
+
+  test("the_mac_toolbar_shows_the_test_build_marker_from_the_window_title", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    winState.title = "RAK – TEST-BUILD (Updates)";
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(await screen.findByText("TEST-BUILD")).toBeInTheDocument();
+    winState.title = "RAK";
+  });
+
+  test("the_lock_holder_notice_sits_below_the_mac_toolbar", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242 }} onDismissLockHolder={() => {}} />);
+    const win = container.querySelector(".main-window")!;
+    expect(win.children[0]).toHaveClass("mac-toolbar");
+    expect(win.children[1]).toHaveTextContent("OFFICE-PC");
+  });
+
+  test("on_windows_the_lock_holder_notice_follows_the_menubar_and_dismisses", async () => {
+    unlock();
+    const onDismiss = vi.fn();
+    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242 }} onDismissLockHolder={onDismiss} />);
+    const win = container.querySelector(".main-window")!;
+    expect(win.children[0]).toHaveAttribute("role", "menubar");
+    expect(win.children[1]).toHaveTextContent("OFFICE-PC");
+    await userEvent.click(within(win.children[1] as HTMLElement).getByRole("button", { name: "Close" }));
+    expect(onDismiss).toHaveBeenCalled();
+  });
+
+  test("on_windows_there_is_no_mac_toolbar", () => {
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(document.querySelector(".mac-toolbar")).not.toBeInTheDocument();
+  });
+
+  test("on_windows_the_menubar_stays_and_no_model_is_sent", async () => {
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    expect(screen.getByRole("menubar")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "View" }));
+    expect(screen.getByRole("menuitem", { name: "✓ Show sidebar" })).toBeInTheDocument();
+    expect(api.appMenuSet).not.toHaveBeenCalled();
+  });
 });

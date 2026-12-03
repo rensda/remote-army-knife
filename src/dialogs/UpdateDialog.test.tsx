@@ -143,7 +143,7 @@ test("setting_toggles_start_check", async () => {
   const settings = { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true, updateCheckOnStart: true, updateLastCheckMs: 5 };
   useVault.setState({ settings });
   render(<SettingsDialog onClose={() => {}} />);
-  const box = screen.getByRole("checkbox", { name: /Check for updates on start/ });
+  const box = screen.getByRole("switch", { name: /Check for updates on start/ });
   expect(box).toBeChecked();
   await userEvent.click(box);
   await userEvent.click(screen.getByRole("button", { name: "Save" }));

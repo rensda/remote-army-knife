@@ -12,3 +12,8 @@ export function primaryMod(e: { ctrlKey: boolean; metaKey: boolean }, mac = isMa
 export function shortcutLabel(key: string, mac = isMac()): string {
   return mac ? `⌘${key}` : `Ctrl+${key}`;
 }
+
+/** The look the UI follows: "mac" on macOS, "windows" everywhere else. */
+export function osName(nav: Pick<Navigator, "userAgent"> = navigator): "mac" | "windows" {
+  return isMac(nav) ? "mac" : "windows";
+}

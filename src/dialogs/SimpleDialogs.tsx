@@ -5,6 +5,9 @@ import QrCode from "../components/QrCode";
 import { FEEDBACK_MAIL, SUPPORT_URL } from "../lib/contact";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
+import { Segmented } from "../components/Segmented";
+import { Switch } from "../components/Switch";
+import { applyAppearance, type Appearance } from "../lib/theme";
 import PasswordStrength from "../components/PasswordStrength";
 import FolderStylePicker from "../components/FolderStylePicker";
 import { masterPasswordOk } from "../lib/passwordStrength";
@@ -53,21 +56,23 @@ export function FolderDialog({
   return (
     <Modal title={title} onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
-        <label className="field">
-          <span>{t("folder.name")}</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-        </label>
-        {initialStyle && (
-          <FolderStylePicker
-            icon={icon}
-            color={color}
-            onChange={(i, c) => {
-              setIcon(i);
-              setColor(c);
-            }}
-          />
-        )}
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="form-group">
+          <label className="field">
+            <span>{t("folder.name")}</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          </label>
+          {initialStyle && (
+            <FolderStylePicker
+              icon={icon}
+              color={color}
+              onChange={(i, c) => {
+                setIcon(i);
+                setColor(c);
+              }}
+            />
+          )}
+          {error && <p className="error-text">{t(errorKey(error))}</p>}
+        </div>
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.cancel")}
@@ -113,15 +118,17 @@ export function FolderStyleDialog({
   return (
     <Modal title={t("folder.style_title")} onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
-        <FolderStylePicker
-          icon={icon}
-          color={color}
-          onChange={(i, c) => {
-            setIcon(i);
-            setColor(c);
-          }}
-        />
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="form-group">
+          <FolderStylePicker
+            icon={icon}
+            color={color}
+            onChange={(i, c) => {
+              setIcon(i);
+              setColor(c);
+            }}
+          />
+          {error && <p className="error-text">{t(errorKey(error))}</p>}
+        </div>
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.cancel")}
@@ -175,6 +182,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [autolock, setAutolock] = useState<number>(settings?.autolockMinutes ?? 0);
   const [copyOnSelect, setCopyOnSelect] = useState(settings?.copyOnSelect ?? true);
   const [updateOnStart, setUpdateOnStart] = useState(settings?.updateCheckOnStart ?? true);
+  const [appearance, setAppearance] = useState<Appearance>(settings?.appearance ?? "system");
   const [kerberosKdc, setKerberosKdc] = useState(settings?.kerberosKdc ?? "");
   if (!settings) return null;
 
@@ -185,8 +193,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       autolockMinutes: autolock || null,
       copyOnSelect,
       updateCheckOnStart: updateOnStart,
+      appearance,
       kerberosKdc: kerberosKdc.trim() || null,
     });
+    applyAppearance(appearance);
     await i18n.changeLanguage(detectLanguage(navigator.language, language || null));
     document.documentElement.lang = i18n.language;
     onClose();
@@ -194,49 +204,58 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title={t("settings.title")} onClose={onClose}>
-      <label className="field">
-        <span>{t("settings.language")}</span>
-        <select value={language} onChange={(e) => setLanguage(e.target.value)}>
-          <option value="">{t("settings.language_system")}</option>
-          {LANGUAGES.map((l) => (
-            <option key={l} value={l}>
-              {LANGUAGE_NAMES[l]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="field">
-        <span>{t("settings.autolock")}</span>
-        <select value={autolock} onChange={(e) => setAutolock(Number(e.target.value))}>
-          {AUTOLOCK_CHOICES.map((m) => (
-            <option key={m} value={m}>
-              {t("settings.minutes", { count: m })}
-            </option>
-          ))}
-          <option value={0}>{t("settings.autolock_never")}</option>
-        </select>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={copyOnSelect} onChange={(e) => setCopyOnSelect(e.target.checked)} />
-        <span>{t("settings.copy_on_select")}</span>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={updateOnStart} onChange={(e) => setUpdateOnStart(e.target.checked)} />
-        <span>{t("settings.update_on_start")}</span>
-      </label>
-      <label className="field">
-        <span>{t("settings.kerberos_kdc")}</span>
-        <input
-          type="text"
-          value={kerberosKdc}
-          placeholder="dc1.example.local"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          onChange={(e) => setKerberosKdc(e.target.value)}
-        />
-      </label>
-      <p className="muted small">{t("settings.kerberos_kdc_hint")}</p>
+      <div className="form-group">
+        <label className="field">
+          <span>{t("settings.language")}</span>
+          <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+            <option value="">{t("settings.language_system")}</option>
+            {LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {LANGUAGE_NAMES[l]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="field">
+          <span>{t("settings.appearance")}</span>
+          <Segmented
+            value={appearance}
+            onChange={setAppearance}
+            label={t("settings.appearance")}
+            options={[
+              { value: "system", label: t("settings.appearance_system") },
+              { value: "light", label: t("settings.appearance_light") },
+              { value: "dark", label: t("settings.appearance_dark") },
+            ]}
+          />
+        </div>
+        <label className="field">
+          <span>{t("settings.autolock")}</span>
+          <select value={autolock} onChange={(e) => setAutolock(Number(e.target.value))}>
+            {AUTOLOCK_CHOICES.map((m) => (
+              <option key={m} value={m}>
+                {t("settings.minutes", { count: m })}
+              </option>
+            ))}
+            <option value={0}>{t("settings.autolock_never")}</option>
+          </select>
+        </label>
+        <Switch checked={copyOnSelect} onChange={setCopyOnSelect} label={t("settings.copy_on_select")} />
+        <Switch checked={updateOnStart} onChange={setUpdateOnStart} label={t("settings.update_on_start")} />
+        <label className="field">
+          <span>{t("settings.kerberos_kdc")}</span>
+          <input
+            type="text"
+            value={kerberosKdc}
+            placeholder="dc1.example.local"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            onChange={(e) => setKerberosKdc(e.target.value)}
+          />
+        </label>
+        <p className="muted small">{t("settings.kerberos_kdc_hint")}</p>
+      </div>
       <div className="actions">
         <button onClick={onClose}>{t("common.cancel")}</button>
         <button className="primary" onClick={save}>
@@ -328,32 +347,34 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
   return (
     <Modal title={t("changepw.title")} onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
-        <label className="field">
-          <span>{t("changepw.old")}</span>
-          <input type="password" value={old} onChange={(e) => setOld(e.target.value)} autoFocus />
-        </label>
-        <label className="field">
-          <span>{t("changepw.new")}</span>
-          <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
-        </label>
-        <PasswordStrength password={next} />
-        <label className="field">
-          <span>{t("changepw.repeat")}</span>
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={repeat}
-            onChange={(e) => setRepeat(e.target.value)}
-          />
-        </label>
-        {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
-        {error && (
-          <p className="error-text">
-            {error.code === "vault.busy" && error.who
-              ? t("changepw.busy", { who: error.who })
-              : t(errorKey(error.code))}
-          </p>
-        )}
+        <div className="form-group">
+          <label className="field">
+            <span>{t("changepw.old")}</span>
+            <input type="password" value={old} onChange={(e) => setOld(e.target.value)} autoFocus />
+          </label>
+          <label className="field">
+            <span>{t("changepw.new")}</span>
+            <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+          </label>
+          <PasswordStrength password={next} />
+          <label className="field">
+            <span>{t("changepw.repeat")}</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={repeat}
+              onChange={(e) => setRepeat(e.target.value)}
+            />
+          </label>
+          {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
+          {error && (
+            <p className="error-text">
+              {error.code === "vault.busy" && error.who
+                ? t("changepw.busy", { who: error.who })
+                : t(errorKey(error.code))}
+            </p>
+          )}
+        </div>
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.cancel")}

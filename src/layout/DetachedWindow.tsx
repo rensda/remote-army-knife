@@ -4,11 +4,15 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, installActivityTracking } from "../api";
 import ConflictDialog from "../components/ConflictDialog";
+import { isAppShortcut } from "../lib/appMenu";
+import { PaneActive } from "../lib/paneActive";
+import { isMac } from "../lib/platform";
 import { tabCommands } from "../stores/tabCommands";
 import { useTabs, type Tab } from "../stores/tabs";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "../stores/vault";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
+import MacDragStrip from "./MacDragStrip";
 import PromptLayer from "./PromptLayer";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
@@ -60,6 +64,16 @@ export default function DetachedWindow() {
     };
   }, []);
 
+  // macOS: the native menu's shortcuts (⌘L, ⌘⇧B, ⌘,) must not act on the main window from here.
+  useEffect(() => {
+    if (!isMac()) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isAppShortcut(e)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // The last tab closed: the window has nothing left to show.
   useEffect(() => {
     if (opened && tabs.tabs.length === 0) getCurrentWindow().close().catch(() => {});
@@ -92,6 +106,7 @@ export default function DetachedWindow() {
 
   return (
     <div className="main-window detached-window">
+      {isMac() && <MacDragStrip />}
       <main className="tab-area">
         <TabBar onTabContextMenu={openTabMenu} />
         <div className="tab-content" inert={locked || undefined}>
@@ -99,7 +114,9 @@ export default function DetachedWindow() {
             const R = tabRenderers[tb.protocol];
             return (
               <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
-                <R tab={tb} />
+                <PaneActive.Provider value={tb.id === tabs.activeId}>
+                  <R tab={tb} />
+                </PaneActive.Provider>
               </div>
             );
           })}

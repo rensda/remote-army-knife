@@ -1,6 +1,7 @@
 // The only module that talks to the Rust core.
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
+  AppMenuModel,
   TabWindowSpec,
   AuditEntry,
   AuditFilter,
@@ -360,7 +361,7 @@ export const api = {
 
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),
-  setMenuLanguage: (lang: string) => call<void>("set_menu_language", { lang }),
+  appMenuSet: (model: AppMenuModel) => call<void>("app_menu_set", { model }),
   activityPing: () => call<void>("activity_ping"),
   autolockRemaining: () => call<number | null>("autolock_remaining"),
 };

@@ -1,4 +1,6 @@
-import { useEffect, useId, type ReactNode } from "react";
+import { useContext, useEffect, useId, type ReactNode } from "react";
+import { PaneActive } from "../lib/paneActive";
+import { useOpenModals } from "../stores/openModals";
 
 interface Props {
   title: string;
@@ -10,6 +12,13 @@ interface Props {
 /** Simple modal dialog. Escape closes it when `onClose` is given. */
 export default function Modal({ title, children, onClose, width = 440 }: Props) {
   const titleId = useId();
+  // Counted as open while it is on screen: not in a hidden tab (the native menu reads this).
+  const paneActive = useContext(PaneActive);
+  useEffect(() => {
+    if (!paneActive) return;
+    useOpenModals.getState().increment();
+    return () => useOpenModals.getState().decrement();
+  }, [paneActive]);
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();

@@ -1182,15 +1182,21 @@ pub fn session_set_font_size(app: AppHandle, state: State<'_, AppState>, id: Str
 /// loads the same UI, asks for its tab with `window_tab_spec` and connects by itself.
 #[tauri::command]
 pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: TabWindowSpec) -> Res<()> {
-    let title = format!("{} – RAK", spec.title);
+    // The update-test build says so in every window title (the Mac strip shows it).
+    let suffix = if cfg!(feature = "update-test") { " – TEST-BUILD" } else { "" };
+    let title = format!("{} – RAK{suffix}", spec.title);
     let label = state.remember_tab_window(spec);
     let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
         .title(title)
         .inner_size(1100.0, 750.0)
-        .min_inner_size(500.0, 350.0);
+        .min_inner_size(500.0, 350.0)
+        .theme(crate::settings::window_theme(state.svc().settings_get().appearance));
     if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         builder = builder.data_directory(dir);
     }
+    // macOS: overlay title bar, the traffic lights stay at their default place.
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     if builder.build().is_err() {
         state.forget_tab_window(&label);
         return Err(CommandError::new("window.open_failed"));
@@ -1332,21 +1338,33 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command(async)]
-pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> Res<()> {
-    state.svc().settings_set(settings)
+pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Res<()> {
+    let old = state.svc().settings_get().appearance;
+    let new = settings.appearance;
+    state.svc().settings_set(settings)?;
+    if new != old {
+        // Cosmetic: a window that refuses the theme keeps its old title bar.
+        for window in app.webview_windows().values() {
+            let _ = window.set_theme(crate::settings::window_theme(new));
+        }
+        let _ = app.emit("appearance-changed", new);
+    }
+    Ok(())
 }
 
-/// Rebuilds the native macOS menu in the UI language (the UI decides the language,
-/// including "follow the OS"). No-op on other systems.
+/// Replaces the native macOS menu bar with the model the UI sends. The model is checked
+/// first (`input.invalid`, and the current menu stays); building can still fail, which
+/// leaves the previous menu too. No-op on other systems.
+///
+/// Calls are serialised. Callers keep at most one call in flight and send the newest model
+/// next, which publishAppMenu (Task 7) does. The core does not reorder.
 #[tauri::command(async)]
-pub fn set_menu_language(app: AppHandle, lang: String) {
-    // Cosmetic: a failing menu rebuild leaves the previous menu in place.
-    #[cfg(target_os = "macos")]
-    if let Ok(menu) = crate::mac_menu::build(&app, &lang) {
-        let _ = app.set_menu(menu);
+pub fn app_menu_set(window: tauri::Window, app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
+    // Only the main window owns the menu bar (tab windows share the capability).
+    if !crate::app_menu::menu_caller_allowed(window.label()) {
+        return Err(CommandError::invalid());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (app, lang);
+    crate::app_menu::apply(&model, |m| crate::app_menu::install(&app, m))
 }
 
 // ----- Updates --------------------------------------------------------------------------

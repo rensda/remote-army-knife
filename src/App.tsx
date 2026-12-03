@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useTranslation } from "react-i18next";
 import { installActivityTracking } from "./api";
 import ConflictDialog from "./components/ConflictDialog";
 import { AboutDialog } from "./dialogs/SimpleDialogs";
-import LockHolderNotice from "./components/LockHolderNotice";
+import UpdateDialog from "./dialogs/UpdateDialog";
+import MacDragStrip from "./layout/MacDragStrip";
 import MainWindow from "./layout/MainWindow";
+import { lockedAppMenu, publishAppMenu } from "./lib/appMenu";
+import { isMac } from "./lib/platform";
+import type { MenuEntry } from "./types";
+import { pickExistingVault } from "./lib/vaultFiles";
 import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
+import { useOpenModals } from "./stores/openModals";
 import { useTabs } from "./stores/tabs";
 import { listenForUpdateEvents } from "./stores/update";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "./stores/vault";
@@ -21,6 +27,10 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "auto" });
   const [lockHolder, setLockHolder] = useState<LockHolder | null>(null);
   const [about, setAbout] = useState(false);
+  const [updates, setUpdates] = useState(false);
+  const { t, i18n } = useTranslation();
+  // Any open modal (About, updates, and the lock screen's own dialogs) disables the native menu.
+  const modalOpen = useOpenModals((s) => s.openModals > 0);
 
   useEffect(() => {
     refresh().catch(() => {});
@@ -32,12 +42,6 @@ export default function App() {
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
   }, [refresh, loadSettings]);
-
-  // "About RAK" in the native Mac menu: on every screen (Welcome, Unlock, locked too).
-  useEffect(() => {
-    const un = listen("menu-about", () => setAbout(true)).catch(() => () => {});
-    return () => void un.then((f) => f());
-  }, []);
 
   const afterUnlock = async (holder: LockHolder | null) => {
     setLockHolder(holder);
@@ -53,6 +57,32 @@ export default function App() {
   }, [status.unlocked, screen.kind]);
 
   const locked = !status.unlocked;
+
+  // The native Mac menu while no vault is unlocked: About, updates, and the vault items the
+  // start screen offers. MainWindow publishes its own model while unlocked, never both.
+  useEffect(() => {
+    if (!isMac() || !locked) return;
+    const startScreen = screen.kind !== "create";
+    const { model, handlers } = lockedAppMenu({
+      lang: i18n.language,
+      t,
+      onAbout: () => setAbout(true),
+      onUpdates: () => setUpdates(true),
+      onNewVault: startScreen ? () => setScreen({ kind: "create" }) : undefined,
+      onOpenVault: startScreen
+        ? () => {
+            void pickExistingVault().then((p) => p && setScreen({ kind: "unlock", path: p }));
+          }
+        : undefined,
+    });
+    // Under a modal nothing may act behind it: every item disabled.
+    if (modalOpen) {
+      const off = (e: MenuEntry): MenuEntry => (e.kind === "item" ? { ...e, enabled: false } : e);
+      model.app = model.app.map(off);
+      model.menus = model.menus.map((m) => ({ ...m, entries: m.entries.map(off) }));
+    }
+    publishAppMenu(model, handlers);
+  }, [locked, screen.kind, i18n.language, t, modalOpen]);
 
   let lockScreen = null;
   if (locked) {
@@ -81,16 +111,22 @@ export default function App() {
         />
       );
     }
-    lockScreen = <div className="screen">{content}</div>;
+    lockScreen = (
+      <>
+        {isMac() && <MacDragStrip floating />}
+        <div className="screen">{content}</div>
+      </>
+    );
   }
 
   // Open tabs keep their connections while locked: the main window stays mounted, but
   // invisible and inert behind the lock screen (spec 6.4).
   const main = (!locked || hasTabs) && (
     <div className={locked ? "locked-background" : "main-wrap"}>
-      {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => setLockHolder(null)} />}
       <MainWindow
         locked={locked}
+        lockHolder={lockHolder}
+        onDismissLockHolder={() => setLockHolder(null)}
         onNewVault={() => setScreen({ kind: "create" })}
         onOpenVault={(path) => setScreen({ kind: "unlock", path })}
       />
@@ -103,6 +139,7 @@ export default function App() {
       {lockScreen}
       {!locked && <ConflictDialog />}
       {about && <AboutDialog onClose={() => setAbout(false)} />}
+      {updates && <UpdateDialog onClose={() => setUpdates(false)} />}
     </>
   );
 }

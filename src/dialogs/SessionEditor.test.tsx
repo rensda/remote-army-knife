@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import SessionEditor from "./SessionEditor";
@@ -158,7 +158,7 @@ test("rdp_options_in_advanced_tab_only_for_rdp", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
   expect(screen.getByLabelText("Resolution")).toHaveValue("fit");
-  expect(screen.getByLabelText("Colour depth")).toHaveValue("32");
+  expect(screen.getByRole("radio", { name: /32/ })).toBeChecked();
   expect(screen.getByLabelText("Share clipboard")).toBeChecked();
   await user.selectOptions(screen.getByLabelText("Resolution"), "fixed");
   expect(screen.getByLabelText("Width")).toHaveValue(1920);
@@ -172,7 +172,7 @@ test("rdp options are saved", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
   await user.type(screen.getByLabelText("Host"), "dc01");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
-  await user.selectOptions(screen.getByLabelText("Colour depth"), "16");
+  await user.click(within(screen.getByRole("radiogroup", { name: "Colour depth" })).getByRole("radio", { name: /16/ }));
   await user.click(screen.getByLabelText("Share clipboard"));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(api.sessionSave).toHaveBeenCalledWith(
@@ -198,7 +198,7 @@ test("hyperv shows the domain account hint and the rdp options, which the core a
   expect(screen.getByText(/DOMAIN\\user/)).toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
   expect(screen.getByLabelText("Resolution")).toHaveValue("fit");
-  expect(screen.getByLabelText("Colour depth")).toHaveValue("32");
+  expect(screen.getByRole("radio", { name: /32/ })).toBeChecked();
   expect(screen.getByLabelText("Share clipboard")).toBeChecked();
 });
 
@@ -220,7 +220,7 @@ async function vncAdvanced() {
 
 test("vnc_options_in_advanced_tab", async () => {
   await vncAdvanced();
-  expect(screen.getByLabelText("Quality")).toHaveValue("high");
+  expect(within(screen.getByRole("radiogroup", { name: "Quality" })).getByRole("radio", { name: /high/i })).toBeChecked();
   expect(screen.getByLabelText("View only")).not.toBeChecked();
   expect(screen.getByLabelText("Share clipboard")).toBeChecked();
   expect(screen.getByLabelText("SSH tunnel")).toHaveValue("");
@@ -238,7 +238,7 @@ test("tunnel_picker_lists_only_ssh_sessions", async () => {
 
 test("vnc_options_are_saved", async () => {
   const user = await vncAdvanced();
-  await user.selectOptions(screen.getByLabelText("Quality"), "low");
+  await user.click(within(screen.getByRole("radiogroup", { name: "Quality" })).getByRole("radio", { name: /low/i }));
   await user.click(screen.getByLabelText("View only"));
   await user.click(screen.getByLabelText("Share clipboard"));
   await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
@@ -436,9 +436,9 @@ test("serial editor saves the line values with host empty and port 0", async () 
   await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
   await user.selectOptions(screen.getByLabelText("Baud rate"), "115200");
-  await user.selectOptions(screen.getByLabelText("Parity"), "even");
-  await user.selectOptions(screen.getByLabelText("Flow control"), "rtscts");
-  await user.selectOptions(screen.getByLabelText("Line ending on Enter"), "crlf");
+  await user.click(within(screen.getByRole("radiogroup", { name: "Parity" })).getByRole("radio", { name: "Even" }));
+  await user.click(within(screen.getByRole("radiogroup", { name: "Flow control" })).getByRole("radio", { name: /RTS/ }));
+  await user.click(within(screen.getByRole("radiogroup", { name: "Line ending on Enter" })).getByRole("radio", { name: "CR + LF" }));
   await user.click(screen.getByLabelText("Local echo"));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(api.sessionSave).toHaveBeenCalledWith(
@@ -452,6 +452,25 @@ test("serial editor saves the line values with host empty and port 0", async () 
     }),
   );
   expect(onClose).toHaveBeenCalled();
+});
+
+test("serial parity is a segmented choice that saves without submitting early", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await user.click(screen.getByRole("tab", { name: "Advanced" }));
+  const group = screen.getByRole("radiogroup", { name: "Parity" });
+  expect(within(group).getByRole("radio", { name: "None" })).toBeChecked();
+  await user.click(within(group).getByRole("radio", { name: "Even" }));
+  expect(within(group).getByRole("radio", { name: "Even" })).toBeChecked();
+  expect(api.sessionSave).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: expect.objectContaining({ serial: expect.objectContaining({ parity: "even" }) }),
+    }),
+  );
 });
 
 const serialDetail: SessionDetail = { ...detail, name: "console", protocol: "serial", host: "", port: 0, authKind: "none", hasPassword: false };

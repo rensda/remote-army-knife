@@ -81,7 +81,7 @@ test("import shows counts, errors with line numbers and blocks apply on errors",
 test("merge mode is preselected; sync needs the checkbox", async () => {
   open("f1");
   await screen.findByText("New: 2");
-  const box = screen.getByRole("checkbox", { name: "Also delete what is missing from the file" });
+  const box = screen.getByRole("switch", { name: "Also delete what is missing from the file" });
   expect(box).not.toBeChecked();
   expect(screen.getByText("Only add and change")).toBeInTheDocument();
   expect(previewMock).toHaveBeenLastCalledWith("D:/x/list.xml", "merge", "f1");
@@ -96,7 +96,7 @@ test("sync lists the sessions to be deleted by name", async () => {
   open();
   await screen.findByText("New: 2");
   expect(screen.queryByText("alt-server")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("checkbox", { name: "Also delete what is missing from the file" }));
+  await userEvent.click(screen.getByRole("switch", { name: "Also delete what is missing from the file" }));
   expect(await screen.findByText("alt-server")).toBeInTheDocument();
   expect(screen.getByText("Backup/")).toBeInTheDocument();
 });
