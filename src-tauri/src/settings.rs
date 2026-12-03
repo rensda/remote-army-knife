@@ -14,6 +14,8 @@ use serde_json::Value;
 use crate::platform::Os;
 
 const SETTINGS_FILE: &str = "settings.json";
+/// Where an unreadable `settings.json` is kept instead of being silently lost.
+pub const BROKEN_FILE: &str = "settings.broken.json";
 const PORTABLE_FLAG: &str = "portable.flag";
 const DATA_DIR: &str = "RAK";
 const LEGACY_DATA_DIR: &str = "RemoteManager";
@@ -398,13 +400,42 @@ impl Default for Settings {
     }
 }
 
+/// Takes each field of a hand-edited file on its own: a field that does not fit keeps the
+/// value it has in `Settings::default()`, and the others are unaffected.
+fn lenient_settings(file: serde_json::Map<String, Value>) -> Settings {
+    let Ok(Value::Object(mut base)) = serde_json::to_value(Settings::default()) else { return Settings::default() };
+    let mut entries: Vec<(String, Value)> = file.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (k, v) in entries {
+        let mut probe = base.clone();
+        probe.insert(k.clone(), v.clone());
+        if serde_json::from_value::<Settings>(Value::Object(probe)).is_ok() {
+            base.insert(k, v);
+        } else {
+            tracing::warn!(field = %k, "settings field ignored");
+        }
+    }
+    serde_json::from_value(Value::Object(base)).unwrap_or_default()
+}
+
 impl Settings {
-    /// Missing or unreadable settings silently fall back to defaults.
+    /// Missing settings give the defaults. A hand-edited field with a wrong type falls back
+    /// alone; a file that is not a JSON object is kept as `settings.broken.json`.
     pub fn load(dir: &Path) -> Settings {
-        fs::read(dir.join(SETTINGS_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let path = dir.join(SETTINGS_FILE);
+        let Ok(bytes) = fs::read(&path) else { return Settings::default() };
+        let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+        match serde_json::from_slice::<Value>(json) {
+            Ok(Value::Object(file)) => lenient_settings(file),
+            _ => {
+                // Never log the content: it can hold paths and personal data.
+                match fs::copy(&path, dir.join(BROKEN_FILE)) {
+                    Ok(_) => tracing::warn!("settings.json is unreadable; a copy was kept as {BROKEN_FILE}"),
+                    Err(e) => tracing::warn!("settings.json is unreadable and the copy to {BROKEN_FILE} failed: {e}"),
+                }
+                Settings::default()
+            }
+        }
     }
 
     /// Atomic: a crash or full disk mid-write never leaves a truncated `settings.json`.
@@ -621,6 +652,52 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_field_falls_back_alone_on_a_wrong_type() {
+        let wrong = serde_json::json!([[["x"]]]);
+        let keys: Vec<String> = serde_json::to_value(Settings::default()).unwrap().as_object().unwrap().keys().cloned().collect();
+        for key in keys {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Settings { language: Some("de".into()), ..Settings::default() };
+            s.marks.insert("k".into(), MarkDto { revision: 3, key: "ab".into() });
+            let mut v = serde_json::to_value(&s).unwrap();
+            v[&key] = wrong.clone();
+            fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+            let loaded = Settings::load(dir.path());
+            if key != "marks" { assert!(loaded.marks.contains_key("k"), "{key} cost the marks"); }
+            if key != "language" { assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language"); }
+        }
+    }
+
+    #[test]
+    fn settings_with_utf8_bom_load_normally() {
+        // Notepad writes UTF-8 with a BOM.
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend(br#"{"language":"fr"}"#);
+        fs::write(dir.path().join(SETTINGS_FILE), bytes).unwrap();
+        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("fr"));
+        assert!(!dir.path().join(BROKEN_FILE).exists());
+    }
+
+    #[test]
+    fn unparseable_settings_are_kept_as_broken_copy() {
+        for raw in [&b"{not json"[..], &b"[1,2]"[..]] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(SETTINGS_FILE), raw).unwrap();
+            let s = Settings::load(dir.path());
+            assert_eq!(s.language, Settings::default().language);
+            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn missing_settings_make_no_broken_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let _ = Settings::load(dir.path());
+        assert!(!dir.path().join(BROKEN_FILE).exists());
+    }
 
     #[test]
     fn portable_when_flag_present() {
