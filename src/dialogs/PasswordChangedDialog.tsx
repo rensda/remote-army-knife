@@ -34,12 +34,14 @@ export default function PasswordChangedDialog() {
   return (
     <Modal title={t("team.password_title")} onClose={dismissProblem}>
       <form onSubmit={submit} className="dialog-form">
-        <p>{t("team.password_text")}</p>
-        <label className="field">
-          <span>{t("team.password_new")}</span>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
-        </label>
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="form-group">
+          <p>{t("team.password_text")}</p>
+          <label className="field">
+            <span>{t("team.password_new")}</span>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+          </label>
+          {error && <p className="error-text">{t(errorKey(error))}</p>}
+        </div>
         <div className="actions">
           <button type="button" onClick={dismissProblem}>
             {t("common.close")}

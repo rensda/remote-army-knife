@@ -102,18 +102,20 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
   return (
     <Modal title={t("restore.title")} onClose={dismiss}>
       <form onSubmit={pick} className="dialog-form">
-        <p>{t("restore.intro")}</p>
-        <label className="field">
-          <span>{t("restore.password")}</span>
-          <input
-            type="password"
-            autoComplete="off"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoFocus
-          />
-        </label>
-        {error && <p className="error-text">{t(errorKey(error))}</p>}
+        <div className="form-group">
+          <p>{t("restore.intro")}</p>
+          <label className="field">
+            <span>{t("restore.password")}</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoFocus
+            />
+          </label>
+          {error && <p className="error-text">{t(errorKey(error))}</p>}
+        </div>
         <div className="actions">
           <button type="button" onClick={dismiss}>
             {t("common.cancel")}

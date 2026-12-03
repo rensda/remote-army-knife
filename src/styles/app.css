@@ -148,15 +148,24 @@ button.link {
 }
 
 /* Windows 11: the buttons sit in a footer band on --bg, edge to edge. */
-:root:not([data-os="mac"]) .modal > .actions:not(.secondary):not(.column) {
+:root:not([data-os="mac"]) .modal > .actions:not(.secondary):not(.column),
+:root:not([data-os="mac"]) .modal > .dialog-form > .actions {
   margin: 8px -20px -20px;
   padding: 12px 20px;
   background: var(--bg);
   border-top: 1px solid var(--border);
 }
 
-/* Mac: one sheet; the form sections are inset rounded groups (like .formStyle(.grouped)). */
-[data-os="mac"] .modal .dialog-form,
+/* .form-group wraps a dialog's fields (never its .actions row). */
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Mac: one sheet; the fields (.form-group, .editor-body) are an inset rounded group
+   (like .formStyle(.grouped)); the .actions row stays outside, bottom right. */
+[data-os="mac"] .modal .form-group,
 [data-os="mac"] .modal .editor-body {
   background: var(--panel-2);
   border-radius: 8px;
@@ -1337,6 +1346,7 @@ table.audit-table td {
 [data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 14px; }
 
 .segmented {
+  align-self: flex-start;
   display: inline-flex;
   padding: 2px;
   gap: 2px;
@@ -1359,6 +1369,7 @@ table.audit-table td {
 .segmented-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 [data-os="mac"] .segmented { background: var(--border); border-color: transparent; border-radius: 8px; }
+[data-os="mac"][data-theme="dark"] .segmented { background: var(--input); }
 [data-os="mac"] .segmented-option { border-radius: 6px; }
 [data-os="mac"] .segmented-option { background: transparent; }
 [data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) { background: transparent; }
