@@ -3838,6 +3838,16 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_noncharacters_only_is_refused() {
+        // The export's XML drops U+FFFE and U+FFFF: such a name would be written as `name=""`.
+        let mut f = team();
+        assert_eq!(f.svc.session_save(ssh("\u{FFFF}")).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(None, None, "\u{FFFF}".into(), None, None).unwrap_err().code, "input.invalid");
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.is_empty() && tree.folders.is_empty());
+    }
+
+    #[test]
     fn folder_save_keeps_unknown_stored_key_when_unchanged() {
         let mut f = unlocked();
         let id = f.svc.folder_save(None, None, "A".into(), None, None).unwrap();

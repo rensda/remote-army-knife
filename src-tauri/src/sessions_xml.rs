@@ -603,15 +603,19 @@ mod tests {
         // Saved before names were checked with `clean_name`: invisible characters only.
         let mut d = VaultData::default();
         d.folders = vec![folder(0xf, None, "\u{200B}", None, None)];
-        d.sessions = vec![session(1, Some(0xf), "\u{200B}\u{202E}", Protocol::Ssh, "h.example", 22, None, Auth::None)];
+        d.sessions = vec![
+            session(1, Some(0xf), "\u{200B}\u{202E}", Protocol::Ssh, "h.example", 22, None, Auth::None),
+            // a noncharacter, which the XML cannot hold at all
+            session(2, Some(0xf), "\u{FFFF}", Protocol::Ssh, "h.example", 22, None, Auth::None),
+        ];
         let xml = emit(&d, None);
         let dir = tempfile::tempdir().unwrap();
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
         svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
         let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
         assert!(p.errors.is_empty(), "{:?}", p.errors);
-        assert_eq!(p.created, 2, "{p:?}");
-        assert_eq!(xml.matches("name=\"(ohne Namen)\"").count(), 2, "{xml}");
+        assert_eq!(p.created, 3, "{p:?}");
+        assert_eq!(xml.matches("name=\"(ohne Namen)\"").count(), 3, "{xml}");
     }
 
     #[test]

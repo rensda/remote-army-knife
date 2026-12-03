@@ -5,9 +5,13 @@
 /// line breaks included), format characters (Cf: bidi controls, zero-width characters, the
 /// soft hyphen, the Mongolian vowel separator, tag characters, …) and the line and paragraph
 /// separators (Zl, Zp; Cocoa breaks lines at them). Cf as of Unicode 17, whole blocks where
-/// they hold unassigned code points (U+2065, U+E0000–U+E007F).
+/// they hold unassigned code points (U+2065, U+E0000–U+E007F). Also the noncharacters
+/// (U+FDD0–U+FDEF and every code point ending in FFFE or FFFF): never a character to show, and
+/// XML cannot hold U+FFFE and U+FFFF at all.
 pub fn hidden_char(c: char) -> bool {
     c.is_control()
+        || matches!(c, '\u{FDD0}'..='\u{FDEF}')
+        || (u32::from(c) & 0xFFFE) == 0xFFFE
         || matches!(
             c,
             '\u{00AD}'
@@ -52,5 +56,11 @@ mod tests {
         assert_eq!(clean_name("\u{3000}root\u{85}"), "root", "ideographic space, NEL");
         assert_eq!(clean_name("two words"), "two words", "white space inside stays");
         assert_eq!(clean_name("\u{FEFF} \u{200B}"), "");
+    }
+
+    #[test]
+    fn noncharacters_are_hidden_characters() {
+        assert_eq!(clean_name("\u{FDD0}a\u{FDEF}\u{FFFE}b\u{FFFF}\u{1FFFE}\u{10FFFF}"), "ab");
+        assert_eq!(clean_name("\u{FDCF}\u{FDF0}\u{FFFD}"), "\u{FDCF}\u{FDF0}\u{FFFD}", "the neighbours stay");
     }
 }
