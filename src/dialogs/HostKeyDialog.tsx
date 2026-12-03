@@ -50,9 +50,9 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
         )}
         <dl className="fingerprints">
           <dt>{t("hostkey.old")}</dt>
-          <dd className="mono">{event.oldFingerprint}</dd>
+          <dd className="mono">{dialogText(event.oldFingerprint, 200)}</dd>
           <dt>{t("hostkey.new")}</dt>
-          <dd className="mono">{event.newFingerprint}</dd>
+          <dd className="mono">{dialogText(event.newFingerprint, 200)}</dd>
         </dl>
         {error && <p className="error-text">{t(errorKey(error))}</p>}
         <div className="actions">
@@ -91,7 +91,7 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
         <dt>{t("hostkey.algorithm")}</dt>
         <dd className="mono">{event.algorithm}</dd>
         <dt>{t("hostkey.fingerprint")}</dt>
-        <dd className="mono">{event.fingerprint}</dd>
+        <dd className="mono">{dialogText(event.fingerprint, 200)}</dd>
       </dl>
       <div className="actions">
         <button onClick={() => answer(false)} autoFocus>

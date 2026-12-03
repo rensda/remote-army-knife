@@ -146,9 +146,19 @@ pub fn dialog_text(s: &str, max: usize) -> String {
     clean[..max.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
 }
 
-/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`].
+/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`]. A name with
+/// non-ASCII characters is followed by its ASCII (`xn--`) form, so a look-alike domain shows.
 pub fn dialog_host(s: &str) -> String {
-    dialog_text(s, DIALOG_HOST_MAX)
+    let shown = dialog_text(s, DIALOG_HOST_MAX);
+    // Cut short (longer than any DNS name): the "…" is no part of a name to convert.
+    let cut = dialog_text(s, usize::MAX).chars().count() > DIALOG_HOST_MAX;
+    if shown.is_ascii() || cut {
+        return shown;
+    }
+    match idna::domain_to_ascii(&shown) {
+        Ok(ascii) => format!("{shown} ({ascii})"),
+        Err(_) => format!("{shown} (ungültiger internationaler Name / invalid international name)"),
+    }
 }
 
 /// Text of the question before an older file replaces the team's state (German, English, file).
@@ -253,7 +263,7 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
 
 /// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
-async fn native_confirm(app: &AppHandle, text: String, ok: &str, cancel: &str) -> bool {
+async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -261,7 +271,9 @@ async fn native_confirm(app: &AppHandle, text: String, ok: &str, cancel: &str) -
         .title("RAK")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into()));
-    if let Some(w) = main_window(app) {
+    if let Some(w) = parent {
+        dialog = dialog.parent(w);
+    } else if let Some(w) = main_window(app) {
         dialog = dialog.parent(&w);
     }
     dialog.show(move |answer| {
@@ -517,6 +529,7 @@ pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, pas
 #[tauri::command]
 pub async fn vault_open_accept_older(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     path: PathBuf,
     password: String,
@@ -528,7 +541,7 @@ pub async fn vault_open_accept_older(
     let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
     let mark = mark.ok_or_else(CommandError::invalid)?.revision;
     let question = accept_older_question_for(expected_revision, mark, &path);
-    if !native_confirm(&app, question, "Übernehmen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), question, "Übernehmen", "Abbrechen").await {
         return Ok(None);
     }
     let handle = app.clone();
@@ -651,9 +664,9 @@ pub fn acknowledge_answer(svc: &mut VaultService, shown: &AuditWarningDto, confi
 /// alone must not silence the warning. On "Abbrechen": `audit.cancelled`, nothing changes.
 /// Without a warning: `input.invalid`.
 #[tauri::command]
-pub async fn audit_acknowledge(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+pub async fn audit_acknowledge(app: AppHandle, window: tauri::Window, state: State<'_, AppState>) -> Res<()> {
     let shown = state.svc().vault_status().audit_warning.ok_or_else(CommandError::invalid)?;
-    let confirmed = native_confirm(&app, audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await;
+    let confirmed = native_confirm(&app, Some(&window), audit_acknowledge_question(&shown), "Bestätigen", "Abbrechen").await;
     let handle = app.clone();
     // Saving can wait for the write lock: off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
@@ -799,7 +812,7 @@ pub fn import_answer(svc: &mut VaultService, token: &str, bytes: &[u8], asked: &
 /// Deleting records or removing stored passwords and keys asks in a native dialog of the core
 /// first, with the counts and the first names; "Abbrechen": `import.cancelled`.
 #[tauri::command]
-pub async fn sessions_import_apply(app: AppHandle, token: String) -> Res<ImportResultDto> {
+pub async fn sessions_import_apply(app: AppHandle, window: tauri::Window, token: String) -> Res<ImportResultDto> {
     let handle = app.clone();
     let check = token.clone();
     // File and share access off the async workers.
@@ -812,7 +825,7 @@ pub async fn sessions_import_apply(app: AppHandle, token: String) -> Res<ImportR
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
-    let confirmed = asked.is_empty() || native_confirm(&app, import_confirm_question(&asked), "Importieren", "Abbrechen").await;
+    let confirmed = asked.is_empty() || native_confirm(&app, Some(&window), import_confirm_question(&asked), "Importieren", "Abbrechen").await;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
@@ -856,11 +869,11 @@ pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32
 /// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. The change is
 /// logged and saved like any other.
 #[tauri::command]
-pub async fn audit_policy_set(app: AppHandle, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
+pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
     let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
     let confirmed = match plan {
         Some(going) => {
-            native_confirm(&app, crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+            native_confirm(&app, Some(&window), crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
         }
         None => true,
     };
@@ -929,9 +942,9 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
 /// because the backup replaces the vault's content for the whole team and a script in the UI
 /// alone must not be able to confirm that. `false`: the user said no, the pick stays.
 #[tauri::command]
-pub async fn vault_restore_confirm(app: AppHandle, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
+pub async fn vault_restore_confirm(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
     let shown = state.check_restore_revision(expected_revision)?;
-    if !native_confirm(&app, restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -1030,10 +1043,10 @@ pub fn forget_mark_question(path: &Path) -> String {
 /// forget a mark; `path` must be one the core knows (picked, recent, recovery copy). `false`:
 /// the user said no, nothing changed.
 #[tauri::command]
-pub async fn vault_forget_mark(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<bool> {
+pub async fn vault_forget_mark(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, path: String) -> Res<bool> {
     let path = PathBuf::from(path);
     state.check_path("open", &path)?;
-    if !native_confirm(&app, forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
         return Ok(false);
     }
     state.svc().vault_forget_mark(&path)?;
@@ -1353,7 +1366,7 @@ struct UpdateProgress {
 impl crate::update::install::InstallHost for TauriInstallHost {
     async fn confirm(&self, text: String) -> bool {
         use crate::update::install::{BUTTON_CANCEL, BUTTON_INSTALL};
-        native_confirm(&self.app, text, BUTTON_INSTALL, BUTTON_CANCEL).await
+        native_confirm(&self.app, None, text, BUTTON_INSTALL, BUTTON_CANCEL).await
     }
 
     fn progress(&self, received: u64, total: u64) {
@@ -2260,11 +2273,11 @@ pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
 /// `false`: the user said no, nothing changed; `true`: confirmed (or nothing to confirm any
 /// more). Only the local settings change.
 #[tauri::command]
-pub async fn session_confirm_target(app: AppHandle, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
+pub async fn session_confirm_target(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
     // Checked before asking; the lock is not held while the dialog is open.
     let question = state.svc().session_confirm_target_question(&session_id, &token)?;
     let Some(change) = question else { return Ok(true) };
-    if !native_confirm(&app, confirm_target_question(&change), "Senden", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), confirm_target_question(&change), "Senden", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -2301,11 +2314,11 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
 /// connects again. Refused (`input.invalid`) if anything the dialog showed is not so any
 /// more when the user answers. Only the local settings change.
 #[tauri::command]
-pub async fn session_trust_key(app: AppHandle, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
+pub async fn session_trust_key(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
     // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
     let shown = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
     let text = trust_key_question(&shown.host, shown.port, &fingerprint, &shown.changed_by);
-    if !native_confirm(&app, text, "Vertrauen", "Abbrechen").await {
+    if !native_confirm(&app, Some(&window), text, "Vertrauen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
@@ -2721,6 +2734,21 @@ mod path_tests {
         // Other colleague text keeps the shorter cap.
         let by = TargetChange { by: "k".repeat(200), ..change };
         assert!(!confirm_target_question(&by).contains(&"k".repeat(DIALOG_NAME_MAX)));
+    }
+
+    #[test]
+    fn dialog_host_shows_ascii_form_of_international_names() {
+        assert_eq!(dialog_host("web01.example"), "web01.example");
+        assert_eq!(dialog_host("bücher.example"), "bücher.example (xn--bcher-kva.example)");
+        let look_alike = dialog_host("\u{0430}pple.com"); // Cyrillic а
+        assert!(look_alike.starts_with("\u{0430}pple.com (xn--"), "{look_alike}");
+    }
+
+    #[test]
+    fn dialog_host_marks_names_that_are_no_valid_idn() {
+        // A label starting with a combining mark is no valid IDN label.
+        let shown = dialog_host("\u{0301}x.example");
+        assert!(shown.ends_with("(ungültiger internationaler Name / invalid international name)"), "{shown}");
     }
 
     #[test]

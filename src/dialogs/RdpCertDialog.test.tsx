@@ -71,3 +71,9 @@ test("host_is_shown_in_full_without_hidden_characters", () => {
   expect(text).toContain(`${host}:3389`);
   expect(text).not.toMatch(/[\u2028\u202E]/);
 });
+
+test("fingerprints_are_shown_without_hidden_characters", () => {
+  render(<RdpCertDialog event={{ ...unknown, oldFingerprint: "SHA256:AA\u202EBB" }} />);
+  expect(screen.getByText("SHA256:AABB")).toBeInTheDocument();
+  expect(screen.getByRole("dialog").textContent).not.toContain("\u202E");
+});
