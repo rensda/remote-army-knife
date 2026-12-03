@@ -242,7 +242,10 @@ mod win {
 
 impl KeyFile {
     pub fn create(name: &str, password: &str, kdf: Kdf) -> Result<KeyFile> {
-        let seed = Zeroizing::new(random::<32>()?);
+        // Filled in place so no unwiped copy of the seed ever exists.
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed)
+            .map_err(|e| anyhow!("operating system RNG unavailable: {e}"))?;
         Self::create_from_seed(name, password, kdf, &seed)
     }
 
