@@ -52,6 +52,16 @@ const tests = {
     assert.ok(rules(draft.replace("contents: write", "issues: write"), "release.yml").includes("write-outside-allowed-job"));
     assert.ok(rules(draft, "ci.yml").includes("write-outside-allowed-job"));
   },
+  workflow_policy_allows_attest_windows_arm64_writes() {
+    const attest = COMPLIANT.replace(
+      "    runs-on: ubuntu-latest\n",
+      "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+    ).replace("  build:", "  attest-windows-arm64:");
+    assert.deepEqual(rules(attest, "release.yml"), []);
+    // same job name in another file, or a different write, stays refused
+    assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
+    assert.ok(rules(attest.replace("attestations: write", "contents: write"), "release.yml").includes("write-outside-allowed-job"));
+  },
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
   },

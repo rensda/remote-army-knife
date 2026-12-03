@@ -12,6 +12,7 @@ const ALLOWED_WRITES = {
   "release.yml": {
     draft: ["contents: write"],
     "attest-windows": ["id-token: write", "attestations: write"],
+    "attest-windows-arm64": ["id-token: write", "attestations: write"],
     "attest-macos": ["id-token: write", "attestations: write"],
   },
   "audit.yml": {
