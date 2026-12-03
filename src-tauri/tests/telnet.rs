@@ -175,7 +175,11 @@ async fn quiet_server_still_works() {
     let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
     conn.input(b"hi\r".to_vec());
     until("echo", || contains(&ui.out(), b"hi\r\n")).await;
-    assert_eq!(srv.data.lock().unwrap().as_slice(), b"hi\r\n", "Enter arrives as CR LF");
+    // The echo above can be RAK's local echo (a quiet server never says WILL ECHO), which
+    // shows before the server has read anything: wait for the server's side as well.
+    until("server got the line", || srv.data.lock().unwrap().len() >= 4).await;
+    let got = srv.data.lock().unwrap().clone();
+    assert_eq!(got.as_slice(), b"hi\r\n", "Enter arrives as CR LF");
 }
 
 // ----- review fixes -------------------------------------------------------------------------
