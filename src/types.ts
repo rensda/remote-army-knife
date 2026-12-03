@@ -572,3 +572,18 @@ export interface ImportResult {
   changed: number;
   deleted: number;
 }
+
+// Native Mac menu bar sent to `app_menu_set` (mirrors `app_menu.rs`). `checked`/`shortcut`
+// may be omitted.
+export type MenuEntry =
+  | { kind: "item"; id: string; label: string; enabled: boolean; checked?: boolean; shortcut?: string }
+  | { kind: "separator" };
+export interface MenuDto {
+  title: string;
+  entries: MenuEntry[];
+}
+export interface AppMenuModel {
+  lang: string;
+  app: MenuEntry[];
+  menus: MenuDto[];
+}

@@ -15,6 +15,7 @@ pub mod files;
 pub mod fuzz;
 pub mod hostkeys;
 pub mod import;
+pub mod app_menu;
 pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
@@ -298,7 +299,7 @@ pub fn run() {
             commands::session_ack_insecure,
             commands::session_confirm_target,
             commands::session_trust_key,
-            commands::set_menu_language,
+            commands::app_menu_set,
             commands::update_check,
             commands::update_install,
             commands::update_cancel,
@@ -335,9 +336,9 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id() == mac_menu::ABOUT_ID {
-                let _ = app.emit("menu-about", ());
-            }
+            // Every click goes to the UI, which ignores ids it has no handler for (the
+            // predefined items have ids we cannot know up front).
+            let _ = app.emit_to("main", "app-menu", serde_json::json!({ "id": event.id().as_ref() }));
         })
         .on_window_event(|window, event| match event {
             WindowEvent::DragDrop(e) => on_drag_drop(window, e),

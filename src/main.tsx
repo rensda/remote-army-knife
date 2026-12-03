@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import DetachedWindow from "./layout/DetachedWindow";
 import { api } from "./api";
-import i18n, { detectLanguage, initI18n } from "./i18n";
+import { detectLanguage, initI18n } from "./i18n";
 import { applyAppearance, initRootMarkers, type Appearance } from "./lib/theme";
 import "./styles/theme.css";
 import "./styles/app.css";
@@ -26,11 +26,6 @@ async function start() {
     unsubscribeTheme();
     unsubscribeTheme = applyAppearance(e.payload);
   }).catch(() => {});
-
-  // The native Mac menu follows the UI language (no-op on other systems).
-  const syncMenu = (l: string) => void api.setMenuLanguage(l).catch(() => {});
-  syncMenu(lang);
-  i18n.on("languageChanged", syncMenu);
 
   // No browser context menu outside text fields (we draw our own).
   document.addEventListener("contextmenu", (e) => {

@@ -74,7 +74,7 @@
     "allow-settings-get",
     "allow-settings-set",
     "allow-activity-ping",
-    "allow-set-menu-language",
+    "allow-app-menu-set",
     "allow-autolock-remaining",
     "allow-ssh-connect",
     "allow-ssh-input",

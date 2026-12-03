@@ -1,5 +1,6 @@
 //! Native macOS app menu (RAK / Edit / Window). The HTML menu bar stays; this menu
 //! exists for the system shortcuts (⌘C/⌘V, ⌘Q, ⌘H, …) and the standard Mac look.
+//! It is only the menu shown before the UI sends its first model (`app_menu_set`).
 //! The label table is pure and compiled on every OS; only the construction is macOS.
 
 pub struct MacMenuLabels {
@@ -59,7 +60,7 @@ pub fn labels(lang: &str) -> MacMenuLabels {
 }
 
 /// Id of the custom "About RAK" item.
-pub const ABOUT_ID: &str = "mac-about";
+pub const ABOUT_ID: &str = "app.about";
 
 #[cfg(target_os = "macos")]
 pub fn build<R: tauri::Runtime, M: tauri::Manager<R>>(app: &M, lang: &str) -> tauri::Result<tauri::menu::Menu<R>> {

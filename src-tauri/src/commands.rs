@@ -1307,17 +1307,21 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
     Ok(())
 }
 
-/// Rebuilds the native macOS menu in the UI language (the UI decides the language,
-/// including "follow the OS"). No-op on other systems.
+/// Replaces the native macOS menu bar with the model the UI sends. The model is checked
+/// first (`input.invalid`, and the current menu stays); building can still fail, which
+/// leaves the previous menu too. No-op on other systems.
 #[tauri::command(async)]
-pub fn set_menu_language(app: AppHandle, lang: String) {
-    // Cosmetic: a failing menu rebuild leaves the previous menu in place.
+pub fn app_menu_set(app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
+    crate::app_menu::validate(&model).map_err(|_| CommandError::invalid())?;
     #[cfg(target_os = "macos")]
-    if let Ok(menu) = crate::mac_menu::build(&app, &lang) {
+    {
+        let menu = crate::app_menu::build(&app, &model).map_err(|_| CommandError::invalid())?;
+        // Cosmetic: a refused menu leaves the previous one in place.
         let _ = app.set_menu(menu);
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, lang);
+    let _ = app;
+    Ok(())
 }
 
 // ----- Updates --------------------------------------------------------------------------
