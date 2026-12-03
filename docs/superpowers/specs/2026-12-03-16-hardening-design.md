@@ -1,6 +1,6 @@
 # Plan 16: Aufgeschobene Härtungen
 
-**Status:** Entwurf vom 3.12.2026, wartet auf die Freigabe des Auftraggebers.
+**Status:** vom Auftraggeber freigegeben am 3.12.2026 („Approved“).
 
 **Entscheidungen des Auftraggebers (3.12.2026):**
 
