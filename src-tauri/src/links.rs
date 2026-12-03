@@ -14,10 +14,18 @@ type Res<T> = Result<T, CommandError>;
 pub enum LinkKind {
     Support,
     FeatureRequest,
-    /// A link in the terminal whose text is its target (or a plain-text URL).
+    /// A URL the terminal found in its text: opened at once.
     Terminal,
-    /// An OSC 8 link whose shown text differs from its target: asked first.
-    TerminalHidden,
+    /// An OSC 8 hyperlink from the server: its target is its own, whatever text it shows (the
+    /// server can also hide text in its own colours), so it is always asked about first.
+    TerminalOsc8,
+}
+
+impl LinkKind {
+    /// Asked natively before it opens.
+    pub fn asks_first(self) -> bool {
+        self == LinkKind::TerminalOsc8
+    }
 }
 
 /// Where people can support RAK (shown in "About").
@@ -60,19 +68,19 @@ pub fn check_terminal_url(raw: &str) -> Res<url::Url> {
     Ok(url)
 }
 
-/// The question before a link opens whose shown text is not its target (German, English).
-pub fn hidden_link_question(url: &url::Url) -> String {
+/// The question before an OSC 8 link opens (German, English).
+pub fn osc8_link_question(url: &url::Url) -> String {
     let host = match url.host_str() {
         Some(h) => dialog_host(&idna::domain_to_unicode(h).0),
         None => String::new(),
     };
     let address = dialog_text(url.as_str(), 500);
-    let de = format!("Der Link zeigt auf eine andere Adresse, als er anzeigt.
+    let de = format!("Dieser Link aus der Terminal-Ausgabe hat ein eigenes Ziel, das vom angezeigten Text abweichen kann.
 Ziel: {host}
 {address}
 
 Nur öffnen, wenn Sie dieser Adresse trauen.");
-    let en = format!("The link points to a different address than the one it shows.
+    let en = format!("This link in the terminal output has its own target, which can differ from the text it shows.
 Target: {host}
 {address}
 
@@ -105,15 +113,23 @@ mod tests {
     }
 
     #[test]
-    fn hidden_link_question_shows_ascii_form_and_full_address() {
+    fn osc8_link_question_shows_ascii_form_and_full_address() {
         let url = check_terminal_url("https://bücher.example/a").unwrap();
-        let q = hidden_link_question(&url);
+        let q = osc8_link_question(&url);
         assert!(q.contains("bücher.example (xn--bcher-kva.example)"), "{q}");
         assert!(q.contains("https://xn--bcher-kva.example/a"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "{q}");
         assert!(q.contains("
 
-The link points"), "{q}");
+This link in the terminal output has its own target"), "{q}");
+    }
+
+    #[test]
+    fn the_page_names_an_osc8_link_terminal_osc8() {
+        let kind = |s: &str| serde_json::from_str::<LinkKind>(&format!("\"{s}\""));
+        assert!(kind("terminal_osc8").unwrap().asks_first());
+        assert!(!kind("terminal").unwrap().asks_first());
+        assert!(kind("terminal_hidden").is_err(), "the old name is gone");
     }
 
     #[test]

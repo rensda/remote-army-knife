@@ -285,7 +285,8 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - RAK runs only once per data folder: a second start brings the open window to the front instead
   of starting another process that could overwrite its settings.
 - Links open only through the core, never from the web page itself. A link in terminal output
-  whose visible text differs from its target (OSC 8) asks first and shows the real address.
+  with its own target (OSC 8) always asks first and shows the real address; plain links in the
+  text open directly.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
@@ -300,11 +301,9 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 
 ### Known limits
 
-- The web page tells the core whether a link was hidden, so a compromised page could open an
-  http(s) address without the question; the protection is aimed at output of a malicious
-  server, not at a compromised page.
-- Colours that are only close to the background (not equal), or that the theme draws in the
-  background colour, cannot be detected, so such a link can still look like its shown text.
+- The web page tells the core whether a link was an OSC 8 link, so a compromised page could
+  still open an http(s) address without the question; the protection is aimed at output of a
+  malicious server, not at a compromised page.
 - The first time a PC sees a vault (a new `vault_id` at a path it does not know), it takes over
   all connection targets as they are, without asking; only later changes to a target ask.
 - A new RDP certificate or SSH host key (first contact) is asked about on the page only; a

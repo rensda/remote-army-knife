@@ -21,7 +21,7 @@ import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
-import { activateLink, oscLinkKind } from "./terminal/links";
+import { activateLink } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
@@ -346,12 +346,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       scrollback: 10_000,
       cursorBlink: true,
       allowProposedApi: false,
-      // OSC 8 hyperlinks from the server: same rule as plain-text links.
+      // OSC 8 hyperlinks from the server: their target is their own, whatever text they show,
+      // so the core always asks first (natively). Plain-text links below open at once.
       linkHandler: {
-        activate: (event, uri, range) => {
-          // Whether the target is shown where the user clicked tells the core to ask first or not.
-          activateLink(event, uri, (u) => api.linkOpen(oscLinkKind(tm.buffer.active, { cols: tm.cols, rows: tm.rows }, range, u), u).catch(() => {}));
-        },
+        activate: (event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal_osc8", u).catch(() => {})),
         allowNonHttpProtocols: false,
       },
     });

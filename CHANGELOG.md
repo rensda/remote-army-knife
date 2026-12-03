@@ -5,7 +5,7 @@
 ### Security
 
 - RAK now runs only once per data folder. A second start brings the open window to the front instead of overwriting the first one's settings.
-- Links in terminal output open only through the core. If a link's visible text differs from where it points, RAK asks first and shows the real address.
+- Links in terminal output open only through the core. A link with its own target (OSC 8) always asks first and shows the real address; plain links in the text open directly.
 - Deleting a known host key and trusting a changed RDP certificate now ask in a native dialog. Native dialogs belong to the window that asked, show international host names in their `xn--` form, and show fingerprints cleaned and cut to length.
 
 ### Fixes

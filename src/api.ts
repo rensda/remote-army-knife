@@ -352,8 +352,8 @@ export const api = {
   updateCancel: () => call<void>("update_cancel"),
   updateOpenPage: () => call<void>("update_open_page"),
 
-  /** The only way the page opens a link: the core checks it (and asks for a hidden target). `true`: opened. */
-  linkOpen: (kind: "support" | "feature_request" | "terminal" | "terminal_hidden", url?: string) =>
+  /** The only way the page opens a link: the core checks it (and asks first for an OSC 8 link). `true`: opened. */
+  linkOpen: (kind: "support" | "feature_request" | "terminal" | "terminal_osc8", url?: string) =>
     call<boolean>("link_open", { kind, url }),
 
   settingsGet: () => call<Settings>("settings_get"),

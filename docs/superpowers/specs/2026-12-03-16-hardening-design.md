@@ -184,6 +184,8 @@ Ein OSC-8-Link, dessen sichtbarer Text (aus dem Puffer über den `range` des Lin
 - TS: Der Terminal-Link-Handler ruft für WebLinks `terminal` auf, für OSC 8 `terminal_hidden`, beides nur mit Strg (Mac: Cmd).
 - Ein Test, dass `capabilities/default.json` kein `opener:`-Recht mehr enthält.
 
+Nachtrag 2026-12-03 (Entscheidung des Auftraggebers nach dem Abschluss-Review): Jeder OSC-8-Link fragt nativ, unabhängig vom angezeigten Text; Farben kann der Server selbst setzen und abfragen, daher ist „sichtbar“ nicht prüfbar.
+
 ### 3. Native Dialoge
 
 **3.1 Elternfenster.** `native_confirm` bekommt das Fenster, aus dem der Befehl kam (Befehle nehmen `window: tauri::Window`), statt immer `main_window(app)`. Ohne Fenster bleibt es beim Hauptfenster. Das gilt für alle heutigen Aufrufe (etwa 10) und die neuen. Grund: Ein Tab in eigenem Fenster bekam die Frage bisher hinter dem Hauptfenster.

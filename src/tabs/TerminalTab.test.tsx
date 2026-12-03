@@ -23,6 +23,8 @@ const screenState = vi.hoisted(() => ({
   term: null as { options: Record<string, unknown> } | null,
   selection: "",
   pasted: [] as string[],
+  /** The handler the web-links addon got (plain URLs found in the text). */
+  webLinks: null as ((e: MouseEvent, uri: string) => void) | null,
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -89,7 +91,13 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext() {} findPrevious() {} clearDecorations() {} } }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(handler: (e: MouseEvent, uri: string) => void) {
+      screenState.webLinks = handler;
+    }
+  },
+}));
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -119,6 +127,7 @@ vi.mock("../api", async (orig) => {
       sessionConfirmTarget: vi.fn(async () => true),
       sessionAckInsecure: fn(),
       clipboardReadText: vi.fn(async () => ""),
+      linkOpen: vi.fn(async () => true),
     },
   };
 });
@@ -808,4 +817,23 @@ test("serial break while disconnected shows not connected", async () => {
   await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
   act(() => tabCommands.send("t1", "sendBreak"));
   expect(await screen.findByText("Not connected.")).toBeInTheDocument();
+});
+
+test("an OSC 8 link always opens through the native question, a plain link at once", async () => {
+  screenState.term = null;
+  screenState.webLinks = null;
+  const target = "https://a.example/x";
+  // The screen shows exactly the link's target: it asks all the same.
+  screenState.rows = [target];
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.term).not.toBeNull());
+  const click = { ctrlKey: true, metaKey: true } as MouseEvent;
+  const range = { start: { x: 1, y: 1 }, end: { x: target.length, y: 1 } };
+  const osc8 = screenState.term!.options.linkHandler as { activate: (e: MouseEvent, uri: string, r: typeof range) => void };
+  osc8.activate(click, target, range);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
+  screenState.webLinks!(click, target);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal", target);
 });
