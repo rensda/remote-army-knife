@@ -31,6 +31,7 @@
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "wix": {
+        "upgradeCode": "446c5817-e4dc-5f63-bd3b-d1e691ed755e",
         "language": ["en-US", "de-DE", "fr-FR", "es-ES", "it-IT"]
       }
     }

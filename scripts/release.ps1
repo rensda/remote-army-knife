@@ -3,9 +3,13 @@
 #   RAK_<v>_x64_portable.zip (RAK.exe + portable.flag + licences + README)
 #   sbom-rust.cdx.json, sbom-npm.cdx.json (CycloneDX)
 #   SHA256SUMS.txt (sha256sum format)
+# With -Arch arm64 (native Windows ARM64 build) the folder is dist-release/<version>-arm64/:
+#   RAK_<v>_arm64_<lang>.msi, RAK_<v>_arm64_portable.zip, sbom-rust-arm64.cdx.json (no npm SBOM),
+#   SHA256SUMS-arm64.txt. Needs clang (VS component "C++ Clang Compiler for Windows").
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli.
-# Run: npm run release   (or: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1) [-AllowDirty]
+# Run: npm run release   (or: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1) [-Arch x64|arm64] [-AllowDirty]
 param(
+    [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [switch]$AllowDirty,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
 )
@@ -24,8 +28,12 @@ if ($why) {
     exit 1
 }
 if ($Rest) { throw "unknown argument(s): $($Rest -join ' ')" }
+$triple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+$suffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $root
+. (Join-Path $PSScriptRoot "pe-machine.ps1")
+. (Join-Path $PSScriptRoot "use-clang.ps1")
 
 # Native tools print progress on stderr; only their exit code counts.
 function Invoke-Step([string]$what, [scriptblock]$cmd) {
@@ -43,51 +51,63 @@ if (-not $AllowDirty) {
 }
 $conf = Get-Content -Raw "src-tauri\tauri.conf.json" | ConvertFrom-Json
 $version = $conf.version
-$out = Join-Path $root "dist-release\$version"
+$out = Join-Path $root "dist-release\$version$suffix"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory $out | Out-Null
-Write-Host "RAK $version -> $out"
+Write-Host "RAK $version ($Arch) -> $out"
 
 Invoke-Step "npm ci" { npm ci }
 Invoke-Step "checks (tests, audits, licences, clippy)" { npm run check }
-Invoke-Step "tauri build (MSI x5)" { cargo tauri build }
+if ($Arch -eq "arm64") { Use-Clang }
+Invoke-Step "tauri build $triple (MSI x5)" { cargo tauri build --target $triple }
 
 # --- MSI ---------------------------------------------------------------------
-$msiDir = Join-Path $root "target\release\bundle\msi"
+$releaseDir = Join-Path $root "target\$triple\release"
+$msiDir = Join-Path $releaseDir "bundle\msi"
 foreach ($lang in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") {
-    $msi = Get-ChildItem $msiDir -Filter "*_${version}_x64_$lang.msi" | Select-Object -First 1
+    $msi = Get-ChildItem $msiDir -Filter "*_${version}_${Arch}_$lang.msi" | Select-Object -First 1
     if (-not $msi) { throw "MSI for $lang not built" }
-    Copy-Item $msi.FullName (Join-Path $out "RAK_${version}_x64_$lang.msi")
+    Copy-Item $msi.FullName (Join-Path $out "RAK_${version}_${Arch}_$lang.msi")
 }
 
 # --- portable ZIP ------------------------------------------------------------
-$exe = Join-Path $root "target\release\RAK.exe"
-if (-not (Test-Path $exe)) { throw "target\release\RAK.exe not found" }
+$exe = Join-Path $releaseDir "RAK.exe"
+if (-not (Test-Path $exe)) { throw "$exe not found" }
+$want = if ($Arch -eq "arm64") { 0xAA64 } else { 0x8664 }
+$got = Get-PeMachine ([IO.File]::ReadAllBytes($exe))
+if ($got -ne $want) { throw ("RAK.exe has PE machine 0x{0:X4}, expected 0x{1:X4} for {2}" -f $got, $want, $Arch) }
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("rak-portable-" + [guid]::NewGuid())
 New-Item -ItemType Directory $stage | Out-Null
 try {
     Copy-Item $exe $stage
     New-Item -ItemType File (Join-Path $stage "portable.flag") | Out-Null
     Copy-Item LICENSE-MIT, LICENSE-APACHE, README.md $stage
-    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath (Join-Path $out "RAK_${version}_x64_portable.zip")
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath (Join-Path $out "RAK_${version}_${Arch}_portable.zip")
 } finally { Remove-Item -Recurse -Force $stage }
 
 # --- SBOMs -------------------------------------------------------------------
 Invoke-Step "Rust SBOM" {
-    cargo cyclonedx --manifest-path src-tauri\Cargo.toml --format json --override-filename sbom-rust
+    cargo cyclonedx --manifest-path src-tauri\Cargo.toml --target $triple --format json --override-filename sbom-rust
 }
-Move-Item -Force "src-tauri\sbom-rust.json" (Join-Path $out "sbom-rust.cdx.json")
+Move-Item -Force "src-tauri\sbom-rust.json" (Join-Path $out "sbom-rust$suffix.cdx.json")
 # cargo-cyclonedx also writes one per workspace member; the app's SBOM already lists them.
 Get-ChildItem crates, tools -Recurse -Filter "sbom-rust.json" | Remove-Item
-Invoke-Step "npm SBOM" {
-    npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file (Join-Path $out "sbom-npm.cdx.json")
+if ($Arch -eq "x64") {
+    # The npm dependencies are the same for every arch: only the x64 release carries the SBOM.
+    Invoke-Step "npm SBOM" {
+        npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file (Join-Path $out "sbom-npm.cdx.json")
+    }
 }
 
 # --- checksums ---------------------------------------------------------------
 $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
     "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)"
 }
-[IO.File]::WriteAllText((Join-Path $out "SHA256SUMS.txt"), (($lines -join "`n") + "`n"))
+[IO.File]::WriteAllText((Join-Path $out "SHA256SUMS$suffix.txt"), (($lines -join "`n") + "`n"))
 
 Write-Host "done:"
 Get-ChildItem $out | Format-Table Name, Length -AutoSize | Out-Host
+
+Invoke-Step "verify release" {
+    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify-release.ps1") -Dir $out -Arch $Arch
+}
