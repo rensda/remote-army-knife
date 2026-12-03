@@ -1,4 +1,4 @@
-import { applyAppearance, resolveTheme } from "./theme";
+import { applyAppearance, initRootMarkers, resolveTheme } from "./theme";
 
 type Listener = (e: { matches: boolean }) => void;
 
@@ -79,4 +79,15 @@ test("missing_matchMedia_means_light_and_does_not_throw", () => {
   } finally {
     if (original) window.matchMedia = original;
   }
+});
+
+test("initRootMarkers_sets_os_and_system_theme_synchronously", () => {
+  const root = document.createElement("div");
+  const m = fakeMql(true);
+  const off = initRootMarkers(root, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }, m.mql);
+  expect(root.dataset.os).toBe("mac");
+  expect(root.dataset.theme).toBe("dark");
+  expect(m.listeners.size).toBe(1);
+  off();
+  expect(m.listeners.size).toBe(0);
 });

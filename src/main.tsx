@@ -6,20 +6,22 @@ import App from "./App";
 import DetachedWindow from "./layout/DetachedWindow";
 import { api } from "./api";
 import i18n, { detectLanguage, initI18n } from "./i18n";
-import { osName } from "./lib/platform";
-import { applyAppearance, type Appearance } from "./lib/theme";
+import { applyAppearance, initRootMarkers, type Appearance } from "./lib/theme";
 import "./styles/theme.css";
 import "./styles/app.css";
 
 async function start() {
+  // Before any await: the first paint must already have the OS and system theme tokens.
+  let unsubscribeTheme = initRootMarkers();
+
   const settings = await api.settingsGet().catch(() => null);
   const lang = detectLanguage(navigator.language, settings?.language ?? null);
   await initI18n(lang);
   document.documentElement.lang = lang;
 
   // OS look and light/dark theme; every window (main and detached) runs this entry.
-  document.documentElement.dataset.os = osName();
-  let unsubscribeTheme = applyAppearance(settings?.appearance);
+  unsubscribeTheme();
+  unsubscribeTheme = applyAppearance(settings?.appearance);
   void listen<Appearance>("appearance-changed", (e) => {
     unsubscribeTheme();
     unsubscribeTheme = applyAppearance(e.payload);

@@ -1,3 +1,4 @@
+import { osName } from "./platform";
 export type Appearance = "system" | "light" | "dark";
 
 /** The theme to show: an explicit choice wins, "system" (or unset) follows the OS. */
@@ -29,4 +30,18 @@ export function applyAppearance(
   };
   mql.addEventListener("change", onChange);
   return () => mql.removeEventListener("change", onChange);
+}
+
+/**
+ * Marks the page root with the OS and the system theme. Runs synchronously before
+ * the first await at start-up so the first paint already has the right tokens;
+ * the saved appearance replaces it once settings are loaded.
+ */
+export function initRootMarkers(
+  root: HTMLElement = document.documentElement,
+  nav: Pick<Navigator, "userAgent"> = navigator,
+  mql?: MediaQueryList | null,
+): () => void {
+  root.dataset.os = osName(nav);
+  return applyAppearance(undefined, root, mql);
 }
