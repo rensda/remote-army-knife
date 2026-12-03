@@ -1452,3 +1452,58 @@ table.audit-table td {
   opacity: 0.4;
   cursor: default;
 }
+
+/* ---------- Windows High Contrast / forced colours ----------
+   Forced colours drops background colours, box-shadows and our `outline: none`: the focus cue
+   of text boxes, the switch state and the chosen segment would vanish. System colours only. */
+@media (forced-colors: active) {
+  :root input:focus-visible,
+  :root textarea:focus-visible,
+  :root select:focus-visible,
+  :root button:focus-visible,
+  :root input:focus,
+  :root textarea:focus,
+  :root select:focus,
+  :root .switch input:focus-visible + .switch-track,
+  :root .segmented-option:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  :root .switch-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid ButtonText;
+  }
+  :root .switch-track::after {
+    forced-color-adjust: none;
+    background: ButtonText;
+    box-shadow: none;
+  }
+  :root .switch input:checked + .switch-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  :root .switch input:checked + .switch-track::after {
+    background: HighlightText;
+  }
+  :root .switch.is-disabled { color: GrayText; }
+  :root .switch.is-disabled .switch-track { border-color: GrayText; }
+
+  :root .segmented {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+  }
+  :root .segmented-option {
+    forced-color-adjust: none;
+    border: 1px solid transparent;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  :root .segmented-option.is-selected {
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  :root .segmented-option:disabled { color: GrayText; }
+}
