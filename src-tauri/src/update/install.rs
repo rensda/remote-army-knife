@@ -8,13 +8,15 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use rm_update::{Asset, AssetKind, Platform};
+use rm_update::{Arch, AssetKind, File as UpdateFile, Platform};
 use sha2::{Digest, Sha256};
 
+use super::arch;
 use super::net::{self, Fetch, NetError};
-use super::Checked;
+use super::{Checked, UpdateAction};
 use crate::commands::{dialog_text, AppState, DIALOG_NAME_MAX};
 use crate::dto::CommandError;
 
@@ -131,20 +133,26 @@ pub trait InstallHost: Send + Sync {
     fn exit(&self);
 }
 
-/// The native question (German, blank line, English).
-pub fn install_text(version: &str, platform: Platform) -> String {
+/// The native question (German, blank line, English). `switch_to` names the CPU the
+/// installed RAK will have when it differs from this build's (x64 build on ARM64, or back).
+pub fn install_text(version: &str, platform: Platform, switch_to: Option<Arch>) -> String {
     let v = dialog_text(version, DIALOG_NAME_MAX);
+    let (de, en) = match switch_to {
+        Some(Arch::Arm64) => (" RAK wechselt dabei auf die native ARM64-Version.", " RAK switches to the native ARM64 version."),
+        Some(Arch::X64) => (" RAK wechselt dabei auf die x64-Version.", " RAK switches to the x64 version."),
+        Some(Arch::Unknown) | None => ("", ""),
+    };
     match platform {
         Platform::Macos => format!(
             "RAK {v} installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach öffnet sich die \
-             Installationsdatei im Finder. Ziehen Sie Remote Army Knife dann in den Ordner Programme.\n\nInstall RAK {v}? RAK \
+             Installationsdatei im Finder. Ziehen Sie Remote Army Knife dann in den Ordner Programme.{de}\n\nInstall RAK {v}? RAK \
              locks the vault, closes all connections and quits; then the installer opens in Finder. Drag Remote Army Knife to \
-             Applications."
+             Applications.{en}"
         ),
         Platform::WindowsInstalled | Platform::WindowsPortable => format!(
             "RAK {v} installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
-             Windows-Installer.\n\nInstall RAK {v}? RAK locks the vault, closes all connections and quits; then the Windows \
-             installer starts."
+             Windows-Installer.{de}\n\nInstall RAK {v}? RAK locks the vault, closes all connections and quits; then the Windows \
+             installer starts.{en}"
         ),
     }
 }
@@ -161,7 +169,7 @@ fn file_name_ok(name: &str, kind: AssetKind) -> bool {
     let ext = match kind {
         AssetKind::WindowsMsi => ".msi",
         AssetKind::MacosDmg => ".dmg",
-        AssetKind::WindowsPortable => return false,
+        AssetKind::WindowsPortable | AssetKind::Unknown => return false,
     };
     let stem = name.split('.').next().unwrap_or("");
     name.len() <= 200
@@ -228,7 +236,7 @@ fn open_held(path: &Path) -> io::Result<File> {
 pub async fn download_verified(
     fetch: &dyn Fetch,
     url: &str,
-    asset: &Asset,
+    asset: &UpdateFile,
     dir: &Path,
     cancel: &AtomicBool,
     progress: impl Fn(u64, u64) + Send + Sync,
@@ -247,7 +255,7 @@ pub async fn download_verified(
 async fn fetch_to(
     fetch: &dyn Fetch,
     url: &str,
-    asset: &Asset,
+    asset: &UpdateFile,
     path: &Path,
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
@@ -298,11 +306,13 @@ async fn fetch_to(
     Ok(held)
 }
 
-/// The text platform for an asset: a DMG is the Mac's.
-fn platform_of(kind: AssetKind) -> Platform {
+/// The text platform for a file: a DMG is the Mac's. A kind this reader does not know (and a
+/// portable ZIP) is never installed, so it has none.
+fn platform_of(kind: AssetKind) -> Option<Platform> {
     match kind {
-        AssetKind::MacosDmg => Platform::Macos,
-        AssetKind::WindowsMsi | AssetKind::WindowsPortable => Platform::WindowsInstalled,
+        AssetKind::MacosDmg => Some(Platform::Macos),
+        AssetKind::WindowsMsi => Some(Platform::WindowsInstalled),
+        AssetKind::WindowsPortable | AssetKind::Unknown => None,
     }
 }
 
@@ -314,16 +324,47 @@ fn new_download_dir(temp: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Remove old download folders (`rak-update-` + 16 lowercase hex characters) in `temp` that
+/// were last changed at least `min_age` before `now`. Only real directories are removed:
+/// a symlink or junction with such a name is left alone and never followed. Errors are
+/// ignored (a folder in use stays). Returns how many folders were removed.
+pub fn cleanup_downloads(temp: &Path, now: SystemTime, min_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(temp) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("rak-update-")) else { continue };
+        if rest.len() != 16 || !rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            continue;
+        }
+        let path = entry.path();
+        // `symlink_metadata` does not follow links; a junction counts as a link, not a directory.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let ft = meta.file_type();
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let old = meta.modified().is_ok_and(|m| m.checked_add(min_age).is_some_and(|due| due <= now));
+        if old && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Mark the installation as running; the release and the cancel flag it uses.
-fn begin(state: &AppState) -> Result<(Checked, Asset, String, Arc<AtomicBool>), InstallError> {
+fn begin(state: &AppState) -> Result<(Checked, UpdateFile, String, Arc<AtomicBool>), InstallError> {
     let mut u = state.update.lock().unwrap_or_else(|e| e.into_inner());
     if u.busy {
         return Err(InstallError::Busy);
     }
     let checked = u.checked.clone().ok_or(InstallError::NotChecked)?;
-    let (Some(asset), Some(url)) = (checked.asset.clone(), checked.asset_url.clone()) else {
+    let (Some(asset), Some(url)) = (checked.file.clone(), checked.file_url.clone()) else {
         return Err(InstallError::NoAsset);
     };
+    if checked.action != UpdateAction::Install || platform_of(asset.kind).is_none() {
+        return Err(InstallError::NoAsset);
+    }
     u.busy = true;
     u.cancel.store(false, Ordering::SeqCst);
     Ok((checked, asset, url, u.cancel.clone()))
@@ -356,12 +397,15 @@ async fn install_steps(
     host: &dyn InstallHost,
     temp: &Path,
     checked: &Checked,
-    asset: &Asset,
+    asset: &UpdateFile,
     url: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<&'static str>, InstallError> {
     let mut steps = Vec::new();
-    if !host.confirm(install_text(&checked.manifest.version, platform_of(asset.kind))).await {
+    let platform = platform_of(asset.kind).ok_or(InstallError::NoAsset)?;
+    // Name the switch when the file is for another CPU than this build (never for unknown).
+    let switch_to = (asset.arch != arch::build_arch() && asset.arch != Arch::Unknown).then_some(asset.arch);
+    if !host.confirm(install_text(&checked.manifest.version, platform, switch_to)).await {
         return Err(InstallError::Cancelled);
     }
     steps.push("confirm");
@@ -384,7 +428,7 @@ async fn download_and_launch(
     launch: &dyn Launch,
     host: &dyn InstallHost,
     dir: &Path,
-    asset: &Asset,
+    asset: &UpdateFile,
     url: &str,
     cancel: &AtomicBool,
     steps: &mut Vec<&'static str>,
@@ -403,7 +447,7 @@ async fn download_and_launch(
     let started = match asset.kind {
         AssetKind::WindowsMsi => launch.run_msi(&path),
         AssetKind::MacosDmg => launch.open_dmg(&path),
-        AssetKind::WindowsPortable => return Err(InstallError::NoAsset),
+        AssetKind::WindowsPortable | AssetKind::Unknown => return Err(InstallError::NoAsset),
     };
     // Held until the installer was started.
     drop(held);
@@ -435,7 +479,8 @@ mod tests {
     use super::super::net::{NetError, Sink};
     use super::*;
     use crate::service::VaultService;
-    use rm_update::Manifest;
+    use rm_update::{Arch, Manifest};
+    use std::time::{Duration, SystemTime};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -558,11 +603,11 @@ mod tests {
 
     const BODY: &[u8] = b"an installer of 31 bytes length";
 
-    fn asset(name: &str, kind: AssetKind, body: &[u8]) -> Asset {
-        Asset { name: name.into(), kind, lang: None, size: body.len() as u64, sha256: hex(body) }
+    fn asset(name: &str, kind: AssetKind, body: &[u8]) -> UpdateFile {
+        UpdateFile { name: name.into(), kind, arch: Arch::X64, lang: None, size: body.len() as u64, sha256: hex(body) }
     }
 
-    fn msi() -> Asset {
+    fn msi() -> UpdateFile {
         asset("RAK_1.4.1_x64_de-DE.msi", AssetKind::WindowsMsi, BODY)
     }
 
@@ -570,22 +615,24 @@ mod tests {
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
     }
 
-    async fn dl(fetch: &BytesFetch, a: &Asset, dir: &Path) -> Result<(PathBuf, File), InstallError> {
+    async fn dl(fetch: &BytesFetch, a: &UpdateFile, dir: &Path) -> Result<(PathBuf, File), InstallError> {
         download_verified(fetch, "https://github.com/x", a, dir, &AtomicBool::new(false), |_, _| {}).await
     }
 
-    fn checked(a: Asset) -> Checked {
+    fn checked(a: UpdateFile) -> Checked {
         Checked {
             manifest: Manifest {
-                format: 1,
+                format: rm_update::FORMAT,
                 product: rm_update::PRODUCT.into(),
                 version: "1.4.1".into(),
                 released: "2026-12-15".into(),
                 notes: String::new(),
-                assets: vec![a.clone()],
+                assets: Vec::new(),
+                files: vec![a.clone()],
             },
-            asset: Some(a),
-            asset_url: Some("https://github.com/rensda/remote-army-knife/releases/download/v1.4.1/x".into()),
+            file: Some(a),
+            file_url: Some("https://github.com/rensda/remote-army-knife/releases/download/v1.4.1/x".into()),
+            action: UpdateAction::Install,
             page_url: "https://github.com/rensda/remote-army-knife/releases/tag/v1.4.1".into(),
         }
     }
@@ -636,7 +683,7 @@ mod tests {
 
         // A size above 200 MiB in the manifest: refused before the request.
         let f = BytesFetch::new(BODY, &Log::default());
-        let big = Asset { size: rm_update::MAX_DOWNLOAD_BYTES + 1, ..msi() };
+        let big = UpdateFile { size: rm_update::MAX_DOWNLOAD_BYTES + 1, ..msi() };
         assert_eq!(dl(&f, &big, dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
         assert_eq!(f.downloads(), 0);
         assert!(entries(dir.path()).is_empty());
@@ -679,7 +726,7 @@ mod tests {
         assert_eq!(dl(&f, &asset("RAK.zip", AssetKind::WindowsPortable, BODY), dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
         // The hash must be 64 lowercase hex characters.
         for sha in [hex(BODY).to_uppercase(), hex(BODY)[..63].to_string(), format!("{}g", &hex(BODY)[..63]), String::new(), format!("{}0", hex(BODY))] {
-            let a = Asset { sha256: sha.clone(), ..msi() };
+            let a = UpdateFile { sha256: sha.clone(), ..msi() };
             assert_eq!(dl(&f, &a, dir.path()).await.unwrap_err(), InstallError::DownloadFailed, "{sha:?}");
         }
         assert_eq!(f.downloads(), 0, "nothing requested");
@@ -743,7 +790,7 @@ mod tests {
         assert!(!state.update.lock().unwrap().busy);
 
         // A link-only release (no file for this PC).
-        let state = state_with(&dir.path().join("b"), Some(Checked { asset: None, asset_url: None, ..checked(msi()) }));
+        let state = state_with(&dir.path().join("b"), Some(Checked { file: None, file_url: None, action: UpdateAction::Link, ..checked(msi()) }));
         let host = FakeHost::new(&log, &state, true);
         let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, dir.path()).await;
         assert_eq!(r.unwrap_err().code(), "update.no_asset");
@@ -811,7 +858,7 @@ mod tests {
         assert!(open_at_launch.load(Ordering::SeqCst), "launched before the lock");
         assert!(!state.svc().vault_status().unlocked, "locked");
         assert!(state.svc().settings_get().pending_recovery.is_some(), "the unsaved change kept as recovery copy");
-        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::WindowsInstalled)]);
+        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::WindowsInstalled, None)]);
         assert_eq!(host.progress.lock().unwrap().last(), Some(&(BODY.len() as u64, BODY.len() as u64)));
         // The file stays for the installer, in a fresh `rak-update-<16 hex>` folder.
         let folders = entries(tmp.path());
@@ -827,7 +874,7 @@ mod tests {
         let f = BytesFetch::new(BODY, &log);
         run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await.unwrap();
         assert_eq!(*log.lock().unwrap(), ["confirm", "download", "launch:dmg", "exit(recovery=true)"]);
-        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::Macos)]);
+        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::Macos, None)]);
 
         // Declined: stops before the download; `busy` cleared, the release kept.
         let log = Log::default();
@@ -896,13 +943,13 @@ mod tests {
     #[test]
     fn install_text_is_exact() {
         assert_eq!(
-            install_text("1.4.1", Platform::WindowsInstalled),
+            install_text("1.4.1", Platform::WindowsInstalled, None),
             "RAK 1.4.1 installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
              Windows-Installer.\n\nInstall RAK 1.4.1? RAK locks the vault, closes all connections and quits; then the Windows \
              installer starts."
         );
         assert_eq!(
-            install_text("1.4.1", Platform::Macos),
+            install_text("1.4.1", Platform::Macos, None),
             "RAK 1.4.1 installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach öffnet sich die \
              Installationsdatei im Finder. Ziehen Sie Remote Army Knife dann in den Ordner Programme.\n\nInstall RAK 1.4.1? RAK \
              locks the vault, closes all connections and quits; then the installer opens in Finder. Drag Remote Army Knife to \
@@ -911,7 +958,148 @@ mod tests {
         assert_eq!(BUTTON_INSTALL, "Installieren / Install");
         assert_eq!(BUTTON_CANCEL, "Abbrechen / Cancel");
         // Hidden characters in the version never reach the dialog.
-        assert!(install_text("1.4.1\u{202e}", Platform::WindowsInstalled).starts_with("RAK 1.4.1 installieren?"));
+        assert!(install_text("1.4.1\u{202e}", Platform::WindowsInstalled, None).starts_with("RAK 1.4.1 installieren?"));
+    }
+
+    #[test]
+    fn install_text_names_the_arch_switch() {
+        let base_win = install_text("1.4.1", Platform::WindowsInstalled, None);
+        let arm = install_text("1.4.1", Platform::WindowsInstalled, Some(Arch::Arm64));
+        assert_eq!(
+            arm,
+            "RAK 1.4.1 installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
+             Windows-Installer. RAK wechselt dabei auf die native ARM64-Version.\n\nInstall RAK 1.4.1? RAK locks the vault, \
+             closes all connections and quits; then the Windows installer starts. RAK switches to the native ARM64 version."
+        );
+        let x64 = install_text("1.4.1", Platform::WindowsInstalled, Some(Arch::X64));
+        assert_eq!(
+            x64,
+            "RAK 1.4.1 installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
+             Windows-Installer. RAK wechselt dabei auf die x64-Version.\n\nInstall RAK 1.4.1? RAK locks the vault, closes \
+             all connections and quits; then the Windows installer starts. RAK switches to the x64 version."
+        );
+        assert_ne!(arm, base_win);
+        let mac = install_text("1.4.1", Platform::Macos, Some(Arch::Arm64));
+        assert!(mac.contains("Programme. RAK wechselt dabei auf die native ARM64-Version.\n\n"));
+        assert!(mac.ends_with("Applications. RAK switches to the native ARM64 version."));
+        // An unknown architecture adds nothing.
+        assert_eq!(install_text("1.4.1", Platform::WindowsInstalled, Some(Arch::Unknown)), base_win);
+    }
+
+    #[tokio::test]
+    async fn unknown_kind_is_never_installed() {
+        let log = Log::default();
+        let dir = tempfile::tempdir().unwrap();
+        let f = BytesFetch::new(BODY, &log);
+        let unknown = asset("RAK_1.4.1_x64.msi", AssetKind::Unknown, BODY);
+        assert_eq!(dl(&f, &unknown, dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
+        assert_eq!(f.downloads(), 0);
+        // Through the flow: refused before any question or download.
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with(&dir.path().join("u"), Some(checked(unknown)));
+        let host = FakeHost::new(&log, &state, true);
+        let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await;
+        assert_eq!(r.unwrap_err(), InstallError::NoAsset);
+        assert!(log.lock().unwrap().is_empty());
+        assert!(!state.update.lock().unwrap().busy);
+        assert_ne!(platform_of(AssetKind::Unknown), Some(Platform::Macos));
+        assert_eq!(platform_of(AssetKind::Unknown), None);
+    }
+
+    #[tokio::test]
+    async fn switching_cpu_is_named_in_the_question() {
+        let log = Log::default();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        // An x64 file is not this build's CPU on ARM64 and vice versa; the other arch is named.
+        let other = if super::super::arch::build_arch() == Arch::Arm64 { Arch::X64 } else { Arch::Arm64 };
+        let file = UpdateFile { arch: other, ..msi() };
+        let state = state_with(dir.path(), Some(checked(file)));
+        let host = FakeHost::new(&log, &state, false);
+        let f = BytesFetch::new(BODY, &log);
+        let _ = run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await;
+        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::WindowsInstalled, Some(other))]);
+        // The build's own CPU adds no sentence.
+        let own = UpdateFile { arch: super::super::arch::build_arch(), ..msi() };
+        let state = state_with(&dir.path().join("own"), Some(checked(own)));
+        let host = FakeHost::new(&log, &state, false);
+        let _ = run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await;
+        assert_eq!(*host.texts.lock().unwrap(), [install_text("1.4.1", Platform::WindowsInstalled, None)]);
+    }
+
+    fn old_enough() -> (SystemTime, Duration) {
+        (SystemTime::now() + Duration::from_secs(2 * 3600), Duration::from_secs(3600))
+    }
+
+    #[test]
+    fn cleanup_removes_only_old_rak_update_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let mk = |n: &str| {
+            std::fs::create_dir(t.join(n)).unwrap();
+            std::fs::write(t.join(n).join("x.msi"), b"x").unwrap();
+        };
+        mk("rak-update-0123456789abcdef");
+        mk("rak-update-89ABCDEF01234567");
+        mk("rak-update-0123456789abcde");
+        mk("rak-update-0123456789abcdef0");
+        mk("other");
+        std::fs::write(t.join("rak-update-fedcba9876543210"), b"file").unwrap();
+
+        // Too young: nothing is touched.
+        assert_eq!(cleanup_downloads(t, SystemTime::now(), Duration::from_secs(3600)), 0);
+        assert!(t.join("rak-update-0123456789abcdef").exists());
+
+        let (now, min_age) = old_enough();
+        assert_eq!(cleanup_downloads(t, now, min_age), 1);
+        assert!(!t.join("rak-update-0123456789abcdef").exists());
+        for kept in ["rak-update-89ABCDEF01234567", "rak-update-0123456789abcde", "rak-update-0123456789abcdef0", "other", "rak-update-fedcba9876543210"] {
+            assert!(t.join(kept).exists(), "{kept}");
+        }
+        // A missing temp folder is not an error.
+        assert_eq!(cleanup_downloads(&t.join("nope"), now, min_age), 0);
+    }
+
+    /// A link named like a download folder must never be followed: its target and the
+    /// target's content stay, whether the link itself is removed or not.
+    fn link_is_not_followed(make_link: impl FnOnce(&Path, &Path) -> bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("precious.txt"), b"keep").unwrap();
+        let link = tmp.path().join("rak-update-1111111111111111");
+        if !make_link(&link, outside.path()) {
+            eprintln!("skipped: link could not be created");
+            return;
+        }
+        let (now, min_age) = old_enough();
+        let _ = cleanup_downloads(tmp.path(), now, min_age);
+        assert_eq!(std::fs::read(outside.path().join("precious.txt")).unwrap(), b"keep");
+        assert!(outside.path().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_does_not_follow_a_symlink() {
+        link_is_not_followed(|link, target| std::os::unix::fs::symlink(target, link).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_does_not_follow_a_symlink() {
+        link_is_not_followed(|link, target| std::os::windows::fs::symlink_dir(target, link).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_does_not_follow_a_junction() {
+        link_is_not_followed(|link, target| {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
     }
 
     #[test]

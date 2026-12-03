@@ -1326,6 +1326,7 @@ pub async fn update_check(state: State<'_, AppState>, manual: bool) -> Res<crate
                 released: None,
                 notes: None,
                 action: None,
+                file: None,
             },
             manual,
         ),
@@ -1394,6 +1395,19 @@ pub fn update_open_page(state: State<'_, AppState>) -> Res<()> {
     let checked = state.update.lock().unwrap_or_else(|e| e.into_inner()).checked.clone();
     crate::update::install::open_page(checked.as_ref(), &crate::update::install::SystemLaunch)?;
     Ok(())
+}
+
+/// Build facts for the UI.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    /// A test build (`update-test`: local update server, test keys).
+    pub test_build: bool,
+}
+
+#[tauri::command]
+pub fn build_info() -> Res<BuildInfo> {
+    Ok(BuildInfo { test_build: cfg!(feature = "update-test") })
 }
 
 // ----- SSH ------------------------------------------------------------------------------
