@@ -1147,7 +1147,8 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: T
     let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::default())
         .title(title)
         .inner_size(1100.0, 750.0)
-        .min_inner_size(500.0, 350.0);
+        .min_inner_size(500.0, 350.0)
+        .theme(crate::settings::window_theme(state.svc().settings_get().appearance));
     if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         builder = builder.data_directory(dir);
     }
@@ -1292,8 +1293,18 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command(async)]
-pub fn settings_set(state: State<'_, AppState>, settings: Settings) -> Res<()> {
-    state.svc().settings_set(settings)
+pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Res<()> {
+    let old = state.svc().settings_get().appearance;
+    let new = settings.appearance;
+    state.svc().settings_set(settings)?;
+    if new != old {
+        // Cosmetic: a window that refuses the theme keeps its old title bar.
+        for window in app.webview_windows().values() {
+            let _ = window.set_theme(crate::settings::window_theme(new));
+        }
+        let _ = app.emit("appearance-changed", new);
+    }
+    Ok(())
 }
 
 /// Rebuilds the native macOS menu in the UI language (the UI decides the language,

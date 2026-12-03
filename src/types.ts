@@ -415,6 +415,8 @@ export interface Settings {
   pendingRecovery?: string | null;
   autolockMinutes: number | null;
   copyOnSelect: boolean;
+  /** Colour scheme of this PC; absent = follow the system. */
+  appearance?: "system" | "light" | "dark";
   /** Check for a new version shortly after the start (default on; absent = on). */
   updateCheckOnStart?: boolean;
   /** Owned by the core: unix ms of the last start check. Sent back unchanged. */

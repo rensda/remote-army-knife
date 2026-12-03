@@ -122,6 +122,9 @@ pub struct Settings {
     /// Minutes of inactivity before the vault locks; `None` = never.
     pub autolock_minutes: Option<u32>,
     pub copy_on_select: bool,
+    /// Light, dark or the operating system's colours (this PC only).
+    #[serde(deserialize_with = "lenient_appearance")]
+    pub appearance: Appearance,
     /// A recovery copy (unsaved changes kept by a lock) the user has not opened or
     /// dismissed yet; shown on the unlock screen, also after a restart.
     pub pending_recovery: Option<PathBuf>,
@@ -186,6 +189,29 @@ fn lenient_strings<'de, D: Deserializer<'de>>(d: D) -> Result<HashSet<String>, D
         Value::Array(items) => items.into_iter().filter_map(|i| i.as_str().map(String::from)).collect(),
         _ => HashSet::new(),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// An unknown appearance is "system"; it never resets the other settings.
+fn lenient_appearance<'de, D: Deserializer<'de>>(d: D) -> Result<Appearance, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// The native window theme for an appearance (`None` = follow the system).
+pub fn window_theme(a: Appearance) -> Option<tauri::Theme> {
+    match a {
+        Appearance::System => None,
+        Appearance::Light => Some(tauri::Theme::Light),
+        Appearance::Dark => Some(tauri::Theme::Dark),
+    }
 }
 
 /// A binding that does not read (any more) is no binding: that session asks once.
@@ -383,6 +409,7 @@ impl Default for Settings {
             recent_vaults: Vec::new(),
             autolock_minutes: Some(15),
             copy_on_select: true,
+            appearance: Appearance::System,
             pending_recovery: None,
             personal: HashMap::new(),
             marks: HashMap::new(),
@@ -620,6 +647,34 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn appearance_reads_leniently() {
+        let s: Settings = serde_json::from_str(r#"{"appearance":"dark","copyOnSelect":true}"#).unwrap();
+        assert_eq!(s.appearance, Appearance::Dark);
+        let s: Settings = serde_json::from_str(r#"{"copyOnSelect":true}"#).unwrap();
+        assert_eq!(s.appearance, Appearance::System);
+        for bad in [r#""purple""#, "7", "null", r#"{"x":1}"#] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"appearance":{bad},"copyOnSelect":true}}"#)).unwrap();
+            assert_eq!(s.appearance, Appearance::System, "{bad}");
+            assert!(s.copy_on_select, "a bad appearance must not reset the other settings ({bad})");
+        }
+    }
+
+    #[test]
+    fn appearance_round_trips() {
+        let s = Settings { appearance: Appearance::Light, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.appearance, Appearance::Light);
+        assert!(serde_json::to_string(&s).unwrap().contains(r#""appearance":"light""#));
+    }
+
+    #[test]
+    fn window_theme_follows_appearance() {
+        assert_eq!(window_theme(Appearance::System), None);
+        assert_eq!(window_theme(Appearance::Light), Some(tauri::Theme::Light));
+        assert_eq!(window_theme(Appearance::Dark), Some(tauri::Theme::Dark));
+    }
     use super::*;
 
     #[test]
@@ -851,6 +906,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "appearance",
                 "auditMarks",
                 "autolockMinutes",
                 "bindingBaseline",
