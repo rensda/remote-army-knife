@@ -464,9 +464,10 @@ impl Settings {
         match serde_json::from_slice::<Value>(json) {
             Ok(Value::Object(file)) => lenient_settings(file),
             _ => {
-                // Never log the content: it can hold paths and personal data.
-                match fs::copy(&path, dir.join(BROKEN_FILE)) {
-                    Ok(_) => tracing::warn!("settings.json is unreadable; a copy was kept as {BROKEN_FILE}"),
+                // Never log the content: it can hold paths and personal data. The copy is
+                // what was read, not the path read again.
+                match fs::write(dir.join(BROKEN_FILE), &bytes) {
+                    Ok(()) => tracing::warn!("settings.json is unreadable; a copy was kept as {BROKEN_FILE}"),
                     Err(e) => tracing::warn!("settings.json is unreadable and the copy to {BROKEN_FILE} failed: {e}"),
                 }
                 Settings::default()
@@ -732,6 +733,29 @@ mod tests {
             assert_eq!(s.language, Settings::default().language);
             assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
         }
+    }
+
+    #[test]
+    fn the_broken_copy_is_written_from_the_bytes_that_failed_to_parse() {
+        // Not copied by path: that reads the file again, and carries its read-only flag along,
+        // which then blocks the next broken copy.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let read_only = |on: bool| {
+            let mut p = fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            fs::set_permissions(&path, p).unwrap();
+        };
+        for raw in [&b"{first"[..], &b"{second"[..]] {
+            if path.exists() {
+                read_only(false);
+            }
+            fs::write(&path, raw).unwrap();
+            read_only(true);
+            let _ = Settings::load(dir.path());
+            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+        }
+        read_only(false);
     }
 
     #[test]

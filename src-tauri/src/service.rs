@@ -2463,8 +2463,8 @@ impl VaultService {
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
-    /// This PC's port for a serial session, for the session editor; `None` until one is
-    /// chosen. Unlike [`Self::serial_params`] it is returned while the adapter is unplugged.
+    /// This PC's port for a serial session, for the session editor (also while its adapter is
+    /// unplugged); `None` until one is chosen.
     pub fn serial_get_port(&self, session_id: &str) -> Res<Option<String>> {
         let id = self.serial_session(session_id)?.id;
         Ok(self.bound_scope.as_deref().and_then(|scope| self.settings.serial_port(scope, id)).map(str::to_string))
