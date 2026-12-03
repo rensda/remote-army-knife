@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 – 2026-12-03
+
+### Windows ARM64 and Apple Silicon
+
+- Windows 11 on ARM is now native: MSI installers in five languages and a portable ZIP for ARM64, built and tested on GitHub's ARM64 runners.
+- macOS is Apple Silicon only (arm64 DMG, macOS 11 or newer). **Intel Macs stay on 1.6.1**, the last version for them.
+- **Macs on RAK 1.6:** RAK shows only a link to this release. Download the arm64 DMG by hand once; from then on RAK updates itself.
+- The updater picks the file for the PC's own CPU. An x64 RAK 1.7 or newer on an ARM64 PC switches to the ARM64 version with its next update, and the ARM64 installer replaces the x64 one. RAK 1.4 to 1.6 only ever see the x64 Windows files: on an ARM64 PC they first update to x64 1.7, or you install the ARM64 MSI by hand right away.
+
+### Updates
+
+- The time of the last check is saved only after a check that did not fail.
+- Old update downloads in the TEMP folder are cleaned up.
+- Portable copies show the name of the ZIP and its signed SHA-256.
+- The About dialog marks a test build.
 
 ### Appearance
 
@@ -33,6 +47,7 @@
 
 ### Releases
 
+- A release has 20 files in three groups (Windows x64, Windows ARM64, macOS), each with a build provenance attestation, plus the signed update manifest.
 - `npm run release:finish -- <version>` now runs on macOS as well as on Windows. It is a Node script with the same checks as before (attestations, checksums, signing with `rak-sign`, publishing only after "ja"); the PowerShell version is gone. The signing key file `~/.rak-release/update-key.enc` can live on a Mac.
 
 ## 1.6.1 – 2026-12-03
