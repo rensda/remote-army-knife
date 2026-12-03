@@ -1689,7 +1689,7 @@ impl VaultService {
         // Host and user name as the core stores them, whatever the editor trimmed already.
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
-        // A name of invisible characters only is no name (an export could not write it).
+        // A name of invisible characters only is no name: export and import clean it to nothing.
         let valid = !clean_name(&input.name).is_empty()
             // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
             && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
@@ -3829,7 +3829,7 @@ mod tests {
 
     #[test]
     fn a_name_of_invisible_characters_only_is_refused() {
-        // `clean_name` empties it; an export would write `name=""`, which no import takes.
+        // `clean_name` empties it, as export and import do.
         let mut f = team();
         assert_eq!(f.svc.session_save(ssh("\u{200B}")).unwrap_err().code, "input.invalid");
         assert_eq!(f.svc.folder_save(None, None, "\u{200B}".into(), None, None).unwrap_err().code, "input.invalid");
