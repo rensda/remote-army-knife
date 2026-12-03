@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
+import { Switch } from "../components/Switch";
 import { errorKey } from "../i18n";
 import { folderExportName, pickNewVaultLocation } from "../lib/vaultFiles";
 import { saveProblemOf, useVault } from "../stores/vault";
@@ -134,15 +135,12 @@ export default function ImportDialog({
       <p className="muted small">{t("import.file", { file })}</p>
       <p className="muted small">{scopeFolderId ? t("import.scope_folder", { name: scopeName ?? "" }) : t("import.scope_all")}</p>
       {!result && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={mode === "sync"}
-            disabled={busy}
-            onChange={(e) => setMode(e.target.checked ? "sync" : "merge")}
-          />{" "}
-          {t("import.mode_sync")}
-        </label>
+        <Switch
+          checked={mode === "sync"}
+          disabled={busy}
+          onChange={(on) => setMode(on ? "sync" : "merge")}
+          label={t("import.mode_sync")}
+        />
       )}
       {!result && mode === "merge" && <p className="muted small">{t("import.mode_merge")}</p>}
       {loading && <p role="status">{t("import.checking")}</p>}

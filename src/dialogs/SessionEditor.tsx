@@ -2,6 +2,8 @@ import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
+import { Segmented } from "../components/Segmented";
+import { Switch } from "../components/Switch";
 import { errorKey } from "../i18n";
 import { keepsChange, useVault } from "../stores/vault";
 import { PROTOCOLS, type CredentialDto, type FolderDto, type PortInfo, type Protocol, type SecretField, type SerialLine, type SessionOptions } from "../types";
@@ -407,18 +409,12 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 ))}
               </select>
             </label>
-            <label className="check">
-              <input type="checkbox" checked={form.favorite} onChange={(e) => set("favorite", e.target.checked)} />
-              <span>{t("editor.favorite")}</span>
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={form.options.openInWindow ?? false}
-                onChange={(e) => setOpt("openInWindow", e.target.checked)}
-              />
-              <span>{t("editor.open_in_window")}</span>
-            </label>
+            <Switch checked={form.favorite} onChange={(v) => set("favorite", v)} label={t("editor.favorite")} />
+            <Switch
+              checked={form.options.openInWindow ?? false}
+              onChange={(v) => setOpt("openInWindow", v)}
+              label={t("editor.open_in_window")}
+            />
           </>
         )}
 
@@ -568,26 +564,20 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               )}
             </div>
             {fieldError("rdpSize")}
-            <label className="field">
+            <div className="field">
               <span>{t("editor.rdp_color_depth")}</span>
-              <select
-                aria-label={t("editor.rdp_color_depth")}
+              <Segmented
                 value={String(rdp.colorDepth)}
-                onChange={(e) => setOpt("rdpColorDepth", Number(e.target.value) as 16 | 24 | 32)}
-              >
-                <option value="32">{t("editor.rdp_depth_32")}</option>
-                <option value="24">{t("editor.rdp_depth_24")}</option>
-                <option value="16">{t("editor.rdp_depth_16")}</option>
-              </select>
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={rdp.clipboard}
-                onChange={(e) => setOpt("rdpClipboard", e.target.checked)}
+                onChange={(v) => setOpt("rdpColorDepth", Number(v) as 16 | 24 | 32)}
+                label={t("editor.rdp_color_depth")}
+                options={[
+                { value: "32", label: t("editor.rdp_depth_32") },
+                { value: "24", label: t("editor.rdp_depth_24") },
+                { value: "16", label: t("editor.rdp_depth_16") },
+                ]}
               />
-              <span>{t("editor.rdp_clipboard")}</span>
-            </label>
+            </div>
+            <Switch checked={rdp.clipboard} onChange={(v) => setOpt("rdpClipboard", v)} label={t("editor.rdp_clipboard")} />
           </>
         )}
         {tab === "advanced" && form.protocol === "vnc" && (
@@ -612,25 +602,20 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </label>
             {fieldError("tunnel")}
             {vnc.tunnel && <p className="muted small">{t("editor.vnc_tunnel_hint")}</p>}
-            <label className="field">
+            <div className="field">
               <span>{t("editor.vnc_quality")}</span>
-              <select
-                aria-label={t("editor.vnc_quality")}
+              <Segmented
                 value={vnc.quality}
-                onChange={(e) => setOpt("vncQuality", e.target.value as "high" | "low")}
-              >
-                <option value="high">{t("editor.vnc_quality_high")}</option>
-                <option value="low">{t("editor.vnc_quality_low")}</option>
-              </select>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={vnc.viewOnly} onChange={(e) => setOpt("vncViewOnly", e.target.checked)} />
-              <span>{t("editor.vnc_view_only")}</span>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={vnc.clipboard} onChange={(e) => setOpt("vncClipboard", e.target.checked)} />
-              <span>{t("editor.rdp_clipboard")}</span>
-            </label>
+                onChange={(v) => setOpt("vncQuality", v)}
+                label={t("editor.vnc_quality")}
+                options={[
+                { value: "high", label: t("editor.vnc_quality_high") },
+                { value: "low", label: t("editor.vnc_quality_low") },
+                ]}
+              />
+            </div>
+            <Switch checked={vnc.viewOnly} onChange={(v) => setOpt("vncViewOnly", v)} label={t("editor.vnc_view_only")} />
+            <Switch checked={vnc.clipboard} onChange={(v) => setOpt("vncClipboard", v)} label={t("editor.rdp_clipboard")} />
           </>
         )}
         {tab === "advanced" && serial && (
@@ -666,77 +651,69 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </label>
             </div>
             <div className="row">
-              <label className="field grow">
-                <span>{t("editor.serial_parity")}</span>
-                <select
-                  aria-label={t("editor.serial_parity")}
-                  value={line.parity}
-                  onChange={(e) => setLine("parity", e.target.value as SerialLine["parity"])}
-                >
-                  <option value="none">{t("editor.serial_parity_none")}</option>
-                  <option value="even">{t("editor.serial_parity_even")}</option>
-                  <option value="odd">{t("editor.serial_parity_odd")}</option>
-                </select>
-              </label>
-              <label className="field grow">
-                <span>{t("editor.serial_stop_bits")}</span>
-                <select
-                  aria-label={t("editor.serial_stop_bits")}
-                  value={String(line.stopBits)}
-                  onChange={(e) => setLine("stopBits", Number(e.target.value) as SerialLine["stopBits"])}
-                >
-                  <option value="1">1</option>
-                  <option value="2">2</option>
-                </select>
-              </label>
-            </div>
-            <label className="field">
-              <span>{t("editor.serial_flow")}</span>
-              <select
-                aria-label={t("editor.serial_flow")}
-                value={line.flow}
-                onChange={(e) => setLine("flow", e.target.value as SerialLine["flow"])}
-              >
-                <option value="none">{t("editor.serial_flow_none")}</option>
-                <option value="rtscts">{t("editor.serial_flow_rtscts")}</option>
-                <option value="xonxoff">{t("editor.serial_flow_xonxoff")}</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>{t("editor.serial_line_end")}</span>
-              <select
-                aria-label={t("editor.serial_line_end")}
-                value={line.lineEnd}
-                onChange={(e) => setLine("lineEnd", e.target.value as SerialLine["lineEnd"])}
-              >
-                <option value="cr">{t("editor.serial_line_end_cr")}</option>
-                <option value="crlf">{t("editor.serial_line_end_crlf")}</option>
-              </select>
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                aria-label={t("editor.serial_local_echo")}
-                checked={line.localEcho}
-                onChange={(e) => setLine("localEcho", e.target.checked)}
+              <div className="field grow">
+              <span>{t("editor.serial_parity")}</span>
+              <Segmented
+                value={line.parity}
+                onChange={(v) => setLine("parity", v)}
+                label={t("editor.serial_parity")}
+                options={[
+                { value: "none", label: t("editor.serial_parity_none") },
+                { value: "even", label: t("editor.serial_parity_even") },
+                { value: "odd", label: t("editor.serial_parity_odd") },
+                ]}
               />
-              <span>{t("editor.serial_local_echo")}</span>
-            </label>
+            </div>
+              <div className="field grow">
+              <span>{t("editor.serial_stop_bits")}</span>
+              <Segmented
+                value={String(line.stopBits)}
+                onChange={(v) => setLine("stopBits", Number(v) as SerialLine["stopBits"])}
+                label={t("editor.serial_stop_bits")}
+                options={[
+                { value: "1", label: "1" },
+                { value: "2", label: "2" },
+                ]}
+              />
+            </div>
+            </div>
+            <div className="field">
+              <span>{t("editor.serial_flow")}</span>
+              <Segmented
+                value={line.flow}
+                onChange={(v) => setLine("flow", v)}
+                label={t("editor.serial_flow")}
+                options={[
+                { value: "none", label: t("editor.serial_flow_none") },
+                { value: "rtscts", label: t("editor.serial_flow_rtscts") },
+                { value: "xonxoff", label: t("editor.serial_flow_xonxoff") },
+                ]}
+              />
+            </div>
+            <div className="field">
+              <span>{t("editor.serial_line_end")}</span>
+              <Segmented
+                value={line.lineEnd}
+                onChange={(v) => setLine("lineEnd", v)}
+                label={t("editor.serial_line_end")}
+                options={[
+                { value: "cr", label: t("editor.serial_line_end_cr") },
+                { value: "crlf", label: t("editor.serial_line_end_crlf") },
+                ]}
+              />
+            </div>
+            <Switch checked={line.localEcho} onChange={(v) => setLine("localEcho", v)} label={t("editor.serial_local_echo")} />
           </>
         )}
         {tab === "advanced" && TERMINAL_PROTOCOLS.includes(form.protocol) && (
           <>
             {form.protocol !== "sftp" && (
               <>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    aria-label={t("editor.log_enabled")}
-                    checked={form.options.logEnabled ?? false}
-                    onChange={(e) => setOpt("logEnabled", e.target.checked)}
-                  />
-                  <span>{t("editor.log_enabled")}</span>
-                </label>
+                <Switch
+                  checked={form.options.logEnabled ?? false}
+                  onChange={(v) => setOpt("logEnabled", v)}
+                  label={t("editor.log_enabled")}
+                />
                 {form.options.logEnabled && (
                   <>
                     <label className="field">
@@ -790,14 +767,11 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </label>
             {keyCapable && (
               <>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={form.options.legacyAlgorithms}
-                    onChange={(e) => setOpt("legacyAlgorithms", e.target.checked)}
-                  />
-                  <span>{t("editor.legacy")}</span>
-                </label>
+                <Switch
+                  checked={form.options.legacyAlgorithms}
+                  onChange={(v) => setOpt("legacyAlgorithms", v)}
+                  label={t("editor.legacy")}
+                />
                 {form.options.legacyAlgorithms && <p className="warn-text">{t("editor.legacy_warning")}</p>}
               </>
             )}

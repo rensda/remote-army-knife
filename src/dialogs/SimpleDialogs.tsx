@@ -7,6 +7,9 @@ import QrCode from "../components/QrCode";
 import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
+import { Segmented } from "../components/Segmented";
+import { Switch } from "../components/Switch";
+import { applyAppearance, type Appearance } from "../lib/theme";
 import PasswordStrength from "../components/PasswordStrength";
 import FolderStylePicker from "../components/FolderStylePicker";
 import { masterPasswordOk } from "../lib/passwordStrength";
@@ -177,6 +180,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [autolock, setAutolock] = useState<number>(settings?.autolockMinutes ?? 0);
   const [copyOnSelect, setCopyOnSelect] = useState(settings?.copyOnSelect ?? true);
   const [updateOnStart, setUpdateOnStart] = useState(settings?.updateCheckOnStart ?? true);
+  const [appearance, setAppearance] = useState<Appearance>(settings?.appearance ?? "system");
   const [kerberosKdc, setKerberosKdc] = useState(settings?.kerberosKdc ?? "");
   if (!settings) return null;
 
@@ -187,8 +191,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       autolockMinutes: autolock || null,
       copyOnSelect,
       updateCheckOnStart: updateOnStart,
+      appearance,
       kerberosKdc: kerberosKdc.trim() || null,
     });
+    applyAppearance(appearance);
     await i18n.changeLanguage(detectLanguage(navigator.language, language || null));
     document.documentElement.lang = i18n.language;
     onClose();
@@ -207,6 +213,19 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           ))}
         </select>
       </label>
+      <div className="field">
+        <span>{t("settings.appearance")}</span>
+        <Segmented
+          value={appearance}
+          onChange={setAppearance}
+          label={t("settings.appearance")}
+          options={[
+            { value: "system", label: t("settings.appearance_system") },
+            { value: "light", label: t("settings.appearance_light") },
+            { value: "dark", label: t("settings.appearance_dark") },
+          ]}
+        />
+      </div>
       <label className="field">
         <span>{t("settings.autolock")}</span>
         <select value={autolock} onChange={(e) => setAutolock(Number(e.target.value))}>
@@ -218,14 +237,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <option value={0}>{t("settings.autolock_never")}</option>
         </select>
       </label>
-      <label className="check">
-        <input type="checkbox" checked={copyOnSelect} onChange={(e) => setCopyOnSelect(e.target.checked)} />
-        <span>{t("settings.copy_on_select")}</span>
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={updateOnStart} onChange={(e) => setUpdateOnStart(e.target.checked)} />
-        <span>{t("settings.update_on_start")}</span>
-      </label>
+      <Switch checked={copyOnSelect} onChange={setCopyOnSelect} label={t("settings.copy_on_select")} />
+      <Switch checked={updateOnStart} onChange={setUpdateOnStart} label={t("settings.update_on_start")} />
       <label className="field">
         <span>{t("settings.kerberos_kdc")}</span>
         <input
