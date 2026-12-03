@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -22,7 +21,7 @@ import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
-import { activateLink } from "./terminal/links";
+import { activateLink, linkKind, rangeText } from "./terminal/links";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
 import { useTabCommand } from "../stores/tabCommands";
@@ -339,7 +338,15 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       allowProposedApi: false,
       // OSC 8 hyperlinks from the server: same rule as plain-text links.
       linkHandler: {
-        activate: (event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {})),
+        activate: (event, uri, range) => {
+          // The shown text (xterm lines are 1-based) tells the core whether the target is hidden.
+          const lines: string[] = [];
+          for (let y = range.start.y; y <= range.end.y; y++) {
+            lines.push(tm.buffer.active.getLine(y - 1)?.translateToString(true) ?? "");
+          }
+          const text = rangeText(lines, range);
+          activateLink(event, uri, (u) => api.linkOpen(linkKind(u, text), u).catch(() => {}));
+        },
         allowNonHttpProtocols: false,
       },
     });
@@ -348,7 +355,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.loadAddon(fa);
     tm.loadAddon(sa);
     // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
-    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => openUrl(u).catch(() => {}))));
+    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal", u).catch(() => {}))));
     tm.open(host.current);
     fa.fit();
     term.current = tm;

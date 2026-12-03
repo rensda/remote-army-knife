@@ -352,6 +352,10 @@ export const api = {
   updateCancel: () => call<void>("update_cancel"),
   updateOpenPage: () => call<void>("update_open_page"),
 
+  /** The only way the page opens a link: the core checks it (and asks for a hidden target). `true`: opened. */
+  linkOpen: (kind: "support" | "feature_request" | "terminal" | "terminal_hidden", url?: string) =>
+    call<boolean>("link_open", { kind, url }),
+
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (settings: Settings) => call<void>("settings_set", { settings }),
   setMenuLanguage: (lang: string) => call<void>("set_menu_language", { lang }),

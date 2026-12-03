@@ -1412,6 +1412,28 @@ pub fn update_open_page(state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
+/// Open a link for the page, which has no opener permission of its own (plan 16). `true`: opened.
+/// An OSC 8 link whose shown text differs from its target is asked about first.
+#[tauri::command]
+pub async fn link_open(app: AppHandle, window: tauri::Window, kind: crate::links::LinkKind, url: Option<String>) -> Res<bool> {
+    use crate::links::{check_terminal_url, feature_request_mailto, hidden_link_question, LinkKind, SUPPORT_URL};
+    let target = match kind {
+        LinkKind::Support => SUPPORT_URL.to_string(),
+        LinkKind::FeatureRequest => feature_request_mailto(env!("CARGO_PKG_VERSION")),
+        LinkKind::Terminal | LinkKind::TerminalHidden => {
+            let checked = check_terminal_url(&url.ok_or_else(CommandError::invalid)?)?;
+            if kind == LinkKind::TerminalHidden
+                && !native_confirm(&app, Some(&window), hidden_link_question(&checked), "Öffnen", "Abbrechen").await
+            {
+                return Ok(false);
+            }
+            checked.to_string()
+        }
+    };
+    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|_| CommandError::new("unknown"))?;
+    Ok(true)
+}
+
 // ----- SSH ------------------------------------------------------------------------------
 
 #[derive(Deserialize)]

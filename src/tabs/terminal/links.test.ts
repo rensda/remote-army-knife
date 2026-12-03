@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { activateLink } from "./links";
+import { activateLink, linkKind, rangeText } from "./links";
 
 test("links open only with Ctrl and only http(s)", () => {
   const open = vi.fn();
@@ -20,4 +20,17 @@ test("on mac links open with Command-click, not Ctrl-click", () => {
   activateLink({ ctrlKey: false, metaKey: true }, "https://example.com", open, true);
   activateLink({ ctrlKey: false, metaKey: true }, "file:///etc/passwd", open, true);
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("treats an OSC 8 link whose text is its target as plain", () => {
+  expect(linkKind("https://a.example/x", " https://a.example/x ")).toBe("terminal");
+  expect(linkKind("https://evil.example", "https://bank.example")).toBe("terminal_hidden");
+  expect(linkKind("https://evil.example", "Bank")).toBe("terminal_hidden");
+});
+
+it("joins a link that wraps over two lines", () => {
+  const lines = ["see https://a.example/very", "/long/path done"];
+  const text = rangeText(lines, { start: { x: 5, y: 10 }, end: { x: 10, y: 11 } });
+  expect(text).toBe("https://a.example/very/long/path");
+  expect(linkKind("https://a.example/very/long/path", text)).toBe("terminal");
 });

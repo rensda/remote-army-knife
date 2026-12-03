@@ -2,9 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import QrCode from "../components/QrCode";
-import { FEEDBACK_MAIL, featureRequestMailto, SUPPORT_URL } from "../lib/contact";
+import { FEEDBACK_MAIL, SUPPORT_URL } from "../lib/contact";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import PasswordStrength from "../components/PasswordStrength";
@@ -279,7 +278,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         <div className="about-support">
           <div>
             <p>{t("about.support_text")}</p>
-            <button onClick={() => openUrl(SUPPORT_URL).catch(() => {})}>{t("about.support_button")}</button>
+            <button onClick={() => api.linkOpen("support").catch(() => {})}>{t("about.support_button")}</button>
           </div>
           <figure>
             <QrCode text={SUPPORT_URL} label={t("about.support_qr", { url: SUPPORT_URL.replace("https://", "") })} />
@@ -291,7 +290,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>{t("about.feedback_title")}</h3>
         <p>{t("about.feedback_text")}</p>
         <div className="about-feedback">
-          <button onClick={() => openUrl(featureRequestMailto(version || "?")).catch(() => {})}>
+          <button onClick={() => api.linkOpen("feature_request").catch(() => {})}>
             {t("about.feedback_button")}
           </button>
           <span className="selectable">{FEEDBACK_MAIL}</span>

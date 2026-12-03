@@ -127,9 +127,6 @@
     "allow-update-install",
     "allow-update-cancel",
     "allow-update-open-page",
-    {
-      "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://*" }, { "url": "http://*" }, { "url": "mailto:*" }]
-    }
+    "allow-link-open"
   ]
 }

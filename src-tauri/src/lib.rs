@@ -16,6 +16,7 @@ pub mod fuzz;
 pub mod hostkeys;
 pub mod import;
 pub mod instance;
+pub mod links;
 pub mod mac_menu;
 pub mod platform;
 pub mod prompts;
@@ -307,6 +308,7 @@ pub fn run() {
             commands::update_install,
             commands::update_cancel,
             commands::update_open_page,
+            commands::link_open,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;
@@ -389,6 +391,16 @@ pub fn run() {
             clipboard::clear_pending();
         }
     });
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn capabilities_grant_the_page_no_opener_permission() {
+        let caps = include_str!("../capabilities/default.json");
+        assert!(!caps.contains("opener:"), "the page opens nothing itself (plan 16)");
+        assert!(caps.contains("allow-link-open"));
+    }
 }
 
 #[cfg(test)]

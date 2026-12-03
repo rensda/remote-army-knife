@@ -13,7 +13,6 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 /** The screen of the last created (mock) terminal: rows, cursor and line-feed listeners. */
 const screenState = vi.hoisted(() => ({
   rows: [] as string[],
