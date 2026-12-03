@@ -1212,3 +1212,103 @@ table.audit-table td {
 .sidebar-toggle[aria-pressed="true"] {
   color: var(--text, inherit);
 }
+
+/* ---------- controls ---------- */
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.switch.is-disabled { opacity: 0.5; cursor: default; }
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 20px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--input);
+  border: 1px solid var(--muted);
+  transition: background 0.12s, border-color 0.12s;
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: left 0.12s, width 0.12s, height 0.12s, background 0.12s;
+}
+.switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 3px; }
+.switch input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch input:checked + .switch-track::after { background: var(--accent-fg); left: 22px; }
+.switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 21px; }
+.switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+[data-os="mac"] .switch-track {
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--border);
+  border-color: transparent;
+}
+[data-os="mac"] .switch-track::after {
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+[data-os="mac"] .switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 2px; }
+[data-os="mac"] .switch input:checked + .switch-track { background: var(--accent); }
+[data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 16px; }
+[data-os="mac"] .switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 16px; }
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--input);
+}
+.segmented-option {
+  padding: 3px 12px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.segmented-option:hover:not(:disabled):not(.is-selected) { background: var(--selected); }
+.segmented-option.is-selected { background: var(--accent); color: var(--accent-fg); }
+.segmented-option:disabled { opacity: 0.5; cursor: default; }
+.segmented-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+[data-os="mac"] .segmented { background: var(--border); border-color: transparent; border-radius: 8px; }
+[data-os="mac"] .segmented-option { border-radius: 6px; }
+[data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) { background: transparent; }
+[data-os="mac"] .segmented-option.is-selected {
+  background: #fff;
+  color: #000;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+[data-os="mac"][data-theme="dark"] .segmented-option.is-selected { background: #636366; color: #fff; }
