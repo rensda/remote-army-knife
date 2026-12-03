@@ -67,19 +67,19 @@ pub fn hidden_link_question(url: &url::Url) -> String {
         None => String::new(),
     };
     let address = dialog_text(url.as_str(), 500);
-    format!(
-        "Der Link zeigt auf eine andere Adresse, als er anzeigt.
+    let de = format!("Der Link zeigt auf eine andere Adresse, als er anzeigt.
 Ziel: {host}
 {address}
 
-Nur öffnen, wenn Sie dieser Adresse trauen.
-
-         The link points to a different address than the one it shows.
+Nur öffnen, wenn Sie dieser Adresse trauen.");
+    let en = format!("The link points to a different address than the one it shows.
 Target: {host}
 {address}
 
-Only open it if you trust this address."
-    )
+Only open it if you trust this address.");
+    format!("{de}
+
+{en}")
 }
 
 #[cfg(test)]
@@ -110,6 +110,10 @@ mod tests {
         let q = hidden_link_question(&url);
         assert!(q.contains("bücher.example (xn--bcher-kva.example)"), "{q}");
         assert!(q.contains("https://xn--bcher-kva.example/a"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "{q}");
+        assert!(q.contains("
+
+The link points"), "{q}");
     }
 
     #[test]
