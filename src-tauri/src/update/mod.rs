@@ -401,8 +401,7 @@ mod tests {
             "product": rm_update::PRODUCT,
             "version": version,
             "released": "2026-12-15",
-            "notes": "## 1.4.0
-- Updater",
+            "notes": "## 1.4.0\n- Updater",
             "assets": [
                 { "name": "RAK_1.4.0_x64_de-DE.msi", "kind": "windows-msi", "lang": "de-DE", "size": 10, "sha256": "aa" }
             ],

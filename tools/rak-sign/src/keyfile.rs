@@ -300,10 +300,7 @@ impl KeyFile {
             format!("cannot create {} (does it already exist?)", path.display())
         })?;
         f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
-        f.write_all(
-            b"
-",
-        )?;
+        f.write_all(b"\n")?;
         Ok(())
     }
 
