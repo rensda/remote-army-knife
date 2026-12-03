@@ -110,6 +110,20 @@ describe("native Mac menu", () => {
     un();
   });
 
+  test("an_open_dialog_disables_the_locked_model_until_it_closes", async () => {
+    const un = await lockedWelcome();
+    const allOff = () => [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
+    click("app.about");
+    await screen.findByRole("dialog", { name: /About/ });
+    await waitFor(() => expect(allOff()).toBe(true));
+    act(() => screen.getByRole("button", { name: /close|ok/i }).click());
+    await waitFor(() => expect(allOff()).toBe(false));
+    click("app.updates");
+    await screen.findByRole("dialog", { name: /update/i });
+    await waitFor(() => expect(allOff()).toBe(true));
+    un();
+  });
+
   test("unlocked_App_leaves_the_menu_to_MainWindow", async () => {
     vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "main.rmvault", name: "main", recovery: null });
     useTabs.setState({ tabs: [], activeId: null });

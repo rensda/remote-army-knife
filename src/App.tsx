@@ -8,6 +8,7 @@ import LockHolderNotice from "./components/LockHolderNotice";
 import MainWindow from "./layout/MainWindow";
 import { lockedAppMenu, publishAppMenu } from "./lib/appMenu";
 import { isMac } from "./lib/platform";
+import type { MenuEntry } from "./types";
 import { pickExistingVault } from "./lib/vaultFiles";
 import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
@@ -71,8 +72,14 @@ export default function App() {
           }
         : undefined,
     });
+    // Under About / Update nothing may act behind the modal: every item disabled.
+    if (about || updates) {
+      const off = (e: MenuEntry): MenuEntry => (e.kind === "item" ? { ...e, enabled: false } : e);
+      model.app = model.app.map(off);
+      model.menus = model.menus.map((m) => ({ ...m, entries: m.entries.map(off) }));
+    }
     publishAppMenu(model, handlers);
-  }, [locked, screen.kind, i18n.language, t]);
+  }, [locked, screen.kind, i18n.language, t, about, updates]);
 
   let lockScreen = null;
   if (locked) {

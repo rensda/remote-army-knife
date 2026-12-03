@@ -603,6 +603,18 @@ describe("native Mac menu bridge", () => {
     await waitFor(() => expect(allItems(lastModel()).every((e) => !e.enabled)).toBe(true));
   });
 
+  test("an_app_level_save_problem_dialog_disables_every_item", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    expect(allItems(lastModel()).some((e) => e.enabled)).toBe(true);
+    act(() => useVault.setState({ saveProblem: "merge" }));
+    await waitFor(() => expect(allItems(lastModel()).every((e) => !e.enabled)).toBe(true));
+    act(() => useVault.setState({ saveProblem: null }));
+    await waitFor(() => expect(allItems(lastModel()).some((e) => e.enabled)).toBe(true));
+  });
+
   test("a_language_change_sends_a_new_model", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
     unlock();

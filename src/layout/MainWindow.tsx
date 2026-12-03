@@ -85,7 +85,7 @@ function newTabId(): string {
 export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
   const { t, i18n } = useTranslation();
   const mac = isMac();
-  const { tree, status, lock, mutate, settings, saveSettings } = useVault();
+  const { tree, status, lock, mutate, settings, saveSettings, saveProblem } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -523,7 +523,8 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   // macOS: the native menu bar replaces the HTML one. Only this component publishes while the
   // vault is unlocked (App publishes the locked model otherwise). It runs after every render
   // so the handlers always see the current state; the publisher skips an unchanged model.
-  const modalOpen = dialog !== null || editing !== null || prompt !== undefined;
+  // (the App-level save-problem dialogs are modal over this window too)
+  const modalOpen = dialog !== null || editing !== null || prompt !== undefined || saveProblem !== null;
   useEffect(() => {
     if (!mac || locked) return;
     const { model, handlers } = toAppMenuModel(menus, { lang: i18n.language, t, dialogOpen: modalOpen });
