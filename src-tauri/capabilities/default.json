@@ -101,6 +101,7 @@
     "allow-telnet-close",
     "allow-telnet-send-password",
     "allow-serial-list-ports",
+    "allow-serial-get-port",
     "allow-serial-set-port",
     "allow-serial-connect",
     "allow-serial-input",

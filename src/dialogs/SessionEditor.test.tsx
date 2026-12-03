@@ -21,6 +21,9 @@ vi.mock("../api", async (orig) => {
       credentialsList: vi.fn(async () => [
         { id: "c1", name: "Domain-Admin", username: "CORP\\admin", notes: "", hasPassword: true, usedBy: [] },
       ]),
+      serialListPorts: vi.fn(async () => []),
+      serialGetPort: vi.fn(async () => null),
+      serialSetPort: vi.fn(async () => {}),
     },
   };
 });
@@ -448,6 +451,79 @@ test("serial editor saves the line values with host empty and port 0", async () 
       }),
     }),
   );
+  expect(onClose).toHaveBeenCalled();
+});
+
+const serialDetail: SessionDetail = { ...detail, name: "console", protocol: "serial", host: "", port: 0, authKind: "none", hasPassword: false };
+
+test("serial editor picks this PC's port and writes it after the session", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([
+    { name: "COM3", label: "FTDI USB Serial" },
+    { name: "COM4", label: null },
+  ]);
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  const picker = screen.getByLabelText("Serial port on this PC");
+  expect(picker).toHaveValue("");
+  expect(await screen.findByRole("option", { name: "COM3 (FTDI USB Serial)" })).toBeInTheDocument();
+  await user.selectOptions(picker, "COM4");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.serialSetPort).toHaveBeenCalledWith("new-id", "COM4");
+  expect(vi.mocked(api.serialSetPort).mock.invocationCallOrder[0]).toBeGreaterThan(
+    vi.mocked(api.sessionSave).mock.invocationCallOrder[0],
+  );
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("serial editor shows the stored port while unplugged and can clear it", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(serialDetail);
+  vi.mocked(api.serialGetPort).mockResolvedValueOnce("COM7");
+  vi.mocked(api.serialListPorts).mockResolvedValue([{ name: "COM3", label: null }]);
+  vi.mocked(api.sessionSave).mockResolvedValueOnce("s1");
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={() => {}} />);
+  expect(await screen.findByRole("option", { name: "COM7 (not connected)" })).toBeInTheDocument();
+  expect(api.serialGetPort).toHaveBeenCalledWith("s1");
+  const picker = screen.getByLabelText("Serial port on this PC");
+  expect(picker).toHaveValue("COM7");
+  await user.selectOptions(picker, "");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.serialSetPort).toHaveBeenCalledWith("s1", "");
+});
+
+test("serial editor leaves an unchanged port alone", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(serialDetail);
+  vi.mocked(api.serialGetPort).mockResolvedValueOnce("COM3");
+  vi.mocked(api.serialListPorts).mockResolvedValue([{ name: "COM3", label: null }]);
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={onClose} />);
+  await screen.findByRole("option", { name: "COM3" });
+  expect(screen.getByLabelText("Serial port on this PC")).toHaveValue("COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(onClose).toHaveBeenCalled();
+  expect(api.serialSetPort).not.toHaveBeenCalled();
+});
+
+test("a failed port write keeps the editor open, and saving again only retries the port", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([{ name: "COM3", label: null }]);
+  vi.mocked(api.serialSetPort).mockRejectedValueOnce(new ApiError("vault.io"));
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await screen.findByRole("option", { name: "COM3" });
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledTimes(1);
+  expect(api.serialSetPort).toHaveBeenCalledTimes(2);
   expect(onClose).toHaveBeenCalled();
 });
 

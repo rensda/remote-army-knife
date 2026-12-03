@@ -2115,6 +2115,12 @@ pub fn serial_list_ports(state: State<'_, AppState>) -> Vec<crate::dto::PortInfo
     state.svc().serial_list_ports().into_iter().map(Into::into).collect()
 }
 
+/// This PC's port for a serial session (`None`: not chosen yet), for the session editor.
+#[tauri::command(async)]
+pub fn serial_get_port(state: State<'_, AppState>, session_id: String) -> Res<Option<String>> {
+    state.svc().serial_get_port(&session_id)
+}
+
 /// Remember this PC's port for a session: only `settings.json`, never the vault.
 #[tauri::command(async)]
 pub fn serial_set_port(state: State<'_, AppState>, session_id: String, port: String) -> Res<()> {

@@ -276,6 +276,7 @@ pub fn run() {
             commands::telnet_close,
             commands::telnet_send_password,
             commands::serial_list_ports,
+            commands::serial_get_port,
             commands::serial_set_port,
             commands::serial_connect,
             commands::serial_input,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1 – unreleased
+
+### Serial console
+
+- The session editor of a serial session has a "Serial port on this PC" list: it shows the port this PC uses and lets you change it. Until now the port could only be picked on the first connect and not changed afterwards. "Ask when connecting" keeps the old behaviour; a saved port whose adapter is unplugged is shown as "not connected". As before, the port is saved only on this PC, never in the vault.
+
 ## 1.6.0 – 2026-12-02
 
 Serial console, Apple Screen Sharing, Hyper-V console and Kerberos for RDP (plan 14). Releases are built and attested by GitHub Actions, and dependency warnings arrive on their own (plan 15).
