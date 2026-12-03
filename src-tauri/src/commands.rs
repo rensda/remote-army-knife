@@ -74,6 +74,8 @@ pub struct AppState {
     pub backup_picks: std::sync::atomic::AtomicU64,
     /// Portable build (`portable.flag`; set from `AppPaths` at start): updates are link only.
     pub portable: std::sync::atomic::AtomicBool,
+    /// The open `rak.lock` of this run; the lock lasts as long as the file is open.
+    pub instance_lock: Mutex<Option<std::fs::File>>,
     /// The last verified update check; the installation uses exactly this.
     pub update: Mutex<crate::update::UpdateState>,
 }
@@ -389,6 +391,7 @@ impl AppState {
             picked_backup: Mutex::new(None),
             backup_picks: std::sync::atomic::AtomicU64::new(0),
             portable: std::sync::atomic::AtomicBool::new(false),
+            instance_lock: Mutex::new(None),
             update: Mutex::new(Default::default()),
         }
     }
