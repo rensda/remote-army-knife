@@ -603,8 +603,11 @@ mod tests {
 
     const BODY: &[u8] = b"an installer of 31 bytes length";
 
+    /// A file for this build's own CPU, so the install question carries no CPU-switch sentence on
+    /// any host (x64, Windows ARM64, Apple Silicon). `switching_cpu_is_named_in_the_question`
+    /// covers the other CPU.
     fn asset(name: &str, kind: AssetKind, body: &[u8]) -> UpdateFile {
-        UpdateFile { name: name.into(), kind, arch: Arch::X64, lang: None, size: body.len() as u64, sha256: hex(body) }
+        UpdateFile { name: name.into(), kind, arch: arch::build_arch(), lang: None, size: body.len() as u64, sha256: hex(body) }
     }
 
     fn msi() -> UpdateFile {
