@@ -810,8 +810,9 @@ impl VaultService {
         result
     }
 
-    /// The answer to `vault.format4_question`. Yes: a `FormatUpgraded` entry is queued and
-    /// the waiting change saved (as format 4); later saves of this vault do not ask again. No:
+    /// The answer to `vault.format4_question`. Yes: a `FormatUpgraded` entry is queued (none if
+    /// a colleague converted the file meanwhile) and the waiting change saved (as format 4);
+    /// later saves of this vault do not ask again. No:
     /// nothing is written, the change waits (`unsaved`) and the next save asks again; RAK
     /// never writes a version 3 file. Without an open question (answered already, e.g. in
     /// another window) nothing happens.
@@ -823,14 +824,17 @@ impl VaultService {
         let v = self.vault_mut()?;
         // The version this save writes: 5 when it also adds a serial or Hyper-V session.
         let (from, to) = (v.file_version(), v.next_file_version());
-        v.push_event(PendingEntry {
-            action: AuditAction::FormatUpgraded,
-            kind: AuditKind::Vault,
-            record: None,
-            name: String::new(),
-            fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
-            note: None,
-        });
+        // A colleague converted the file while the question was open: their entry stands.
+        if !Self::converted_on_disk(v) {
+            v.push_event(PendingEntry {
+                action: AuditAction::FormatUpgraded,
+                kind: AuditKind::Vault,
+                record: None,
+                name: String::new(),
+                fields: vec![audit::plain("version", Some(from.to_string()), Some(to.to_string()))],
+                note: None,
+            });
+        }
         self.format4_accepted = true;
         self.vault_save()
     }
@@ -6784,6 +6788,11 @@ mod tests {
         UnlockedVault::open(&f.path(), "master").unwrap().data.audit
     }
 
+    /// How many `FormatUpgraded` entries the log of `f`'s vault file holds.
+    fn upgraded(f: &Fixture) -> usize {
+        file_log(f).iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).count()
+    }
+
     /// The audit chain mark this PC keeps for `f`'s vault (the only one in its settings).
     fn audit_mark(f: &Fixture) -> Option<rm_vault::audit::ChainMark> {
         assert!(f.svc.settings.audit_marks.len() <= 1, "{:?}", f.svc.settings.audit_marks);
@@ -7180,9 +7189,6 @@ mod tests {
         // PC A's change waits for the format-4 question (the poll takes nothing over then);
         // PC B agrees and saves, the file is format 4 now. A's save merges onto it without
         // asking again, and the log keeps B's one FormatUpgraded entry.
-        let upgraded = |f: &Fixture| {
-            file_log(f).iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).count()
-        };
         let mut f = team_v3();
         let p = f.path();
         assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
@@ -7198,6 +7204,24 @@ mod tests {
         assert_eq!(upgraded(&f), 1);
         // The question A still shows is answered by that save: a late "Ja" adds nothing.
         f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(upgraded(&f), 1);
+    }
+
+    #[test]
+    fn a_yes_after_a_colleague_converted_adds_no_second_format_upgraded_entry() {
+        // PC A shows the format-4 question while PC B agrees and saves; then A answers "Ja".
+        // The file is format 4 already: A saves its change, and the log keeps B's one entry.
+        let mut f = team_v3();
+        let p = f.path();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        let mut b = colleague(&f);
+        assert_eq!(b.session_save(ssh("db")).unwrap_err().code, "vault.format4_question");
+        b.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert!(!f.svc.vault_status().unsaved);
+        assert_eq!(names_on_disk(&p), ["db", "web"]);
         assert_eq!(upgraded(&f), 1);
     }
 
