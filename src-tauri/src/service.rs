@@ -2986,6 +2986,14 @@ impl VaultService {
         Ok(v)
     }
 
+    /// Host and port of a known host, for the question before it is deleted.
+    pub fn known_host_target(&self, id: &str) -> Res<(String, u16)> {
+        let id = parse_id(id)?;
+        let vault = self.vault()?;
+        let k = vault.data.known_hosts.iter().find(|k| k.id == id).ok_or_else(CommandError::invalid)?;
+        Ok((k.host.clone(), k.port))
+    }
+
     pub fn known_host_delete(&mut self, id: &str) -> Res<()> {
         let id = parse_id(id)?;
         if !self.vault()?.data.known_hosts.iter().any(|k| k.id == id) {
@@ -3615,6 +3623,28 @@ mod tests {
         assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.known_hosts.len(), 1);
         f.svc.known_host_delete(&list[0].id).unwrap();
         assert!(f.svc.known_hosts_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn known_host_target_finds_host_and_port() {
+        let mut f = unlocked();
+        f.svc.known_host_trust("Web01", 2222, "ssh-ed25519", "SHA256:a").unwrap();
+        let id = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        assert_eq!(f.svc.known_host_target(&id).unwrap(), ("web01".to_string(), 2222));
+        assert_eq!(f.svc.known_host_target(&Uuid::new_v4().to_string()).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.known_host_target("kein-uuid").unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn known_host_delete_after_lock_fails_cleanly() {
+        // The vault locks while the native question is open: the delete must fail, not vanish.
+        let mut f = unlocked();
+        f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:a").unwrap();
+        let id = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        f.svc.vault_lock();
+        assert_eq!(f.svc.known_host_delete(&id).unwrap_err().code, "vault.locked");
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.known_hosts_list().unwrap().len(), 1, "the entry is still there");
     }
 
     #[test]

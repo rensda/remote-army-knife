@@ -322,7 +322,7 @@ export const api = {
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),
-  knownHostDelete: (id: string) => call<void>("known_host_delete", { id }),
+  knownHostDelete: (id: string) => call<boolean>("known_host_delete", { id }),
 
   // File tabs. Local paths never come from the UI: the core opens the dialogs.
   filesConnect: (args: {

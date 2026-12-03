@@ -263,7 +263,7 @@ pub fn restore_if_confirmed(state: &AppState, svc: &mut VaultService, shown: &Ba
 
 /// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
-async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
+pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -1532,9 +1532,24 @@ pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
     state.svc().known_hosts_list()
 }
 
-#[tauri::command(async)]
-pub fn known_host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    saving(&app, &state, |svc| svc.known_host_delete(&id))
+/// Delete a known host key. It belongs to the whole team, so the core asks in a native
+/// dialog first (a script in the UI cannot confirm it); the lock is not held while it is
+/// open, and a vault that locked meanwhile fails the delete (`vault.locked`). `false`: the
+/// user said no, nothing changed.
+#[tauri::command]
+pub async fn known_host_delete(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String) -> Res<bool> {
+    let (host, port) = state.svc().known_host_target(&id)?;
+    if !native_confirm(&app, Some(&window), known_host_delete_question(&host, port), "Löschen", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        saving(&handle, &state, |svc| svc.known_host_delete(&id))
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
 }
 
 #[tauri::command(async)]
@@ -1763,6 +1778,7 @@ pub fn files_close(state: State<'_, AppState>, tab_id: String) {
 #[tauri::command(async)]
 pub fn rdp_connect(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: Option<String>,
@@ -1815,6 +1831,7 @@ pub fn rdp_connect(
     let ui = Arc::new(TauriRdpUi {
         app: app.clone(),
         tab: tab_id.clone(),
+        window: window.label().to_string(),
         session_id: params.session_id.clone(),
         prompts: state.rdp.prompts().clone(),
         events,
@@ -2328,6 +2345,40 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
     )
 }
 
+/// Text of the core's own question before a known host key is deleted (German, English). The
+/// entry belongs to the whole team: the next connection of anyone asks again.
+pub fn known_host_delete_question(host: &str, port: u16) -> String {
+    let host = dialog_host(host);
+    format!(
+        "Den bekannten Schlüssel von {host}:{port} löschen? Das gilt für das ganze Team: Die nächste Verbindung \
+         zu diesem Host fragt bei jedem neu nach.\n\nDelete the known key of {host}:{port}? This applies to the \
+         whole team: the next connection to this host asks everyone again."
+    )
+}
+
+/// Text of the core's own question before this PC trusts a changed RDP certificate (German,
+/// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
+pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, name_mismatch: bool, changed_by: Option<&str>) -> String {
+    let host = dialog_host(host);
+    let (old, new) = (dialog_text(old, DIALOG_NAME_MAX + 7), dialog_text(new, DIALOG_NAME_MAX + 7));
+    let (mut de, mut en) = (String::new(), String::new());
+    if name_mismatch {
+        de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");
+        en.push_str("\nThe certificate is not issued for this host's name.");
+    }
+    if let Some(by) = changed_by {
+        let by = dialog_text(by, DIALOG_NAME_MAX);
+        de.push_str(&format!("\nIm Tresor geändert von: {by}"));
+        en.push_str(&format!("\nChanged in the vault by: {by}"));
+    }
+    format!(
+        "Das RDP-Zertifikat von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nBisher: {old}\nNeu: {new}{de}\n\n\
+         Nur vertrauen, wenn Sie das Zertifikat geprüft haben (z. B. beim Administrator des Servers).\n\n\
+         The RDP certificate of {host}:{port} differs from the one this PC last trusted.\nBefore: {old}\nNew: {new}{en}\n\n\
+         Only trust it if you have verified the certificate (e.g. with the server's administrator)."
+    )
+}
+
 /// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
 /// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Trusting a key
 /// a colleague planted is exactly what M5 guards against, so the core asks in a native dialog
@@ -2785,6 +2836,27 @@ mod path_tests {
              verified the key (e.g. with the server's administrator)."
         );
         assert!(trust_key_question("h", 2222, "SHA256:x", "?").contains("Im Tresor geändert von: ?\n"));
+    }
+
+    #[test]
+    fn known_host_delete_question_names_host_port_and_team() {
+        let q = known_host_delete_question("web01.example", 22);
+        assert!(q.contains("web01.example:22"), "{q}");
+        assert!(q.contains("ganze Team") && q.contains("whole team"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+    }
+
+    #[test]
+    fn rdp_cert_change_question_names_both_fingerprints() {
+        let q = rdp_cert_change_question("rdp01.example", 3389, "SHA256:AA", "SHA256:BB", true, Some("kollege@pc2\u{202E}"));
+        for part in ["rdp01.example:3389", "SHA256:AA", "SHA256:BB", "kollege@pc2"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains('\u{202E}'));
+        assert!(q.contains("Name") && q.contains("name"), "name mismatch is said in both languages");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        let plain = rdp_cert_change_question("h", 3389, "SHA256:AA", "SHA256:BB", false, None);
+        assert!(!plain.contains("Tresor geändert"), "{plain}");
     }
 
     #[test]
