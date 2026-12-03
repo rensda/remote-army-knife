@@ -1,6 +1,6 @@
 # Plan 17: Windows 11 ARM64 nativ, macOS nur Apple Silicon, Updater nach Architektur
 
-**Status:** Entwurf vom 3.12.2026, wartet auf die Freigabe durch den Auftraggeber.
+**Status:** vom Auftraggeber freigegeben am 3.12.2026 („Approved“).
 
 Vom Auftraggeber entschieden:
 - 2.12.2026: RAK läuft nativ auf Windows 11 ARM64. macOS wird nur noch für Apple Silicon gebaut, Intel-Macs fallen weg.
