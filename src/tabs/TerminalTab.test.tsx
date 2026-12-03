@@ -741,7 +741,6 @@ test("cancelling the port dialog leaves the tab disconnected with a reconnect bu
 });
 
 test.each([
-  ["serial.not_found", /port.*not found/i],
   ["serial.busy", /in use/i],
   ["serial.io", /serial port/i],
 ])("connect failure %s is shown like a telnet connect error", async (code, text) => {
@@ -752,6 +751,20 @@ test.each([
   });
   openSerial();
   expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+});
+
+test("a saved port that is not found asks once; not found right after picking shows the error", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.not_found"));
+  vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.not_found"));
+  openSerial();
+  await screen.findByRole("dialog");
+  await userEvent.click(await screen.findByRole("radio", { name: /usbserial-1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Use port" }));
+  await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText(/port.*not found/i)).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
 });
 

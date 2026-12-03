@@ -22,6 +22,7 @@ import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
 import { activateLink, linkKind, rangeText } from "./terminal/links";
+import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
 import { useTabCommand } from "../stores/tabCommands";
@@ -45,6 +46,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const acknowledged = useRef(false);
   /** Serial: this PC has no port for the session yet; the picker is open. */
   const [portDialog, setPortDialog] = useState(false);
+  /** Serial: the user just picked a port; the next result decides whether "not found" asks again. */
+  const pickedJustNow = useRef(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -215,6 +218,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           setFailure("ssh.host_key_changed");
           break;
         case "connected":
+          pickedJustNow.current = false;
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           tm.focus();
           if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
@@ -236,8 +240,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
-          if (e.code === "serial.port_needed") setPortDialog(true);
-          else setFailure(e.code);
+          {
+            const picked = pickedJustNow.current;
+            pickedJustNow.current = false;
+            if (serialErrorAction(e.code, picked) === "ask") setPortDialog(true);
+            else setFailure(e.code);
+          }
           break;
       }
     };
@@ -254,8 +262,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
-        // Serial: no port for this PC yet. Not a failure, the picker asks.
-        if (err instanceof ApiError && err.code === "serial.port_needed") {
+        const picked = pickedJustNow.current;
+        pickedJustNow.current = false;
+        // Serial: no port for this PC yet, or the saved one is not found. Not a failure, the picker asks.
+        if (err instanceof ApiError && serialErrorAction(err.code, picked) === "ask") {
           setPortDialog(true);
           return;
         }
@@ -556,6 +566,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           sessionId={tab.sessionId}
           onChosen={(port) => {
             setPortDialog(false);
+            pickedJustNow.current = true;
             update(tab.id, { info: { target: port } });
             connect();
           }}

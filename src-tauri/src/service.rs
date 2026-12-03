@@ -2453,15 +2453,14 @@ impl VaultService {
     }
 
     /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
-    /// none set, or one that is not here (the session came from another PC), asks for one
-    /// (`serial.port_needed`).
+    /// none set asks for one (`serial.port_needed`). A saved port is always tried, even when
+    /// the OS list does not show it (adapters appear late); the connect reports `not_found`.
     pub fn serial_params(&self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
         let s = self.serial_session(session_id)?;
         let port = self
             .bound_scope
             .as_deref()
             .and_then(|scope| self.settings.serial_port(scope, s.id))
-            .filter(|p| (self.port_lister)().iter().any(|i| i.name == *p))
             .ok_or_else(|| CommandError::new("serial.port_needed"))?;
         Ok(crate::serial::client::SerialParams {
             port: port.to_string(),
@@ -3415,14 +3414,22 @@ mod tests {
     }
 
     #[test]
-    fn serial_port_of_other_pc_asks() {
+    fn serial_params_uses_this_pcs_port_even_when_not_listed() {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.serial_set_port(&id, "COM3").unwrap();
-        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
+        f.svc.serial_set_port(&id, "COM9").unwrap();
+        f.svc.set_port_lister(|| ports(&["COM3"]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM9");
+        // the colleague's PC has no port of its own
+        assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
+    }
+
+    #[test]
+    fn serial_params_without_a_port_asks() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.set_port_lister(|| ports(&["COM3"]));
         assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
-        f.svc.set_port_lister(|| ports(&["/dev/cu.a", "COM3"]));
-        assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM3");
     }
 
     #[test]
