@@ -9,6 +9,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use crate::dto::CommandError;
+
 /// The menu bar the UI wants: the entries of the RAK menu, then the other menus.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +129,38 @@ pub fn validate(m: &AppMenuModel) -> Result<(), &'static str> {
         }
         entries_ok(&menu.entries, &mut ids)?;
     }
+    Ok(())
+}
+
+/// Validates `model`, then hands it to `install`; a refused model never reaches `install`.
+pub fn apply(
+    model: &AppMenuModel,
+    install: impl FnOnce(&AppMenuModel) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    validate(model).map_err(|_| CommandError::invalid())?;
+    install(model)
+}
+
+/// Serialises menu installs: build and `set_menu` never interleave, so a slower, older call
+/// cannot overwrite a newer menu and no menu is orphaned in tauri's stash.
+#[cfg(target_os = "macos")]
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Installs a validated model as the menu bar (macOS). The guard is held across build and
+/// `set_menu` (no `.await` here; a poisoned lock is recovered, not a panic).
+#[cfg(target_os = "macos")]
+pub fn install(app: &tauri::AppHandle, model: &AppMenuModel) -> Result<(), CommandError> {
+    use tauri::Manager as _;
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let menu = build(app, model).map_err(|_| CommandError::invalid())?;
+    // Cosmetic: a refused menu leaves the previous one in place.
+    let _ = app.set_menu(menu);
+    Ok(())
+}
+
+/// Other systems have no native menu bar to replace.
+#[cfg(not(target_os = "macos"))]
+pub fn install(_app: &tauri::AppHandle, _model: &AppMenuModel) -> Result<(), CommandError> {
     Ok(())
 }
 
@@ -372,6 +406,26 @@ mod tests {
             with_first_entry(&mut m, shortcut_item(good));
             assert!(validate(&m).is_ok(), "{good:?}");
         }
+    }
+
+    #[test]
+    fn app_menu_set_is_a_noop_off_macos() {
+        // Off macOS the installer does nothing and answers Ok; a valid model reaches it once.
+        let mut calls = 0;
+        assert!(apply(&ok_model(), |_| {
+            calls += 1;
+            Ok(())
+        })
+        .is_ok());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn app_menu_set_rejects_invalid_model_off_macos() {
+        let mut m = ok_model();
+        m.lang = "xx".into();
+        let err = apply(&m, |_| panic!("an invalid model must not reach the installer")).unwrap_err();
+        assert_eq!(err.code, "input.invalid");
     }
 
     #[test]

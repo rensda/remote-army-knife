@@ -1310,18 +1310,12 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
 /// Replaces the native macOS menu bar with the model the UI sends. The model is checked
 /// first (`input.invalid`, and the current menu stays); building can still fail, which
 /// leaves the previous menu too. No-op on other systems.
+///
+/// Calls are serialised. Callers keep at most one call in flight and send the newest model
+/// next, which publishAppMenu (Task 7) does. The core does not reorder.
 #[tauri::command(async)]
 pub fn app_menu_set(app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
-    crate::app_menu::validate(&model).map_err(|_| CommandError::invalid())?;
-    #[cfg(target_os = "macos")]
-    {
-        let menu = crate::app_menu::build(&app, &model).map_err(|_| CommandError::invalid())?;
-        // Cosmetic: a refused menu leaves the previous one in place.
-        let _ = app.set_menu(menu);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
-    Ok(())
+    crate::app_menu::apply(&model, |m| crate::app_menu::install(&app, m))
 }
 
 // ----- Updates --------------------------------------------------------------------------
