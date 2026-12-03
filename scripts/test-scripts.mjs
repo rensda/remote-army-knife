@@ -1,6 +1,6 @@
 // Runs the release-script tests.
 // - verify-release: win32 PowerShell test, darwin bash test.
-// - release-finish: win32 PowerShell test.
+// - release-finish: on every platform (Node only).
 // - release guards: release.ps1 (win32) and release-macos.sh (darwin, Linux, Git Bash on
 //   Windows) must refuse an update-test build before doing anything.
 // - update-test-server: on every platform (Node only).
@@ -36,8 +36,6 @@ function run(cmd, args) {
 // --- verify-release ----------------------------------------------------------
 if (process.platform === "win32") {
   run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/test-verify-release.ps1"]);
-  // release-finish: fake gh, fake sign step, throwaway git repos (Windows only).
-  run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/test-release-finish.ps1"]);
 } else if (process.platform === "darwin") {
   run("bash", ["scripts/test-verify-release-macos.sh"]);
 } else {
@@ -126,6 +124,10 @@ for (const [file, cmd] of [["release.ps1", "Get-ChildItem"], ["release-macos.sh"
   console.log(`${ok ? "ok  " : "FAIL"} ${file} SBOM cleanup covers crates and tools`);
   if (!ok) failed++;
 }
+
+// --- release-finish ----------------------------------------------------------
+// Fake gh, fake sign step, throwaway git repos.
+run(process.execPath, ["scripts/test-release-finish.mjs"]);
 
 // --- update-test-server ------------------------------------------------------
 run(process.execPath, ["scripts/test-update-test-server.mjs"]);

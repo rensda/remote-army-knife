@@ -399,11 +399,11 @@ npm run release:mac   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt ->
 ### Releasing (maintainers)
 
 > **Never publish a draft release by hand** (on the web page or with `gh release edit`). That skips
-> the attestation and checksum checks. Always finish a release with `npm.cmd run release:finish`.
+> the attestation and checksum checks. Always finish a release with `npm run release:finish`.
 
-Releases are built by GitHub Actions and finished on the maintainer's Windows PC. GitHub builds
-and attests the files and creates a **draft**; the signing key stays on the PC and is never in CI
-or on GitHub. Without `update-manifest.json` and `update-manifest.json.sig` RAK does not offer a
+Releases are built by GitHub Actions and finished on the maintainer's computer (macOS or Windows).
+GitHub builds and attests the files and creates a **draft**; the signing key stays on that computer
+(`~/.rak-release/update-key.enc`, encrypted with a password) and is never in CI or on GitHub. Without `update-manifest.json` and `update-manifest.json.sig` RAK does not offer a
 release.
 
 The workflows (in `.github/workflows/`):
@@ -441,15 +441,15 @@ Steps for a release:
    An acceptance job on `windows-11-arm` installs the x64 1.6.1 MSI, then the new ARM64 MSI over it,
    and checks that exactly one product remains and that `RAK.exe` is ARM64. The checksums of all
    files are in the summary of the run.
-3. On Windows, with `gh` logged in, in a clean checkout at the tag, run:
+3. On macOS or Windows, with `gh` logged in, in a clean checkout at the tag, run:
 
-   ```powershell
-   npm.cmd run release:finish -- <v>
+   ```bash
+   npm run release:finish -- <v>
    ```
 
    The script checks that `origin` is the GitHub repository and that the tag commit is on
-   `origin/main`, downloads the 20 draft files into three folders (`dist-release\<v>\`, `dist-release\<v>-arm64\`
-   and `dist-release\<v>-macos\`), and runs `gh attestation verify` on each one (repository, signer workflow `release.yml`,
+   `origin/main`, downloads the 20 draft files into three folders (`dist-release/<v>/`, `dist-release/<v>-arm64/`
+   and `dist-release/<v>-macos/`), and runs `gh attestation verify` on each one (repository, signer workflow `release.yml`,
    `refs/tags/v<v>`, the tag commit, no self-hosted runners). It re-hashes the 17 files
    against `SHA256SUMS.txt`, `SHA256SUMS-arm64.txt` and `SHA256SUMS-macos.txt`, shows the release run
    and the DMG SHA-256, and starts `rak-sign`: you type the key password and answer "ja" if the DMG

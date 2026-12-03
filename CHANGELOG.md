@@ -31,6 +31,10 @@
 - All German texts now address you formally (Sie).
 - "Restore from backup" shows the time of the backup in local time and in UTC, the same as the question that follows.
 
+### Releases
+
+- `npm run release:finish -- <version>` now runs on macOS as well as on Windows. It is a Node script with the same checks as before (attestations, checksums, signing with `rak-sign`, publishing only after "ja"); the PowerShell version is gone. The signing key file `~/.rak-release/update-key.enc` can live on a Mac.
+
 ## 1.6.1 – 2026-12-03
 
 ### Serial console
