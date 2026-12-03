@@ -7,6 +7,10 @@ export interface MenuItem {
   danger?: boolean;
   separatorBefore?: boolean;
   shortcut?: string;
+  /** Stable id for the native Mac menu; items without one are not in it. */
+  id?: string;
+  /** Check mark in the native Mac menu (Windows keeps a label prefix). */
+  checked?: boolean;
 }
 
 interface Props {
