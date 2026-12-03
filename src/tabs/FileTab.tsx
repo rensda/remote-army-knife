@@ -362,7 +362,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
         onKeyDown={onKeyDown}
       />
       {connected && !loading && path !== null && entries.length === 0 && <p className="muted file-empty">{t("files.empty")}</p>}
-      {dropHover && path !== null && <div className="file-drop-hint">{t("files.drop_here", { dir: path })}</div>}
+      {dropHover && path !== null && <div className="file-drop-hint">{t("files.drop_here", { folder: path })}</div>}
       <TransferList tabId={tab.id} />
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">

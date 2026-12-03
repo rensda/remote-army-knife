@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- RAK now runs only once per data folder. A second start brings the open window to the front instead of overwriting the first one's settings.
+- Links in terminal output open only through the core. If a link's visible text differs from where it points, RAK asks first and shows the real address.
+- Deleting a known host key and trusting a changed RDP certificate now ask in a native dialog. Native dialogs belong to the window that asked, show international host names in their `xn--` form and show only checked fingerprints.
+- A team vault no longer retries a write-back on every poll after you declined the upgrade, and no longer asks the format 4 question twice.
+- The audit log's retention plan is checked again after the question, and an acknowledged break in the log stays acknowledged after old entries are pruned.
+- Export: folder cycles are kept, only values that can be imported again are written, and a hard link to the vault is refused.
+
+### Fixes
+
+- A hand-edited `settings.json` no longer costs all settings: a wrong field falls back alone, and a file RAK cannot read at all is kept as `settings.broken.json`. A file with a BOM is read.
+- The serial port of this PC is tried even when Windows does not list it, and RAK asks only once when it is not found.
+- Saving a folder needs an icon and a colour.
+
+### Texts
+
+- All German texts now address you formally (Sie).
+- "Restore from backup" shows the time of the backup in local time and in UTC, the same as the question that follows.
+
 ## 1.6.1 – 2026-12-03
 
 ### Serial console

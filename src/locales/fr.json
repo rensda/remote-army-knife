@@ -522,7 +522,7 @@
     "delete_confirm": "Supprimer {{count}} élément(s) sur le serveur ? Les dossiers sont supprimés avec tout leur contenu. Cette action est irréversible.",
     "scp_mode": "Mode SCP : le serveur ne propose pas SFTP. Les dates de modification ne sont pas affichées.",
     "open_files": "Ouvrir le transfert de fichiers (SFTP)",
-    "drop_here": "Déposez des fichiers ici pour les envoyer vers {{dir}}",
+    "drop_here": "Déposez des fichiers ici pour les envoyer vers {{folder}}",
     "transfers": "Transferts",
     "clear_finished": "Retirer les terminés",
     "cancel_transfer": "Annuler le transfert",

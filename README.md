@@ -280,6 +280,12 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
   password reaches the disk in clear text.
 - New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
   A changed SSH key is refused.
+- Deleting a known SSH host key and trusting a changed RDP certificate each ask in a native
+  dialog that the web page cannot answer on its own.
+- RAK runs only once per data folder: a second start brings the open window to the front instead
+  of starting another process that could overwrite its settings.
+- Links open only through the core, never from the web page itself. A link in terminal output
+  whose visible text differs from its target (OSC 8) asks first and shows the real address.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
@@ -291,6 +297,23 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - Details: [`docs/superpowers/specs/2026-11-28-remote-manager-design.md`](docs/superpowers/specs/2026-11-28-remote-manager-design.md),
   review: [`docs/superpowers/security/2026-11-29-review.md`](docs/superpowers/security/2026-11-29-review.md).
+
+### Known limits
+
+- The web page tells the core whether a link was hidden, so a compromised page could open an
+  http(s) address without the question; the protection is aimed at output of a malicious
+  server, not at a compromised page.
+- The first time a PC sees a vault (a new `vault_id` at a path it does not know), it takes over
+  all connection targets as they are, without asking; only later changes to a target ask.
+- A new RDP certificate or SSH host key (first contact) is asked about on the page only; a
+  native dialog backs only a changed RDP certificate and the deletion of a known key.
+- "Open anyway and adopt this state" (an older vault file) keeps that file's older change log,
+  so every PC then shows that the change log was altered or shortened.
+- Locking while an import, upgrade or restore event is waiting keeps the change but loses the
+  summary entry of that event in the change log.
+- In the rare case that two PCs reach the same revision with different content after a backup
+  was restored, the waiting PC loses its newest entries at its next own save.
+- The installed and the portable RAK cannot run at the same time on one PC.
 
 ## Building
 

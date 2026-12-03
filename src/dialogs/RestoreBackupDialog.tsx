@@ -4,6 +4,7 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { dialogText } from "../lib/dialogText";
+import { utcText } from "../lib/utcText";
 import { useVault } from "../stores/vault";
 import type { BackupInfo } from "../types";
 
@@ -77,7 +78,7 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
   };
 
   if (info) {
-    const when = info.savedAtMs === null ? t("restore.unknown") : new Date(info.savedAtMs).toLocaleString(i18n.language);
+    const when = info.savedAtMs === null ? t("restore.unknown") : `${new Date(info.savedAtMs).toLocaleString(i18n.language)} (${utcText(info.savedAtMs)})`;
     return (
       <Modal title={t("restore.title")} onClose={dismiss}>
         <ul>

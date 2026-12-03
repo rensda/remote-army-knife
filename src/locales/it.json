@@ -522,7 +522,7 @@
     "delete_confirm": "Eliminare {{count}} elemento/i sul server? Le cartelle vengono eliminate con tutto il loro contenuto. L’operazione non può essere annullata.",
     "scp_mode": "Modalità SCP: il server non offre SFTP. Le date di modifica non vengono mostrate.",
     "open_files": "Apri trasferimento file (SFTP)",
-    "drop_here": "Rilascia qui i file per caricarli in {{dir}}",
+    "drop_here": "Rilascia qui i file per caricarli in {{folder}}",
     "transfers": "Trasferimenti",
     "clear_finished": "Rimuovi completati",
     "cancel_transfer": "Annulla trasferimento",

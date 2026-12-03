@@ -4468,7 +4468,8 @@ mod tests {
         let msg = serde_json::to_vec(data).unwrap();
         let hits = msg.windows(b"Einmalig-Geheim".len()).filter(|w| *w == b"Einmalig-Geheim").count();
         assert_eq!(hits, 1, "the password exists exactly once");
-        assert!(UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap().data.needs_v2());
+        let reopened = UnlockedVault::open(&f.vault_dir.join("main.rmvault"), "master").unwrap();
+        assert_eq!(reopened.data.credentials.len(), 1, "the one central entry is on disk");
     }
 
     #[test]
