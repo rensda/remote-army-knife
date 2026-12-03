@@ -1427,6 +1427,7 @@ table.audit-table td {
 .mac-tool {
   width: 32px;
   height: 28px;
+  padding: 0; /* the global button padding would leave an 8 px content box */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1435,6 +1436,10 @@ table.audit-table td {
   border-radius: 6px;
   color: var(--muted);
   cursor: pointer;
+}
+
+.mac-tool svg {
+  flex: none;
 }
 
 .mac-tool:hover:not(:disabled),
