@@ -10,9 +10,9 @@ fail=0
 make_good() {
   local d="$1"
   mkdir -p "$d"
-  echo "dmg" > "$d/RAK_9.9.9_universal.dmg"
+  echo "dmg" > "$d/RAK_9.9.9_arm64.dmg"
   echo "{}" > "$d/sbom-rust-macos.cdx.json"
-  (cd "$d" && shasum -a 256 RAK_9.9.9_universal.dmg sbom-rust-macos.cdx.json > SHA256SUMS-macos.txt)
+  (cd "$d" && shasum -a 256 RAK_9.9.9_arm64.dmg sbom-rust-macos.cdx.json > SHA256SUMS-macos.txt)
 }
 
 # expect <name> <expected exit> <expected output substring or ""> <dir>
@@ -30,12 +30,17 @@ make_good "$work/good"
 expect "good folder" 0 "verified" "$work/good"
 
 make_good "$work/changed"
-echo "tampered" >> "$work/changed/RAK_9.9.9_universal.dmg"
+echo "tampered" >> "$work/changed/RAK_9.9.9_arm64.dmg"
 expect "changed file" 1 "checksum mismatch" "$work/changed"
 
 make_good "$work/extra"
 echo "x" > "$work/extra/extra.txt"
 expect "extra file" 1 "not listed" "$work/extra"
+
+make_good "$work/universal"
+mv "$work/universal/RAK_9.9.9_arm64.dmg" "$work/universal/RAK_9.9.9_universal.dmg"
+(cd "$work/universal" && shasum -a 256 RAK_9.9.9_universal.dmg sbom-rust-macos.cdx.json > SHA256SUMS-macos.txt)
+expect "universal_dmg_name_fails" 1 "universal" "$work/universal"
 
 make_good "$work/nosbom"
 rm "$work/nosbom/sbom-rust-macos.cdx.json"

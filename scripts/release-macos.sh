@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds a macOS release from a clean checkout into dist-release/<version>-macos/:
-#   RAK_<v>_universal.dmg (x86_64 + arm64, ad-hoc signed)
+#   RAK_<v>_arm64.dmg (Apple Silicon, ad-hoc signed)
 #   sbom-rust-macos.cdx.json (CycloneDX)
 #   SHA256SUMS-macos.txt (sha256sum format)
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli,
-# and the rust targets aarch64-apple-darwin and x86_64-apple-darwin.
+# and the rust target aarch64-apple-darwin.
 # Run: npm run release:mac   (or: bash scripts/release-macos.sh) [--allow-dirty]
 set -euo pipefail
 
@@ -48,16 +48,16 @@ echo "==> npm ci"
 npm ci
 echo "==> checks (tests, audits, licences, clippy)"
 npm run check
-echo "==> tauri build (universal)"
-cargo tauri build --target universal-apple-darwin
+echo "==> tauri build (Apple Silicon)"
+cargo tauri build --target aarch64-apple-darwin
 
 # --- DMG ---------------------------------------------------------------------
 rm -rf "$out"
 mkdir -p "$out"
-dmg_dir="$root/target/universal-apple-darwin/release/bundle/dmg"
-dmg="$(find "$dmg_dir" -maxdepth 1 -name "*_${version}_universal.dmg" | head -n 1)"
+dmg_dir="$root/target/aarch64-apple-darwin/release/bundle/dmg"
+dmg="$(find "$dmg_dir" -maxdepth 1 -name "*_${version}_aarch64.dmg" | head -n 1)"
 [ -n "$dmg" ] || { echo "DMG for $version not built in $dmg_dir" >&2; exit 1; }
-cp "$dmg" "$out/RAK_${version}_universal.dmg"
+cp "$dmg" "$out/RAK_${version}_arm64.dmg"
 
 # --- SBOM --------------------------------------------------------------------
 echo "==> Rust SBOM"
@@ -75,4 +75,4 @@ echo "done:"
 ls -l "$out"
 # For the comparison before signing on the Windows PC (rak-sign shows the same hash).
 echo
-echo "DMG SHA-256: $(shasum -a 256 "$out/RAK_${version}_universal.dmg" | cut -d' ' -f1)  RAK_${version}_universal.dmg"
+echo "DMG SHA-256: $(shasum -a 256 "$out/RAK_${version}_arm64.dmg" | cut -d' ' -f1)  RAK_${version}_arm64.dmg"
