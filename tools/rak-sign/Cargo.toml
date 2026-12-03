@@ -11,7 +11,7 @@ rm-update = { path = "../../crates/rm-update" }
 anyhow = "1"
 argon2 = { version = "0.6.0", features = ["zeroize"] }
 base64 = "0.23"
-chacha20poly1305 = "0.11.0"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 ed25519-dalek = "3"
 getrandom = "0.4.3"
 rpassword = "7"

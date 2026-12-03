@@ -461,6 +461,8 @@ mod tests {
         fn assert_zod<T: zeroize::ZeroizeOnDrop>() {}
         assert_zod::<SigningKey>();
         assert_zod::<Zeroizing<[u8; 32]>>();
+        // The cipher keeps its own copy of the derived key; it must wipe it too.
+        assert_zod::<XChaCha20Poly1305>();
     }
 
     #[test]
