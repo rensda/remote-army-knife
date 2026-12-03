@@ -2,12 +2,13 @@
 # Runs on the maintainer's Windows PC; the signing key never leaves it.
 #   1. origin is the GitHub repo, clean tree, HEAD at tag v<v>, the tag on origin is the
 #      same commit, and that commit is on origin/main
-#   2. the draft holds exactly the 12 expected files, all fully uploaded. A manifest pair
-#      left by an earlier run is deleted after a question; then everything runs again.
-#   3. download to dist-release/<v>/ (Windows) and dist-release/<v>-macos/ (macOS).
-#      A previous download of this version is deleted after a question.
+#   2. the draft holds exactly the 20 expected files, all fully uploaded. A manifest (or
+#      half of it, in any upload state) left by an earlier run is deleted after a question.
+#   3. download to dist-release/<v>/ (Windows x64), dist-release/<v>-arm64/ (Windows ARM64)
+#      and dist-release/<v>-macos/ (macOS arm64). A previous download of this version is
+#      deleted after a question.
 #   4. gh attestation verify for every file: repo, release.yml, refs/tags/v<v>, tag commit
-#   5. re-hash every file against SHA256SUMS.txt / SHA256SUMS-macos.txt
+#   5. re-hash every file against SHA256SUMS.txt / SHA256SUMS-arm64.txt / SHA256SUMS-macos.txt
 #   6. show the release run and the DMG SHA-256, then run rak-sign (password typed here)
 #   7. upload update-manifest.json(.sig); publish only after "ja", and only if every asset
 #      in the draft still has the SHA-256 checked here
@@ -63,8 +64,10 @@ Set-Location $root
 # The exact draft contents. Names are compared case-sensitively.
 $winFiles = @(foreach ($l in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") { "RAK_${Version}_x64_$l.msi" }) +
     @("RAK_${Version}_x64_portable.zip", "sbom-rust.cdx.json", "sbom-npm.cdx.json", "SHA256SUMS.txt")
-$macFiles = @("RAK_${Version}_universal.dmg", "sbom-rust-macos.cdx.json", "SHA256SUMS-macos.txt")
-$allFiles = $winFiles + $macFiles
+$armFiles = @(foreach ($l in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") { "RAK_${Version}_arm64_$l.msi" }) +
+    @("RAK_${Version}_arm64_portable.zip", "sbom-rust-arm64.cdx.json", "SHA256SUMS-arm64.txt")
+$macFiles = @("RAK_${Version}_arm64.dmg", "sbom-rust-macos.cdx.json", "SHA256SUMS-macos.txt")
+$allFiles = $winFiles + $armFiles + $macFiles
 $manifestFiles = @("update-manifest.json", "update-manifest.json.sig")
 
 function Test-SameSet([string[]]$actual, [string[]]$expected) {
@@ -112,30 +115,44 @@ Write-Host "    $tag = $commit, liegt auf origin/main"
 # Only a previous download of this version (or a part of it) may be there; it is deleted
 # after a question. Anything else stops: nothing from an old local build gets mixed in.
 $winDir = Join-Path $root "dist-release\$Version"
+$armDir = Join-Path $root "dist-release\$Version-arm64"
 $macDir = Join-Path $root "dist-release\$Version-macos"
-$winItems = @(if (Test-Path -LiteralPath $winDir) { Get-ChildItem -LiteralPath $winDir -Force })
-$macItems = @(if (Test-Path -LiteralPath $macDir) { Get-ChildItem -LiteralPath $macDir -Force })
-if ($winItems.Count + $macItems.Count -gt 0) {
-    $known = @($winItems | Where-Object { -not $_.PSIsContainer -and ($allFiles + $manifestFiles) -ccontains $_.Name }).Count -eq $winItems.Count -and
-        @($macItems | Where-Object { -not $_.PSIsContainer -and $macFiles -ccontains $_.Name }).Count -eq $macItems.Count
-    $list = @($winItems | ForEach-Object { "dist-release\$Version\$($_.Name)" }) + @($macItems | ForEach-Object { "dist-release\$Version-macos\$($_.Name)" })
+# Per folder: its own release files (the Windows folder also gets the signed manifest).
+$folders = @(
+    @{ Dir = $winDir; Label = "dist-release\$Version"; Allowed = ($winFiles + $manifestFiles) },
+    @{ Dir = $armDir; Label = "dist-release\$Version-arm64"; Allowed = $armFiles },
+    @{ Dir = $macDir; Label = "dist-release\$Version-macos"; Allowed = $macFiles }
+)
+$known = $true
+$list = @()
+foreach ($f in $folders) {
+    $items = @(if (Test-Path -LiteralPath $f.Dir) { Get-ChildItem -LiteralPath $f.Dir -Force })
+    foreach ($i in $items) {
+        $list += "$($f.Label)\$($i.Name)"
+        if ($i.PSIsContainer -or $f.Allowed -cnotcontains $i.Name) { $known = $false }
+    }
+}
+if ($list.Count -gt 0) {
     if (-not $known) {
-        Stop-Finish "dist-release\$Version(-macos) ist nicht leer und enthält Fremdes:`n  $($list -join "`n  ")`nOrdner prüfen, löschen und neu starten."
+        Stop-Finish "dist-release\$Version(-arm64, -macos) ist nicht leer und enthält Fremdes:`n  $($list -join "`n  ")`nOrdner prüfen, löschen und neu starten."
     }
     Write-Host "Ein früherer Download von $tag liegt noch da:`n  $($list -join "`n  ")"
     if (-not (Test-Yes "Diese Dateien in dist-release löschen und neu herunterladen? (ja/nein)")) {
         Stop-Finish "dist-release\$Version nicht gelöscht; nichts getan"
     }
-    foreach ($d in $winDir, $macDir) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    foreach ($d in $winDir, $armDir, $macDir) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
 }
 
 # --- 3. the draft ------------------------------------------------------------------
-function Get-Draft {
+# A manifest asset may be half uploaded (an earlier upload failed): with $allowHalfManifest
+# only those two names may be in any state; every release file must be fully uploaded.
+function Get-Draft([switch]$allowHalfManifest) {
     $r = Invoke-Checked "gh release view" gh @("release", "view", $tag, "--repo", $Repo, "--json", "tagName,isDraft,assets")
     try { $d = ($r.Out -join "`n") | ConvertFrom-Json } catch { Stop-Finish "Antwort von gh release view nicht lesbar" }
     if ($d.tagName -cne $tag) { Stop-Finish "Release-Tag ist '$($d.tagName)', nicht $tag" }
     if ($d.isDraft -ne $true) { Stop-Finish "$tag ist kein Entwurf (schon veröffentlicht?)" }
     foreach ($a in $d.assets) {
+        if ($allowHalfManifest -and ($manifestFiles -ccontains [string]$a.name)) { continue }
         if ($a.state -cne "uploaded") { Stop-Finish "$($a.name) im Entwurf ist nicht vollständig hochgeladen (state '$($a.state)')" }
     }
     return $d
@@ -143,39 +160,43 @@ function Get-Draft {
 function Get-Names($draft) { return @($draft.assets | ForEach-Object { [string]$_.name }) }
 
 Write-Host "==> Entwurf $tag"
-$draft = Get-Draft
+$draft = Get-Draft -allowHalfManifest
 $names = Get-Names $draft
-if (Test-SameSet $names ($allFiles + $manifestFiles)) {
-    # An earlier run uploaded a manifest and stopped (answer "nein" or an error).
-    Write-Host "Der Entwurf enthält schon update-manifest.json und .sig von einem früheren Lauf."
-    if (-not (Test-Yes "Alte Signatur im Entwurf löschen und neu signieren? (ja/nein)")) {
-        Stop-Finish "alte Signatur nicht gelöscht; nichts getan. Nie von Hand veröffentlichen."
+$oldManifest = @($names | Where-Object { $manifestFiles -ccontains $_ })
+if ($oldManifest.Count -gt 0 -and (Test-SameSet @($names | Where-Object { $manifestFiles -cnotcontains $_ }) $allFiles)) {
+    # An earlier run uploaded the manifest (or part of it) and stopped: answer "nein", an
+    # error, or a failed upload. Whatever state it is in, it is deleted and signed again.
+    Write-Host "Der Entwurf enthält schon $($oldManifest -join " und ") von einem früheren Lauf."
+    if (-not (Test-Yes "Altes oder halbes Manifest im Entwurf löschen und neu signieren? (ja/nein)")) {
+        Stop-Finish "altes Manifest nicht gelöscht; nichts getan. Nie von Hand veröffentlichen."
     }
-    foreach ($n in $manifestFiles) {
-        Invoke-Checked "gh release delete-asset $n" gh @("release", "delete-asset", $tag, $n, "--repo", $Repo, "-y") | Out-Null
+    foreach ($n in $oldManifest) {
+        Invoke-Checked "gh release delete-asset $n" gh @("release", "delete-asset", $tag, $n, "--repo", $Repo, "--yes") | Out-Null
     }
     $draft = Get-Draft
     $names = Get-Names $draft
 }
 if (-not (Test-SameSet $names $allFiles)) {
-    Stop-Finish "Der Entwurf hat nicht genau die 12 erwarteten Dateien:`n  $(($names | Sort-Object) -join "`n  ")"
+    Stop-Finish "Der Entwurf hat nicht genau die 20 erwarteten Dateien:`n  $(($names | Sort-Object) -join "`n  ")"
 }
 
 # --- 4. download ------------------------------------------------------------------
 Write-Host "==> Herunterladen nach $winDir"
-New-Item -ItemType Directory -Force $winDir, $macDir | Out-Null
+New-Item -ItemType Directory -Force $winDir, $armDir, $macDir | Out-Null
 $dlArgs = @("release", "download", $tag, "--repo", $Repo, "--dir", $winDir)
 foreach ($n in $allFiles) { $dlArgs += "--pattern", $n }
 Invoke-Checked "gh release download" gh $dlArgs | Out-Null
 $got = @(Get-ChildItem -LiteralPath $winDir -Force | ForEach-Object { $_.Name })
 $notFiles = @(Get-ChildItem -LiteralPath $winDir -Force | Where-Object { $_.PSIsContainer })
 if ($notFiles.Count -gt 0 -or -not (Test-SameSet $got $allFiles)) {
-    Stop-Finish "Heruntergeladen wurde nicht genau die 12 erwarteten Dateien:`n  $(($got | Sort-Object) -join "`n  ")"
+    Stop-Finish "Heruntergeladen wurde nicht genau die 20 erwarteten Dateien:`n  $(($got | Sort-Object) -join "`n  ")"
 }
+foreach ($n in $armFiles) { Move-Item -LiteralPath (Join-Path $winDir $n) -Destination (Join-Path $armDir $n) }
 foreach ($n in $macFiles) { Move-Item -LiteralPath (Join-Path $winDir $n) -Destination (Join-Path $macDir $n) }
 
 function Get-FilePath([string]$name) {
     if ($macFiles -ccontains $name) { return (Join-Path $macDir $name) }
+    if ($armFiles -ccontains $name) { return (Join-Path $armDir $name) }
     return (Join-Path $winDir $name)
 }
 function Get-Sha256([string]$path) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
@@ -196,6 +217,7 @@ foreach ($n in $allFiles) {
 # --- 6. hashes --------------------------------------------------------------------
 Write-Host "==> SHA-256 gegen SHA256SUMS"
 foreach ($pair in @(@{ File = "SHA256SUMS.txt"; Names = ($winFiles | Where-Object { $_ -cne "SHA256SUMS.txt" }) },
+                    @{ File = "SHA256SUMS-arm64.txt"; Names = ($armFiles | Where-Object { $_ -cne "SHA256SUMS-arm64.txt" }) },
                     @{ File = "SHA256SUMS-macos.txt"; Names = ($macFiles | Where-Object { $_ -cne "SHA256SUMS-macos.txt" }) })) {
     $listed = @{}
     $lines = @([IO.File]::ReadAllText((Get-FilePath $pair.File)) -split "`n" | Where-Object { $_ -ne "" })
@@ -211,7 +233,7 @@ foreach ($pair in @(@{ File = "SHA256SUMS.txt"; Names = ($winFiles | Where-Objec
         }
     }
 }
-Write-Host "    alle 10 Dateien passen"
+Write-Host "    alle 17 Dateien passen"
 
 # --- 7. sign ----------------------------------------------------------------------
 $runs = Invoke-Tool gh @("run", "list", "--repo", $Repo, "--workflow", "release.yml", "--branch", $tag,
@@ -224,11 +246,11 @@ if ($runs.Code -eq 0) {
         }
     } catch { }
 }
-if (-not $shown) { Write-Host "WARNUNG: kein release.yml-Lauf für $tag gefunden; DMG-Prüfsumme in der Lauf-Zusammenfassung selbst nachsehen." }
+if (-not $shown) { Write-Host "WARNUNG: kein release.yml-Lauf für $tag gefunden; die Zeile „DMG SHA-256“ im Log des Jobs build-macos selbst nachsehen." }
 Write-Host ""
 Write-Host "DMG SHA-256 (attestiert, SHA256SUMS-macos.txt):"
-Write-Host "    $($verified["RAK_${Version}_universal.dmg"])"
-Write-Host "rak-sign zeigt gleich denselben Wert; mit der Lauf-Zusammenfassung vergleichen."
+Write-Host "    $($verified["RAK_${Version}_arm64.dmg"])"
+Write-Host "rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen."
 Write-Host ""
 
 # rak-sign reads the password and its "ja" from this terminal: no capture, no redirection.
@@ -245,9 +267,12 @@ foreach ($n in $manifestFiles) { $verified[$n] = Get-Sha256 (Join-Path $winDir $
 
 # --- 8. upload and publish --------------------------------------------------------
 Write-Host "==> Manifest in den Entwurf hochladen"
-Invoke-Checked "gh release upload" gh @("release", "upload", $tag, $manifest, $sig, "--repo", $Repo) | Out-Null
+$up = Invoke-Tool gh @("release", "upload", $tag, $manifest, $sig, "--repo", $Repo)
+if ($up.Code -ne 0) {
+    Stop-Finish "Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.`n$($up.Text)"
+}
 
-# The draft must hold exactly the 14 files checked here: same names, sizes and SHA-256.
+# The draft must hold exactly the 22 files checked here: same names, sizes and SHA-256.
 function Assert-DraftAsChecked {
     $d = Get-Draft
     $n = Get-Names $d

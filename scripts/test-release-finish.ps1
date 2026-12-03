@@ -21,7 +21,8 @@ const opt = (n) => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : undefine
 const opts = (n) => a.flatMap((x, i) => (x === n ? [a[i + 1]] : []));
 const files = () => fs.readdirSync(serve).map((n) => {
   const b = fs.readFileSync(path.join(serve, n));
-  return { name: n, size: b.length, state: n === process.env.FAKE_GH_STARTER ? "starter" : "uploaded",
+  return { name: n, size: b.length,
+           state: (n === process.env.FAKE_GH_STARTER && !fs.existsSync(process.env.FAKE_GH_LOG + ".up." + n)) ? "starter" : "uploaded",
            digest: "sha256:" + crypto.createHash("sha256").update(b).digest("hex") };
 });
 const k = a.slice(0, 2).join(" ");
@@ -38,7 +39,12 @@ if (k === "release view") {
 } else if (k === "run list") {
   console.log(JSON.stringify([{ url: "https://github.com/rensda/remote-army-knife/actions/runs/42", databaseId: 42, conclusion: "success", headSha: process.env.FAKE_GH_SHA }]));
 } else if (k === "release upload") {
-  for (const f of a.slice(3).filter((x) => !x.startsWith("-") && x !== opt("--repo"))) fs.copyFileSync(f, path.join(serve, path.basename(f)));
+  if (process.env.FAKE_GH_FAIL_UPLOAD) { console.error("upload boom: HTTP 502"); process.exit(1); }
+  for (const f of a.slice(3).filter((x) => !x.startsWith("-") && x !== opt("--repo"))) {
+    fs.copyFileSync(f, path.join(serve, path.basename(f)));
+    // A fresh upload replaces a "starter" asset: it is complete from now on.
+    fs.writeFileSync(process.env.FAKE_GH_LOG + ".up." + path.basename(f), "");
+  }
 } else if (k === "release delete-asset") {
   fs.rmSync(path.join(serve, a[3]));
 } else if (k === "release edit") {
@@ -53,13 +59,18 @@ function New-Draft([string]$serve) {
     $win = @()
     foreach ($l in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") { $win += "RAK_${v}_x64_$l.msi" }
     $win += "RAK_${v}_x64_portable.zip", "sbom-rust.cdx.json", "sbom-npm.cdx.json"
-    foreach ($n in $win + "RAK_${v}_universal.dmg", "sbom-rust-macos.cdx.json") {
+    $arm = @()
+    foreach ($l in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") { $arm += "RAK_${v}_arm64_$l.msi" }
+    $arm += "RAK_${v}_arm64_portable.zip", "sbom-rust-arm64.cdx.json"
+    $mac = @("RAK_${v}_arm64.dmg", "sbom-rust-macos.cdx.json")
+    foreach ($n in $win + $arm + $mac) {
         [IO.File]::WriteAllText((Join-Path $serve $n), "content of $n`n")
     }
     $sums = { param($names) ($names | Sort-Object | ForEach-Object {
         "$((Get-FileHash -Algorithm SHA256 (Join-Path $serve $_)).Hash.ToLower())  $_" }) -join "`n" }
     [IO.File]::WriteAllText((Join-Path $serve "SHA256SUMS.txt"), (& $sums $win) + "`n")
-    [IO.File]::WriteAllText((Join-Path $serve "SHA256SUMS-macos.txt"), (& $sums @("RAK_${v}_universal.dmg", "sbom-rust-macos.cdx.json")) + "`n")
+    [IO.File]::WriteAllText((Join-Path $serve "SHA256SUMS-arm64.txt"), (& $sums $arm) + "`n")
+    [IO.File]::WriteAllText((Join-Path $serve "SHA256SUMS-macos.txt"), (& $sums $mac) + "`n")
 }
 
 # One run: @{ Publish = "ja"; Recover = "ja"; Local = "ja"; TamperOnPublish = <served file name>; SignFails = $false }
@@ -98,7 +109,7 @@ function Invoke-Case([scriptblock]$prepare, [hashtable[]]$runs = @(@{})) {
         Set-Location $repo
         $sha = (& git rev-parse "v$v^{commit}").Trim()
         $env:FAKE_GH_LOG = $log; $env:FAKE_GH_SERVE = $serve; $env:FAKE_GH_SHA = $sha
-        foreach ($k in "FAKE_GH_FAIL_ATTEST", "FAKE_GH_STARTER", "FAKE_GH_TAGNAME") { Set-Item "env:$k" ([string]$ctx.Env[$k]) }
+        foreach ($k in "FAKE_GH_FAIL_ATTEST", "FAKE_GH_STARTER", "FAKE_GH_TAGNAME", "FAKE_GH_FAIL_UPLOAD") { Set-Item "env:$k" ([string]$ctx.Env[$k]) }
         $env:PATH = "$bin;$env:PATH"
         $results = @()
         foreach ($run in $runs) {
@@ -116,7 +127,7 @@ function Invoke-Case([scriptblock]$prepare, [hashtable[]]$runs = @(@{})) {
                 $f = Join-Path $serve $a.TamperOnPublish
                 $tamper = "`$b = [IO.File]::ReadAllBytes('$f'); `$b[0] = `$b[0] -bxor 1; [IO.File]::WriteAllBytes('$f', `$b); "
             }
-            $read = "{ param(`$q) Add-Content '$prompts' `$q; if (`$q -like '*Signatur*') { '$($a.Recover)' } elseif (`$q -like '*dist-release*') { '$($a.Local)' } else { $tamper'$($a.Publish)' } }"
+            $read = "{ param(`$q) Add-Content '$prompts' `$q; if (`$q -like '*Manifest im Entwurf*') { '$($a.Recover)' } elseif (`$q -like '*dist-release*') { '$($a.Local)' } else { $tamper'$($a.Publish)' } }"
             $cmd = "& '$repo\scripts\release-finish.ps1' -Version $v -SignCommand $sign -ReadAnswer $read; exit `$LASTEXITCODE"
             $ErrorActionPreference = "Continue"
             $out = & powershell -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | ForEach-Object { "$_" }
@@ -124,7 +135,8 @@ function Invoke-Case([scriptblock]$prepare, [hashtable[]]$runs = @(@{})) {
             $ErrorActionPreference = "Stop"
             $calls = @(Get-Content $log | Where-Object { $_ } | Select-Object -Skip $before | ForEach-Object { ,($_ | ConvertFrom-Json) })
             $asked = @(if (Test-Path $prompts) { Get-Content $prompts })
-            $results += , @{ Code = $code; Log = $calls; Signed = (Test-Path $marker); Out = ($out -join "`n"); Prompts = $asked }
+            $results += , @{ Code = $code; Log = $calls; Signed = (Test-Path $marker); Out = ($out -join "`n"); Prompts = $asked
+                Served = @(Get-ChildItem $serve | ForEach-Object { $_.Name }) }
         }
         return , $results
     } finally {
@@ -159,12 +171,14 @@ function Test-Stopped($r, [string]$msg) {
 }
 
 $r = (Invoke-Case { param($c) })[0]
-Check "finish_happy_path_publishes_after_ja" $r { param($r)
+Check "finish_publishes_20_files" $r { param($r)
     $up = Find-Call $r "release upload v$v"; $ed = Find-Call $r "release edit v$v --draft=false --latest"
     $verifies = @($r.Log | Where-Object { ($_ -join " ") -like "attestation verify *" })
     $dl = $r.Log[(Find-Call $r "release download v$v")] -join " "
-    $r.Code -eq 0 -and $r.Signed -and $up -ge 0 -and $ed -gt $up -and $verifies.Count -eq 12 -and
-        ([regex]::Matches($dl, "--pattern ")).Count -eq 12 -and
+    $r.Code -eq 0 -and $r.Signed -and $up -ge 0 -and $ed -gt $up -and $verifies.Count -eq 20 -and
+        ([regex]::Matches($dl, "--pattern ")).Count -eq 20 -and $r.Out -like "*alle 17 Dateien passen*" -and
+        $r.Served.Count -eq 22 -and $r.Served -ccontains "update-manifest.json" -and $r.Served -ccontains "update-manifest.json.sig" -and
+        $r.Out -like "*Zeile*DMG SHA-256*build-macos*" -and
         @($verifies | Where-Object { ($_ -join " ") -notmatch "--signer-workflow rensda/remote-army-knife/\.github/workflows/release\.yml" -or
             ($_ -join " ") -notmatch "--source-ref refs/tags/v1\.2\.3" -or ($_ -join " ") -notmatch "--repo rensda/remote-army-knife" -or
             ($_ -join " ") -notmatch "--source-digest [0-9a-f]{40}" }).Count -eq 0
@@ -174,10 +188,49 @@ $r = (Invoke-Case { param($c) $c.Env["FAKE_GH_FAIL_ATTEST"] = "RAK_1.2.3_x64_fr-
 Check "finish_stops_when_attestation_fails" $r { param($r) Test-Stopped $r "Attestation von RAK_1.2.3_x64_fr-FR.msi" }
 
 $r = (Invoke-Case { param($c)
-    $f = Join-Path $c.Serve "RAK_1.2.3_universal.dmg"
+    $f = Join-Path $c.Serve "RAK_1.2.3_arm64.dmg"
     $b = [IO.File]::ReadAllBytes($f); $b[0] = $b[0] -bxor 1; [IO.File]::WriteAllBytes($f, $b)
 })[0]
-Check "finish_refuses_a_hash_mismatch" $r { param($r) Test-Stopped $r "SHA-256 von RAK_1.2.3_universal.dmg" }
+Check "finish_refuses_a_hash_mismatch" $r { param($r) Test-Stopped $r "SHA-256 von RAK_1.2.3_arm64.dmg" }
+
+$r = (Invoke-Case { param($c)
+    $f = Join-Path $c.Serve "RAK_1.2.3_arm64_it-IT.msi"
+    $b = [IO.File]::ReadAllBytes($f); $b[0] = $b[0] -bxor 1; [IO.File]::WriteAllBytes($f, $b)
+})[0]
+Check "finish_refuses_an_arm64_hash_mismatch" $r { param($r) Test-Stopped $r "SHA-256 von RAK_1.2.3_arm64_it-IT.msi" }
+
+$r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Serve "RAK_1.2.3_universal.dmg"), "x") })[0]
+Check "finish_stops_on_a_universal_dmg" $r { param($r) (Test-Stopped $r "nicht genau die 20") -and (Find-Call $r "release download") -lt 0 }
+
+$r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Serve "update-manifest.json"), "{}") })[0]
+Check "finish_recovers_a_half_uploaded_manifest" $r { param($r)
+    $da = @($r.Log | Where-Object { ($_ -join " ") -like "release delete-asset v$v *" } | ForEach-Object { $_[3] })
+    $r.Code -eq 0 -and $r.Signed -and ($da -join ",") -ceq "update-manifest.json" -and
+        @($r.Prompts | Where-Object { $_ -clike "Altes oder halbes Manifest im Entwurf l*schen und neu signieren? (ja/nein)" }).Count -eq 1 -and
+        (Find-Call $r "release delete-asset") -lt (Find-Call $r "release upload v$v") -and
+        (Find-Call $r "release delete-asset") -lt (Find-Call $r "release download") -and
+        (Find-Call $r "release edit v$v --draft=false --latest") -gt (Find-Call $r "release upload v$v") -and $r.Served.Count -eq 22
+}
+
+$r = (Invoke-Case { param($c)
+    [IO.File]::WriteAllText((Join-Path $c.Serve "update-manifest.json.sig"), "partial")
+    $c.Env["FAKE_GH_STARTER"] = "update-manifest.json.sig"
+})[0]
+Check "finish_recovers_a_starter_signature" $r { param($r)
+    $da = @($r.Log | Where-Object { ($_ -join " ") -like "release delete-asset v$v *" } | ForEach-Object { $_[3] })
+    $r.Code -eq 0 -and $r.Signed -and ($da -join ",") -ceq "update-manifest.json.sig" -and
+        (Find-Call $r "release delete-asset") -lt (Find-Call $r "release upload v$v") -and
+        (Find-Call $r "release edit v$v --draft=false --latest") -gt (Find-Call $r "release upload v$v")
+}
+
+$r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Serve "update-manifest.json"), "{}") } @(@{ Recover = "nein" }))[0]
+Check "finish_keeps_a_half_manifest_without_ja" $r { param($r) Test-Stopped $r "nichts getan" }
+
+$r = (Invoke-Case { param($c) $c.Env["FAKE_GH_FAIL_UPLOAD"] = "1" })[0]
+Check "finish_explains_a_failed_upload" $r { param($r)
+    $r.Code -ne 0 -and $r.Signed -and $r.Out -like "*Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu l*schen. Nie von Hand ver*ffentlichen.*" -and
+        $r.Out -like "*upload boom*" -and (Find-Call $r "release edit") -lt 0 -and @($r.Prompts | Where-Object { $_ -like "Ver*" }).Count -eq 0
+}
 
 $r = (Invoke-Case { param($c) } @(@{ Publish = "nein" }))[0]
 Check "finish_does_not_publish_without_ja" $r { param($r)
@@ -188,16 +241,16 @@ $rs = Invoke-Case { param($c) } @(@{ Publish = "nein" }, @{})
 Check "finish_rerun_after_nein_recovers_and_publishes" $rs { param($rs)
     $r = $rs[1]
     $da = @($r.Log | Where-Object { ($_ -join " ") -like "release delete-asset v$v *" } | ForEach-Object { $_[3] } | Sort-Object)
-    $rs[0].Code -eq 0 -and $r.Code -eq 0 -and $r.Signed -and @($r.Log | Where-Object { ($_ -join " ") -like "attestation verify *" }).Count -eq 12 -and
+    $rs[0].Code -eq 0 -and $r.Code -eq 0 -and $r.Signed -and @($r.Log | Where-Object { ($_ -join " ") -like "attestation verify *" }).Count -eq 20 -and
         ($da -join ",") -ceq "update-manifest.json,update-manifest.json.sig" -and
         @($r.Prompts | Where-Object { $_ -like "*dist-release*" }).Count -eq 1 -and
-        @($r.Prompts | Where-Object { $_ -like "*Signatur*" }).Count -eq 1 -and
+        @($r.Prompts | Where-Object { $_ -like "*Manifest im Entwurf*" }).Count -eq 1 -and
         (Find-Call $r "release delete-asset") -lt (Find-Call $r "release download") -and
         (Find-Call $r "release edit v$v --draft=false --latest") -gt (Find-Call $r "release upload v$v")
 }
 
 $rs = Invoke-Case { param($c) } @(@{ Publish = "nein" }, @{ Recover = "nein" })
-Check "finish_rerun_keeps_old_signature_without_ja" $rs { param($rs) Test-Stopped $rs[1] "Signatur" }
+Check "finish_rerun_keeps_old_signature_without_ja" $rs { param($rs) Test-Stopped $rs[1] "nichts getan" }
 
 $rs = Invoke-Case { param($c) } @(@{ Publish = "nein" }, @{ Local = "nein" })
 Check "finish_rerun_keeps_local_files_without_ja" $rs { param($rs)
@@ -237,13 +290,16 @@ $r = (Invoke-Case { param($c) } @(@{ SignFails = $true }))[0]
 Check "finish_stops_when_signing_fails" $r { param($r) Test-Stopped $r "Signieren" }
 
 $r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Serve "extra.exe"), "x") })[0]
-Check "finish_refuses_a_wrong_file_set" $r { param($r) (Test-Stopped $r "nicht genau die 12") -and (Find-Call $r "release download") -lt 0 }
+Check "finish_refuses_a_wrong_file_set" $r { param($r) (Test-Stopped $r "nicht genau die 20") -and (Find-Call $r "release download") -lt 0 }
 
 $r = (Invoke-Case { param($c) Remove-Item (Join-Path $c.Serve "sbom-npm.cdx.json") })[0]
-Check "finish_refuses_a_missing_file" $r { param($r) (Test-Stopped $r "nicht genau die 12") -and (Find-Call $r "release download") -lt 0 }
+Check "finish_refuses_a_missing_file" $r { param($r) (Test-Stopped $r "nicht genau die 20") -and (Find-Call $r "release download") -lt 0 }
 
-$r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Serve "update-manifest.json"), "{}") })[0]
-Check "finish_refuses_a_draft_with_half_a_manifest" $r { param($r) (Test-Stopped $r "nicht genau die 12") -and (Find-Call $r "release download") -lt 0 }
+$r = (Invoke-Case { param($c)
+    Remove-Item (Join-Path $c.Serve "sbom-rust-arm64.cdx.json")
+    [IO.File]::WriteAllText((Join-Path $c.Serve "update-manifest.json"), "{}")
+})[0]
+Check "finish_refuses_a_manifest_with_a_missing_file" $r { param($r) (Test-Stopped $r "nicht genau die 20") -and (Find-Call $r "release download") -lt 0 }
 
 $r = (Invoke-Case { param($c) [IO.File]::WriteAllText((Join-Path $c.Repo "dirty.txt"), "x") })[0]
 Check "finish_refuses_a_dirty_tree" $r { param($r) (Test-Stopped $r "nicht sauber") -and $r.Log.Count -eq 0 }
@@ -253,6 +309,14 @@ $r = (Invoke-Case { param($c)
     [IO.File]::WriteAllText((Join-Path $d "old.msi"), "old")
 })[0]
 Check "finish_refuses_unknown_local_files" $r { param($r)
+    (Test-Stopped $r "nicht leer") -and (Find-Call $r "release download") -lt 0 -and $r.Prompts.Count -eq 0
+}
+
+$r = (Invoke-Case { param($c)
+    $d = Join-Path $c.Repo "dist-release\1.2.3-arm64"; New-Item -ItemType Directory $d | Out-Null
+    [IO.File]::WriteAllText((Join-Path $d "RAK_1.2.3_universal.dmg"), "old")
+})[0]
+Check "finish_refuses_foreign_files_in_the_arm64_folder" $r { param($r)
     (Test-Stopped $r "nicht leer") -and (Find-Call $r "release download") -lt 0 -and $r.Prompts.Count -eq 0
 }
 
