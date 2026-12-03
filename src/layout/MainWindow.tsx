@@ -12,7 +12,8 @@ import {
 } from "../dialogs/SimpleDialogs";
 import UpdateDialog from "../dialogs/UpdateDialog";
 import { useUpdate } from "../stores/update";
-import type { UpdateCheck } from "../types";
+import type { LockHolder, UpdateCheck } from "../types";
+import LockHolderNotice from "../components/LockHolderNotice";
 import KnownHostsDialog from "../dialogs/KnownHostsDialog";
 import CredentialsDialog from "../dialogs/CredentialsDialog";
 import AuditLogDialog from "../dialogs/AuditLogDialog";
@@ -47,6 +48,9 @@ interface Props {
   onOpenVault: (path: string) => void;
   /** Vault locked: stay mounted (connections keep running) but take no input. */
   locked?: boolean;
+  /** Another PC/process has the vault open too: a dismissible hint under the menu bar / toolbar. */
+  lockHolder?: LockHolder | null;
+  onDismissLockHolder?: () => void;
 }
 
 /** What the session editor (Task 11) should open: an existing session or a new one in a folder. */
@@ -86,7 +90,7 @@ function newTabId(): string {
   return crypto.randomUUID();
 }
 
-export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
+export default function MainWindow({ onNewVault, onOpenVault, locked = false, lockHolder, onDismissLockHolder }: Props) {
   const { t, i18n } = useTranslation();
   const mac = isMac();
   const testBuild = useTestBuild();
@@ -567,6 +571,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
           testBuild={testBuild}
         />
       )}
+      {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => onDismissLockHolder?.()} />}
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>

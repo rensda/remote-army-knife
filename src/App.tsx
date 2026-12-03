@@ -4,7 +4,6 @@ import { installActivityTracking } from "./api";
 import ConflictDialog from "./components/ConflictDialog";
 import { AboutDialog } from "./dialogs/SimpleDialogs";
 import UpdateDialog from "./dialogs/UpdateDialog";
-import LockHolderNotice from "./components/LockHolderNotice";
 import MacDragStrip from "./layout/MacDragStrip";
 import MainWindow from "./layout/MainWindow";
 import { lockedAppMenu, publishAppMenu } from "./lib/appMenu";
@@ -124,9 +123,10 @@ export default function App() {
   // invisible and inert behind the lock screen (spec 6.4).
   const main = (!locked || hasTabs) && (
     <div className={locked ? "locked-background" : "main-wrap"}>
-      {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => setLockHolder(null)} />}
       <MainWindow
         locked={locked}
+        lockHolder={lockHolder}
+        onDismissLockHolder={() => setLockHolder(null)}
         onNewVault={() => setScreen({ kind: "create" })}
         onOpenVault={(path) => setScreen({ kind: "unlock", path })}
       />
