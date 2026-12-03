@@ -26,6 +26,20 @@ fn attr(raw: &str) -> String {
     quick_xml::escape::escape(clean.as_str()).replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
 }
 
+/// What the export writes for a name that [`clean_name`] empties (invisible characters only,
+/// saved before names were checked that way): the import takes no empty name.
+const NO_NAME: &str = "(ohne Namen)";
+
+/// A folder or session name as the export writes it: cleaned, and never empty.
+fn export_name(name: &str) -> String {
+    let clean = clean_name(name);
+    if clean.is_empty() {
+        NO_NAME.to_string()
+    } else {
+        clean
+    }
+}
+
 /// Case-insensitive, digit-aware order of two names, as the tree sorts them (the UI uses
 /// `localeCompare` with base sensitivity and numeric collation). Not a full Unicode
 /// collation: letters compare by their lowercase code point.
@@ -118,7 +132,7 @@ impl Emitter<'_> {
             return; // a parent loop in a damaged vault
         }
         let pad = "  ".repeat(depth);
-        let _ = write!(self.out, "{pad}<folder id=\"{}\" name=\"{}\"", f.id, attr(&clean_name(&f.name)));
+        let _ = write!(self.out, "{pad}<folder id=\"{}\" name=\"{}\"", f.id, attr(&export_name(&f.name)));
         if let Some(icon) = f.icon.as_deref().filter(|s| !s.is_empty()) {
             let _ = write!(self.out, " icon=\"{}\"", attr(icon));
         }
@@ -153,7 +167,7 @@ impl Emitter<'_> {
             self.out,
             "{pad}<session id=\"{}\" name=\"{}\" protocol=\"{}\"",
             s.id,
-            attr(&clean_name(&s.name)),
+            attr(&export_name(&s.name)),
             protocol_key(s.protocol)
         );
         // A serial session has no host and no port; the device is picked on connect. Only
@@ -582,6 +596,22 @@ mod tests {
         let again = svc.sessions_export_xml(None).unwrap();
         let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), again.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
         assert!(p.errors.is_empty() && (p.created, p.changed, p.unchanged) == (0, 0, 2), "{p:?}");
+    }
+
+    #[test]
+    fn a_name_that_cleans_to_nothing_exports_as_a_placeholder() {
+        // Saved before names were checked with `clean_name`: invisible characters only.
+        let mut d = VaultData::default();
+        d.folders = vec![folder(0xf, None, "\u{200B}", None, None)];
+        d.sessions = vec![session(1, Some(0xf), "\u{200B}\u{202E}", Protocol::Ssh, "h.example", 22, None, Auth::None)];
+        let xml = emit(&d, None);
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.created, 2, "{p:?}");
+        assert_eq!(xml.matches("name=\"(ohne Namen)\"").count(), 2, "{xml}");
     }
 
     #[test]

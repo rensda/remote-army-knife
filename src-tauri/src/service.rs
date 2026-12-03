@@ -1685,7 +1685,8 @@ impl VaultService {
         // Host and user name as the core stores them, whatever the editor trimmed already.
         let host = clean_name(&input.host);
         let username = input.username.as_deref().map(clean_name).filter(|u| !u.is_empty());
-        let valid = !input.name.trim().is_empty()
+        // A name of invisible characters only is no name (an export could not write it).
+        let valid = !clean_name(&input.name).is_empty()
             // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
             && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
             // a serial session has no host and no port: its port is picked per PC
@@ -1863,7 +1864,7 @@ impl VaultService {
         let id = opt_id(&id)?;
         let parent = opt_id(&parent_id)?;
         let name = name.trim().to_string();
-        if name.is_empty() {
+        if clean_name(&name).is_empty() {
             return Err(CommandError::invalid());
         }
         let folders = &self.vault()?.data.folders;
@@ -3820,6 +3821,16 @@ mod tests {
         f.svc.folder_save(Some(id), None, "A".into(), None, None).unwrap();
         let tree = f.svc.tree().unwrap();
         assert_eq!((tree.folders[0].icon.clone(), tree.folders[0].color.clone()), (None, None));
+    }
+
+    #[test]
+    fn a_name_of_invisible_characters_only_is_refused() {
+        // `clean_name` empties it; an export would write `name=""`, which no import takes.
+        let mut f = team();
+        assert_eq!(f.svc.session_save(ssh("\u{200B}")).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.folder_save(None, None, "\u{200B}".into(), None, None).unwrap_err().code, "input.invalid");
+        let tree = f.svc.tree().unwrap();
+        assert!(tree.sessions.is_empty() && tree.folders.is_empty());
     }
 
     #[test]
