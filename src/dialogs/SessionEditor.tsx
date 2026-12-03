@@ -652,30 +652,30 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </div>
             <div className="row">
               <div className="field grow">
-              <span>{t("editor.serial_parity")}</span>
-              <Segmented
-                value={line.parity}
-                onChange={(v) => setLine("parity", v)}
-                label={t("editor.serial_parity")}
-                options={[
-                { value: "none", label: t("editor.serial_parity_none") },
-                { value: "even", label: t("editor.serial_parity_even") },
-                { value: "odd", label: t("editor.serial_parity_odd") },
-                ]}
-              />
-            </div>
+                <span>{t("editor.serial_parity")}</span>
+                <Segmented
+                  value={line.parity}
+                  onChange={(v) => setLine("parity", v)}
+                  label={t("editor.serial_parity")}
+                  options={[
+                    { value: "none", label: t("editor.serial_parity_none") },
+                    { value: "even", label: t("editor.serial_parity_even") },
+                    { value: "odd", label: t("editor.serial_parity_odd") },
+                  ]}
+                />
+              </div>
               <div className="field grow">
-              <span>{t("editor.serial_stop_bits")}</span>
-              <Segmented
-                value={String(line.stopBits)}
-                onChange={(v) => setLine("stopBits", Number(v) as SerialLine["stopBits"])}
-                label={t("editor.serial_stop_bits")}
-                options={[
-                { value: "1", label: "1" },
-                { value: "2", label: "2" },
-                ]}
-              />
-            </div>
+                <span>{t("editor.serial_stop_bits")}</span>
+                <Segmented
+                  value={String(line.stopBits)}
+                  onChange={(v) => setLine("stopBits", Number(v) as SerialLine["stopBits"])}
+                  label={t("editor.serial_stop_bits")}
+                  options={[
+                    { value: "1", label: "1" },
+                    { value: "2", label: "2" },
+                  ]}
+                />
+              </div>
             </div>
             <div className="field">
               <span>{t("editor.serial_flow")}</span>
