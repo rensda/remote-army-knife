@@ -84,9 +84,168 @@ fn decode<const N: usize>(field: &str, text: &str) -> Result<[u8; N]> {
         .map_err(|_| anyhow!("key file field `{field}` has the wrong length"))
 }
 
+#[cfg(unix)]
+fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(windows)]
+use win::create_private_file;
+
+/// Windows: `CreateFileW(CREATE_NEW)` with a security descriptor that is protected (no
+/// inherited entries) and grants full access to the current user only.
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::FromRawHandle as _;
+    use std::path::Path;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// Closes a handle on drop.
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle is valid and owned by this guard; it is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Frees memory allocated by the system with `LocalAlloc` on drop.
+    struct LocalMem(*mut c_void);
+    impl Drop for LocalMem {
+        fn drop(&mut self) {
+            // SAFETY: the pointer came from a system API documented to need `LocalFree`.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// `sid` must point to a valid SID.
+    pub(super) fn sid_to_string(sid: *mut c_void) -> std::io::Result<String> {
+        let mut p: *mut u16 = null_mut();
+        // SAFETY: `sid` is valid per the contract; `p` is a valid out pointer.
+        if unsafe { ConvertSidToStringSidW(sid, &mut p) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _free = LocalMem(p.cast());
+        // SAFETY: on success `p` points to a NUL-terminated UTF-16 string.
+        let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
+        // SAFETY: `len` code units starting at `p` were just read.
+        Ok(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(p, len)
+        }))
+    }
+
+    /// SID string (`S-1-5-21-...`) of the user the process runs as.
+    pub(super) fn current_user_sid() -> std::io::Result<String> {
+        let mut tok: HANDLE = null_mut();
+        // SAFETY: the pseudo handle of the current process is always valid; `tok` is an out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _tok = Handle(tok);
+        let mut len = 0u32;
+        // SAFETY: a size query with a null buffer is the documented way to learn the length.
+        unsafe { GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut len) };
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // u64 elements keep the buffer aligned for TOKEN_USER.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` holds at least `len` bytes.
+        if unsafe { GetTokenInformation(tok, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the call succeeded, so `buf` starts with a valid, aligned TOKEN_USER.
+        let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        sid_to_string(sid)
+    }
+
+    pub(super) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+        let sddl: Vec<u16> = wide(format!("D:P(A;;FA;;;{})", current_user_sid()?).as_ref());
+        let mut sd: *mut c_void = null_mut();
+        // SAFETY: `sddl` is NUL-terminated; `sd` is a valid out pointer.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _sd = LocalMem(sd);
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let wpath = wide(path.as_os_str());
+        // SAFETY: `wpath` is NUL-terminated and `sa` (with the descriptor `sd`) outlives the call.
+        let h = unsafe {
+            CreateFileW(
+                wpath.as_ptr(),
+                FILE_GENERIC_WRITE,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `h` is a valid file handle that nothing else owns.
+        Ok(unsafe { std::fs::File::from_raw_handle(h) })
+    }
+}
+
 impl KeyFile {
     pub fn create(name: &str, password: &str, kdf: Kdf) -> Result<KeyFile> {
-        let seed = Zeroizing::new(random::<32>()?);
+        // Filled in place so no unwiped copy of the seed ever exists.
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed)
+            .map_err(|e| anyhow!("operating system RNG unavailable: {e}"))?;
         Self::create_from_seed(name, password, kdf, &seed)
     }
 
@@ -100,7 +259,7 @@ impl KeyFile {
         let salt = random::<16>()?;
         let nonce = random::<24>()?;
         let key = derive(password, &salt, &kdf)?;
-        let secret = XChaCha20Poly1305::new(&(*key).into())
+        let secret = XChaCha20Poly1305::new((&*key).into())
             .encrypt(
                 &XNonce::from(nonce),
                 Payload {
@@ -130,19 +289,16 @@ impl KeyFile {
         Ok(kf)
     }
 
-    /// Write the file; refuses to overwrite an existing key.
+    /// Write the file; refuses to overwrite an existing key. The file is private to the
+    /// current user from the moment it exists (no window with default permissions).
     pub fn save_new(&self, path: &Path) -> Result<()> {
         use std::io::Write as _;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
+            create_private_dirs(dir)?;
         }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .with_context(|| {
-                format!("cannot create {} (does it already exist?)", path.display())
-            })?;
+        let mut f = create_private_file(path).with_context(|| {
+            format!("cannot create {} (does it already exist?)", path.display())
+        })?;
         f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         f.write_all(b"\n")?;
         Ok(())
@@ -157,7 +313,7 @@ impl KeyFile {
             .decode(&self.secret)
             .context("key file field `secret` is not Base64")?;
         let key = derive(password, &salt, &self.kdf)?;
-        let seed = XChaCha20Poly1305::new(&(*key).into())
+        let seed = XChaCha20Poly1305::new((&*key).into())
             .decrypt(
                 &XNonce::from(nonce),
                 Payload {
@@ -214,6 +370,99 @@ mod tests {
                 .save_new(&dir.join(file))
                 .unwrap();
         }
+    }
+
+    fn tiny_key() -> KeyFile {
+        let kdf = Kdf {
+            m_kib: 8,
+            t: 1,
+            p: 1,
+        };
+        KeyFile::create("release", "twelve chars!", kdf).unwrap()
+    }
+
+    #[test]
+    fn key_file_is_private() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sub").join("k.enc");
+        let kf = tiny_key();
+        kf.save_new(&path).unwrap();
+        assert!(kf.save_new(&path).is_err(), "never overwrites");
+        assert!(KeyFile::load(&path).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
+        #[cfg(windows)]
+        assert_dacl_private(&path);
+    }
+
+    /// The DACL must be protected and hold exactly one ACE: full access for the current user.
+    #[cfg(windows)]
+    fn assert_dacl_private(path: &Path) {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+        use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+            DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        };
+        let wpath: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `wpath` is NUL-terminated; the out pointers are valid.
+        let rc = unsafe {
+            GetNamedSecurityInfoW(
+                wpath.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(rc, ERROR_SUCCESS);
+        assert!(!dacl.is_null(), "file has a DACL");
+        let mut control = 0u16;
+        let mut rev = 0u32;
+        // SAFETY: `sd` was returned by GetNamedSecurityInfoW.
+        assert_ne!(
+            unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut rev) },
+            0
+        );
+        assert_ne!(control & SE_DACL_PROTECTED, 0, "DACL must be protected");
+        // SAFETY: `dacl` points into `sd`, which is alive.
+        assert_eq!(unsafe { (*dacl).AceCount }, 1, "exactly one ACE");
+        let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: index 0 exists (AceCount is 1).
+        assert_ne!(unsafe { GetAce(dacl, 0, &mut ace) }, 0);
+        // SAFETY: `ace` points to a valid ACE header.
+        assert_eq!(
+            unsafe { (*ace.cast::<ACE_HEADER>()).AceType },
+            0, // ACCESS_ALLOWED_ACE_TYPE
+        );
+        // SAFETY: an allowed-type ACE has this layout; the SID starts at `SidStart`.
+        let sid = unsafe { std::ptr::addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart) };
+        let got = super::win::sid_to_string(sid.cast()).unwrap();
+        assert_eq!(got, super::win::current_user_sid().unwrap());
+        // SAFETY: `sd` was allocated by the system with LocalAlloc.
+        unsafe { LocalFree(sd) };
+    }
+
+    /// Compile-time guarantee that the signing key wipes itself on drop.
+    #[test]
+    fn signing_key_zeroizes_on_drop() {
+        fn assert_zod<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zod::<SigningKey>();
+        assert_zod::<Zeroizing<[u8; 32]>>();
+        // The cipher keeps its own copy of the derived key; it must wipe it too.
+        assert_zod::<XChaCha20Poly1305>();
     }
 
     #[test]

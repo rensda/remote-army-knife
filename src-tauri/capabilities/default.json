@@ -127,6 +127,7 @@
     "allow-update-install",
     "allow-update-cancel",
     "allow-update-open-page",
-    "allow-link-open"
+    "allow-link-open",
+    "allow-build-info"
   ]
 }

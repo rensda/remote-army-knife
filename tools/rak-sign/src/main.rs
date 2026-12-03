@@ -13,6 +13,8 @@
 
 mod cmd;
 mod keyfile;
+#[cfg(test)]
+mod legacy_v1;
 mod manifest;
 mod prompt;
 

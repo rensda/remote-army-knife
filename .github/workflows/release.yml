@@ -1,10 +1,10 @@
 name: Release
 
-# Builds the Windows and macOS release files from a v* tag on main, attests every file
+# Builds the Windows (x64 and ARM64) and macOS release files from a v* tag on main, attests every file
 # (build provenance, Sigstore) and creates a DRAFT release. Publishing and the update
 # signature happen locally (scripts/release-finish.ps1, rak-sign); no key reaches GitHub.
-# workflow_dispatch with dry_run (the default) builds both platforms but attests nothing
-# and creates no draft.
+# workflow_dispatch with dry_run (the default) builds all three platforms and runs the MSI
+# install acceptance, but attests nothing and creates no draft.
 #
 # Untrusted text (tag name, inputs) only reaches scripts through env:, never through an
 # expression inside run:. The tag format is checked before anything uses it.
@@ -40,6 +40,7 @@ jobs:
       version: ${{ steps.mode.outputs.version }}
       tag: ${{ steps.mode.outputs.tag }}
       windows_files: ${{ steps.mode.outputs.windows_files }}
+      windows_arm64_files: ${{ steps.mode.outputs.windows_arm64_files }}
       macos_files: ${{ steps.mode.outputs.macos_files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,7 +100,8 @@ jobs:
             echo "version=${tag#v}"
             # The release file names (no spaces); every later job checks against them.
             echo "windows_files=RAK_${v}_x64_de-DE.msi RAK_${v}_x64_en-US.msi RAK_${v}_x64_es-ES.msi RAK_${v}_x64_fr-FR.msi RAK_${v}_x64_it-IT.msi RAK_${v}_x64_portable.zip SHA256SUMS.txt sbom-npm.cdx.json sbom-rust.cdx.json"
-            echo "macos_files=RAK_${v}_universal.dmg SHA256SUMS-macos.txt sbom-rust-macos.cdx.json"
+            echo "windows_arm64_files=RAK_${v}_arm64_de-DE.msi RAK_${v}_arm64_en-US.msi RAK_${v}_arm64_es-ES.msi RAK_${v}_arm64_fr-FR.msi RAK_${v}_arm64_it-IT.msi RAK_${v}_arm64_portable.zip SHA256SUMS-arm64.txt sbom-rust-arm64.cdx.json"
+            echo "macos_files=RAK_${v}_arm64.dmg SHA256SUMS-macos.txt sbom-rust-macos.cdx.json"
           } >> "$GITHUB_OUTPUT"
           echo "mode: dry_run=$dry_run tag=$tag commit=$GITHUB_SHA"
       - name: Tag points at the commit being built
@@ -194,6 +196,112 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-windows-arm64:
+    needs:
+      - guard
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # The ring crate needs clang on ARM64 Windows. Later steps (bash too) see it via GITHUB_PATH.
+      - name: Make clang available
+        shell: pwsh
+        run: |
+          . scripts/use-clang.ps1
+          Use-Clang
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent (Get-Command clang).Source)
+      - name: Install pinned tools
+        shell: bash
+        run: bash scripts/install-ci-tools.sh tauri-cli cargo-audit cargo-deny cargo-cyclonedx
+      # release.ps1 runs npm ci and npm run check itself, and refuses a dirty tree.
+      - name: Build the release
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64
+      - name: Check the files and list their SHA-256
+        shell: bash
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_ARM64_FILES: ${{ needs.guard.outputs.windows_arm64_files }}
+        run: |
+          set -euo pipefail
+          dir="dist-release/$VERSION-arm64"
+          expected="$(printf '%s\n' $WINDOWS_ARM64_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c --strict SHA256SUMS-arm64.txt)
+          [ "$(wc -l < "$dir/SHA256SUMS-arm64.txt")" -eq 7 ]
+          {
+            echo "### Windows ARM64 release files $VERSION (SHA-256)"
+            echo
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo '```text'
+            (cd "$dir" && sha256sum -- *) | sed "s/ [*]/  /"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-arm64
+          path: dist-release/${{ needs.guard.outputs.version }}-arm64/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Install acceptance on the real release files (spec section 9, all steps). Runs in dry
+  # runs too; the draft depends on it.
+  accept-windows-arm64:
+    needs:
+      - guard
+      - build-windows
+      - build-windows-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: release-windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-arm64
+          path: release-windows-arm64
+      - name: Download the old 1.6.1 MSI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.6.1 --repo rensda/remote-army-knife --pattern RAK_1.6.1_x64_en-US.msi --dir "$env:RUNNER_TEMP\old-msi"
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
+      - name: Install acceptance
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/accept-windows-msi.ps1 `
+            -OldMsi "$env:RUNNER_TEMP\old-msi\RAK_1.6.1_x64_en-US.msi" `
+            -OldSha256 f7b2fcc14832970dc0cf224febcedf32551fd441274d2bb1ef7ce9f03c599296 `
+            -NewArm64Msi "release-windows-arm64\RAK_$($env:VERSION)_arm64_en-US.msi" `
+            -NewX64Msi "release-windows\RAK_$($env:VERSION)_x64_en-US.msi" `
+            -ExpectVersion $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: accept-logs
+          path: ${{ runner.temp }}/accept-logs
+          if-no-files-found: warn
+          retention-days: 14
+
   build-macos:
     needs:
       - guard
@@ -278,6 +386,40 @@ jobs:
         with:
           subject-path: release-windows/*
 
+  attest-windows-arm64:
+    needs:
+      - guard
+      - build-windows-arm64
+    if: needs.guard.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-arm64
+          path: release-windows-arm64
+      - name: Check the files
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          WINDOWS_ARM64_FILES: ${{ needs.guard.outputs.windows_arm64_files }}
+        run: |
+          set -euo pipefail
+          dir="release-windows-arm64"
+          expected="$(printf '%s\n' $WINDOWS_ARM64_FILES | LC_ALL=C sort)"
+          actual="$(ls -A "$dir" | LC_ALL=C sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c --strict SHA256SUMS-arm64.txt)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-windows-arm64/*
+
   attest-macos:
     needs:
       - guard
@@ -316,6 +458,8 @@ jobs:
     needs:
       - guard
       - attest-windows
+      - attest-windows-arm64
+      - accept-windows-arm64
       - attest-macos
     if: needs.guard.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
@@ -335,22 +479,28 @@ jobs:
           path: release/windows
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: release-windows-arm64
+          path: release/windows-arm64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: release-macos
           path: release/macos
-      - name: Check the 12 files
+      - name: Check the 20 files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+          WINDOWS_ARM64_FILES: ${{ needs.guard.outputs.windows_arm64_files }}
           MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
         run: |
           set -euo pipefail
-          expected="$({ printf 'windows/%s\n' $WINDOWS_FILES; printf 'macos/%s\n' $MACOS_FILES; } | LC_ALL=C sort)"
-          actual="$(cd release && find . -mindepth 1 | sed 's|^\./||' | grep -v -x -e windows -e macos | LC_ALL=C sort)"
+          expected="$({ printf 'windows/%s\n' $WINDOWS_FILES; printf 'windows-arm64/%s\n' $WINDOWS_ARM64_FILES; printf 'macos/%s\n' $MACOS_FILES; } | LC_ALL=C sort)"
+          actual="$(cd release && find . -mindepth 1 | sed 's|^\./||' | grep -v -x -e windows -e windows-arm64 -e macos | LC_ALL=C sort)"
           if [ "$expected" != "$actual" ]; then
             printf 'unexpected files:\n%s\n' "$actual" >&2
             exit 1
           fi
           (cd release/windows && sha256sum -c --strict SHA256SUMS.txt)
+          (cd release/windows-arm64 && sha256sum -c --strict SHA256SUMS-arm64.txt)
           (cd release/macos && sha256sum -c --strict SHA256SUMS-macos.txt)
       - name: Tag still points at the built commit
         env:
@@ -390,6 +540,6 @@ jobs:
           VERSION: ${{ needs.guard.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" --draft --verify-tag --title "RAK $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" release/windows/* release/macos/*
+          gh release create "$TAG" --draft --verify-tag --title "RAK $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" release/windows/* release/windows-arm64/* release/macos/*
           echo "### Draft release $TAG created" >> "$GITHUB_STEP_SUMMARY"
           echo "Run scripts/release-finish.ps1 locally to verify, sign and publish." >> "$GITHUB_STEP_SUMMARY"

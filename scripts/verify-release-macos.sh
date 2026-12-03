@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks a release folder made by release-macos.sh:
-#  - RAK_<v>_universal.dmg, sbom-rust-macos.cdx.json and SHA256SUMS-macos.txt exist;
+#  - RAK_<v>_arm64.dmg, sbom-rust-macos.cdx.json and SHA256SUMS-macos.txt exist;
 #  - SHA256SUMS-macos.txt lists every other file, and every hash matches;
-#  - the app inside the DMG is ad-hoc signed and universal (x86_64 + arm64);
+#  - the app inside the DMG is ad-hoc signed and arm64 only;
 #  - its signature has the Hardened Runtime and no weakening entitlement
 #    (check-macos-signature.sh).
 # Usage: verify-release-macos.sh <folder> [--skip-dmg-checks]
@@ -19,8 +19,11 @@ problems=()
 add() { problems+=("$1"); }
 
 dmg=""
-for f in "$dir"/RAK_*_universal.dmg; do [ -f "$f" ] && dmg="$f" && break; done
-[ -n "$dmg" ] || add "DMG missing: RAK_<version>_universal.dmg"
+for f in "$dir"/RAK_*_arm64.dmg; do [ -f "$f" ] && dmg="$f" && break; done
+[ -n "$dmg" ] || add "DMG missing: RAK_<version>_arm64.dmg"
+for f in "$dir"/RAK_*_universal.dmg; do
+  [ -f "$f" ] && add "universal DMG not allowed (Apple Silicon only): $(basename "$f")"
+done
 [ -f "$dir/sbom-rust-macos.cdx.json" ] || add "sbom-rust-macos.cdx.json missing"
 
 # --- checksums ---------------------------------------------------------------
@@ -75,9 +78,7 @@ if [ "$skip_dmg" -eq 0 ] && [ -n "$dmg" ]; then
         add "binary missing: Contents/MacOS/RAK"
       else
         archs="$(lipo -archs "$bin" 2>&1)"
-        for a in x86_64 arm64; do
-          [[ " $archs " == *" $a "* ]] || add "binary lacks architecture $a (has: $archs)"
-        done
+        [ "$archs" = "arm64" ] || add "binary must be arm64 only (has: $archs)"
       fi
     fi
   else

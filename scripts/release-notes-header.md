@@ -1,21 +1,34 @@
-**RAK – Remote Army Knife {{version}}** for Windows 10/11 (x64) and macOS: SSH, Telnet, SCP/SFTP, RDP and VNC in one app, with an encrypted vault for your connections.
+**RAK – Remote Army Knife {{version}}** for Windows 10/11 (x64), Windows 11 (ARM64) and macOS (Apple Silicon): SSH, Telnet, SCP/SFTP, RDP and VNC in one app, with an encrypted vault for your connections.
 
-## Download (Windows)
+## Download (Windows x64)
 
 | File | What it is |
 |------|------------|
 | `RAK_{{version}}_x64_de-DE.msi` (also `en-US`, `fr-FR`, `es-ES`, `it-IT`) | Installer in your language |
 | `RAK_{{version}}_x64_portable.zip` | Unzip anywhere (also a USB stick), no installation |
-| `SHA256SUMS.txt` | Checksums of the Windows files |
+| `SHA256SUMS.txt` | Checksums of the Windows x64 files |
 | `sbom-rust.cdx.json`, `sbom-npm.cdx.json` | Software bill of materials (CycloneDX) |
 
-## Download (macOS)
+## Download (Windows ARM64)
+
+For Windows 11 on ARM PCs. An x64 RAK 1.7 or newer on such a PC switches to this native version with its next update; RAK 1.4 to 1.6 first update to x64 {{version}} (or install the ARM64 MSI by hand).
 
 | File | What it is |
 |------|------------|
-| `RAK_{{version}}_universal.dmg` | Apple Silicon and Intel; open it and drag Remote Army Knife to Applications |
+| `RAK_{{version}}_arm64_de-DE.msi` (also `en-US`, `fr-FR`, `es-ES`, `it-IT`) | Installer in your language |
+| `RAK_{{version}}_arm64_portable.zip` | Unzip anywhere (also a USB stick), no installation |
+| `SHA256SUMS-arm64.txt` | Checksums of the Windows ARM64 files |
+| `sbom-rust-arm64.cdx.json` | Software bill of materials (CycloneDX) |
+
+## Download (macOS, Apple Silicon)
+
+| File | What it is |
+|------|------------|
+| `RAK_{{version}}_arm64.dmg` | Open it and drag Remote Army Knife to Applications (macOS 11 or newer) |
 | `SHA256SUMS-macos.txt` | Checksums of the macOS files |
 | `sbom-rust-macos.cdx.json` | Software bill of materials (CycloneDX) |
+
+**Intel Macs:** 1.6.1 is the last version ([release 1.6.1](https://github.com/rensda/remote-army-knife/releases/tag/v1.6.1)).
 
 ## Update signature
 
@@ -29,4 +42,4 @@
 Get-FileHash .\RAK_{{version}}_x64_de-DE.msi -Algorithm SHA256
 ```
 
-The hash must equal the line for that file in `SHA256SUMS.txt`.
+The hash must equal the line for that file in `SHA256SUMS.txt` (x64), `SHA256SUMS-arm64.txt` (ARM64) or `SHA256SUMS-macos.txt` (macOS: `shasum -a 256`).

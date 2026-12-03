@@ -1,13 +1,11 @@
 //! The three subcommands.
 
 use crate::keyfile::{Kdf, KeyFile, KEY_NAMES};
-use crate::manifest::{build_manifest, sha256_file};
+use crate::manifest::{build_manifest, legacy_assets_ok, sha256_file};
 use crate::prompt::Prompt;
 use anyhow::{anyhow, bail, Context, Result};
-use rm_update::{sign_manifest, verify_manifest, AssetKind};
+use rm_update::{sign_manifest, verify_manifest, AssetKind, Manifest};
 use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
-
 pub struct SignOpts {
     pub version: String,
     pub key: PathBuf,
@@ -37,11 +35,11 @@ pub fn keygen(name: &str, out: &Path, p: &mut dyn Prompt, kdf: Kdf) -> Result<()
             out.display()
         );
     }
-    let pw = Zeroizing::new(p.password("Neues Passwort fuer den Schluessel"));
+    let pw = p.password("Neues Passwort fuer den Schluessel")?;
     if pw.chars().count() < MIN_PASSWORD_CHARS {
         bail!("password must have at least {MIN_PASSWORD_CHARS} characters");
     }
-    let again = Zeroizing::new(p.password("Passwort wiederholen"));
+    let again = p.password("Passwort wiederholen")?;
     if *pw != *again {
         bail!("the two passwords differ");
     }
@@ -56,12 +54,21 @@ pub fn keygen(name: &str, out: &Path, p: &mut dyn Prompt, kdf: Kdf) -> Result<()
 }
 
 pub fn sign(o: &SignOpts, p: &mut dyn Prompt) -> Result<()> {
-    let tag = format!("v{}", o.version);
     // Everything that can be checked without the password is checked first.
     let m = build_manifest(&o.version, &o.dist, o.windows_only)?;
-    if let Some(dmg) = m.assets.iter().find(|a| a.kind == AssetKind::MacosDmg) {
+    sign_built(o, &m, p)
+}
+
+/// The rest of `sign`, for an already built manifest (split out so tests can feed one the
+/// builder would never produce).
+fn sign_built(o: &SignOpts, m: &Manifest, p: &mut dyn Prompt) -> Result<()> {
+    let tag = format!("v{}", o.version);
+    if !legacy_assets_ok(m) {
+        bail!("the legacy `assets` list must hold only x64 Windows files; nothing signed");
+    }
+    if let Some(dmg) = m.files.iter().find(|a| a.kind == AssetKind::MacosDmg) {
         let q = format!(
-            "{}\n  SHA-256: {}\nStimmt dieser Wert mit dem überein, den der Mac nach dem Build angezeigt hat? (ja/nein)",
+            "{}\n  SHA-256: {}\nStimmt dieser Wert mit der Zeile \u{201e}DMG SHA-256\u{201c} im Log des Jobs build-macos des Release-Laufs überein? (ja/nein)",
             dmg.name, dmg.sha256
         );
         if !p.confirm(&q) {
@@ -69,10 +76,10 @@ pub fn sign(o: &SignOpts, p: &mut dyn Prompt) -> Result<()> {
         }
     }
     let kf = KeyFile::load(&o.key)?;
-    let pw = Zeroizing::new(p.password(&format!("Passwort fuer den Schluessel `{}`", kf.name)));
+    let pw = p.password(&format!("Passwort fuer den Schluessel `{}`", kf.name))?;
     let sk = kf.unlock(&pw)?;
 
-    let mut bytes = serde_json::to_vec_pretty(&m)?;
+    let mut bytes = serde_json::to_vec_pretty(m)?;
     bytes.push(b'\n');
     let sig = sign_manifest(&bytes, &sk);
 
@@ -93,13 +100,57 @@ pub fn sign(o: &SignOpts, p: &mut dyn Prompt) -> Result<()> {
 
     let dir = o.dist.join(&o.version);
     let (mp, sp) = (dir.join(MANIFEST_NAME), dir.join(SIG_NAME));
-    std::fs::write(&mp, &bytes).with_context(|| format!("cannot write {}", mp.display()))?;
-    if let Err(e) = std::fs::write(&sp, format!("{sig}\n")) {
-        let _ = std::fs::remove_file(&mp);
-        return Err(anyhow!(e).context(format!("cannot write {}", sp.display())));
-    }
+    let sig_line = format!("{sig}\n");
+    write_atomic(
+        &dir,
+        &[(MANIFEST_NAME, &bytes), (SIG_NAME, sig_line.as_bytes())],
+    )?;
     println!("Wrote {} and {}", mp.display(), sp.display());
     Ok(())
+}
+
+/// Writes all `files` into `dir` so that either all of them exist afterwards or none of
+/// the ones this call touched: each goes to `<name>.tmp` first (`create_new`, so a stale
+/// `.tmp` from a crash is reported, never overwritten or deleted), then they are renamed
+/// in order. On any failure every `.tmp` and every already renamed target of this call is
+/// removed.
+fn write_atomic(dir: &Path, files: &[(&str, &[u8])]) -> Result<()> {
+    use std::io::Write as _;
+    let mut tmps: Vec<PathBuf> = Vec::new();
+    let mut renamed: Vec<PathBuf> = Vec::new();
+    let mut run = || -> Result<()> {
+        for (name, data) in files {
+            let tmp = dir.join(format!("{name}.tmp"));
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .with_context(|| {
+                    format!(
+                        "cannot create {} (a leftover from an earlier run? remove it)",
+                        tmp.display()
+                    )
+                })?;
+            tmps.push(tmp.clone());
+            f.write_all(data)
+                .and_then(|()| f.sync_all())
+                .with_context(|| format!("cannot write {}", tmp.display()))?;
+        }
+        for ((name, _), tmp) in files.iter().zip(&tmps) {
+            let target = dir.join(name);
+            std::fs::rename(tmp, &target)
+                .with_context(|| format!("cannot write {}", target.display()))?;
+            renamed.push(target);
+        }
+        Ok(())
+    };
+    let result = run();
+    if result.is_err() {
+        for t in tmps.iter().chain(&renamed) {
+            let _ = std::fs::remove_file(t);
+        }
+    }
+    result
 }
 
 /// Check a release folder as the updater will: signature against the embedded keys,
@@ -110,7 +161,7 @@ pub fn verify(dir: &Path, tag: &str) -> Result<()> {
     let running = semver::Version::new(0, 0, 0);
     let m = verify_manifest(&bytes, &sig, &embedded_public_keys(), tag, &running)
         .map_err(|e| anyhow!("manifest rejected: {e}"))?;
-    for a in &m.assets {
+    for a in &m.files {
         let path = dir.join(&a.name);
         if !path.is_file() {
             println!("  {}: not in this folder, not checked", a.name);
@@ -129,7 +180,7 @@ pub fn verify(dir: &Path, tag: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prompt::Scripted;
-    use rm_update::{verify_manifest, AssetKind};
+    use rm_update::{verify_manifest, Arch, AssetKind};
     use sha2::{Digest, Sha256};
     use std::fs;
 
@@ -173,40 +224,48 @@ mod tests {
         }
     }
 
+    /// Writes fake release files plus a SUMS file into `dir`; returns nothing.
+    fn write_release(dir: &Path, names: &[String], sums_name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        let mut sums = String::new();
+        for n in names {
+            let bytes = format!("content of {n}").into_bytes();
+            fs::write(dir.join(n), &bytes).unwrap();
+            sums += &format!("{}  {n}\n", sha(&bytes));
+        }
+        let sbom = format!("sbom-{sums_name}.json");
+        fs::write(dir.join(&sbom), b"{}").unwrap();
+        sums += &format!("{}  {sbom}\n", sha(b"{}"));
+        fs::write(dir.join(sums_name), sums).unwrap();
+    }
+
+    fn win_names(arch: &str) -> Vec<String> {
+        let mut names: Vec<String> = LANGS
+            .iter()
+            .map(|l| format!("RAK_9.9.9_{arch}_{l}.msi"))
+            .collect();
+        names.push(format!("RAK_9.9.9_{arch}_portable.zip"));
+        names
+    }
+
     fn fixture(with_mac: bool) -> Fx {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        let win = root.join("dist-release/9.9.9");
-        let mac = root.join("dist-release/9.9.9-macos");
-        fs::create_dir_all(&win).unwrap();
-        let mut sums = String::new();
-        let mut names: Vec<String> = LANGS
-            .iter()
-            .map(|l| format!("RAK_9.9.9_x64_{l}.msi"))
-            .collect();
-        names.push("RAK_9.9.9_x64_portable.zip".into());
-        for n in &names {
-            let bytes = format!("content of {n}").into_bytes();
-            fs::write(win.join(n), &bytes).unwrap();
-            sums += &format!("{}  {n}\n", sha(&bytes));
-        }
-        fs::write(win.join("sbom-9.9.9.json"), b"{}").unwrap();
-        sums += &format!("{}  sbom-9.9.9.json\n", sha(b"{}"));
-        fs::write(win.join("SHA256SUMS.txt"), sums).unwrap();
-        let dmg = b"dmg bytes".to_vec();
+        let d = root.join("dist-release");
+        write_release(&d.join("9.9.9"), &win_names("x64"), "SHA256SUMS.txt");
+        write_release(
+            &d.join("9.9.9-arm64"),
+            &win_names("arm64"),
+            "SHA256SUMS-arm64.txt",
+        );
+        let dmg = b"content of RAK_9.9.9_arm64.dmg".to_vec();
         let dmg_sha = sha(&dmg);
         if with_mac {
-            fs::create_dir_all(&mac).unwrap();
-            fs::write(mac.join("RAK_9.9.9_universal.dmg"), &dmg).unwrap();
-            fs::write(mac.join("sbom-macos.json"), b"[]").unwrap();
-            fs::write(
-                mac.join("SHA256SUMS-macos.txt"),
-                format!(
-                    "{dmg_sha}  RAK_9.9.9_universal.dmg\n{}  sbom-macos.json\n",
-                    sha(b"[]")
-                ),
-            )
-            .unwrap();
+            write_release(
+                &d.join("9.9.9-macos"),
+                &["RAK_9.9.9_arm64.dmg".to_string()],
+                "SHA256SUMS-macos.txt",
+            );
         }
         fs::write(
             root.join("CHANGELOG.md"),
@@ -243,34 +302,40 @@ mod tests {
             &semver::Version::new(9, 9, 8),
         )
         .unwrap();
-        assert_eq!(m.assets.len(), 7);
+        assert_eq!(m.format, 2);
+        assert_eq!(m.assets.len(), 6);
+        assert_eq!(m.files.len(), 13);
         assert_eq!(m.released, "2026-12-15");
         assert_eq!(m.notes, "First line.\nSecond line.");
-        let msi_langs: Vec<_> = m
-            .assets
+        let arm_msis: Vec<_> = m
+            .files
             .iter()
-            .filter(|a| a.kind == AssetKind::WindowsMsi)
-            .map(|a| a.lang.clone().unwrap())
+            .filter(|f| f.kind == AssetKind::WindowsMsi && f.arch == Arch::Arm64)
             .collect();
-        assert_eq!(msi_langs.len(), 5);
+        assert_eq!(arm_msis.len(), 5);
         for l in LANGS {
-            assert!(msi_langs.contains(&l.to_string()), "{l}");
-        }
-        assert_eq!(
-            m.assets
+            let f = arm_msis
                 .iter()
-                .filter(|a| a.kind == AssetKind::WindowsPortable)
-                .count(),
-            1
-        );
-        let dmg = m
-            .assets
+                .find(|f| f.lang.as_deref() == Some(l))
+                .unwrap_or_else(|| panic!("no arm64 MSI for {l}"));
+            assert_eq!(f.name, format!("RAK_9.9.9_arm64_{l}.msi"));
+        }
+        let arm_zip = m
+            .files
             .iter()
-            .find(|a| a.kind == AssetKind::MacosDmg)
+            .find(|f| f.kind == AssetKind::WindowsPortable && f.arch == Arch::Arm64)
             .unwrap();
-        assert_eq!(dmg.name, "RAK_9.9.9_universal.dmg");
-        assert_eq!(dmg.sha256, f.dmg_sha);
-        assert_eq!(dmg.size, 9);
+        assert_eq!(arm_zip.name, "RAK_9.9.9_arm64_portable.zip");
+        let dmgs: Vec<_> = m
+            .files
+            .iter()
+            .filter(|f| f.kind == AssetKind::MacosDmg)
+            .collect();
+        assert_eq!(dmgs.len(), 1);
+        assert_eq!(dmgs[0].arch, Arch::Arm64);
+        assert_eq!(dmgs[0].name, "RAK_9.9.9_arm64.dmg");
+        assert_eq!(dmgs[0].sha256, f.dmg_sha);
+        assert_eq!(dmgs[0].size, 30);
         assert!(bytes.ends_with(b"\n"));
         // the verify subcommand uses the embedded release keys, not the test keys signed with here
         assert!(verify(&f.out(), "v9.9.9").is_err());
@@ -294,7 +359,7 @@ mod tests {
         assert!(p
             .questions
             .iter()
-            .any(|q| q.contains("Stimmt dieser Wert mit dem")));
+            .any(|q| q.contains("\u{201e}DMG SHA-256\u{201c}")));
         assert!(!f.out().join("update-manifest.json").exists());
         assert!(!f.out().join("update-manifest.json.sig").exists());
     }
@@ -306,6 +371,7 @@ mod tests {
         assert!(format!("{err:#}").contains("--windows-only"), "{err:#}");
         let m = build_manifest("9.9.9", &f.dist(), true).unwrap();
         assert_eq!(m.assets.len(), 6);
+        assert_eq!(m.files.len(), 12);
         let mut p = Scripted::new(&[PW], true);
         sign(&f.opts(true), &mut p).unwrap();
         assert!(p.questions.is_empty(), "no DMG, nothing to confirm");
@@ -316,11 +382,16 @@ mod tests {
     fn sbom_and_sums_files_are_not_assets() {
         let f = fixture(true);
         let m = build_manifest("9.9.9", &f.dist(), false).unwrap();
-        for a in &m.assets {
-            assert!(!a.name.starts_with("sbom"), "{}", a.name);
-            assert!(!a.name.starts_with("SHA256SUMS"), "{}", a.name);
+        for a in m
+            .files
+            .iter()
+            .map(|f| &f.name)
+            .chain(m.assets.iter().map(|a| &a.name))
+        {
+            assert!(!a.starts_with("sbom"), "{a}");
+            assert!(!a.starts_with("SHA256SUMS"), "{a}");
         }
-        assert_eq!(m.assets.len(), 7);
+        assert_eq!(m.files.len(), 13);
     }
 
     #[test]
@@ -346,6 +417,150 @@ mod tests {
         fs::write(&sums, s).unwrap();
         fs::write(f.out().join("RAK_9.9.9_x64_xx-XX.msi"), b"x").unwrap();
         assert!(build_manifest("9.9.9", &f.dist(), false).is_err());
+    }
+
+    #[test]
+    fn missing_arm64_folder_is_an_error() {
+        let f = fixture(true);
+        fs::remove_dir_all(f.dist().join("9.9.9-arm64")).unwrap();
+        for windows_only in [false, true] {
+            let err = build_manifest("9.9.9", &f.dist(), windows_only).unwrap_err();
+            assert!(format!("{err:#}").contains("ARM64"), "{err:#}");
+        }
+        let mut p = Scripted::new(&[PW], true);
+        assert!(sign(&f.opts(false), &mut p).is_err());
+        assert!(!f.out().join("update-manifest.json").exists());
+    }
+
+    #[test]
+    fn universal_dmg_is_an_error() {
+        let f = fixture(true);
+        let mac = f.dist().join("9.9.9-macos");
+        fs::write(mac.join("RAK_9.9.9_universal.dmg"), b"u").unwrap();
+        let sums = mac.join("SHA256SUMS-macos.txt");
+        let mut s = fs::read_to_string(&sums).unwrap();
+        s += &format!("{}  RAK_9.9.9_universal.dmg\n", sha(b"u"));
+        fs::write(&sums, s).unwrap();
+        let err = build_manifest("9.9.9", &f.dist(), false).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("RAK_9.9.9_universal.dmg"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn legacy_reader_sees_only_x64_files() {
+        use crate::legacy_v1 as old;
+        let f = fixture(true);
+        let mut p = Scripted::new(&[PW], true);
+        sign(&f.opts(false), &mut p).unwrap();
+        let bytes = fs::read(f.out().join("update-manifest.json")).unwrap();
+
+        let m: old::Manifest = serde_json::from_slice(&bytes).expect("1.6.1 must parse format 2");
+        assert_eq!(m.assets.len(), 6);
+        for (ui, want) in [
+            ("de", "de-DE"),
+            ("fr", "fr-FR"),
+            ("es", "es-ES"),
+            ("it", "it-IT"),
+            ("en", "en-US"),
+            ("pt", "en-US"),
+        ] {
+            let a = old::select_asset(&m, old::Platform::WindowsInstalled, ui)
+                .unwrap_or_else(|| panic!("no asset for {ui}"));
+            assert_eq!(a.name, format!("RAK_9.9.9_x64_{want}.msi"));
+        }
+        assert!(old::select_asset(&m, old::Platform::Macos, "en").is_none());
+        assert!(old::select_asset(&m, old::Platform::WindowsPortable, "en").is_none());
+        for a in &m.assets {
+            assert!(!a.name.contains("arm64"), "{}", a.name);
+            assert!(!a.name.contains(".dmg"), "{}", a.name);
+        }
+    }
+
+    #[test]
+    fn legacy_list_invariant_blocks_signing() {
+        let f = fixture(true);
+        let mut m = build_manifest("9.9.9", &f.dist(), false).unwrap();
+        assert!(legacy_assets_ok(&m));
+        let arm = m.files.iter().find(|x| x.arch == Arch::Arm64).unwrap();
+        m.assets.push(rm_update::Asset {
+            name: arm.name.clone(),
+            kind: arm.kind,
+            lang: arm.lang.clone(),
+            size: arm.size,
+            sha256: arm.sha256.clone(),
+        });
+        assert!(!legacy_assets_ok(&m));
+        let mut p = Scripted::new(&[PW], true);
+        let err = sign_built(&f.opts(false), &m, &mut p).unwrap_err();
+        assert!(format!("{err:#}").contains("legacy"), "{err:#}");
+        assert_eq!(p.passwords.len(), 1, "the password must not be asked");
+        assert!(p.questions.is_empty(), "no question before the invariant");
+        assert!(!f.out().join("update-manifest.json").exists());
+        assert!(!f.out().join("update-manifest.json.sig").exists());
+
+        let mut dmg_in_assets = build_manifest("9.9.9", &f.dist(), false).unwrap();
+        dmg_in_assets.assets[0].kind = AssetKind::MacosDmg;
+        assert!(!legacy_assets_ok(&dmg_in_assets));
+    }
+
+    #[test]
+    fn terminal_read_error_signs_nothing() {
+        let f = fixture(true);
+        let mut p = Scripted::new(&[PW], true);
+        p.password_error = true;
+        assert!(sign(&f.opts(false), &mut p).is_err());
+        assert!(!f.out().join("update-manifest.json").exists());
+        assert!(!f.out().join("update-manifest.json.sig").exists());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("k.enc");
+        let mut p = Scripted::new(&["twelve chars!"], true);
+        p.password_error = true;
+        assert!(keygen("release", &out, &mut p, FAST).is_err());
+        assert!(!out.exists());
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn write_atomic_leaves_nothing_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // the second target exists as a folder, so its rename fails after the first succeeded
+        fs::create_dir(dir.join(SIG_NAME)).unwrap();
+        let err = write_atomic(dir, &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap_err();
+        assert!(format!("{err:#}").contains(SIG_NAME), "{err:#}");
+        assert_eq!(names_in(dir), vec![SIG_NAME.to_string()]);
+
+        // a stale .tmp is reported and left alone; nothing else is created
+        let tmp2 = tempfile::tempdir().unwrap();
+        let d2 = tmp2.path();
+        fs::write(d2.join(format!("{SIG_NAME}.tmp")), b"stale").unwrap();
+        let err = write_atomic(d2, &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap_err();
+        assert!(format!("{err:#}").contains(".tmp"), "{err:#}");
+        assert_eq!(names_in(d2), vec![format!("{SIG_NAME}.tmp")]);
+        assert_eq!(
+            fs::read(d2.join(format!("{SIG_NAME}.tmp"))).unwrap(),
+            b"stale"
+        );
+
+        // success leaves exactly the targets
+        let tmp3 = tempfile::tempdir().unwrap();
+        write_atomic(tmp3.path(), &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap();
+        assert_eq!(
+            names_in(tmp3.path()),
+            vec![MANIFEST_NAME.to_string(), SIG_NAME.to_string()]
+        );
+        assert_eq!(fs::read(tmp3.path().join(SIG_NAME)).unwrap(), b"s");
     }
 
     #[test]

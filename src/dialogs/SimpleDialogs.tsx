@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import QrCode from "../components/QrCode";
 import { FEEDBACK_MAIL, SUPPORT_URL } from "../lib/contact";
 import { api, ApiError } from "../api";
@@ -253,18 +252,12 @@ const APP_NAME = "RAK – Remote Army Knife";
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [version, setVersion] = useState("");
-  // The core sets the window title; a test build (update-test) adds "TEST-BUILD (Updates)".
-  const [name, setName] = useState(APP_NAME);
+  // The core knows whether this is a test build (update-test feature).
+  const [testBuild, setTestBuild] = useState(false);
+  const name = testBuild ? `${APP_NAME} – TEST-BUILD (Updates)` : APP_NAME;
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("?"));
-    try {
-      getCurrentWindow()
-        .title()
-        .then((title) => title.startsWith(APP_NAME) && setName(title))
-        .catch(() => {});
-    } catch {
-      // no window API (tests without a mock)
-    }
+    api.buildInfo().then((b) => setTestBuild(b.testBuild)).catch(() => {});
   }, []);
   return (
     <Modal title={t("about.title")} onClose={onClose} width={440}>

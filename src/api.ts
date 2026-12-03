@@ -36,6 +36,7 @@ import type {
   TargetChange,
   TargetDto,
   UpdateCheck,
+  BuildInfo,
 } from "./types";
 
 /** `vault.rolled_back`: the file's revision, the newest revision this PC saw, and whether the
@@ -351,6 +352,7 @@ export const api = {
   updateInstall: () => call<void>("update_install"),
   updateCancel: () => call<void>("update_cancel"),
   updateOpenPage: () => call<void>("update_open_page"),
+  buildInfo: () => call<BuildInfo>("build_info"),
 
   /** The only way the page opens a link: the core checks it (and asks first for an OSC 8 link). `true`: opened. */
   linkOpen: (kind: "support" | "feature_request" | "terminal" | "terminal_osc8", url?: string) =>

@@ -1366,6 +1366,7 @@ pub async fn update_check(state: State<'_, AppState>, manual: bool) -> Res<crate
                 released: None,
                 notes: None,
                 action: None,
+                file: None,
             },
             manual,
         ),
@@ -1456,6 +1457,19 @@ pub async fn link_open(app: AppHandle, window: tauri::Window, kind: crate::links
     };
     tauri_plugin_opener::open_url(target, None::<&str>).map_err(|_| CommandError::new("unknown"))?;
     Ok(true)
+}
+
+/// Build facts for the UI.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    /// A test build (`update-test`: local update server, test keys).
+    pub test_build: bool,
+}
+
+#[tauri::command]
+pub fn build_info() -> Res<BuildInfo> {
+    Ok(BuildInfo { test_build: cfg!(feature = "update-test") })
 }
 
 // ----- SSH ------------------------------------------------------------------------------

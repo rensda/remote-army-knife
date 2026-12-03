@@ -1,4 +1,4 @@
-//! Update manifest format, signature check, version rule and asset choice.
+//! Update manifest format 2, signature check, version rule and file choice.
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -8,6 +8,12 @@ pub mod keys;
 
 /// Product identifier every manifest must carry.
 pub const PRODUCT: &str = "app.rak.remote-army-knife";
+/// Manifest format this reader understands.
+///
+/// Stability: later formats must never remove or retype fields of `Manifest`, `Asset` or `File`,
+/// only add optional ones (`#[serde(default)]`). A 1.7 client rejects the whole manifest when a
+/// required field is missing, even when `format` is above this value, where it should show a link.
+pub const FORMAT: u32 = 2;
 pub const MAX_MANIFEST_BYTES: usize = 65536;
 pub const MAX_SIG_BYTES: usize = 1024;
 pub const MAX_ASSETS: usize = 64;
@@ -20,7 +26,11 @@ pub struct Manifest {
     pub version: String,
     pub released: String,
     pub notes: String,
+    /// Legacy list for 1.4-1.6 readers.
+    #[serde(default)]
     pub assets: Vec<Asset>,
+    #[serde(default)]
+    pub files: Vec<File>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -39,6 +49,36 @@ pub enum AssetKind {
     WindowsMsi,
     WindowsPortable,
     MacosDmg,
+    /// A kind this reader does not know; the selection skips it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// CPU architecture of a release file or of the machine.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Arch {
+    X64,
+    Arm64,
+    /// An architecture this reader does not know; the selection skips it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One release file with its architecture (format 2 `files` list).
+///
+/// Stability: never remove or retype these fields in later formats, only add optional ones
+/// (`#[serde(default)]`); a 1.7 client rejects the whole manifest when a required field is
+/// missing, even when `format` is above 2, where it should show a link.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct File {
+    pub name: String,
+    pub kind: AssetKind,
+    pub arch: Arch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -76,9 +116,14 @@ pub fn verify_manifest(
     if bytes.len() > MAX_MANIFEST_BYTES || sig_b64.len() > MAX_SIG_BYTES {
         return Err(UpdateError::TooLarge);
     }
-    let sig_text = std::str::from_utf8(sig_b64).map_err(|_| UpdateError::BadSignature)?;
+    // Exactly 88 Base64 characters, optionally followed by one newline.
+    let sig_text = match sig_b64.len() {
+        88 => sig_b64,
+        89 if sig_b64[88] == b'\n' => &sig_b64[..88],
+        _ => return Err(UpdateError::BadSignature),
+    };
     let sig_raw = base64::engine::general_purpose::STANDARD
-        .decode(sig_text.trim())
+        .decode(sig_text)
         .map_err(|_| UpdateError::BadSignature)?;
     let sig = Signature::from_slice(&sig_raw).map_err(|_| UpdateError::BadSignature)?;
     let ok = keys
@@ -90,7 +135,10 @@ pub fn verify_manifest(
         return Err(UpdateError::BadSignature);
     }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|_| UpdateError::Malformed)?;
-    if m.assets.len() > MAX_ASSETS {
+    if m.format < FORMAT {
+        return Err(UpdateError::Malformed);
+    }
+    if m.assets.len() > MAX_ASSETS || m.files.len() > MAX_ASSETS {
         return Err(UpdateError::TooLarge);
     }
     if m.product != PRODUCT {
@@ -135,17 +183,48 @@ pub fn msi_lang(ui_lang: &str) -> &'static str {
     }
 }
 
-/// Pick the asset to install. `None` for the portable build (link only).
-pub fn select_asset<'a>(m: &'a Manifest, platform: Platform, ui_lang: &str) -> Option<&'a Asset> {
+/// Pick the file for this mode and the machine's native CPU. Only an Arm64
+/// machine may fall back to x64 files (they run emulated); an x64 machine
+/// never gets an arm64 file. `None` for another format, an unknown CPU, or
+/// when nothing fits (the caller then offers the release link only).
+pub fn select_file<'a>(
+    m: &'a Manifest,
+    platform: Platform,
+    native: Arch,
+    ui_lang: &str,
+) -> Option<&'a File> {
+    if m.format != FORMAT || native == Arch::Unknown {
+        return None;
+    }
+    let of = |kind: AssetKind, arch: Arch| {
+        m.files
+            .iter()
+            .filter(move |f| f.kind == kind && f.arch == arch)
+    };
+    let msi = |arch: Arch| {
+        let want = msi_lang(ui_lang);
+        of(AssetKind::WindowsMsi, arch)
+            .find(|f| f.lang.as_deref() == Some(want))
+            .or_else(|| {
+                of(AssetKind::WindowsMsi, arch).find(|f| f.lang.as_deref() == Some("en-US"))
+            })
+    };
     match platform {
-        Platform::WindowsPortable => None,
-        Platform::Macos => m.assets.iter().find(|a| a.kind == AssetKind::MacosDmg),
+        Platform::Macos => of(AssetKind::MacosDmg, native).next(),
+        Platform::WindowsPortable => of(AssetKind::WindowsPortable, native).next().or_else(|| {
+            (native == Arch::Arm64)
+                .then(|| of(AssetKind::WindowsPortable, Arch::X64).next())
+                .flatten()
+        }),
         Platform::WindowsInstalled => {
-            let want = msi_lang(ui_lang);
-            let msis = || m.assets.iter().filter(|a| a.kind == AssetKind::WindowsMsi);
-            msis()
-                .find(|a| a.lang.as_deref() == Some(want))
-                .or_else(|| msis().find(|a| a.lang.as_deref() == Some("en-US")))
+            let has_native = of(AssetKind::WindowsMsi, native).next().is_some();
+            if has_native {
+                msi(native)
+            } else if native == Arch::Arm64 {
+                msi(Arch::X64)
+            } else {
+                None
+            }
         }
     }
 }
@@ -171,17 +250,26 @@ mod tests {
         manifest_json_with(version, PRODUCT, 3)
     }
     fn manifest_json_with(version: &str, product: &str, count: usize) -> String {
-        let mut assets = vec![
-            asset("rak-de-DE.msi", "windows-msi", Some("de-DE")),
-            asset("rak-en-US.msi", "windows-msi", Some("en-US")),
-            asset("rak.dmg", "macos-dmg", None),
+        let mut files = vec![
+            file("rak-de-DE.msi", "windows-msi", "x64", Some("de-DE")),
+            file("rak-en-US.msi", "windows-msi", "x64", Some("en-US")),
+            file("rak.dmg", "macos-dmg", "arm64", None),
         ];
         for i in 3..count {
-            assets.push(asset(&format!("x{i}.msi"), "windows-msi", Some("en-US")));
+            files.push(file(
+                &format!("x{i}.msi"),
+                "windows-msi",
+                "x64",
+                Some("en-US"),
+            ));
         }
+        manifest_with_files(version, product, 2, &files)
+    }
+    fn manifest_with_files(version: &str, product: &str, format: u32, files: &[String]) -> String {
         format!(
-            r#"{{"format":1,"product":"{product}","version":"{version}","released":"2026-12-01","notes":"n","future":true,"assets":[{}]}}"#,
-            assets.join(",")
+            r#"{{"format":{format},"product":"{product}","version":"{version}","released":"2026-12-01","notes":"n","future":true,"assets":[{}],"files":[{}]}}"#,
+            asset("rak-en-US.msi", "windows-msi", Some("en-US")),
+            files.join(",")
         )
     }
     fn asset(name: &str, kind: &str, lang: Option<&str>) -> String {
@@ -192,6 +280,42 @@ mod tests {
             r#"{{"name":"{name}","kind":"{kind}"{lang},"size":10,"sha256":"{}"}}"#,
             "0".repeat(64)
         )
+    }
+    fn file(name: &str, kind: &str, arch: &str, lang: Option<&str>) -> String {
+        let lang = lang
+            .map(|l| format!(r#","lang":"{l}""#))
+            .unwrap_or_default();
+        format!(
+            r#"{{"name":"{name}","kind":"{kind}","arch":"{arch}"{lang},"size":10,"sha256":"{}"}}"#,
+            "0".repeat(64)
+        )
+    }
+    fn parse(files: &[String]) -> Manifest {
+        serde_json::from_str(&manifest_with_files("1.4.0", PRODUCT, 2, files)).unwrap()
+    }
+    fn full_set() -> Vec<String> {
+        let mut v = Vec::new();
+        for arch in ["x64", "arm64"] {
+            for l in ["de-DE", "en-US"] {
+                v.push(file(
+                    &format!("RAK_x_{arch}_{l}.msi"),
+                    "windows-msi",
+                    arch,
+                    Some(l),
+                ));
+            }
+            v.push(file(
+                &format!("RAK_x_{arch}_portable.zip"),
+                "windows-portable",
+                arch,
+                None,
+            ));
+        }
+        v.push(file("RAK_x_arm64.dmg", "macos-dmg", "arm64", None));
+        v
+    }
+    fn pick(m: &Manifest, p: Platform, a: Arch, l: &str) -> Option<String> {
+        select_file(m, p, a, l).map(|f| f.name.clone())
     }
     fn running(s: &str) -> semver::Version {
         semver::Version::parse(s).unwrap()
@@ -340,8 +464,14 @@ mod tests {
         let [release, reserve] = keys::embedded();
         let b64 = |k: &[u8; 32]| base64::engine::general_purpose::STANDARD.encode(k);
         // The values rak-sign keygen printed on 2026-12-01.
-        assert_eq!(b64(&release), "ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=");
-        assert_eq!(b64(&reserve), "zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw=");
+        assert_eq!(
+            b64(&release),
+            "ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU="
+        );
+        assert_eq!(
+            b64(&reserve),
+            "zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw="
+        );
         assert_ne!(release, reserve);
         for k in [release, reserve] {
             assert_ne!(k, [0u8; 32]);
@@ -395,28 +525,212 @@ mod tests {
     }
 
     #[test]
-    fn select_asset_per_platform() {
+    fn select_file_by_platform_and_arch() {
+        use Platform::*;
+        let m = parse(&full_set());
+        let n = |s: &str| Some(s.to_string());
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::X64, "de"),
+            n("RAK_x_x64_de-DE.msi")
+        );
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "de"),
+            n("RAK_x_arm64_de-DE.msi")
+        );
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "pt"),
+            n("RAK_x_arm64_en-US.msi")
+        );
+        assert_eq!(
+            pick(&m, WindowsPortable, Arch::X64, "de"),
+            n("RAK_x_x64_portable.zip")
+        );
+        assert_eq!(
+            pick(&m, WindowsPortable, Arch::Arm64, "de"),
+            n("RAK_x_arm64_portable.zip")
+        );
+        assert_eq!(pick(&m, Macos, Arch::Arm64, "de"), n("RAK_x_arm64.dmg"));
+        assert_eq!(pick(&m, Macos, Arch::X64, "de"), None);
+        for p in [WindowsInstalled, WindowsPortable, Macos] {
+            assert_eq!(pick(&m, p, Arch::Unknown, "de"), None);
+        }
+    }
+
+    #[test]
+    fn arm64_falls_back_to_x64_only_when_no_arm64_file() {
+        use Platform::*;
+        let no_arm_msi: Vec<String> = full_set()
+            .into_iter()
+            .filter(|f| !(f.contains("arm64") && f.contains("windows-msi")))
+            .collect();
+        let m = parse(&no_arm_msi);
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "de").as_deref(),
+            Some("RAK_x_x64_de-DE.msi")
+        );
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "pt").as_deref(),
+            Some("RAK_x_x64_en-US.msi")
+        );
+        let no_arm_zip: Vec<String> = full_set()
+            .into_iter()
+            .filter(|f| !(f.contains("arm64") && f.contains("windows-portable")))
+            .collect();
+        let m = parse(&no_arm_zip);
+        assert_eq!(
+            pick(&m, WindowsPortable, Arch::Arm64, "de").as_deref(),
+            Some("RAK_x_x64_portable.zip")
+        );
+        // An arm64 MSI exists, but not in the wanted language: no x64 fallback
+        // while an arm64 en-US MSI is there.
+        let m = parse(&full_set());
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "fr").as_deref(),
+            Some("RAK_x_arm64_en-US.msi")
+        );
+    }
+
+    #[test]
+    fn x64_never_gets_arm64_whatever_the_order() {
+        use Platform::*;
+        let only_arm = vec![
+            file("a_de.msi", "windows-msi", "arm64", Some("de-DE")),
+            file("a_en.msi", "windows-msi", "arm64", Some("en-US")),
+            file("a.zip", "windows-portable", "arm64", None),
+        ];
+        let m = parse(&only_arm);
+        assert_eq!(pick(&m, WindowsInstalled, Arch::X64, "de"), None);
+        assert_eq!(pick(&m, WindowsPortable, Arch::X64, "de"), None);
+        let mut arm_first = only_arm.clone();
+        arm_first.push(file("x_de.msi", "windows-msi", "x64", Some("de-DE")));
+        arm_first.push(file("x.zip", "windows-portable", "x64", None));
+        let m = parse(&arm_first);
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::X64, "de").as_deref(),
+            Some("x_de.msi")
+        );
+        assert_eq!(pick(&m, WindowsInstalled, Arch::X64, "fr"), None);
+        assert_eq!(
+            pick(&m, WindowsPortable, Arch::X64, "de").as_deref(),
+            Some("x.zip")
+        );
+    }
+
+    #[test]
+    fn unknown_kind_and_arch_are_skipped() {
+        use Platform::*;
+        let mut files = vec![
+            file("x.AppImage", "linux-appimage", "x64", None),
+            file("r.msi", "windows-msi", "riscv64", Some("en-US")),
+        ];
+        files.extend(full_set());
+        let json = manifest_with_files("1.4.0", PRODUCT, 2, &files);
+        let sig = sign_manifest(json.as_bytes(), &key_a());
+        let m = verify_manifest(
+            json.as_bytes(),
+            sig.as_bytes(),
+            &pubs(),
+            "v1.4.0",
+            &running("1.3.0"),
+        )
+        .unwrap();
+        assert_eq!(m.files[0].kind, AssetKind::Unknown);
+        assert_eq!(m.files[1].arch, Arch::Unknown);
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::X64, "pt").as_deref(),
+            Some("RAK_x_x64_en-US.msi")
+        );
+        assert_eq!(
+            pick(&m, WindowsInstalled, Arch::Arm64, "pt").as_deref(),
+            Some("RAK_x_arm64_en-US.msi")
+        );
+    }
+
+    #[test]
+    fn format_rules() {
+        let run = running("1.3.0");
+        let check = |format: u32| {
+            let json = manifest_with_files("1.4.0", PRODUCT, format, &full_set());
+            let sig = sign_manifest(json.as_bytes(), &key_a());
+            verify_manifest(json.as_bytes(), sig.as_bytes(), &pubs(), "v1.4.0", &run)
+        };
+        assert_eq!(check(1), Err(UpdateError::Malformed));
+        assert_eq!(check(0), Err(UpdateError::Malformed));
+        assert!(check(2).is_ok());
+        let m3 = check(3).unwrap();
+        for p in [
+            Platform::WindowsInstalled,
+            Platform::WindowsPortable,
+            Platform::Macos,
+        ] {
+            for a in [Arch::X64, Arch::Arm64] {
+                assert_eq!(pick(&m3, p, a, "de"), None);
+            }
+        }
+    }
+
+    #[test]
+    fn signature_text_is_strict() {
         let json = manifest_json("1.4.0");
-        let m: Manifest = serde_json::from_str(&json).unwrap();
+        let run = running("1.3.0");
+        let sig = sign_manifest(json.as_bytes(), &key_a());
+        assert_eq!(sig.len(), 88);
+        let v = |s: &str| verify_manifest(json.as_bytes(), s.as_bytes(), &pubs(), "v1.4.0", &run);
+        assert!(v(&sig).is_ok());
+        assert!(v(&format!("{sig}\n")).is_ok());
+        for bad in [
+            format!("{sig}\r\n"),
+            format!("{sig}\n\n"),
+            format!("{sig} "),
+            format!(" {sig}"),
+            format!("{sig}\r"),
+            sig[..87].to_string(),
+            format!("{sig}A"),
+        ] {
+            assert_eq!(v(&bad), Err(UpdateError::BadSignature), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn too_many_files_is_too_large() {
+        let files: Vec<String> = (0..65)
+            .map(|i| file(&format!("f{i}.msi"), "windows-msi", "x64", Some("en-US")))
+            .collect();
+        let json = manifest_with_files("1.4.0", PRODUCT, 2, &files);
+        let sig = sign_manifest(json.as_bytes(), &key_a());
         assert_eq!(
-            select_asset(&m, Platform::WindowsInstalled, "de")
-                .unwrap()
-                .name,
-            "rak-de-DE.msi"
+            verify_manifest(
+                json.as_bytes(),
+                sig.as_bytes(),
+                &pubs(),
+                "v1.4.0",
+                &running("1.3.0")
+            ),
+            Err(UpdateError::TooLarge)
         );
+    }
+
+    #[test]
+    fn too_many_legacy_assets_is_too_large() {
+        let assets: Vec<String> = (0..65)
+            .map(|i| asset(&format!("a{i}.msi"), "windows-msi", Some("en-US")))
+            .collect();
+        let files = [file("f.msi", "windows-msi", "x64", Some("en-US"))];
+        let json = format!(
+            r#"{{"format":2,"product":"{PRODUCT}","version":"1.4.0","released":"2026-12-01","notes":"n","assets":[{}],"files":[{}]}}"#,
+            assets.join(","),
+            files.join(",")
+        );
+        let sig = sign_manifest(json.as_bytes(), &key_a());
         assert_eq!(
-            select_asset(&m, Platform::WindowsInstalled, "pt")
-                .unwrap()
-                .name,
-            "rak-en-US.msi"
+            verify_manifest(
+                json.as_bytes(),
+                sig.as_bytes(),
+                &pubs(),
+                "v1.4.0",
+                &running("1.3.0")
+            ),
+            Err(UpdateError::TooLarge)
         );
-        assert_eq!(
-            select_asset(&m, Platform::Macos, "de").unwrap().name,
-            "rak.dmg"
-        );
-        assert!(select_asset(&m, Platform::WindowsPortable, "de").is_none());
-        let mut no_dmg = m.clone();
-        no_dmg.assets.retain(|a| a.kind != AssetKind::MacosDmg);
-        assert!(select_asset(&no_dmg, Platform::Macos, "de").is_none());
     }
 }

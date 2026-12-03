@@ -1,30 +1,34 @@
 # Checks a release folder made by release.ps1:
-#  - SHA256SUMS.txt lists every other file, and every hash matches;
+#  - SHA256SUMS.txt (SHA256SUMS-arm64.txt for -Arch arm64) lists every other file, and every hash matches;
 #  - one MSI per language (en-US, de-DE, fr-FR, es-ES, it-IT);
-#  - the portable ZIP contains RAK.exe and portable.flag;
-#  - every component in both SBOMs has a licence from deny.toml's allow list.
+#  - the portable ZIP contains RAK.exe (PE machine 0x8664 for x64, 0xAA64 for arm64) and portable.flag;
+#  - every component in the SBOMs (x64: sbom-rust + sbom-npm; arm64: sbom-rust-arm64) has a licence from deny.toml's allow list.
 # Exit code 0 = all good, 1 = at least one problem (each one is printed).
 param(
     [string]$Dir,
+    [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [string]$DenyToml = (Join-Path $PSScriptRoot "..\deny.toml")
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "pe-machine.ps1")
+$suffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
 if (-not $Dir) {
     $conf = Get-Content -Raw (Join-Path $PSScriptRoot "..\src-tauri\tauri.conf.json") | ConvertFrom-Json
-    $Dir = Join-Path $PSScriptRoot "..\dist-release\$($conf.version)"
+    $Dir = Join-Path $PSScriptRoot "..\dist-release\$($conf.version)$suffix"
 }
 $problems = New-Object System.Collections.Generic.List[string]
 
 # --- checksums -------------------------------------------------------------
-$sums = Join-Path $Dir "SHA256SUMS.txt"
-if (-not (Test-Path $sums)) { $problems.Add("SHA256SUMS.txt missing") } else {
+$sumsName = "SHA256SUMS$suffix.txt"
+$sums = Join-Path $Dir $sumsName
+if (-not (Test-Path $sums)) { $problems.Add("$sumsName missing") } else {
     $listed = @{}
     foreach ($line in (Get-Content $sums | Where-Object { $_.Trim() })) {
-        if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { $problems.Add("bad line in SHA256SUMS.txt: $line"); continue }
+        if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { $problems.Add("bad line in ${sumsName}: $line"); continue }
         $listed[$Matches[2]] = $Matches[1]
     }
-    foreach ($f in Get-ChildItem $Dir -File | Where-Object Name -ne "SHA256SUMS.txt") {
-        if (-not $listed.ContainsKey($f.Name)) { $problems.Add("not in SHA256SUMS.txt: $($f.Name)"); continue }
+    foreach ($f in Get-ChildItem $Dir -File | Where-Object Name -ne $sumsName) {
+        if (-not $listed.ContainsKey($f.Name)) { $problems.Add("not in ${sumsName}: $($f.Name)"); continue }
         $actual = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLower()
         if ($actual -ne $listed[$f.Name]) { $problems.Add("checksum mismatch: $($f.Name)") }
         $listed.Remove($f.Name)
@@ -34,11 +38,11 @@ if (-not (Test-Path $sums)) { $problems.Add("SHA256SUMS.txt missing") } else {
 
 # --- MSI per language --------------------------------------------------------
 foreach ($lang in "en-US", "de-DE", "fr-FR", "es-ES", "it-IT") {
-    if (-not (Get-ChildItem $Dir -Filter "RAK_*_x64_$lang.msi" -File)) { $problems.Add("MSI missing: $lang") }
+    if (-not (Get-ChildItem $Dir -Filter "RAK_*_${Arch}_$lang.msi" -File)) { $problems.Add("MSI missing: $lang") }
 }
 
 # --- portable ZIP ------------------------------------------------------------
-$zip = Get-ChildItem $Dir -Filter "RAK_*_x64_portable.zip" -File | Select-Object -First 1
+$zip = Get-ChildItem $Dir -Filter "RAK_*_${Arch}_portable.zip" -File | Select-Object -First 1
 if (-not $zip) { $problems.Add("portable ZIP missing") } else {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
@@ -46,6 +50,17 @@ if (-not $zip) { $problems.Add("portable ZIP missing") } else {
         $names = $archive.Entries | ForEach-Object { $_.FullName }
         foreach ($need in "RAK.exe", "portable.flag") {
             if ($names -notcontains $need) { $problems.Add("ZIP lacks $need") }
+        }
+        $entry = $archive.Entries | Where-Object { $_.FullName -eq "RAK.exe" } | Select-Object -First 1
+        if ($entry) {
+            $ms = New-Object IO.MemoryStream
+            $st = $entry.Open()
+            try { $st.CopyTo($ms) } finally { $st.Dispose() }
+            $want = if ($Arch -eq "arm64") { 0xAA64 } else { 0x8664 }
+            try {
+                $got = Get-PeMachine $ms.ToArray()
+                if ($got -ne $want) { $problems.Add(("RAK.exe in ZIP has machine 0x{0:X4}, expected 0x{1:X4} ({2})" -f $got, $want, $Arch)) }
+            } catch { $problems.Add("RAK.exe in ZIP: $($_.Exception.Message)") }
         }
     } finally { $archive.Dispose() }
 }
@@ -98,7 +113,8 @@ function Read-Atom {
     return ($allowed -contains $t)
 }
 
-foreach ($sbomName in "sbom-rust.cdx.json", "sbom-npm.cdx.json") {
+$sboms = if ($Arch -eq "arm64") { @("sbom-rust-arm64.cdx.json") } else { @("sbom-rust.cdx.json", "sbom-npm.cdx.json") }
+foreach ($sbomName in $sboms) {
     $path = Join-Path $Dir $sbomName
     if (-not (Test-Path $path)) { $problems.Add("$sbomName missing"); continue }
     $bom = Get-Content -Raw $path | ConvertFrom-Json

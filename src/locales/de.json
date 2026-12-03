@@ -711,7 +711,13 @@
     "cancel": "Abbrechen",
     "hint": "Version {{version}} verfügbar",
     "hint_show": "Ansehen",
-    "notes": "Neuerungen"
+    "notes": "Neuerungen",
+    "check_again": "Erneut prüfen",
+    "downloading_unknown": "Wird heruntergeladen …",
+    "downloading_mb": "{{received}} von {{total}} MB",
+    "file_for_this_pc": "Datei für diesen Computer: {{name}}",
+    "file_sha256": "SHA-256: {{hash}}",
+    "file_compare": "Vergleichen Sie diesen Wert nach dem Download mit Get-FileHash in PowerShell."
   },
   "audit": {
     "title": "Änderungsprotokoll",

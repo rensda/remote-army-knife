@@ -1,0 +1,97 @@
+//! The CPU of this build and of the PC it runs on. An x64 build on a Windows 11 ARM64 PC
+//! (emulated) must update to the native ARM64 files, so the update choice asks the PC.
+
+use rm_update::Arch;
+
+/// The CPU this binary was built for.
+pub fn build_arch() -> Arch {
+    if cfg!(target_arch = "aarch64") {
+        Arch::Arm64
+    } else if cfg!(target_arch = "x86_64") {
+        Arch::X64
+    } else {
+        Arch::Unknown
+    }
+}
+
+/// `IMAGE_FILE_MACHINE_*` value to architecture; anything else is unknown.
+pub fn arch_of_machine(machine: u16) -> Option<Arch> {
+    match machine {
+        0x8664 => Some(Arch::X64),
+        0xAA64 => Some(Arch::Arm64),
+        _ => None,
+    }
+}
+
+/// The raw native machine (`IMAGE_FILE_MACHINE_*`) of this PC. `IsWow64Process2` needs
+/// Windows 10 1709 or newer, so it is looked up in kernel32 at run time: a link-time import
+/// would keep RAK from starting on older systems (Server 2016). `None` when the function is
+/// missing or fails.
+#[cfg(windows)]
+pub fn native_machine() -> Option<u16> {
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    type IsWow64Process2 = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> BOOL;
+    let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+    // SAFETY: a NUL-terminated UTF-16 name; kernel32 is loaded in every process.
+    let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: the module handle is valid and the name is NUL-terminated.
+    let proc = unsafe { GetProcAddress(module, c"IsWow64Process2".as_ptr().cast()) }?;
+    // SAFETY: `IsWow64Process2` has exactly this signature
+    // (`BOOL IsWow64Process2(HANDLE, USHORT*, USHORT*)`).
+    let is_wow64_process2: IsWow64Process2 = unsafe { std::mem::transmute(proc) };
+    let (mut process, mut native) = (0u16, 0u16);
+    // SAFETY: the pseudo handle of the current process and two valid out pointers.
+    let ok = unsafe { is_wow64_process2(GetCurrentProcess(), &mut process, &mut native) };
+    (ok != 0).then_some(native)
+}
+
+/// The CPU of this PC. Windows asks the OS ([`native_machine`]), so an emulated x64 process
+/// on ARM64 still sees ARM64; it falls back to [`build_arch`] when that fails or the value
+/// is unknown. Other systems: [`build_arch`].
+pub fn native_arch() -> Arch {
+    #[cfg(windows)]
+    if let Some(a) = native_machine().and_then(arch_of_machine) {
+        return a;
+    }
+    build_arch()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_codes_map_to_arch() {
+        assert_eq!(arch_of_machine(0x8664), Some(Arch::X64));
+        assert_eq!(arch_of_machine(0xAA64), Some(Arch::Arm64));
+        assert_eq!(arch_of_machine(0x014C), None);
+        assert_eq!(arch_of_machine(0), None);
+    }
+
+    #[test]
+    fn native_arch_on_a_native_runner_is_the_build_arch() {
+        // A native runner (the CI and dev machines for each build) reports its own CPU; an
+        // x64 build emulated on ARM64 would report Arm64, which is the point of the function.
+        assert_ne!(build_arch(), Arch::Unknown);
+        assert_ne!(native_arch(), Arch::Unknown);
+        #[cfg(not(windows))]
+        assert_eq!(native_arch(), build_arch());
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        assert_eq!(native_arch(), Arch::Arm64);
+    }
+
+    /// The query itself must work (a fallback would hide a broken call): on a native runner
+    /// it reports the build's own CPU.
+    #[cfg(windows)]
+    #[test]
+    fn native_machine_query_succeeds_and_matches_the_build_on_a_native_runner() {
+        let machine = native_machine().expect("IsWow64Process2 is available and succeeds");
+        assert_eq!(arch_of_machine(machine), Some(build_arch()), "machine {machine:#x}");
+    }
+}

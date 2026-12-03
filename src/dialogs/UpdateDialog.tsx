@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import Modal from "../components/Modal";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
-import { useUpdate } from "../stores/update";
+import { applyCheckResult, useUpdate } from "../stores/update";
 import type { UpdateCheck } from "../types";
 
 /**
@@ -38,7 +38,10 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
     let alive = true;
     api
       .updateCheck(true)
-      .then((c) => alive && setPhase({ kind: "result", check: c }))
+      .then((c) => {
+        applyCheckResult(c);
+        if (alive) setPhase({ kind: "result", check: c });
+      })
       .catch(() => alive && setPhase({ kind: "failed" }));
     return () => {
       alive = false;
@@ -58,14 +61,25 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
       await api.updateInstall();
     } catch (e) {
       // "cancelled" is also the answer "no" in the native question: back to the offer, silently.
-      if (!(e instanceof ApiError && e.code === "update.cancelled")) setError(e instanceof ApiError ? e.code : "unknown");
+      if (e instanceof ApiError && e.code === "update.cancelled") {
+        // back to the offer, silently
+      } else if (e instanceof ApiError && e.code === "update.not_checked") {
+        // The core forgot the verified result: check once more instead of showing an error.
+        check();
+      } else {
+        setError(e instanceof ApiError ? e.code : "unknown");
+      }
     } finally {
       setInstalling(false);
     }
   };
 
   const cancel = () => api.updateCancel().catch(() => {});
-  const percent = progress && progress.total > 0 ? Math.min(100, Math.floor((progress.received / progress.total) * 100)) : 0;
+  const total = progress?.total ?? 0;
+  const known = progress !== null && total > 0;
+  const percent = known ? Math.min(100, Math.floor((progress.received / total) * 100)) : 0;
+  const mb = new Intl.NumberFormat(i18n.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const toMb = (bytes: number) => mb.format(bytes / 1048576);
 
   let body;
   let actions;
@@ -104,12 +118,30 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
             <pre className="update-notes selectable">{c.notes}</pre>
           </>
         )}
-        {installing && (
+        {c.action === "link" && c.file && (
           <>
-            <progress max={100} value={percent} aria-label={t("update.downloading", { percent })} />
-            <p>{t("update.downloading", { percent })}</p>
+            <p>{t("update.file_for_this_pc", { name: c.file.name })}</p>
+            <p className="selectable" style={{ fontFamily: "monospace", wordBreak: "break-all" }}>
+              {t("update.file_sha256", { hash: c.file.sha256 })}
+            </p>
+            <p className="muted small">{t("update.file_compare")}</p>
           </>
         )}
+        {installing &&
+          (known ? (
+            <>
+              <progress max={100} value={percent} aria-label={t("update.downloading", { percent })} />
+              <p>{t("update.downloading", { percent })}</p>
+              <p className="muted small">
+                {t("update.downloading_mb", { received: toMb(progress.received), total: toMb(total) })}
+              </p>
+            </>
+          ) : (
+            <>
+              <progress aria-label={t("update.downloading_unknown")} />
+              <p>{t("update.downloading_unknown")}</p>
+            </>
+          ))}
         {error && <p role="alert" className="error">{t(errorKey(error))}</p>}
       </>
     );
@@ -117,7 +149,15 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
       <button onClick={cancel}>{t("update.cancel")}</button>
     ) : (
       <>
-        <button onClick={onClose}>{t("update.later")}</button>
+        <button
+          onClick={() => {
+            applyCheckResult(null);
+            onClose();
+          }}
+        >
+          {t("update.later")}
+        </button>
+        {initial && <button onClick={check}>{t("update.check_again")}</button>}
         {c.action === "install" ? (
           <button className="primary" onClick={install}>
             {t("update.install")}

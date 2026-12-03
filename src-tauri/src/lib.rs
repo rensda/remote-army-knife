@@ -309,6 +309,7 @@ pub fn run() {
             commands::update_cancel,
             commands::update_open_page,
             commands::link_open,
+            commands::build_info,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;

@@ -711,7 +711,13 @@
     "cancel": "Cancelar",
     "hint": "Versión {{version}} disponible",
     "hint_show": "Ver",
-    "notes": "Novedades"
+    "notes": "Novedades",
+    "check_again": "Comprobar de nuevo",
+    "downloading_unknown": "Descargando…",
+    "downloading_mb": "{{received}} de {{total}} MB",
+    "file_for_this_pc": "Archivo para este equipo: {{name}}",
+    "file_sha256": "SHA-256: {{hash}}",
+    "file_compare": "Tras la descarga, compare este valor con Get-FileHash en PowerShell."
   },
   "audit": {
     "title": "Registro de cambios",
