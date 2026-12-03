@@ -39,6 +39,8 @@ import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
 import { isMac, primaryMod, shortcutLabel } from "../lib/platform";
 import { publishAppMenu, toAppMenuModel } from "../lib/appMenu";
+import { PaneActive } from "../lib/paneActive";
+import { useOpenModals } from "../stores/openModals";
 
 interface Props {
   onNewVault: () => void;
@@ -541,8 +543,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   // macOS: the native menu bar replaces the HTML one. Only this component publishes while the
   // vault is unlocked (App publishes the locked model otherwise). It runs after every render
   // so the handlers always see the current state; the publisher skips an unchanged model.
-  // (the App-level save-problem dialogs are modal over this window too)
-  const modalOpen = dialog !== null || editing !== null || prompt !== undefined || saveProblem !== null;
+  // Every dialog renders through the shared Modal, which counts itself (dialogs in hidden
+  // tabs excluded). The save-problem dialog lives in App, so it stays an explicit term.
+  const openModals = useOpenModals((s) => s.openModals);
+  const modalOpen = openModals > 0 || saveProblem !== null;
   useEffect(() => {
     if (!mac || locked) return;
     const { model, handlers } = toAppMenuModel(menus, { lang: i18n.language, t, dialogOpen: modalOpen });
@@ -627,7 +631,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
               const R = tabRenderers[tb.protocol];
               return (
                 <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
-                  <R tab={tb} />
+                  {/* behind the lock screen a tab's dialog is not in front either */}
+                  <PaneActive.Provider value={!locked && tb.id === tabs.activeId}>
+                    <R tab={tb} />
+                  </PaneActive.Provider>
                 </div>
               );
             })}

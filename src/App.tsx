@@ -14,6 +14,7 @@ import { pickExistingVault } from "./lib/vaultFiles";
 import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
+import { useOpenModals } from "./stores/openModals";
 import { useTabs } from "./stores/tabs";
 import { listenForUpdateEvents } from "./stores/update";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "./stores/vault";
@@ -29,6 +30,8 @@ export default function App() {
   const [about, setAbout] = useState(false);
   const [updates, setUpdates] = useState(false);
   const { t, i18n } = useTranslation();
+  // Any open modal (About, updates, and the lock screen's own dialogs) disables the native menu.
+  const modalOpen = useOpenModals((s) => s.openModals > 0);
 
   useEffect(() => {
     refresh().catch(() => {});
@@ -73,14 +76,14 @@ export default function App() {
           }
         : undefined,
     });
-    // Under About / Update nothing may act behind the modal: every item disabled.
-    if (about || updates) {
+    // Under a modal nothing may act behind it: every item disabled.
+    if (modalOpen) {
       const off = (e: MenuEntry): MenuEntry => (e.kind === "item" ? { ...e, enabled: false } : e);
       model.app = model.app.map(off);
       model.menus = model.menus.map((m) => ({ ...m, entries: m.entries.map(off) }));
     }
     publishAppMenu(model, handlers);
-  }, [locked, screen.kind, i18n.language, t, about, updates]);
+  }, [locked, screen.kind, i18n.language, t, modalOpen]);
 
   let lockScreen = null;
   if (locked) {

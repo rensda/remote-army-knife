@@ -130,6 +130,21 @@ describe("native Mac menu", () => {
     un();
   });
 
+  test("a_dialog_of_the_unlock_screen_disables_the_locked_model", async () => {
+    // The Unlock screen has its own update dialog (not App's): the registry still sees it.
+    vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+    useTabs.setState({ tabs: [], activeId: null });
+    useVault.setState({ settings: null });
+    render(<App />);
+    const allOff = () => [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
+    await screen.findByText("Unlock vault");
+    await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
+    expect(allOff()).toBe(false);
+    act(() => screen.getByRole("button", { name: "Check for updates…" }).click());
+    await screen.findByRole("dialog", { name: /update/i });
+    await waitFor(() => expect(allOff()).toBe(true));
+  });
+
   test("unlocked_App_leaves_the_menu_to_MainWindow", async () => {
     vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "main.rmvault", name: "main", recovery: null });
     useTabs.setState({ tabs: [], activeId: null });

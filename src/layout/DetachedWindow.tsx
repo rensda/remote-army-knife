@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, installActivityTracking } from "../api";
 import ConflictDialog from "../components/ConflictDialog";
 import { isAppShortcut } from "../lib/appMenu";
+import { PaneActive } from "../lib/paneActive";
 import { isMac } from "../lib/platform";
 import { tabCommands } from "../stores/tabCommands";
 import { useTabs, type Tab } from "../stores/tabs";
@@ -113,7 +114,9 @@ export default function DetachedWindow() {
             const R = tabRenderers[tb.protocol];
             return (
               <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
-                <R tab={tb} />
+                <PaneActive.Provider value={tb.id === tabs.activeId}>
+                  <R tab={tb} />
+                </PaneActive.Provider>
               </div>
             );
           })}
