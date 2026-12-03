@@ -134,6 +134,9 @@
       "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
       "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
     },
+    "audit": {
+      "policy_changed": "Die Aufbewahrungsregel hat sich inzwischen geändert. Bitte prüfen Sie sie erneut."
+    },
     "serial": {
       "port_needed": "Für diese Sitzung ist an diesem PC noch kein serieller Anschluss gewählt.",
       "no_password": "Für diese Sitzung ist kein Passwort gespeichert.",

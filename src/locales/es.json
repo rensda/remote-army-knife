@@ -134,6 +134,9 @@
       "stale": "El archivo o la bóveda han cambiado desde la vista previa. Actualice la vista previa.",
       "unsaved": "Hay un cambio pendiente de guardar. Guárdelo o resuélvalo primero y luego importe."
     },
+    "audit": {
+      "policy_changed": "La regla de conservación ha cambiado entretanto. Compruébela de nuevo."
+    },
     "serial": {
       "port_needed": "Todavía no se ha elegido un puerto serie para esta sesión en este PC.",
       "no_password": "No hay ninguna contraseña guardada para esta sesión.",

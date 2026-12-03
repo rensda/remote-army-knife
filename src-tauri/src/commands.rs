@@ -855,35 +855,52 @@ pub fn audit_policy_get(state: State<'_, AppState>) -> Res<AuditPolicyDto> {
     state.svc().audit_policy_get()
 }
 
-/// The user's answer to the question before a retention is lowered (`needs_confirm`): "Abbrechen"
-/// is `audit.cancelled`, nothing changes. Otherwise the retention is saved.
-pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32, needs_confirm: bool, confirmed: bool) -> Res<()> {
-    if needs_confirm && !confirmed {
+/// The user's answer to the question before a retention is lowered. `asked` is the number of
+/// entries the question named (`None`: nothing was asked). "Abbrechen" is `audit.cancelled`,
+/// nothing changes. The plan is worked out again under the lock: if it now deletes entries
+/// that were not asked about, or more than were, the policy changed meanwhile
+/// (`audit.policy_changed`) and nothing is saved. Fewer or none is fine.
+pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32, asked: Option<usize>, confirmed: bool) -> Res<()> {
+    if !confirmed {
         return Err(CommandError::new("audit.cancelled"));
+    }
+    if let Some(going) = svc.audit_policy_plan(max_age_days, max_entries)? {
+        if asked.is_none_or(|asked| going > asked) {
+            return Err(CommandError::new("audit.policy_changed"));
+        }
     }
     svc.audit_policy_set(max_age_days, max_entries)
 }
 
 /// Sets how long and how many audit entries are kept (plan 13). Values below the minimums:
 /// `input.invalid`. Lowering a limit is asked in a native dialog of the core first, naming
-/// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. The change is
+/// how many entries go now; "Abbrechen": `audit.cancelled`, nothing changes. If the plan
+/// changed between the question and the answer (`audit.policy_changed`), the whole flow runs
+/// once more with the new plan and a new question; a second change is returned. The change is
 /// logged and saved like any other.
 #[tauri::command]
 pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
-    let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
-    let confirmed = match plan {
-        Some(going) => {
-            native_confirm(&app, Some(&window), crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+    let mut retried = false;
+    loop {
+        let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
+        let confirmed = match plan {
+            Some(going) => {
+                native_confirm(&app, Some(&window), crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+            }
+            None => true,
+        };
+        let handle = app.clone();
+        let done = tauri::async_runtime::spawn_blocking(move || {
+            let state = handle.state::<AppState>();
+            saving(&handle, &state, |svc| policy_answer(svc, max_age_days, max_entries, plan, confirmed))
+        })
+        .await
+        .map_err(|_| CommandError::new("vault.io"))?;
+        match done {
+            Err(e) if e.code == "audit.policy_changed" && !retried => retried = true,
+            done => return done,
         }
-        None => true,
-    };
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        saving(&handle, &state, |svc| policy_answer(svc, max_age_days, max_entries, plan.is_some(), confirmed))
-    })
-    .await
-    .map_err(|_| CommandError::new("vault.io"))?
+    }
 }
 
 /// Continue with the master password a colleague set (after `vault.password_changed`).
@@ -3345,7 +3362,7 @@ mod audit_command_tests {
         let mut svc = state.svc();
         assert_eq!(svc.audit_policy_plan(89, 50_000).unwrap_err().code, "input.invalid");
         assert_eq!(svc.audit_policy_plan(730, 999).unwrap_err().code, "input.invalid");
-        assert_eq!(policy_answer(&mut svc, 89, 50_000, false, true).unwrap_err().code, "input.invalid");
+        assert_eq!(policy_answer(&mut svc, 89, 50_000, None, true).unwrap_err().code, "input.invalid");
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730, "unchanged");
     }
 
@@ -3362,12 +3379,12 @@ mod audit_command_tests {
         assert!(crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 Einträge") && crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 entries"));
         assert_eq!(svc.audit_policy_plan(365, 50_000).unwrap(), Some(0));
         let file_before = std::fs::read(&path).unwrap();
-        assert_eq!(policy_answer(&mut svc, 365, 50_000, true, false).unwrap_err().code, "audit.cancelled");
+        assert_eq!(policy_answer(&mut svc, 365, 50_000, Some(0), false).unwrap_err().code, "audit.cancelled");
         assert_eq!(std::fs::read(&path).unwrap(), file_before, "declined: nothing written");
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730);
         assert!(!svc.vault_status().unsaved);
 
-        policy_answer(&mut svc, 365, 50_000, true, true).unwrap();
+        policy_answer(&mut svc, 365, 50_000, Some(0), true).unwrap();
         assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 365);
         let log = UnlockedVault::open(&path, "master").unwrap().data.audit;
         let e = log.last().unwrap();
@@ -3376,7 +3393,52 @@ mod audit_command_tests {
         assert_eq!(f, vec![("maxAgeDays", Some("730"), Some("365"))]);
         // The same values again: nothing to save, nothing logged.
         let n = log.len();
-        policy_answer(&mut svc, 365, 50_000, false, false).unwrap();
+        policy_answer(&mut svc, 365, 50_000, None, true).unwrap();
         assert_eq!(UnlockedVault::open(&path, "master").unwrap().data.audit.len(), n);
+    }
+
+    #[test]
+    fn policy_answer_refuses_a_raise_that_became_a_lowering() {
+        let (_d, state, path) = open();
+        let mut svc = state.svc();
+        // Asked as a raise (nothing asked); the plan now lowers (the policy in force is 730 / 50 000).
+        let file_before = std::fs::read(&path).unwrap();
+        assert_eq!(policy_answer(&mut svc, 365, 50_000, None, true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 730, "unchanged");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        assert!(!svc.vault_status().unsaved);
+        // An unchanged plan goes through.
+        policy_answer(&mut svc, 1000, 60_000, None, true).unwrap();
+        assert_eq!(svc.audit_policy_get().unwrap().max_age_days, 1000);
+    }
+
+    #[test]
+    fn policy_answer_refuses_more_entries_than_asked() {
+        let (dir, state, path) = open();
+        let mut svc = state.svc();
+        // A log of 1 100 more entries, written by another program, then opened again.
+        let mut v = UnlockedVault::open(&path, "master").unwrap();
+        let pend = |i: usize| rm_vault::audit::PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: None,
+            name: format!("s{i}"),
+            fields: vec![],
+            note: None,
+        };
+        rm_vault::audit::chain(&mut v.data.audit, (0..1_100).map(pend).collect(), "alice", 1_000);
+        let copy = dir.path().join("long.rmvault");
+        v.save_as_copy(&copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        svc.vault_lock();
+        svc.vault_open(&path, "master").unwrap();
+        let going = svc.audit_policy_plan(730, 1000).unwrap().unwrap();
+        assert!(going > 1, "{going}");
+        assert_eq!(policy_answer(&mut svc, 730, 1000, Some(going - 1), true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(policy_answer(&mut svc, 730, 1000, Some(0), true).unwrap_err().code, "audit.policy_changed");
+        assert_eq!(svc.audit_policy_get().unwrap().max_entries, 50_000, "unchanged");
+        // The same or more than now goes is fine.
+        policy_answer(&mut svc, 730, 1000, Some(going), true).unwrap();
+        assert_eq!(svc.audit_policy_get().unwrap().max_entries, 1000);
     }
 }

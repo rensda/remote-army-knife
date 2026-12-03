@@ -134,6 +134,9 @@
       "stale": "Il file o il vault sono cambiati dopo l’anteprima. Aggiornare l’anteprima.",
       "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare."
     },
+    "audit": {
+      "policy_changed": "La regola di conservazione è cambiata nel frattempo. La controlli di nuovo."
+    },
     "serial": {
       "port_needed": "Per questa sessione non è ancora stata scelta una porta seriale su questo PC.",
       "no_password": "Per questa sessione non è memorizzata alcuna password.",

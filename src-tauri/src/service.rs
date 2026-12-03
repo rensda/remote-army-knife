@@ -256,7 +256,7 @@ impl Acknowledgements {
 /// there now: its `before_hash` is the stored hash of the entry right before the break (the
 /// chain up to it was found intact, so that hash covers all of them). For a break at the
 /// first entry it is the anchor of a logged prune the break follows (`anchor_seq` is one
-/// below it: the entries before were pruned since), or none when the break was the first
+/// below it and the anchor is what the entry links to: the entries before were pruned since), or none when the break was the first
 /// entry of the log already. A history rewritten before an acknowledged break is reported again.
 fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, mark_seq: u64) -> bool {
     let Some(at) = log.get(pos) else { return false };
@@ -264,7 +264,7 @@ fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, m
     let before = pos.checked_sub(1).map(|i| audit::hex(&log[i].hash));
     let anchors: Vec<String> = if pos == 0 {
         audit::prune_anchors(log)
-            .filter(|(seq, _)| seq.checked_add(1) == Some(at.seq))
+            .filter(|(seq, hash)| seq.checked_add(1) == Some(at.seq) && *hash == at.prev)
             .map(|(_, hash)| audit::hex(&hash))
             .collect()
     } else {
@@ -7358,6 +7358,71 @@ mod tests {
         let i = forged.iter().position(|e| e.action == AuditAction::CheckAcknowledged).unwrap();
         forged[i].fields[2].new = Some("00".repeat(32));
         assert!(matches!(audit_status(&forged, Some(&other)), ChainStatus::Broken { .. }));
+    }
+
+    /// A log of 12 entries with a break at seq 5 that is acknowledged, then the entries 1..=`cut`
+    /// removed. Returns the log (the break first when `cut` is 4), the mark and the removed entries.
+    fn acknowledged_break_log(cut: usize) -> (Vec<AuditEntry>, ChainMark, Vec<AuditEntry>) {
+        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let mut log = Vec::new();
+        audit::chain(&mut log, (0..12).map(pend).collect(), "alice", 1_000);
+        log[4].name = "anders".into(); // seq 5 broken
+        let ack = PendingEntry {
+            action: AuditAction::CheckAcknowledged,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![
+                audit::plain("found", None, Some("broken".into())),
+                audit::plain("found_seq", None, Some("5".into())),
+                audit::plain("before_hash", None, Some(audit::hex(&log[3].hash))),
+            ],
+            note: None,
+        };
+        audit::chain(&mut log, vec![ack], "alice", 2_000);
+        let mark = ChainMark::of(log.last().unwrap());
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        let removed: Vec<AuditEntry> = log.drain(..cut).collect();
+        (log, mark, removed)
+    }
+
+    fn pruned_entry(anchor_seq: u64, anchor_hash: &str) -> PendingEntry {
+        PendingEntry {
+            action: AuditAction::Pruned,
+            kind: AuditKind::Vault,
+            record: None,
+            name: String::new(),
+            fields: vec![audit::plain("anchor_seq", None, Some(anchor_seq.to_string())), audit::plain("anchor_hash", None, Some(anchor_hash.into()))],
+            note: None,
+        }
+    }
+
+    #[test]
+    fn acknowledgement_survives_pruning_of_the_entry_before_the_break() {
+        // Break at seq 5; pruning removes 1..=4, so seq 4 (k-1) is the anchor of a Pruned entry.
+        let (mut log, mark, removed) = acknowledged_break_log(4);
+        let last = removed.last().unwrap();
+        assert_eq!(last.seq, 4);
+        audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
+        assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 5 });
+        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
+    }
+
+    #[test]
+    fn prefix_deletion_after_acknowledge_is_still_detected() {
+        // The entries before the break are removed without a Pruned entry: reported again.
+        let (log, mark, _) = acknowledged_break_log(4);
+        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+        // A Pruned entry that names another history does not help.
+        let (mut log, mark, removed) = acknowledged_break_log(4);
+        audit::chain(&mut log, vec![pruned_entry(removed.last().unwrap().seq, &"00".repeat(32))], "alice", 3_000);
+        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+        // Nor does a Pruned entry with the right hash that the first entry does not link to.
+        let (mut log, mark, removed) = acknowledged_break_log(4);
+        let last = removed.last().unwrap();
+        log[0].prev = [7; 32];
+        audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
+        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
     }
 
     #[test]

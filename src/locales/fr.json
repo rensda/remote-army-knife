@@ -134,6 +134,9 @@
       "stale": "Le fichier ou le coffre a changé depuis l’aperçu. Actualisez l’aperçu.",
       "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez."
     },
+    "audit": {
+      "policy_changed": "La règle de conservation a changé entre-temps. Veuillez la vérifier à nouveau."
+    },
     "serial": {
       "port_needed": "Aucun port série n’a encore été choisi pour cette session sur ce PC.",
       "no_password": "Aucun mot de passe n’est enregistré pour cette session.",
