@@ -3,8 +3,9 @@
 //! Layout (`dist` is the `dist-release` folder; `CHANGELOG.md` sits next to it):
 //!
 //! ```text
-//! dist-release/<v>/SHA256SUMS.txt          RAK_<v>_x64_<lang>.msi, RAK_<v>_x64_portable.zip
-//! dist-release/<v>-macos/SHA256SUMS-macos.txt   RAK_<v>_universal.dmg
+//! dist-release/<v>/SHA256SUMS.txt                 RAK_<v>_x64_<lang>.msi, RAK_<v>_x64_portable.zip
+//! dist-release/<v>-arm64/SHA256SUMS-arm64.txt     RAK_<v>_arm64_<lang>.msi, RAK_<v>_arm64_portable.zip
+//! dist-release/<v>-macos/SHA256SUMS-macos.txt     RAK_<v>_arm64.dmg
 //! ```
 //!
 //! Every file is re-hashed and compared with its SUMS line before it goes into the
@@ -12,7 +13,9 @@
 //! `.msi`/`.zip`/`.dmg` name is an error.
 
 use anyhow::{anyhow, bail, Context, Result};
-use rm_update::{Asset, AssetKind, Manifest, MAX_MANIFEST_BYTES, PRODUCT};
+use rm_update::{
+    Arch, Asset, AssetKind, File, Manifest, FORMAT, MAX_DOWNLOAD_BYTES, MAX_MANIFEST_BYTES, PRODUCT,
+};
 use sha2::{Digest, Sha256};
 use std::io::Read as _;
 use std::path::Path;
@@ -39,10 +42,39 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
     if !parsed.pre.is_empty() || !parsed.build.is_empty() {
         bail!("version must be plain X.Y.Z");
     }
-    let win_dir = dist.join(version);
+    let x64_dir = dist.join(version);
+    let arm_dir = dist.join(format!("{version}-arm64"));
     let mac_dir = dist.join(format!("{version}-macos"));
 
-    let mut assets = windows_assets(version, &win_dir)?;
+    let x64 = windows_files(version, &x64_dir, "SHA256SUMS.txt", Arch::X64, "x64")?;
+    let arm_sums = arm_dir.join("SHA256SUMS-arm64.txt");
+    if !arm_sums.is_file() {
+        bail!(
+            "Windows ARM64 files not found ({}). Build the ARM64 release first (release.ps1 -Arch arm64)",
+            arm_sums.display()
+        );
+    }
+    let arm = windows_files(
+        version,
+        &arm_dir,
+        "SHA256SUMS-arm64.txt",
+        Arch::Arm64,
+        "arm64",
+    )?;
+
+    // The legacy list (1.4-1.6 readers) is exactly the x64 Windows files in format 1 shape.
+    let assets: Vec<Asset> = x64
+        .iter()
+        .map(|f| Asset {
+            name: f.name.clone(),
+            kind: f.kind,
+            lang: f.lang.clone(),
+            size: f.size,
+            sha256: f.sha256.clone(),
+        })
+        .collect();
+    let mut files = x64;
+    files.extend(arm);
     if !windows_only {
         let sums = mac_dir.join("SHA256SUMS-macos.txt");
         if !sums.is_file() {
@@ -51,17 +83,18 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
                 sums.display()
             );
         }
-        assets.extend(mac_assets(version, &mac_dir)?);
+        files.extend(mac_files(version, &mac_dir)?);
     }
 
     let (released, notes) = changelog_section(&dist.join("..").join("CHANGELOG.md"), version)?;
     let m = Manifest {
-        format: 1,
+        format: FORMAT,
         product: PRODUCT.to_string(),
         version: version.to_string(),
         released,
         notes,
         assets,
+        files,
     };
     let size = serde_json::to_vec_pretty(&m)?.len();
     if size > MAX_MANIFEST_BYTES {
@@ -70,11 +103,27 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
     Ok(m)
 }
 
-fn windows_assets(version: &str, dir: &Path) -> Result<Vec<Asset>> {
-    let sums = dir.join("SHA256SUMS.txt");
+/// The legacy `assets` list must hold only x64 Windows files, because 1.4-1.6 readers
+/// pick from it without looking at the architecture.
+pub fn legacy_assets_ok(m: &Manifest) -> bool {
+    let prefix = format!("RAK_{}_x64_", m.version);
+    m.assets.iter().all(|a| {
+        matches!(a.kind, AssetKind::WindowsMsi | AssetKind::WindowsPortable)
+            && a.name.starts_with(&prefix)
+    })
+}
+
+fn windows_files(
+    version: &str,
+    dir: &Path,
+    sums_name: &str,
+    arch: Arch,
+    arch_name: &str,
+) -> Result<Vec<File>> {
+    let sums = dir.join(sums_name);
     let lines = parse_sums(&sums)?;
-    let mut assets: Vec<Asset> = Vec::new();
-    let msi_prefix = format!("RAK_{version}_x64_");
+    let mut files: Vec<File> = Vec::new();
+    let msi_prefix = format!("RAK_{version}_{arch_name}_");
     for (hash, name) in lines {
         let (kind, lang) = if let Some(rest) = name
             .strip_prefix(&msi_prefix)
@@ -91,59 +140,72 @@ fn windows_assets(version: &str, dir: &Path) -> Result<Vec<Asset>> {
         } else {
             continue;
         };
-        if assets.iter().any(|a| a.name == name) {
+        if files.iter().any(|a| a.name == name) {
             bail!("{name} is listed twice in {}", sums.display());
         }
-        assets.push(checked_asset(dir, &name, &hash, kind, lang)?);
+        files.push(checked_file(dir, &name, &hash, kind, arch, lang)?);
     }
     for l in MSI_LANGS {
-        if !assets.iter().any(|a| a.lang.as_deref() == Some(l)) {
+        if !files.iter().any(|a| a.lang.as_deref() == Some(l)) {
             bail!("no MSI for {l} in {}", sums.display());
         }
     }
-    if !assets.iter().any(|a| a.kind == AssetKind::WindowsPortable) {
+    if !files.iter().any(|a| a.kind == AssetKind::WindowsPortable) {
         bail!("no portable zip in {}", sums.display());
     }
-    Ok(assets)
+    Ok(files)
 }
 
-fn mac_assets(version: &str, dir: &Path) -> Result<Vec<Asset>> {
+fn mac_files(version: &str, dir: &Path) -> Result<Vec<File>> {
     let sums = dir.join("SHA256SUMS-macos.txt");
-    let want = format!("RAK_{version}_universal.dmg");
-    let mut assets = Vec::new();
+    let want = format!("RAK_{version}_arm64.dmg");
+    let mut files = Vec::new();
     for (hash, name) in parse_sums(&sums)? {
         if name == want {
-            if !assets.is_empty() {
+            if !files.is_empty() {
                 bail!("{name} is listed twice in {}", sums.display());
             }
-            assets.push(checked_asset(dir, &name, &hash, AssetKind::MacosDmg, None)?);
+            files.push(checked_file(
+                dir,
+                &name,
+                &hash,
+                AssetKind::MacosDmg,
+                Arch::Arm64,
+                None,
+            )?);
         } else if [".msi", ".zip", ".dmg"].iter().any(|e| name.ends_with(e)) {
             bail!("unexpected file name in {}: {name}", sums.display());
         }
     }
-    if assets.is_empty() {
+    if files.is_empty() {
         bail!("{want} is not listed in {}", sums.display());
     }
-    Ok(assets)
+    Ok(files)
 }
 
-fn checked_asset(
+fn checked_file(
     dir: &Path,
     name: &str,
     listed: &str,
     kind: AssetKind,
+    arch: Arch,
     lang: Option<String>,
-) -> Result<Asset> {
+) -> Result<File> {
     let path = dir.join(name);
     let actual = sha256_file(&path)?;
     if actual != listed {
         bail!("{name}: SHA-256 of the file ({actual}) does not match the SUMS line ({listed})");
     }
-    Ok(Asset {
+    let size = std::fs::metadata(&path)?.len();
+    if size > MAX_DOWNLOAD_BYTES {
+        bail!("{name} is {size} bytes, more than the {MAX_DOWNLOAD_BYTES} the updater downloads");
+    }
+    Ok(File {
         name: name.to_string(),
         kind,
+        arch,
         lang,
-        size: std::fs::metadata(&path)?.len(),
+        size,
         sha256: actual,
     })
 }
