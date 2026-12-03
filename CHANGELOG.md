@@ -4,7 +4,7 @@
 
 ### Appearance
 
-- On Windows, RAK has a Windows 11 look: new colours and surfaces, a button band at the bottom of dialogs, and form fields grouped the way Windows 11 settings pages do.
+- On Windows, RAK has a Windows 11 look: new colours and surfaces, and dialog buttons in a footer band at the bottom.
 - On macOS, RAK has a Mac look. The real macOS menu bar carries RAK's menus (File, Session, View and so on) with the usual shortcuts: ⌘L locks, ⌘⇧B shows or hides the sidebar and ⌘, opens Settings. The title bar is an overlay with the traffic lights on top of a 52 px toolbar holding the sidebar button, New session, Connect and Lock. The start, unlock and create screens and detached tab windows have a 28 px strip you can drag the window by.
 - A test build shows "TEST-BUILD" in the toolbar, or in the strip on screens without a toolbar.
 - New setting "Appearance" in Settings, under Language: System, Light or Dark. It is saved on this PC only (in the local settings, not in the vault) and applies at once, in the main window and in detached windows.
