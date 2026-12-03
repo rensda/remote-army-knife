@@ -342,7 +342,7 @@ npm run release   # emergency only (see below): MSI x5, portable ZIP, SBOMs, SHA
 `npm run release` builds Windows x64. The ARM64 version is built with
 
 ```powershell
-powershell -File scripts/release.ps1 -Arch arm64   # -> dist-release\<version>-arm64\
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64   # -> dist-release\<version>-arm64\
 ```
 
 On an x64 PC this is a cross-build. It needs the Visual Studio Build Tools components "MSVC ARM64
@@ -462,7 +462,7 @@ build with the test feature `update-test`.
 For when GitHub Actions is not available. **These releases have no attestation**, so nobody can
 verify where the files were built; say so in the release notes.
 
-1. Build Windows (`npm run release`, and `scripts/release.ps1 -Arch arm64` for ARM64) and macOS (`npm run release:mac`, on the Mac). The Mac script
+1. Build Windows (`npm run release`, and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64` for ARM64) and macOS (`npm run release:mac`, on the Mac). The Mac script
    ends with a line `DMG SHA-256: <hash>  RAK_<v>_arm64.dmg`; note the hash.
 2. Copy the Mac folder `dist-release/<v>-macos/` to the Windows PC, preferably over the local network.
 3. Run `npm.cmd run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
