@@ -2445,6 +2445,13 @@ impl VaultService {
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 
+    /// This PC's port for a serial session, for the session editor; `None` until one is
+    /// chosen. Unlike [`Self::serial_params`] it is returned while the adapter is unplugged.
+    pub fn serial_get_port(&self, session_id: &str) -> Res<Option<String>> {
+        let id = self.serial_session(session_id)?.id;
+        Ok(self.bound_scope.as_deref().and_then(|scope| self.settings.serial_port(scope, id)).map(str::to_string))
+    }
+
     /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
     /// none set, or one that is not here (the session came from another PC), asks for one
     /// (`serial.port_needed`).
@@ -3360,6 +3367,22 @@ mod tests {
         assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
         let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
         assert_eq!(f.svc.serial_set_port(&ssh, "COM1").unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn serial_get_port_shows_this_pcs_port_for_the_editor() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.serial_get_port(&id).unwrap(), None);
+        f.svc.serial_set_port(&id, "COM7").unwrap();
+        // also while the adapter is unplugged: the editor marks it, connecting asks
+        f.svc.set_port_lister(|| ports(&["COM3"]));
+        assert_eq!(f.svc.serial_get_port(&id).unwrap().as_deref(), Some("COM7"));
+        assert_eq!(colleague(&f).serial_get_port(&id).unwrap(), None);
+        f.svc.serial_set_port(&id, "").unwrap();
+        assert_eq!(f.svc.serial_get_port(&id).unwrap(), None);
+        let ssh = f.svc.session_save(input("s", Protocol::Ssh, pw("x"))).unwrap();
+        assert_eq!(f.svc.serial_get_port(&ssh).unwrap_err().code, "input.invalid");
     }
 
     #[test]

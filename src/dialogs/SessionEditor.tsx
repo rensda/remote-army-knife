@@ -4,7 +4,7 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
 import { keepsChange, useVault } from "../stores/vault";
-import { PROTOCOLS, type CredentialDto, type FolderDto, type Protocol, type SecretField, type SerialLine, type SessionOptions } from "../types";
+import { PROTOCOLS, type CredentialDto, type FolderDto, type PortInfo, type Protocol, type SecretField, type SerialLine, type SessionOptions } from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
 /** Protocols that open a terminal and therefore have terminal options. */
@@ -78,6 +78,13 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null } | null>(null);
   /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
   const [saving, setSaving] = useState(false);
+  /** Serial: this PC's ports, and the port picked here ("" = ask when connecting). */
+  const [ports, setPorts] = useState<PortInfo[] | null>(null);
+  const [port, setPort] = useState("");
+  /** The port as stored on this PC: only a change is written. */
+  const [storedPort, setStoredPort] = useState("");
+  /** The session is saved but writing this PC's port failed: saving again only retries the port. */
+  const [savedId, setSavedId] = useState<string | null>(null);
 
   const loadCredentials = () =>
     api
@@ -96,9 +103,28 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
         setForm(fromDetail(d));
         setBaseModifiedMs(d.modifiedMs);
         setStored({ password: d.hasPassword, privateKey: d.hasPrivateKey, passphrase: d.hasPassphrase });
+        if (d.protocol === "serial") {
+          api
+            .serialGetPort(d.id)
+            .then((p) => {
+              setPort(p ?? "");
+              setStoredPort(p ?? "");
+            })
+            .catch(() => {});
+        }
       })
       .catch((e) => setError(e instanceof ApiError ? e.code : "unknown"));
   }, [target.sessionId]);
+
+  const loadPorts = () =>
+    api
+      .serialListPorts()
+      .then((l) => setPorts(l ?? []))
+      .catch(() => setPorts([]));
+  const isSerial = form?.protocol === "serial";
+  useEffect(() => {
+    if (isSerial) loadPorts();
+  }, [isSerial]);
 
   if (!form) {
     return (
@@ -135,8 +161,21 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     }
     setSaving(true);
     try {
-      const input = { ...toSessionInput(form), baseModifiedMs, overwrite };
-      const id = await useVault.getState().mutate(() => api.sessionSave(input));
+      // After a failed port write the session is already saved: saving it again would
+      // look like a change from elsewhere (its modifiedMs moved on).
+      const id =
+        savedId ??
+        (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite })));
+      // This PC's port goes to its settings, never into the vault, once the session exists.
+      if (serial && port !== storedPort) {
+        try {
+          await api.serialSetPort(id, port);
+        } catch (err) {
+          setSavedId(id);
+          setError(err instanceof ApiError ? err.code : "unknown");
+          return;
+        }
+      }
       onSaved?.(id);
       onClose();
     } catch (err) {
@@ -303,7 +342,33 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </label>
             </div>
             )}
-            {serial && <p className="muted small">{t("editor.serial_port_hint")}</p>}
+            {serial && (
+              <label className="field">
+                <span>{t("editor.serial_port")}</span>
+                <div className="row">
+                  <select
+                    className="grow"
+                    aria-label={t("editor.serial_port")}
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                  >
+                    <option value="">{t("editor.serial_port_ask")}</option>
+                    {port && !(ports ?? []).some((p) => p.name === port) && (
+                      <option value={port}>{ports === null ? port : t("editor.serial_port_missing", { port })}</option>
+                    )}
+                    {(ports ?? []).map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.label ? `${p.name} (${p.label})` : p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={loadPorts}>
+                    {t("serial.refresh")}
+                  </button>
+                </div>
+                <span className="muted small">{t("editor.serial_port_hint")}</span>
+              </label>
+            )}
             {form.protocol === "hyperv" && (
               <>
                 <label className="field">
@@ -748,7 +813,11 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       </div>
 
       {info && <p className="muted">{info}</p>}
-      {error && <p className="error-text">{t(errorKey(error))}</p>}
+      {error && (
+        <p className="error-text" role="alert">
+          {t(errorKey(error))}
+        </p>
+      )}
       {changedElsewhere && (
         <div className="notice warn" role="alertdialog">
           <span>

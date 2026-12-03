@@ -91,6 +91,7 @@ const COMMANDS: &[&str] = &[
     "telnet_close",
     "telnet_send_password",
     "serial_list_ports",
+    "serial_get_port",
     "serial_set_port",
     "serial_connect",
     "serial_input",

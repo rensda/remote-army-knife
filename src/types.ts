@@ -72,7 +72,8 @@ export const DEFAULT_SERIAL: SerialLine = {
 /** One entry of the serial port picker. */
 export interface PortInfo {
   name: string;
-  label: string;
+  /** USB manufacturer and product; `null` for a port without one (Rust `Option<String>`). */
+  label: string | null;
 }
 
 /** Short form of the line: "9600 8N1". */
