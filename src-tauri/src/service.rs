@@ -574,7 +574,8 @@ impl VaultService {
     /// Write the in-memory state, with `picks` for records both sides changed. A vault
     /// without `vault_id` is not written before the user answered the team upgrade
     /// (`vault.upgrade_question`); a team vault whose file is still below format 4 (RAK 1.4)
-    /// not before the user agreed to the conversion (`vault.format4_question`).
+    /// not before the user agreed to the conversion (`vault.format4_question`). Did a
+    /// colleague convert the file meanwhile, the save merges onto theirs without asking.
     /// `Err((error, kept))`: `kept` = the change stays in memory and `unsaved` is set (see
     /// [`keeps_change`]).
     fn persist(&mut self, picks: &Picks) -> Result<(), (CommandError, bool)> {
@@ -585,7 +586,7 @@ impl VaultService {
             return Err((CommandError::new("vault.upgrade_question"), true));
         }
         self.upgrade_pending = false;
-        if Self::asks_format4(v) && !self.format4_accepted {
+        if Self::asks_format4(v) && !self.format4_accepted && !Self::converted_on_disk(v) {
             self.unsaved = true;
             self.format4_pending = true;
             return Err((CommandError::new(format_question(v.next_file_version())), true));
@@ -600,6 +601,14 @@ impl VaultService {
     /// a team vault (the 1.2 upgrade question was the one question).
     fn asks_format4(v: &UnlockedVault) -> bool {
         v.base().vault_id.is_some() && v.file_version() < FORMAT4
+    }
+
+    /// Whether the file on disk is no longer a team vault below format 4, though `v` still
+    /// knows it as one: a colleague agreed to the conversion and saved while the own change
+    /// waited (the poll takes nothing over then). Told from the header alone. A file that
+    /// cannot be read, or whose header cannot, says no: the question is asked as before.
+    fn converted_on_disk(v: &UnlockedVault) -> bool {
+        std::fs::read(v.path()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
     }
 
     /// Before a write that is no save (write-back, restore, password change): a team vault
@@ -1579,11 +1588,15 @@ impl VaultService {
         }
     }
 
-    /// After a repaired rollback, a save error the user has to decide (a conflict, the
-    /// team-upgrade question) ends the wait; any other (busy, put back again, a share
-    /// error) is tried again at the next poll.
+    /// After a repaired rollback, a save error the user has to decide (a conflict, also the
+    /// 1.1 one of a vault that stayed personal after "Nein" to the team upgrade: every later
+    /// poll would only run into it again; the team-upgrade question) ends the wait; any other
+    /// (busy, put back again, a share error) is tried again at the next poll.
     fn needs_the_user(code: &str) -> bool {
-        matches!(code, "vault.merge_conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question")
+        matches!(
+            code,
+            "vault.merge_conflict" | "vault.conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question"
+        )
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -5589,6 +5602,40 @@ mod tests {
     }
 
     #[test]
+    fn declined_upgrade_after_repaired_rollback_does_not_retry_every_poll() {
+        // "Nein" to the team upgrade: the vault saves like 1.1, a file changed elsewhere is a
+        // conflict and never merged. The own change made while the file was put back cannot
+        // be written onto the repaired file: the poll says so once and does not try again at
+        // every tick; only a save does.
+        let mut f = unlocked();
+        let p = f.path();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mut b = colleague(&f);
+        b.upgrade_declined = true; // "Nein" there too
+        let older = fs::read(&p).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        rolled_back_for_both(&mut f, &mut b, &older);
+        assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.rolled_back");
+        b.vault_write_back().unwrap(); // the colleague repairs the file
+        let repaired = fs::read(&p).unwrap();
+
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::SaveProblem { code: "vault.conflict".into() });
+        assert!(f.svc.watch_target().is_none(), "the conflict waits for the user");
+        // The same bytes again: no save is tried (it would wait for the colleague's write lock).
+        let held = rm_vault::writelock::acquire(&p, "kollege@pc", Duration::ZERO).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(poll(&mut f.svc, &p), RefreshOutcome::Unchanged);
+        assert!(started.elapsed() < rm_vault::writelock::TIMEOUT, "the poll tried to write");
+        drop(held);
+        assert_eq!(fs::read(&p).unwrap(), repaired, "the file is byte-equal");
+        assert!(f.svc.vault_status().unsaved, "the change waits");
+        assert_eq!(names(&f.svc), ["db", "mail", "web"]);
+        // Saving (the dialog, the status bar) tries again.
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.conflict");
+    }
+
+    #[test]
     fn restore_from_backup_uses_the_current_key_and_a_higher_revision() {
         let mut f = team();
         f.svc.session_save(ssh("aus-sicherung")).unwrap();
@@ -7088,6 +7135,32 @@ mod tests {
         f.svc.vault_format4_upgrade(true).unwrap();
         assert_eq!(format_version(&p), 4);
         f.svc.vault_write_back().unwrap(); // repeated: no question any more
+    }
+
+    #[test]
+    fn no_second_format4_question_when_a_colleague_converted_meanwhile() {
+        // PC A's change waits for the format-4 question (the poll takes nothing over then);
+        // PC B agrees and saves, the file is format 4 now. A's save merges onto it without
+        // asking again, and the log keeps B's one FormatUpgraded entry.
+        let upgraded = |f: &Fixture| {
+            file_log(f).iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).count()
+        };
+        let mut f = team_v3();
+        let p = f.path();
+        assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.format4_question");
+        let mut b = colleague(&f);
+        assert_eq!(b.session_save(ssh("db")).unwrap_err().code, "vault.format4_question");
+        b.vault_format4_upgrade(true).unwrap();
+        assert_eq!(format_version(&p), 4);
+
+        assert_eq!(f.svc.vault_save().map_err(|e| e.code), Ok(()));
+        assert!(!f.svc.vault_status().unsaved);
+        assert_eq!(format_version(&p), 4);
+        assert_eq!(names_on_disk(&p), ["db", "web"]);
+        assert_eq!(upgraded(&f), 1);
+        // The question A still shows is answered by that save: a late "Ja" adds nothing.
+        f.svc.vault_format4_upgrade(true).unwrap();
+        assert_eq!(upgraded(&f), 1);
     }
 
     #[test]
