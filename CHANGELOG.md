@@ -11,6 +11,7 @@
 ### Fixes
 
 - A hand-edited `settings.json` no longer costs all settings: a wrong field falls back alone, and a file RAK cannot read at all is kept as `settings.broken.json`. A file with a BOM is read.
+- A `settings.json` that RAK cannot open (for example, while another program holds it) is no longer overwritten with default settings. RAK keeps the file as it is until the next start, and changes in the settings dialog are reported as not saved.
 - The serial port of this PC is tried even when Windows does not list it, and RAK asks only once when it is not found.
 - A team vault no longer retries a write-back on every poll after you declined the upgrade, and no longer asks the format 4 question twice.
 - The audit log's retention plan is checked again after the question, and an acknowledged break in the log stays acknowledged after old entries are pruned.
