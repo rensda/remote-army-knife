@@ -231,6 +231,16 @@ test("mac_menu_shortcuts_reach_the_native_menu_but_no_app_shortcut", () => {
     expect(fireEvent.keyDown(desk, { code, key, metaKey: true, altKey }), `${code} ${key}`).toBe(true);
     fireEvent.keyUp(desk, META);
   }
+  // the app-owned shortcuts (⌘L, ⌘⇧B, ⌘,) are prevented: they reach neither the menu nor the app
+  for (const [code, key, shiftKey] of [
+    ["KeyL", "l", false],
+    ["KeyB", "B", true],
+    ["Comma", ",", false],
+  ] as const) {
+    fireEvent.keyDown(desk, { ...META, metaKey: true });
+    expect(fireEvent.keyDown(desk, { code, key, metaKey: true, shiftKey }), `${code} ${key}`).toBe(false);
+    fireEvent.keyUp(desk, META);
+  }
   // ⌘C/V/X/A/Z/F stay prevented, or the native Edit menu would also copy/paste locally
   fireEvent.keyDown(desk, { ...META, metaKey: true });
   expect(fireEvent.keyDown(desk, { code: "KeyV", key: "v", metaKey: true })).toBe(false);

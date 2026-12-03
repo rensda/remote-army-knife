@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useTranslation } from "react-i18next";
 import { installActivityTracking } from "./api";
 import ConflictDialog from "./components/ConflictDialog";
 import { AboutDialog } from "./dialogs/SimpleDialogs";
+import UpdateDialog from "./dialogs/UpdateDialog";
 import LockHolderNotice from "./components/LockHolderNotice";
 import MainWindow from "./layout/MainWindow";
+import { lockedAppMenu, publishAppMenu } from "./lib/appMenu";
+import { isMac } from "./lib/platform";
+import { pickExistingVault } from "./lib/vaultFiles";
 import CreateVault from "./screens/CreateVault";
 import Unlock from "./screens/Unlock";
 import Welcome from "./screens/Welcome";
@@ -21,6 +25,8 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "auto" });
   const [lockHolder, setLockHolder] = useState<LockHolder | null>(null);
   const [about, setAbout] = useState(false);
+  const [updates, setUpdates] = useState(false);
+  const { t, i18n } = useTranslation();
 
   useEffect(() => {
     refresh().catch(() => {});
@@ -32,12 +38,6 @@ export default function App() {
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
   }, [refresh, loadSettings]);
-
-  // "About RAK" in the native Mac menu: on every screen (Welcome, Unlock, locked too).
-  useEffect(() => {
-    const un = listen("menu-about", () => setAbout(true)).catch(() => () => {});
-    return () => void un.then((f) => f());
-  }, []);
 
   const afterUnlock = async (holder: LockHolder | null) => {
     setLockHolder(holder);
@@ -53,6 +53,26 @@ export default function App() {
   }, [status.unlocked, screen.kind]);
 
   const locked = !status.unlocked;
+
+  // The native Mac menu while no vault is unlocked: About, updates, and the vault items the
+  // start screen offers. MainWindow publishes its own model while unlocked, never both.
+  useEffect(() => {
+    if (!isMac() || !locked) return;
+    const startScreen = screen.kind !== "create";
+    const { model, handlers } = lockedAppMenu({
+      lang: i18n.language,
+      t,
+      onAbout: () => setAbout(true),
+      onUpdates: () => setUpdates(true),
+      onNewVault: startScreen ? () => setScreen({ kind: "create" }) : undefined,
+      onOpenVault: startScreen
+        ? () => {
+            void pickExistingVault().then((p) => p && setScreen({ kind: "unlock", path: p }));
+          }
+        : undefined,
+    });
+    publishAppMenu(model, handlers);
+  }, [locked, screen.kind, i18n.language, t]);
 
   let lockScreen = null;
   if (locked) {
@@ -103,6 +123,7 @@ export default function App() {
       {lockScreen}
       {!locked && <ConflictDialog />}
       {about && <AboutDialog onClose={() => setAbout(false)} />}
+      {updates && <UpdateDialog onClose={() => setUpdates(false)} />}
     </>
   );
 }

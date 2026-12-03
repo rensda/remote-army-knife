@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import { isAppShortcut } from "../../lib/appMenu";
 import { isMac } from "../../lib/platform";
 import { toRemote } from "./canvas";
 
@@ -116,8 +117,10 @@ export function useDesktopInput(o: Options) {
     // macOS: ⌘ with a character key the server does not get (⌘Q, ⌘H, ⌥⌘H, ⌘M) keeps its
     // default, so WKWebView hands it to the native menu. ⌘C/V/X/A/Z/F stay prevented (else
     // the Edit menu copies/pastes locally too), as do ⌘ + keys that type nothing (⌘↓ scrolls).
+    // The native menu owns ⌘L, ⌘⇧B and ⌘, (app shortcuts): those stay prevented, so they reach
+    // neither the menu nor the app. They still go through the ⌘ bookkeeping below (no Windows key).
     const menuKey =
-      mac && e.metaKey && [...e.key].length === 1 && e.key !== " " && !MAC_CTRL_KEYS.has(e.key.toLowerCase());
+      mac && !isAppShortcut(e) && e.metaKey && [...e.key].length === 1 && e.key !== " " && !MAC_CTRL_KEYS.has(e.key.toLowerCase());
     if (!menuKey) e.preventDefault();
     if (!active) return;
     const altGr = e.getModifierState("AltGraph");

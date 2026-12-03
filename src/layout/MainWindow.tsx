@@ -36,6 +36,7 @@ import SessionTree, { type Selection } from "./SessionTree";
 import StatusBar from "./StatusBar";
 import TabBar from "./TabBar";
 import { isMac, primaryMod, shortcutLabel } from "../lib/platform";
+import { publishAppMenu, toAppMenuModel } from "../lib/appMenu";
 
 interface Props {
   onNewVault: () => void;
@@ -82,7 +83,8 @@ function newTabId(): string {
 }
 
 export default function MainWindow({ onNewVault, onOpenVault, locked = false }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const mac = isMac();
   const { tree, status, lock, mutate, settings, saveSettings } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -304,67 +306,78 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
     {
       key: "file",
       items: [
-        { label: t("menu.new_vault"), onSelect: onNewVault },
-        { label: t("menu.open_vault"), onSelect: openVault },
-        { label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
-        { label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
+        { id: "file.new_vault", label: t("menu.new_vault"), onSelect: onNewVault },
+        { id: "file.open_vault", label: t("menu.open_vault"), onSelect: openVault },
+        { id: "file.export", label: t("menu.export"), onSelect: exportBackup, separatorBefore: true },
+        { id: "file.change_password", label: t("menu.change_password"), onSelect: () => setDialog({ kind: "changepw" }) },
         {
+          id: "file.restore",
           label: t("menu.restore_backup"),
           onSelect: () => setDialog({ kind: "restore" }),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.export_sessions",
           label: t("menu.export_sessions"),
           onSelect: () => setDialog({ kind: "exportSessions", folder: null }),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.import_sessions",
           label: t("menu.import_sessions"),
           onSelect: () => void importSessions(null),
           disabled: locked || !status.unlocked,
         },
         {
+          id: "file.audit",
           label: t("menu.audit"),
           onSelect: () => setDialog({ kind: "audit" }),
           disabled: locked || !status.unlocked,
         },
-        { label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
-        { label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
+        { id: "file.lock", label: t("menu.lock"), onSelect: () => lock(), shortcut: shortcutLabel("L"), separatorBefore: true },
+        { id: "file.quit", label: t("menu.quit"), onSelect: () => getCurrentWindow().close(), separatorBefore: true },
       ],
     },
     {
       key: "session",
       items: [
-        { label: t("menu.new_session"), onSelect: newSession },
-        { label: t("menu.new_folder"), onSelect: newFolder },
-        { label: t("menu.edit"), onSelect: editSelected, disabled: !selection, separatorBefore: true },
+        { id: "session.new", label: t("menu.new_session"), onSelect: newSession },
+        { id: "session.new_folder", label: t("menu.new_folder"), onSelect: newFolder },
+        { id: "session.edit", label: t("menu.edit"), onSelect: editSelected, disabled: !selection, separatorBefore: true },
         {
+          id: "session.duplicate",
           label: t("menu.duplicate"),
           onSelect: () => selection && run(() => api.sessionDuplicate(selection.id)),
           disabled: selection?.kind !== "session",
         },
-        { label: t("menu.delete"), onSelect: deleteSelected, disabled: !selection, danger: true },
+        { id: "session.delete", label: t("menu.delete"), onSelect: deleteSelected, disabled: !selection, danger: true },
       ],
     },
     {
       key: "view",
       items: [
-        { label: `${sidebar ? "✓ " : ""}${t("menu.toggle_sidebar")}`, onSelect: () => setSidebar((v) => !v) },
+        {
+          id: "view.sidebar",
+          // The Mac menu shows a check mark of its own; the HTML menu needs the prefix.
+          label: `${sidebar && !mac ? "✓ " : ""}${t("menu.toggle_sidebar")}`,
+          checked: sidebar,
+          onSelect: () => setSidebar((v) => !v),
+        },
       ],
     },
     {
       key: "tools",
       items: [
-        { label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
-        { label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
-        { label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
+        { id: "tools.credentials", label: t("menu.credentials"), onSelect: () => setDialog({ kind: "credentials" }) },
+        { id: "tools.known_hosts", label: t("menu.known_hosts"), onSelect: () => setDialog({ kind: "knownhosts" }) },
+        { id: "tools.settings", label: t("menu.settings"), onSelect: () => setDialog({ kind: "settings" }), separatorBefore: true },
       ],
     },
     {
       key: "help",
       items: [
-        { label: t("menu.check_updates"), onSelect: () => setDialog({ kind: "update" }) },
-        { label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) },
+        { id: "app.updates", label: t("menu.check_updates"), onSelect: () => setDialog({ kind: "update" }) },
+        { id: "app.about", label: t("menu.about"), onSelect: () => setDialog({ kind: "about" }) },
       ],
     },
   ];
@@ -507,9 +520,19 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false }: 
   const sharedEntry =
     sharedId && sharedName ? { name: sharedName, count: sessions.filter((x) => x.credentialId === sharedId).length } : null;
 
+  // macOS: the native menu bar replaces the HTML one. Only this component publishes while the
+  // vault is unlocked (App publishes the locked model otherwise). It runs after every render
+  // so the handlers always see the current state; the publisher skips an unchanged model.
+  const modalOpen = dialog !== null || editing !== null || prompt !== undefined;
+  useEffect(() => {
+    if (!mac || locked) return;
+    const { model, handlers } = toAppMenuModel(menus, { lang: i18n.language, t, dialogOpen: modalOpen });
+    publishAppMenu(model, handlers);
+  });
+
   return (
     <div className="main-window" inert={locked || undefined}>
-      <MenuBar menus={menus} />
+      {!mac && <MenuBar menus={menus} />}
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>

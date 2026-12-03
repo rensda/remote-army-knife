@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, installActivityTracking } from "../api";
 import ConflictDialog from "../components/ConflictDialog";
+import { isAppShortcut } from "../lib/appMenu";
+import { isMac } from "../lib/platform";
 import { tabCommands } from "../stores/tabCommands";
 import { useTabs, type Tab } from "../stores/tabs";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "../stores/vault";
@@ -58,6 +60,16 @@ export default function DetachedWindow() {
       stopTracking();
       subs.forEach((s) => s.then((f) => f()).catch(() => {}));
     };
+  }, []);
+
+  // macOS: the native menu's shortcuts (⌘L, ⌘⇧B, ⌘,) must not act on the main window from here.
+  useEffect(() => {
+    if (!isMac()) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isAppShortcut(e)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // The last tab closed: the window has nothing left to show.

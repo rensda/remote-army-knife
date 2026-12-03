@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import DetachedWindow from "./layout/DetachedWindow";
 import { api } from "./api";
+import { listenAppMenu } from "./lib/appMenu";
 import { detectLanguage, initI18n } from "./i18n";
 import { applyAppearance, initRootMarkers, type Appearance } from "./lib/theme";
 import "./styles/theme.css";
@@ -35,6 +36,9 @@ async function start() {
 
   // Windows opened with "Open in new window" show one tab (labels "tab-…", set by the core).
   const detached = getCurrentWindow().label.startsWith("tab-");
+  // Native Mac menu clicks reach the main window only: a listener here would also hear events
+  // emitted to other windows, so detached tab windows never register one.
+  if (!detached) void listenAppMenu().catch(() => {});
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       {detached ? <DetachedWindow /> : <App />}
