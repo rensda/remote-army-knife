@@ -1,6 +1,6 @@
 # Plan 18: Windows 11 look on Windows, Mac look on macOS
 
-Status: draft for René's approval (2026-12-03). Branch `feat/plan18-native-look`, cut from `main` = `1486134` (v1.6.1).
+Status: approved by René on 2026-12-03. Branch `feat/plan18-native-look`, cut from `main` = `1486134` (v1.6.1).
 
 ## Intent
 
