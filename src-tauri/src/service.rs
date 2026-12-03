@@ -3039,6 +3039,8 @@ impl VaultService {
         settings.update_last_check_ms = self.settings.update_last_check_ms;
         // The collapsed folders change through their own command; a UI copy is only as new as its load.
         settings.tree_collapsed = self.settings.tree_collapsed.clone();
+        // A file that could not be read is not replaced by the UI's copy either: `vault.io`.
+        settings.unreadable = self.settings.unreadable;
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -4030,6 +4032,30 @@ mod tests {
         assert_eq!(s.language.as_deref(), Some("fr"));
         assert_eq!(s.recent_vaults, vec![f.vault_dir.join("main.rmvault")]);
         assert_eq!(Settings::load(&f.data_dir).recent_vaults, s.recent_vaults);
+    }
+
+    #[test]
+    fn settings_that_could_not_be_read_stay_on_disk_and_the_vault_still_opens() {
+        let f = fixture();
+        let file = f.data_dir.join("settings.json");
+        let kept = r#"{"language":"fr"}"#;
+        // Unreadable when RAK starts (a folder in its place stands in for a held file)…
+        fs::create_dir_all(&file).unwrap();
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        // …and readable again once whatever held it lets go.
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, kept).unwrap();
+        svc.vault_create(&f.path(), "master").unwrap();
+        svc.session_save(ssh("web")).unwrap();
+        svc.vault_lock();
+        svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(svc.tree().unwrap().sessions.len(), 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept, "create, save, lock and open do not replace it");
+        // The settings dialog sends its copy as JSON: the change is reported as not saved.
+        let mut from_ui: Settings = serde_json::from_value(serde_json::to_value(svc.settings_get()).unwrap()).unwrap();
+        from_ui.language = Some("de".into());
+        assert_eq!(svc.settings_set(from_ui).unwrap_err().code, "vault.io");
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept);
     }
 
     #[test]
