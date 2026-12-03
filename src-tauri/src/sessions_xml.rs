@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Write;
 
+use crate::text::clean_name;
 use rm_vault::{Auth, FlowControl, Folder, LineEnd, Parity, Protocol, Session, Uuid, VaultData};
 
 mod parse;
@@ -117,7 +118,7 @@ impl Emitter<'_> {
             return; // a parent loop in a damaged vault
         }
         let pad = "  ".repeat(depth);
-        let _ = write!(self.out, "{pad}<folder id=\"{}\" name=\"{}\"", f.id, attr(&f.name));
+        let _ = write!(self.out, "{pad}<folder id=\"{}\" name=\"{}\"", f.id, attr(&clean_name(&f.name)));
         if let Some(icon) = f.icon.as_deref().filter(|s| !s.is_empty()) {
             let _ = write!(self.out, " icon=\"{}\"", attr(icon));
         }
@@ -152,15 +153,20 @@ impl Emitter<'_> {
             self.out,
             "{pad}<session id=\"{}\" name=\"{}\" protocol=\"{}\"",
             s.id,
-            attr(&s.name),
+            attr(&clean_name(&s.name)),
             protocol_key(s.protocol)
         );
-        // A serial session has no host and no port; the device is picked on connect.
+        // A serial session has no host and no port; the device is picked on connect. Only
+        // importable values are written: no hidden characters, and no port 0 (the import
+        // takes the protocol's default for a missing port).
         if s.protocol != Protocol::Serial {
-            let _ = write!(self.out, " host=\"{}\" port=\"{}\"", attr(&s.host), s.port);
+            let _ = write!(self.out, " host=\"{}\"", attr(&clean_name(&s.host)));
+            if s.port != 0 {
+                let _ = write!(self.out, " port=\"{}\"", s.port);
+            }
         }
-        if let Some(user) = s.username.as_deref().filter(|u| !u.is_empty()) {
-            let _ = write!(self.out, " user=\"{}\"", attr(user));
+        if let Some(user) = s.username.as_deref().map(clean_name).filter(|u| !u.is_empty()) {
+            let _ = write!(self.out, " user=\"{}\"", attr(&user));
         }
         if let Some(l) = s.options.serial.as_ref().filter(|_| s.protocol == Protocol::Serial) {
             let _ = write!(
@@ -218,6 +224,18 @@ pub fn emit(data: &VaultData, root: Option<Uuid>) -> String {
         }
         None => {
             let mut folders: Vec<&Folder> = data.folders.iter().filter(|f| f.parent.is_none_or(|p| !exists(p))).collect();
+            // Folders caught in a parent cycle are not below any top-level folder; the tree
+            // shows them at the top level, so the export does as well (each is written once).
+            let mut reached: HashSet<Uuid> = folders.iter().map(|f| f.id).collect();
+            let mut todo: Vec<Uuid> = reached.iter().copied().collect();
+            while let Some(p) = todo.pop() {
+                for c in data.folders.iter().filter(|c| c.parent == Some(p)) {
+                    if reached.insert(c.id) {
+                        todo.push(c.id);
+                    }
+                }
+            }
+            folders.extend(data.folders.iter().filter(|f| !reached.contains(&f.id)));
             let mut sessions: Vec<&Session> = data.sessions.iter().filter(|s| s.folder.is_none_or(|p| !exists(p))).collect();
             e.children(&mut folders, &mut sessions, 1);
         }
@@ -525,6 +543,45 @@ mod tests {
         // a folder export reads back as that subtree
         let sub = parse(emit(&sample(), Some(id(0xf1))).as_bytes()).unwrap();
         assert_eq!((sub.folders.len(), sub.folders[1].id, sub.folders[1].children.len()), (2, Some(id(0xf1)), 2));
+    }
+
+    #[test]
+    fn full_export_keeps_folders_caught_in_a_parent_cycle() {
+        let mut d = VaultData::default();
+        d.folders = vec![folder(0xa, Some(0xb), "Zyklus A", None, None), folder(0xb, Some(0xa), "Zyklus B", None, None)];
+        d.sessions = vec![session(1, Some(0xa), "in-a", Protocol::Ssh, "h.example", 22, None, Auth::None)];
+        let xml = emit(&d, None);
+        assert!(xml.contains("Zyklus A") && xml.contains("Zyklus B") && xml.contains("in-a"), "{xml}");
+        let doc = parse(xml.as_bytes()).unwrap();
+        fn count(f: &XFolder) -> usize {
+            f.sessions.len() + f.children.iter().map(count).sum::<usize>()
+        }
+        assert_eq!(doc.folders.iter().map(count).sum::<usize>(), 1);
+        // a subtree export stays as it was
+        assert!(!emit(&sample(), Some(id(0xf2))).contains("Kunden"));
+    }
+
+    #[test]
+    fn export_cleans_names_and_omits_port_zero() {
+        let mut d = VaultData::default();
+        d.folders = vec![folder(0xf, None, "Ord\u{200B}ner", None, None)];
+        d.sessions = vec![session(1, Some(0xf), "web\u{202E}01", Protocol::Ssh, " h\u{200B}ost.example ", 0, Some("ad\u{AD}min"), Auth::None)];
+        let xml = emit(&d, None);
+        assert!(xml.contains("name=\"web01\"") && xml.contains("host=\"host.example\"") && xml.contains("user=\"admin\""), "{xml}");
+        assert!(xml.contains("name=\"Ordner\""), "{xml}");
+        assert!(!xml.contains('\u{202E}') && !xml.contains('\u{200B}') && !xml.contains("port"), "{xml:?}");
+        // export -> import is a no-op: the import takes it without complaint, and once it is
+        // in a vault, that vault exports a file which changes nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        let asked = svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
+        svc.sessions_import_apply(&p.token, xml.as_bytes(), &asked).unwrap();
+        let again = svc.sessions_export_xml(None).unwrap();
+        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), again.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        assert!(p.errors.is_empty() && (p.created, p.changed, p.unchanged) == (0, 0, 2), "{p:?}");
     }
 
     #[test]

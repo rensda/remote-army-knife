@@ -707,7 +707,14 @@ fn resolved(path: &Path) -> String {
 /// must never replace the team's vault.
 fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
     let target = resolved(dest);
-    if svc.vault_files().iter().any(|f| resolved(f) == target) {
+    let files = svc.vault_files();
+    if files.iter().any(|f| resolved(f) == target) {
+        return Err(CommandError::new("input.vault_file"));
+    }
+    // A hard link to the vault under another name has another path but is the same file. A
+    // new file cannot be one; a file that cannot be compared (a vault file that is gone) is
+    // not the same, the path check above has decided on it.
+    if dest.exists() && files.iter().any(|f| same_file::is_same_file(dest, f).unwrap_or(false)) {
         return Err(CommandError::new("input.vault_file"));
     }
     Ok(())
@@ -3354,6 +3361,19 @@ mod audit_command_tests {
         let other = dir.path().join("v.rmvault.xml");
         state.remember_pick("sessions-export", other.clone());
         sessions_export_to(&state, None, &other).unwrap();
+    }
+
+    #[test]
+    fn export_refuses_a_hard_link_to_the_vault() {
+        let (dir, state, path) = open();
+        let before = std::fs::read(&path).unwrap();
+        let link = dir.path().join("kopie.xml");
+        std::fs::hard_link(&path, &link).unwrap();
+        state.remember_pick("sessions-export", link.clone());
+        assert_eq!(sessions_export_to(&state, None, &link).unwrap_err().code, "input.vault_file");
+        state.remember_pick("audit-export", link.clone());
+        assert_eq!(audit_export_to(&state, &AuditFilter::default(), "csv", &link).unwrap_err().code, "input.vault_file");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the vault is untouched");
     }
 
     #[test]
