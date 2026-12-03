@@ -4,7 +4,7 @@ A free, open-source connection manager for **SSH, Telnet, serial console, SCP/SF
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one
 encrypted vault file** protected by a master password, so you can carry it anywhere.
 
-- Windows (MSI installer or portable ZIP) and macOS (universal DMG, Apple silicon and Intel); the architecture is ready for Linux
+- Windows 10/11 on x64, Windows 11 on ARM64 (native) and macOS on Apple Silicon (MSI installer, portable ZIP or DMG); the architecture is ready for Linux
 - UI languages: English, Deutsch, Français, Español, Italiano
 - No telemetry, no account, no cloud (the optional update check only asks GitHub for the latest version)
 
@@ -46,7 +46,8 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 
 ## Install
 
-**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11, x64; macOS 11 or newer, universal).
+**Download:** [latest release](https://github.com/rensda/remote-army-knife/releases/latest) (Windows 10/11 x64, Windows 11 ARM64, macOS 11 or newer on Apple Silicon).
+**Intel Macs** stay on [1.6.1](https://github.com/rensda/remote-army-knife/releases/tag/v1.6.1), the last version for them.
 
 Every release provides:
 
@@ -54,11 +55,19 @@ Every release provides:
 |------|------------|
 | `RAK_<version>_x64_<language>.msi` | Installer (en-US, de-DE, fr-FR, es-ES, it-IT). Settings in `%APPDATA%\RAK`. |
 | `RAK_<version>_x64_portable.zip` | Unzip anywhere (also a USB stick). Everything stays in `.\data` next to `RAK.exe`. |
-| `RAK_<version>_universal.dmg` | macOS disk image (Apple silicon and Intel). Settings in `~/Library/Application Support/RAK`. |
-| `SHA256SUMS.txt` | Checksums of the Windows files. |
+| `RAK_<version>_arm64_<language>.msi` | The same installer, native for Windows 11 on ARM64 (en-US, de-DE, fr-FR, es-ES, it-IT). |
+| `RAK_<version>_arm64_portable.zip` | The portable version, native for Windows 11 on ARM64. |
+| `RAK_<version>_arm64.dmg` | macOS disk image for Apple Silicon. Settings in `~/Library/Application Support/RAK`. |
+| `SHA256SUMS.txt` | Checksums of the Windows x64 files. |
+| `SHA256SUMS-arm64.txt` | Checksums of the Windows ARM64 files. |
 | `SHA256SUMS-macos.txt` | Checksums of the macOS files. |
 | `sbom-rust.cdx.json`, `sbom-npm.cdx.json` | Software bill of materials (CycloneDX). |
+| `sbom-rust-arm64.cdx.json` | Software bill of materials of the Windows ARM64 build. |
 | `sbom-rust-macos.cdx.json` | Software bill of materials of the macOS build. |
+| `update-manifest.json`, `update-manifest.json.sig` | Signed list of all files that RAK checks before it installs an update (see [Updates](#updates)). |
+
+Which one is yours: a Windows PC with an x64 CPU takes the `x64` files, a Windows 11 PC with an ARM64
+CPU takes the `arm64` files, and a Mac with Apple Silicon takes the DMG.
 
 **RAK is not code-signed.** Windows SmartScreen will warn about an unknown publisher on the first
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
@@ -67,7 +76,8 @@ start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt
 Get-FileHash .\RAK_1.6.1_x64_de-DE.msi -Algorithm SHA256
 ```
 
-The hash must equal the line for that file in `SHA256SUMS.txt`.
+The hash must equal the line for that file in `SHA256SUMS.txt` (`SHA256SUMS-arm64.txt` for the
+ARM64 files).
 
 RAK needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10/11. The installer adds it
 if it is missing; the portable version shows a message with the download link.
@@ -81,7 +91,7 @@ The DMG is ad-hoc signed only: **RAK is neither notarized nor signed with an App
 Check the download against `SHA256SUMS-macos.txt` first:
 
 ```sh
-shasum -a 256 RAK_1.6.1_universal.dmg
+shasum -a 256 RAK_<version>_arm64.dmg
 ```
 
 Open the DMG in Finder and drag "Remote Army Knife" (Remote Army Knife.app) to Applications. On the
@@ -107,8 +117,12 @@ repository from one tagged commit. With the [GitHub CLI](https://cli.github.com/
 gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
+```powershell
+gh attestation verify .\RAK_<version>_arm64_de-DE.msi --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
+```
+
 ```sh
-gh attestation verify RAK_<version>_universal.dmg --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
+gh attestation verify RAK_<version>_arm64.dmg --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
 - `--repo` accepts only attestations of this repository.
@@ -126,7 +140,7 @@ have no attestation; use the SHA-256 check from [Install](#install) for them. A 
 the [emergency path](#emergency-local-build) has none either.
 
 The SHA-256 check works as before: `Get-FileHash` (Windows) or `shasum -a 256` (macOS) must give
-the line for that file in `SHA256SUMS.txt` or `SHA256SUMS-macos.txt`. Update installation does
+the line for that file in `SHA256SUMS.txt`, `SHA256SUMS-arm64.txt` or `SHA256SUMS-macos.txt`. Update installation does
 not depend on this: RAK installs an update only after checking the Ed25519 signature of the file
 list and the size and SHA-256 of the download, see [Updates](#updates).
 
@@ -153,18 +167,28 @@ From version 1.4 RAK can update itself.
   than the running one (no downgrade), and every downloaded file must match its size and SHA-256
   from the list, otherwise it is deleted and nothing is started. A release that cannot be verified
   is reported as "The new version could not be verified." and never installed.
+- **Your CPU:** the signed list names each file with its platform (Windows x64, Windows ARM64,
+  macOS arm64), and RAK picks the file for the native CPU of the PC, not for the CPU it is running
+  as. An x64 RAK on a Windows 11 ARM64 PC therefore switches to the native ARM64 version with its
+  next update after this release (the install question says so), and the ARM64 installer replaces
+  the x64 one: exactly one RAK stays installed. Copies on 1.4 to 1.6 keep working; they only ever
+  see the x64 Windows files.
 - **Install:** "Install now" asks once more in a window of RAK itself. On Windows RAK then downloads
   the MSI in your UI language, starts the installer (Windows asks for administrator rights as
   usual), locks the vault, closes all connections and quits. Unsaved changes end up in the recovery
   copy, as with every lock. On macOS RAK opens the downloaded DMG in Finder and quits; drag Remote
   Army Knife to Applications as usual.
 - **Portable version:** RAK only shows the new version and opens the download page; it never
-  replaces the files next to `RAK.exe`.
+  replaces the files next to `RAK.exe`. The update dialog shows the name and the signed SHA-256 of
+  the ZIP that matches your CPU. After the download, compare it with
+  `Get-FileHash .\<name>.zip -Algorithm SHA256`.
+- **Macs on 1.6:** the Mac versions up to 1.6 get only a link once and download the arm64 DMG by
+  hand, a single time. From then on RAK updates itself as described above. Intel Macs stay on 1.6.1.
 - **Coming from 1.3:** RAK 1.3 and older have no updater. Install 1.4 once by hand; from then on
   RAK offers the next versions itself.
 - **Limits:**
-  - Portable users follow the release page and download a zip that RAK does not verify. The
-    `SHA256SUMS` they could check against is also hosted on GitHub.
+  - Portable users follow the release page and download a zip that RAK does not verify itself.
+    The update dialog shows its signed SHA-256 for a manual comparison.
   - A taken-over GitHub account can withhold or delete releases, or mark an older one as latest
     ("freeze"), but it cannot make RAK install anything.
   - Between starting the installer (`msiexec` on Windows, `open` on macOS) and the installer reading
@@ -283,7 +307,7 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
-  on every push and pull request (Windows and macOS), and once a week even without changes;
+  on every push and pull request (Windows x64, Windows ARM64 and macOS), and once a week even without changes;
   Dependabot proposes updates, which are merged only by hand.
 - Updates are installed only with a valid Ed25519 signature from a key that never leaves the
   maintainer's PC. From the first CI-built release on, every file also carries a build provenance
@@ -315,13 +339,23 @@ npm run check     # all tests, smoke fuzzing, licences, advisories, clippy, type
 npm run release   # emergency only (see below): MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
 ```
 
+`npm run release` builds Windows x64. The ARM64 version is built with
+
+```powershell
+powershell -File scripts/release.ps1 -Arch arm64   # -> dist-release\<version>-arm64\
+```
+
+On an x64 PC this is a cross-build. It needs the Visual Studio Build Tools components "MSVC ARM64
+build tools" and "C++ Clang Compiler for Windows" (the script finds clang through `vswhere`), and
+`rustup target add aarch64-pc-windows-msvc`. On a Windows 11 ARM64 PC it builds natively.
+
 ### macOS
 
-Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust with both targets,
+Requirements: Xcode Command Line Tools (`xcode-select --install`), Rust with the Apple Silicon target,
 Node.js ≥ 22, and the same cargo tools as above:
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
+rustup target add aarch64-apple-darwin
 cargo install --locked tauri-cli --version 2.13.0
 cargo install --locked cargo-audit --version 0.23.0
 cargo install --locked cargo-deny --version 0.22.2
@@ -329,8 +363,11 @@ cargo install --locked cargo-cyclonedx --version 0.5.10
 npm install
 npm run dev           # run the app
 npm run check         # all tests, licences, advisories, clippy, type check
-npm run release:mac   # emergency only: universal DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
+npm run release:mac   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
+
+`npm run release:mac` builds `RAK_<version>_arm64.dmg` for Apple Silicon only and prints the line
+`DMG SHA-256: <hash>  RAK_<version>_arm64.dmg`.
 
 ### Releasing (maintainers)
 
@@ -344,7 +381,7 @@ release.
 
 The workflows (in `.github/workflows/`):
 
-- `ci.yml` runs `npm run check` on Windows and macOS for every push to `main` and every pull request.
+- `ci.yml` runs `npm run check` on Windows x64 and macOS for every push to `main` and every pull request. On `windows-11-arm` it runs the unit tests natively (`check-windows-arm64`) and builds the ARM64 MSI (`msi-windows-arm64`).
 - `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every Monday at 05:00 UTC (and on
   demand). It opens or updates one issue labelled `security-audit`; a person closes it.
 - `release.yml` builds and attests a release (below). It creates only a draft.
@@ -352,6 +389,9 @@ The workflows (in `.github/workflows/`):
   `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
   commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML.
+
+**What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
+tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
 
 Steps for a release:
 
@@ -367,8 +407,11 @@ Steps for a release:
    - a release or draft for the tag already exists, or
    - the CHANGELOG section is missing or empty.
 
-   It then builds Windows and macOS, attests all 12 files and creates the draft. The checksums of
-   all files are in the summary of the run.
+   It then builds Windows x64 on `windows-latest`, Windows ARM64 on `windows-11-arm` and macOS,
+   attests all 20 files and creates the draft (three groups: Windows x64, Windows ARM64, macOS).
+   An acceptance job on `windows-11-arm` installs the x64 1.6.1 MSI, then the new ARM64 MSI over it,
+   and checks that exactly one product remains and that `RAK.exe` is ARM64. The checksums of all
+   files are in the summary of the run.
 3. On Windows, with `gh` logged in, in a clean checkout at the tag, run:
 
    ```powershell
@@ -376,19 +419,20 @@ Steps for a release:
    ```
 
    The script checks that `origin` is the GitHub repository and that the tag commit is on
-   `origin/main`, downloads the 12 draft files into `dist-release\<v>\` and `dist-release\<v>-macos\`,
-   and runs `gh attestation verify` on each one (repository, signer workflow `release.yml`,
-   `refs/tags/v<v>`, the tag commit, no self-hosted runners). It re-hashes every file against
-   `SHA256SUMS.txt` and `SHA256SUMS-macos.txt`, shows the release run and the DMG SHA-256, and
-   starts `rak-sign`: you type the key password and answer "ja" if the DMG hash is the one in the
-   run summary. Then it uploads the manifest and its signature, checks that every asset in the
+   `origin/main`, downloads the 20 draft files into three folders (`dist-release\<v>\`, `dist-release\<v>-arm64\`
+   and `dist-release\<v>-macos\`), and runs `gh attestation verify` on each one (repository, signer workflow `release.yml`,
+   `refs/tags/v<v>`, the tag commit, no self-hosted runners). It re-hashes the 17 files
+   against `SHA256SUMS.txt`, `SHA256SUMS-arm64.txt` and `SHA256SUMS-macos.txt`, shows the release run
+   and the DMG SHA-256, and starts `rak-sign`: you type the key password and answer "ja" if the DMG
+   hash is the one in the line "DMG SHA-256" in the log of the `build-macos` job of the release run. Then it uploads the manifest and its signature, checks that every asset in the
    draft still has the SHA-256 it checked, and publishes only after you answer "ja". If it stops
-   or you answer "nein", run it again; it asks before it deletes anything.
+   or you answer "nein", or an upload breaks off, run it again; it asks before it deletes anything
+   (for example a half-uploaded manifest).
 4. If anything fails, fix the cause and run the script again; do not publish by hand.
 
 **Dry run:** Actions → release → "Run workflow" on `main` (leave `dry_run` on). It needs a `## <version>` section in `CHANGELOG.md` for the version in
-`src-tauri/tauri.conf.json` and a green push `ci.yml` run for that commit. It builds both
-platforms but creates no attestation and no draft, so nothing lands in the public Sigstore log.
+`src-tauri/tauri.conf.json` and a green push `ci.yml` run for that commit. It builds all
+three platforms but creates no attestation and no draft, so nothing lands in the public Sigstore log.
 
 **Rebuild:** if a draft was deleted (a failed run, or a wrong build), run "Run workflow" on the
 tag with `dry_run` off. That is the second real path; it has the same guards as a tag push. The
@@ -402,7 +446,7 @@ setting is on GitHub (Settings → Rules → Rulesets), not in the repository.
 files and its tag can no longer be changed or deleted; a broken release needs a new version. A
 draft stays editable, which is why `release:finish` uploads the manifest before publishing.
 
-**Pinned tools:** `rust-toolchain.toml` pins Rust 1.100.1 (with the macOS targets); the first
+**Pinned tools:** `rust-toolchain.toml` pins Rust 1.100.1 (with the target `aarch64-apple-darwin`); the first
 local cargo call downloads it once, so a first build without network fails. The tools are
 installed with `cargo install --locked` at fixed versions by `scripts/install-ci-tools.sh`:
 tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2 and cargo-cyclonedx 0.5.10. Dependabot
@@ -418,8 +462,8 @@ build with the test feature `update-test`.
 For when GitHub Actions is not available. **These releases have no attestation**, so nobody can
 verify where the files were built; say so in the release notes.
 
-1. Build Windows (`npm run release`) and macOS (`npm run release:mac`, on the Mac). The Mac script
-   ends with a line `DMG SHA-256: <hash>  RAK_<v>_universal.dmg`; note the hash.
+1. Build Windows (`npm run release`, and `scripts/release.ps1 -Arch arm64` for ARM64) and macOS (`npm run release:mac`, on the Mac). The Mac script
+   ends with a line `DMG SHA-256: <hash>  RAK_<v>_arm64.dmg`; note the hash.
 2. Copy the Mac folder `dist-release/<v>-macos/` to the Windows PC, preferably over the local network.
 3. Run `npm.cmd run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
    shows the DMG's SHA-256 and signs only if you answer "ja" because it equals the hash the Mac

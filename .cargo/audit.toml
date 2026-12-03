@@ -1,8 +1,11 @@
 # cargo audit configuration. `npm run check` runs `cargo audit --deny warnings`, so any
 # NEW unsound/unmaintained/yanked advisory fails the build; the ones below were reviewed
 # (plan 7, 2026-11-29) and are accepted with the reason given. Reasons rechecked for the
-# macOS builds on 2026-12-01 with `cargo tree -p remote-manager -e normal -i <crate>` for
-# --target x86_64-pc-windows-msvc, aarch64-apple-darwin and x86_64-apple-darwin.
+# release targets on 2026-12-03 (plan 17) with
+# `cargo tree -p remote-manager -e normal -i <crate> --target <target>` for
+# x86_64-pc-windows-msvc, aarch64-pc-windows-msvc and aarch64-apple-darwin. Every crate is
+# reachable on exactly the same targets as before: the Windows ARM64 build has the same
+# graph as Windows x64, so each reason below holds for all three targets.
 
 [advisories]
 ignore = [
