@@ -10,13 +10,12 @@ import { listen } from "@tauri-apps/api/event";
 import { __resetAppMenuForTests, listenAppMenu } from "../lib/appMenu";
 import type { AppMenuModel } from "../types";
 
-const winState = vi.hoisted(() => ({ fullscreen: false, title: "RAK" }));
+const winState = vi.hoisted(() => ({ fullscreen: false }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     close: vi.fn(),
     setFullscreen: vi.fn(),
     isFullscreen: async () => winState.fullscreen,
-    title: async () => winState.title,
   }),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -33,6 +32,7 @@ vi.mock("../api", async (orig) => {
     api: {
       ...real.api,
       autolockRemaining: vi.fn(async () => null),
+      buildInfo: vi.fn(async () => ({ testBuild: false })),
       credentialsList: vi.fn(async () => []),
       appMenuSet: vi.fn(async () => {}),
       updateCheck: vi.fn(async () => ({ status: "upToDate", current: "1.3.0", version: null, released: null, notes: null, action: null })),
@@ -654,13 +654,20 @@ describe("native Mac menu bridge", () => {
     await waitFor(() => expect(document.querySelector(".mac-toolbar")).toBeInTheDocument());
   });
 
-  test("the_mac_toolbar_shows_the_test_build_marker_from_the_window_title", async () => {
+  test("the_mac_toolbar_shows_the_test_build_marker_from_build_info", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
-    winState.title = "RAK – TEST-BUILD (Updates)";
+    vi.mocked(api.buildInfo).mockResolvedValueOnce({ testBuild: true });
     unlock();
     render(<MainWindow {...mainProps} />);
     expect(await screen.findByText("TEST-BUILD")).toBeInTheDocument();
-    winState.title = "RAK";
+  });
+
+  test("the_mac_toolbar_has_no_test_build_marker_in_a_release_build", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    unlock();
+    render(<MainWindow {...mainProps} />);
+    await waitFor(() => expect(api.buildInfo).toHaveBeenCalled());
+    expect(screen.queryByText("TEST-BUILD")).not.toBeInTheDocument();
   });
 
   test("the_lock_holder_notice_sits_below_the_mac_toolbar", () => {

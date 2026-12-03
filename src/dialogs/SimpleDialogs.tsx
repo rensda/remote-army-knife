@@ -8,6 +8,7 @@ import Modal from "../components/Modal";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { applyAppearance, type Appearance } from "../lib/theme";
+import { useTestBuild } from "../lib/testBuild";
 import PasswordStrength from "../components/PasswordStrength";
 import FolderStylePicker from "../components/FolderStylePicker";
 import { masterPasswordOk } from "../lib/passwordStrength";
@@ -271,12 +272,10 @@ const APP_NAME = "RAK – Remote Army Knife";
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [version, setVersion] = useState("");
-  // The core knows whether this is a test build (update-test feature).
-  const [testBuild, setTestBuild] = useState(false);
+  const testBuild = useTestBuild();
   const name = testBuild ? `${APP_NAME} – TEST-BUILD (Updates)` : APP_NAME;
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion("?"));
-    api.buildInfo().then((b) => setTestBuild(b.testBuild)).catch(() => {});
   }, []);
   return (
     <Modal title={t("about.title")} onClose={onClose} width={440}>
