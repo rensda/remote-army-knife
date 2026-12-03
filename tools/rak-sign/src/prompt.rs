@@ -1,8 +1,11 @@
 //! All interaction with the person at the keyboard. Passwords are only ever
 //! read through this trait, never from arguments or the environment.
 
+use zeroize::Zeroizing;
+
 pub trait Prompt {
-    fn password(&mut self, label: &str) -> String;
+    /// Reads a password. A terminal read error is an error, never an empty password.
+    fn password(&mut self, label: &str) -> anyhow::Result<Zeroizing<String>>;
     fn confirm(&mut self, question: &str) -> bool;
 }
 
@@ -10,8 +13,11 @@ pub trait Prompt {
 pub struct TerminalPrompt;
 
 impl Prompt for TerminalPrompt {
-    fn password(&mut self, label: &str) -> String {
-        rpassword::prompt_password(format!("{label}: ")).unwrap_or_default()
+    fn password(&mut self, label: &str) -> anyhow::Result<Zeroizing<String>> {
+        use anyhow::Context as _;
+        rpassword::prompt_password(format!("{label}: "))
+            .map(Zeroizing::new)
+            .context("cannot read the password from the terminal")
     }
 
     fn confirm(&mut self, question: &str) -> bool {
@@ -36,6 +42,8 @@ pub struct Scripted {
     pub passwords: std::collections::VecDeque<String>,
     pub answer: bool,
     pub questions: Vec<String>,
+    /// Makes `password` fail like a terminal read error.
+    pub password_error: bool,
 }
 
 #[cfg(test)]
@@ -45,14 +53,20 @@ impl Scripted {
             passwords: passwords.iter().map(|s| s.to_string()).collect(),
             answer,
             questions: Vec::new(),
+            password_error: false,
         }
     }
 }
 
 #[cfg(test)]
 impl Prompt for Scripted {
-    fn password(&mut self, _label: &str) -> String {
-        self.passwords.pop_front().unwrap_or_default()
+    fn password(&mut self, _label: &str) -> anyhow::Result<Zeroizing<String>> {
+        if self.password_error {
+            anyhow::bail!("simulated terminal read error");
+        }
+        Ok(Zeroizing::new(
+            self.passwords.pop_front().unwrap_or_default(),
+        ))
     }
     fn confirm(&mut self, question: &str) -> bool {
         self.questions.push(question.to_string());

@@ -6,8 +6,6 @@ use crate::prompt::Prompt;
 use anyhow::{anyhow, bail, Context, Result};
 use rm_update::{sign_manifest, verify_manifest, AssetKind, Manifest};
 use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
-
 pub struct SignOpts {
     pub version: String,
     pub key: PathBuf,
@@ -37,11 +35,11 @@ pub fn keygen(name: &str, out: &Path, p: &mut dyn Prompt, kdf: Kdf) -> Result<()
             out.display()
         );
     }
-    let pw = Zeroizing::new(p.password("Neues Passwort fuer den Schluessel"));
+    let pw = p.password("Neues Passwort fuer den Schluessel")?;
     if pw.chars().count() < MIN_PASSWORD_CHARS {
         bail!("password must have at least {MIN_PASSWORD_CHARS} characters");
     }
-    let again = Zeroizing::new(p.password("Passwort wiederholen"));
+    let again = p.password("Passwort wiederholen")?;
     if *pw != *again {
         bail!("the two passwords differ");
     }
@@ -78,7 +76,7 @@ fn sign_built(o: &SignOpts, m: &Manifest, p: &mut dyn Prompt) -> Result<()> {
         }
     }
     let kf = KeyFile::load(&o.key)?;
-    let pw = Zeroizing::new(p.password(&format!("Passwort fuer den Schluessel `{}`", kf.name)));
+    let pw = p.password(&format!("Passwort fuer den Schluessel `{}`", kf.name))?;
     let sk = kf.unlock(&pw)?;
 
     let mut bytes = serde_json::to_vec_pretty(m)?;
@@ -102,13 +100,57 @@ fn sign_built(o: &SignOpts, m: &Manifest, p: &mut dyn Prompt) -> Result<()> {
 
     let dir = o.dist.join(&o.version);
     let (mp, sp) = (dir.join(MANIFEST_NAME), dir.join(SIG_NAME));
-    std::fs::write(&mp, &bytes).with_context(|| format!("cannot write {}", mp.display()))?;
-    if let Err(e) = std::fs::write(&sp, format!("{sig}\n")) {
-        let _ = std::fs::remove_file(&mp);
-        return Err(anyhow!(e).context(format!("cannot write {}", sp.display())));
-    }
+    let sig_line = format!("{sig}\n");
+    write_atomic(
+        &dir,
+        &[(MANIFEST_NAME, &bytes), (SIG_NAME, sig_line.as_bytes())],
+    )?;
     println!("Wrote {} and {}", mp.display(), sp.display());
     Ok(())
+}
+
+/// Writes all `files` into `dir` so that either all of them exist afterwards or none of
+/// the ones this call touched: each goes to `<name>.tmp` first (`create_new`, so a stale
+/// `.tmp` from a crash is reported, never overwritten or deleted), then they are renamed
+/// in order. On any failure every `.tmp` and every already renamed target of this call is
+/// removed.
+fn write_atomic(dir: &Path, files: &[(&str, &[u8])]) -> Result<()> {
+    use std::io::Write as _;
+    let mut tmps: Vec<PathBuf> = Vec::new();
+    let mut renamed: Vec<PathBuf> = Vec::new();
+    let mut run = || -> Result<()> {
+        for (name, data) in files {
+            let tmp = dir.join(format!("{name}.tmp"));
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .with_context(|| {
+                    format!(
+                        "cannot create {} (a leftover from an earlier run? remove it)",
+                        tmp.display()
+                    )
+                })?;
+            tmps.push(tmp.clone());
+            f.write_all(data)
+                .and_then(|()| f.sync_all())
+                .with_context(|| format!("cannot write {}", tmp.display()))?;
+        }
+        for ((name, _), tmp) in files.iter().zip(&tmps) {
+            let target = dir.join(name);
+            std::fs::rename(tmp, &target)
+                .with_context(|| format!("cannot write {}", target.display()))?;
+            renamed.push(target);
+        }
+        Ok(())
+    };
+    let result = run();
+    if result.is_err() {
+        for t in tmps.iter().chain(&renamed) {
+            let _ = std::fs::remove_file(t);
+        }
+    }
+    result
 }
 
 /// Check a release folder as the updater will: signature against the embedded keys,
@@ -461,6 +503,64 @@ mod tests {
         let mut dmg_in_assets = build_manifest("9.9.9", &f.dist(), false).unwrap();
         dmg_in_assets.assets[0].kind = AssetKind::MacosDmg;
         assert!(!legacy_assets_ok(&dmg_in_assets));
+    }
+
+    #[test]
+    fn terminal_read_error_signs_nothing() {
+        let f = fixture(true);
+        let mut p = Scripted::new(&[PW], true);
+        p.password_error = true;
+        assert!(sign(&f.opts(false), &mut p).is_err());
+        assert!(!f.out().join("update-manifest.json").exists());
+        assert!(!f.out().join("update-manifest.json.sig").exists());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("k.enc");
+        let mut p = Scripted::new(&["twelve chars!"], true);
+        p.password_error = true;
+        assert!(keygen("release", &out, &mut p, FAST).is_err());
+        assert!(!out.exists());
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn write_atomic_leaves_nothing_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // the second target exists as a folder, so its rename fails after the first succeeded
+        fs::create_dir(dir.join(SIG_NAME)).unwrap();
+        let err = write_atomic(dir, &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap_err();
+        assert!(format!("{err:#}").contains(SIG_NAME), "{err:#}");
+        assert_eq!(names_in(dir), vec![SIG_NAME.to_string()]);
+
+        // a stale .tmp is reported and left alone; nothing else is created
+        let tmp2 = tempfile::tempdir().unwrap();
+        let d2 = tmp2.path();
+        fs::write(d2.join(format!("{SIG_NAME}.tmp")), b"stale").unwrap();
+        let err = write_atomic(d2, &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap_err();
+        assert!(format!("{err:#}").contains(".tmp"), "{err:#}");
+        assert_eq!(names_in(d2), vec![format!("{SIG_NAME}.tmp")]);
+        assert_eq!(
+            fs::read(d2.join(format!("{SIG_NAME}.tmp"))).unwrap(),
+            b"stale"
+        );
+
+        // success leaves exactly the targets
+        let tmp3 = tempfile::tempdir().unwrap();
+        write_atomic(tmp3.path(), &[(MANIFEST_NAME, b"m"), (SIG_NAME, b"s")]).unwrap();
+        assert_eq!(
+            names_in(tmp3.path()),
+            vec![MANIFEST_NAME.to_string(), SIG_NAME.to_string()]
+        );
+        assert_eq!(fs::read(tmp3.path().join(SIG_NAME)).unwrap(), b"s");
     }
 
     #[test]
