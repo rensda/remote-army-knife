@@ -132,6 +132,12 @@ pub fn validate(m: &AppMenuModel) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Only the main window owns the menu bar: a tab window ("tab-…") shares the capability but
+/// must not replace the main window's menu.
+pub fn menu_caller_allowed(label: &str) -> bool {
+    label == "main"
+}
+
 /// Validates `model`, then hands it to `install`; a refused model never reaches `install`.
 pub fn apply(
     model: &AppMenuModel,
@@ -243,6 +249,13 @@ pub fn build<R: tauri::Runtime, M: tauri::Manager<R>>(app: &M, m: &AppMenuModel)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_main_window_may_set_the_menu() {
+        assert!(menu_caller_allowed("main"));
+        assert!(!menu_caller_allowed("tab-1"));
+        assert!(!menu_caller_allowed(""));
+    }
 
     fn item(id: &str, label: &str) -> MenuEntry {
         MenuEntry::Item { id: id.into(), label: label.into(), enabled: true, checked: None, shortcut: None }

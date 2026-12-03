@@ -1319,7 +1319,11 @@ pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settin
 /// Calls are serialised. Callers keep at most one call in flight and send the newest model
 /// next, which publishAppMenu (Task 7) does. The core does not reorder.
 #[tauri::command(async)]
-pub fn app_menu_set(app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
+pub fn app_menu_set(window: tauri::Window, app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
+    // Only the main window owns the menu bar (tab windows share the capability).
+    if !crate::app_menu::menu_caller_allowed(window.label()) {
+        return Err(CommandError::invalid());
+    }
     crate::app_menu::apply(&model, |m| crate::app_menu::install(&app, m))
 }
 
