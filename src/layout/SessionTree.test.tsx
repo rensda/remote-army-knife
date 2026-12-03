@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
+import userEvent from "@testing-library/user-event";
 import SessionTree from "./SessionTree";
 import { useVault } from "../stores/vault";
 import type { SessionSummary } from "../types";
@@ -287,4 +288,10 @@ test("serial session shows line summary instead of host", () => {
   );
   expect(screen.getAllByTitle("9600 8N1").length).toBeGreaterThan(0);
   expect(screen.queryByTitle(":0")).toBeNull();
+});
+
+test("clicking a session row moves focus into the tree", async () => {
+  setup();
+  await userEvent.click(screen.getByText("db01"));
+  expect(screen.getByRole("tree").contains(document.activeElement)).toBe(true);
 });
