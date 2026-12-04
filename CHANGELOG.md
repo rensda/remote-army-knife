@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A vault lock left behind by a PC that is switched off or crashed no longer says the vault is open there. RAK now writes the time into the lock and renews it every 5 minutes. A lock older than 15 minutes shows only "Last opened on <PC> at <time>". A lock from RAK 1.7 or older still warns, with the time it was written.
+
 ## 1.7.0 – 2026-12-03
 
 ### Windows ARM64 and Apple Silicon

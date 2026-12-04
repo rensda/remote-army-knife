@@ -294,7 +294,7 @@ fn stale_lock_and_tmp_do_not_block_open() {
     drop(f);
 
     UnlockedVault::open(&p, "pw").unwrap();
-    assert_eq!(lockfile::read(&p), Some(LockHolder { host: "X".into(), pid: 1 }));
+    assert_eq!(lockfile::read(&p), Some(LockHolder { host: "X".into(), pid: 1, at: None }));
     assert!(!tmp.exists());
 }
 

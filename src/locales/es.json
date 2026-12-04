@@ -161,6 +161,8 @@
     "new": "Crear nueva bóveda…",
     "recent": "Bóvedas recientes",
     "in_use_by": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}). Los cambios simultáneos en dos lugares pueden entrar en conflicto.",
+    "in_use_since": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}) desde el {{time}}. Los cambios simultáneos en dos lugares pueden entrar en conflicto.",
+    "last_opened": "Abierta por última vez en {{host}} el {{time}}.",
     "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia que se abre con la misma contraseña: {{path}}",
     "recovery_dismiss": "Ocultar",
     "update_now": "Actualizar ahora…"

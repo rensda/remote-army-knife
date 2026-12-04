@@ -673,7 +673,7 @@ describe("native Mac menu bridge", () => {
   test("the_lock_holder_notice_sits_below_the_mac_toolbar", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
     unlock();
-    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242 }} onDismissLockHolder={() => {}} />);
+    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismissLockHolder={() => {}} />);
     const win = container.querySelector(".main-window")!;
     expect(win.children[0]).toHaveClass("mac-toolbar");
     expect(win.children[1]).toHaveTextContent("OFFICE-PC");
@@ -682,7 +682,7 @@ describe("native Mac menu bridge", () => {
   test("on_windows_the_lock_holder_notice_follows_the_menubar_and_dismisses", async () => {
     unlock();
     const onDismiss = vi.fn();
-    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242 }} onDismissLockHolder={onDismiss} />);
+    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismissLockHolder={onDismiss} />);
     const win = container.querySelector(".main-window")!;
     expect(win.children[0]).toHaveAttribute("role", "menubar");
     expect(win.children[1]).toHaveTextContent("OFFICE-PC");

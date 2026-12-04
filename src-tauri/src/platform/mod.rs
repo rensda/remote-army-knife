@@ -71,6 +71,20 @@ pub fn computer_name() -> Option<String> {
     non_empty(std::env::var("COMPUTERNAME").ok())
 }
 
+/// Is a process with this ID running on this computer? Where it cannot be told, `true`:
+/// the caller then treats the process as alive.
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    return windows::process_alive(pid);
+    #[cfg(target_os = "macos")]
+    return macos::process_alive(pid);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// `s` trimmed, if anything is left.
 pub(crate) fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
@@ -260,5 +274,29 @@ mod layout_tests {
     #[test]
     fn keyboard_layout_is_known_on_windows() {
         assert_ne!(keyboard_layout(), 0);
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+
+    #[test]
+    fn this_process_is_alive() {
+        assert!(process_alive(std::process::id()));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_finished_child_is_not_alive() {
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit"]).spawn()
+        } else {
+            std::process::Command::new("true").spawn()
+        }
+        .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!process_alive(pid));
     }
 }

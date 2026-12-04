@@ -203,6 +203,20 @@ fn account_name() -> Option<String> {
     }
 }
 
+/// `kill(pid, 0)` sends nothing and only checks: success, or `EPERM` (the process exists but
+/// belongs to someone else), means it runs.
+pub fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 performs only the existence and permission check.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

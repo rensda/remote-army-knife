@@ -312,7 +312,7 @@ fn writer_name() -> String {
 
 /// Computer named in the advisory `.lock` file: as in [`writer_name`], else `HOSTNAME`,
 /// else `unknown`. Looked up once, so removing the lock checks the name it was written with.
-fn lock_host() -> &'static str {
+pub(crate) fn lock_host() -> &'static str {
     static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOST.get_or_init(|| lock_host_from(crate::platform::computer_name(), std::env::var("HOSTNAME").ok()))
 }
@@ -321,6 +321,18 @@ fn lock_host_from(computer: Option<String>, hostname: Option<String>) -> String 
     computer
         .or_else(|| crate::platform::non_empty(hostname))
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// What unlocking `path` says about its lock file at `now_ms`. Nothing for no lock, for our
+/// own process, or for a process of this PC that no longer runs (`alive`): a crash's leftover.
+fn lock_notice(path: &Path, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<LockHolderDto> {
+    let h = lockfile::read(path)?;
+    if h.host == lock_host() && (h.pid == std::process::id() || !alive(h.pid)) {
+        return None;
+    }
+    let state = LockState::from(lockfile::freshness(&h, now_ms));
+    let at = if state == LockState::Legacy { lockfile::modified_ms(path) } else { h.at };
+    Some(LockHolderDto { host: h.host, pid: h.pid, state, at })
 }
 
 /// Errors after which a change stays in memory: it is saved by a retry, resolved, or kept
@@ -1270,8 +1282,7 @@ impl VaultService {
         };
         self.failed_attempts = 0;
         self.mark_path = Some(canonical);
-        let lock_holder =
-            lockfile::read(path).map(|h| LockHolderDto { host: h.host, pid: h.pid });
+        let lock_holder = lock_notice(path, rm_vault::now_ms(), crate::platform::process_alive);
         let _ = lockfile::write(path, lock_host());
         self.install(v);
         self.raise_mark();
@@ -1513,6 +1524,11 @@ impl VaultService {
             lockfile::lock_path(path),
             rm_vault::writelock::writing_path(path),
         ]
+    }
+
+    /// The open vault's path, for renewing its lock file; also with an unsaved change.
+    pub fn lock_target(&self) -> Option<PathBuf> {
+        self.vault.as_ref().map(|v| v.path().to_path_buf())
     }
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
@@ -3986,15 +4002,81 @@ mod tests {
         assert!(lockfile::read(&vault).is_none());
     }
 
-    #[test]
-    fn open_reports_foreign_lock_holder() {
+    /// Lock the vault, put `lock` as its lock file and unlock again: what does unlocking say?
+    fn reopen_with_lock(lock: &str) -> (Fixture, Option<LockHolderDto>) {
         let mut f = unlocked();
-        let p = f.vault_dir.join("main.rmvault");
+        let p = f.path();
+        f.svc.vault_lock();
+        fs::write(lockfile::lock_path(&p), lock).unwrap();
+        let h = f.svc.vault_open(&p, "master").unwrap().lock_holder;
+        (f, h)
+    }
+
+    #[test]
+    fn open_reports_a_two_line_lock_as_legacy_with_the_file_time() {
+        let mut f = unlocked();
+        let p = f.path();
         f.svc.vault_lock();
         fs::write(lockfile::lock_path(&p), "OTHER-PC\n4242\n").unwrap();
-        let r = f.svc.vault_open(&p, "master").unwrap();
-        let h = r.lock_holder.unwrap();
-        assert_eq!((h.host.as_str(), h.pid), ("OTHER-PC", 4242));
+        let written = lockfile::modified_ms(&p);
+        let h = f.svc.vault_open(&p, "master").unwrap().lock_holder.unwrap();
+        assert_eq!((h.host.as_str(), h.pid, h.state, h.at), ("OTHER-PC", 4242, LockState::Legacy, written));
+        assert!(written.is_some());
+    }
+
+    #[test]
+    fn open_reports_a_fresh_foreign_lock_as_open() {
+        let (_f, h) = reopen_with_lock(&format!("OTHER-PC\n4242\n{}\n", rm_vault::now_ms()));
+        let h = h.unwrap();
+        assert_eq!((h.host.as_str(), h.state), ("OTHER-PC", LockState::Open));
+        assert!(h.at.is_some());
+    }
+
+    #[test]
+    fn open_reports_an_old_foreign_lock_as_stale() {
+        let at = rm_vault::now_ms() - 20 * 60 * 1000;
+        let (_f, h) = reopen_with_lock(&format!("OTHER-PC\n4242\n{at}\n"));
+        let h = h.unwrap();
+        assert_eq!((h.state, h.at), (LockState::Stale, Some(at)));
+    }
+
+    #[test]
+    fn open_writes_its_own_lock_with_a_time() {
+        let (f, _) = reopen_with_lock("OTHER-PC\n4242\n");
+        let h = lockfile::read(&f.path()).unwrap();
+        assert_eq!(h.host, lock_host());
+        assert!(h.at.is_some());
+    }
+
+    #[test]
+    fn lock_notice_skips_a_crashed_process_of_this_pc() {
+        let f = fixture();
+        let p = f.path();
+        fs::write(lockfile::lock_path(&p), format!("{}\n4242\n{}\n", lock_host(), rm_vault::now_ms())).unwrap();
+        assert_eq!(lock_notice(&p, rm_vault::now_ms(), |_| false), None);
+        assert_eq!(lock_notice(&p, rm_vault::now_ms(), |_| true).unwrap().state, LockState::Open);
+    }
+
+    #[test]
+    fn lock_notice_skips_this_process() {
+        let f = fixture();
+        let p = f.path();
+        lockfile::write(&p, lock_host()).unwrap();
+        assert_eq!(lock_notice(&p, rm_vault::now_ms(), |_| true), None);
+    }
+
+    #[test]
+    fn lock_notice_is_none_without_a_lock() {
+        let f = fixture();
+        assert_eq!(lock_notice(&f.path(), rm_vault::now_ms(), |_| true), None);
+    }
+
+    #[test]
+    fn lock_target_follows_lock_and_unlock() {
+        let mut f = unlocked();
+        assert_eq!(f.svc.lock_target(), Some(f.path()));
+        f.svc.vault_lock();
+        assert_eq!(f.svc.lock_target(), None);
     }
 
     #[test]
