@@ -442,10 +442,37 @@ impl AuditWarningDto {
     }
 }
 
+/// What the vault's lock file says about its holder when this PC unlocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LockState {
+    /// Renewed recently: the vault is open there.
+    Open,
+    /// Not renewed for longer: left behind ("last opened on …").
+    Stale,
+    /// Written by RAK 1.7 or older, without a time: still a warning.
+    Legacy,
+}
+
+impl From<rm_vault::lockfile::Freshness> for LockState {
+    fn from(f: rm_vault::lockfile::Freshness) -> Self {
+        use rm_vault::lockfile::Freshness;
+        match f {
+            Freshness::Open => LockState::Open,
+            Freshness::Stale => LockState::Stale,
+            Freshness::Legacy => LockState::Legacy,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LockHolderDto {
     pub host: String,
     pub pid: u32,
+    pub state: LockState,
+    /// Unix ms: when the holder last renewed the lock, or for `Legacy` when the file was written.
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
