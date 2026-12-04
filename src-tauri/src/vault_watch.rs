@@ -2,16 +2,20 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rm_vault::{file_stamp, now_ms, FileStamp};
+use rm_vault::{file_stamp, lockfile, now_ms, FileStamp};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::AppState;
-use crate::service::{RefreshOutcome, VaultService};
+use crate::service::{lock_host, RefreshOutcome, VaultService};
 
 /// How often the vault file is looked at.
 const INTERVAL: Duration = Duration::from_secs(3);
+
+/// How often the own lock file is renewed while a vault is unlocked; other PCs count a lock
+/// as held for three of these (`rm_vault::lockfile::FRESH_MS`).
+const HEARTBEAT: Duration = Duration::from_secs(5 * 60);
 
 /// What the UI is told after a poll.
 #[derive(Debug, PartialEq, Eq)]
@@ -60,13 +64,37 @@ pub fn tick(svc: &Mutex<VaultService>, last_reported: &mut Option<FileStamp>) ->
     Some(event)
 }
 
+/// Renew the open vault's lock file as of `now_ms` (`rm_vault::lockfile::heartbeat`). The
+/// service lock is held only to ask for the path, never while the file is written; errors
+/// are ignored, as a missing lock is only a missing hint.
+pub fn heartbeat(svc: &Mutex<VaultService>, now_ms: i64) {
+    heartbeat_with(svc, now_ms, || {});
+}
+
+/// [`heartbeat`], with `before_write` run between asking for the path and writing (where a
+/// lock of the vault can happen). If the vault was locked or another one opened meanwhile,
+/// the lock just written is removed again, so no lock outlives its vault.
+pub(crate) fn heartbeat_with(svc: &Mutex<VaultService>, now_ms: i64, before_write: impl FnOnce()) {
+    let Some(path) = svc.lock().unwrap_or_else(|e| e.into_inner()).lock_target() else { return };
+    before_write();
+    let wrote = lockfile::heartbeat(&path, lock_host(), now_ms).unwrap_or(false);
+    if wrote && svc.lock().unwrap_or_else(|e| e.into_inner()).lock_target().as_deref() != Some(path.as_path()) {
+        lockfile::remove(&path, lock_host());
+    }
+}
+
 /// Start the poll thread.
 pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_reported = None;
+        let mut last_beat = Instant::now();
         loop {
             std::thread::sleep(INTERVAL);
             let state = app.state::<AppState>();
+            if last_beat.elapsed() >= HEARTBEAT {
+                heartbeat(&state.svc, now_ms());
+                last_beat = Instant::now();
+            }
             match tick(&state.svc, &mut last_reported) {
                 Some(Event::Refreshed { by, at }) => {
                     let _ = app.emit("vault-refreshed", serde_json::json!({ "by": by, "at": at }));
@@ -135,6 +163,59 @@ mod tests {
         let mut theirs = VaultService::new(dir.path().join("data-b"), Some(KdfParams::MIN));
         theirs.vault_open(&path, "master").unwrap();
         Fixture { _dir: dir, mine: Mutex::new(mine), theirs }
+    }
+
+    fn vault_path(f: &Fixture) -> std::path::PathBuf {
+        std::path::PathBuf::from(f.mine.lock().unwrap().vault_status().path.unwrap())
+    }
+
+    #[test]
+    fn heartbeat_renews_the_own_lock() {
+        let f = fixture();
+        let path = vault_path(&f);
+        lockfile::write_at(&path, lock_host(), 1).unwrap();
+        heartbeat(&f.mine, 9_000_000_000);
+        assert_eq!(lockfile::read(&path).unwrap().at, Some(9_000_000_000));
+    }
+
+    #[test]
+    fn heartbeat_leaves_a_fresh_foreign_lock() {
+        let f = fixture();
+        let path = vault_path(&f);
+        let now = rm_vault::now_ms();
+        fs::write(lockfile::lock_path(&path), format!("OTHER-PC\n4242\n{now}\n")).unwrap();
+        heartbeat(&f.mine, now + 60_000);
+        let h = lockfile::read(&path).unwrap();
+        assert_eq!((h.host.as_str(), h.at), ("OTHER-PC", Some(now)));
+    }
+
+    #[test]
+    fn heartbeat_does_nothing_while_locked() {
+        let f = fixture();
+        let path = vault_path(&f);
+        f.mine.lock().unwrap().vault_lock();
+        let _ = fs::remove_file(lockfile::lock_path(&path));
+        heartbeat(&f.mine, rm_vault::now_ms());
+        assert_eq!(lockfile::read(&path), None);
+    }
+
+    #[test]
+    fn a_lock_written_while_the_vault_was_locked_is_removed() {
+        let f = fixture();
+        let path = vault_path(&f);
+        let _ = fs::remove_file(lockfile::lock_path(&path));
+        heartbeat_with(&f.mine, rm_vault::now_ms(), || f.mine.lock().unwrap().vault_lock());
+        assert_eq!(lockfile::read(&path), None);
+    }
+
+    #[test]
+    fn heartbeat_survives_a_missing_folder() {
+        let f = fixture();
+        let path = vault_path(&f);
+        let folder = path.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&folder).unwrap();
+        heartbeat(&f.mine, rm_vault::now_ms());
+        assert!(!folder.exists());
     }
 
     #[test]
