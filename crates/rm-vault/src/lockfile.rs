@@ -96,11 +96,13 @@ pub fn is_mine(holder: &LockHolder, host: &str) -> bool {
 }
 
 /// Renew our lock while the vault is open. Writes (and returns `true`) when there is no lock,
-/// it is ours, or it is not fresh; a fresh lock of another holder is left as it is.
+/// it is ours, or it is stale. A fresh lock of another holder is left as it is, and so is a
+/// lock without a time: our unlock overwrote whatever was there, so it was written since by
+/// RAK 1.7 or older, which has the vault open and never renews it.
 pub fn heartbeat(vault: &Path, host: &str, now_ms: i64) -> io::Result<bool> {
     let take = match read(vault) {
         None => true,
-        Some(h) => is_mine(&h, host) || freshness(&h, now_ms) != Freshness::Open,
+        Some(h) => is_mine(&h, host) || freshness(&h, now_ms) == Freshness::Stale,
     };
     if take {
         write_at(vault, host, now_ms)?;

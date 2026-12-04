@@ -68,7 +68,7 @@ oder abgestürzter PC hinterlassen hat, wird als leise Zeile „Zuletzt geöffne
 - **Entsperren:** wie heute lesen, einordnen und dann den eigenen Lock (mit Zeit) schreiben.
 - **Auffrischen:** im Thread von `vault_watch`, alle 5 Minuten, solange ein Tresor entsperrt ist, auch
   bei ungespeicherter Änderung (unabhängig von `watch_target`). Ablauf: Lock lesen; ist er unser,
-  fehlt er oder ist er veraltet (oder `Legacy`), den eigenen schreiben; ist er fremd und frisch, nichts
+  fehlt er oder ist er veraltet, den eigenen schreiben; ist er fremd und frisch oder `Legacy`, nichts
   tun. Fehler beim Schreiben werden still ignoriert, wie heute.
 - **Schnittstelle:** `LockHolderDto` bekommt `state` (`"open" | "stale" | "legacy"`) und `at`
   (Millisekunden oder `null`; bei `legacy` die Änderungszeit der Datei).

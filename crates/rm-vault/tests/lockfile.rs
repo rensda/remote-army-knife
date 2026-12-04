@@ -116,14 +116,22 @@ fn heartbeat_leaves_a_fresh_lock_of_another_process_on_this_host() {
 }
 
 #[test]
-fn heartbeat_replaces_a_stale_or_legacy_foreign_lock() {
+fn heartbeat_replaces_a_stale_foreign_lock() {
     let (_d, p) = vault();
-    for text in [format!("OTHER\n4242\n{}\n", NOW - FRESH_MS - 1), "OTHER\n4242\n".to_string()] {
-        put(&p, &text);
-        assert!(lockfile::heartbeat(&p, "PC-01", NOW).unwrap(), "{text:?}");
-        let h = lockfile::read(&p).unwrap();
-        assert_eq!((h.host.as_str(), h.at), ("PC-01", Some(NOW)));
-    }
+    put(&p, &format!("OTHER\n4242\n{}\n", NOW - FRESH_MS - 1));
+    assert!(lockfile::heartbeat(&p, "PC-01", NOW).unwrap());
+    let h = lockfile::read(&p).unwrap();
+    assert_eq!((h.host.as_str(), h.at), ("PC-01", Some(NOW)));
+}
+
+#[test]
+fn heartbeat_leaves_a_legacy_foreign_lock() {
+    // Our own unlock overwrites any lock, so a two-line lock found later was written after
+    // that by RAK 1.7 or older, which has the vault open now: its warning must stay.
+    let (_d, p) = vault();
+    put(&p, "OTHER\n4242\n");
+    assert!(!lockfile::heartbeat(&p, "PC-01", NOW).unwrap());
+    assert_eq!(fs::read_to_string(lockfile::lock_path(&p)).unwrap(), "OTHER\n4242\n");
 }
 
 #[test]

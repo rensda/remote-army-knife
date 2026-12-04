@@ -179,6 +179,17 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_runs_with_an_unsaved_change() {
+        // The poll skips a vault with an unsaved change; the lock must be renewed anyway.
+        let f = fixture();
+        let path = vault_path(&f);
+        f.mine.lock().unwrap().mark_unsaved_for_test();
+        lockfile::write_at(&path, lock_host(), 1).unwrap();
+        heartbeat(&f.mine, 9_000_000_000);
+        assert_eq!(lockfile::read(&path).unwrap().at, Some(9_000_000_000));
+    }
+
+    #[test]
     fn heartbeat_leaves_a_fresh_foreign_lock() {
         let f = fixture();
         let path = vault_path(&f);
