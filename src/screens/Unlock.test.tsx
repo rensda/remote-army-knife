@@ -59,7 +59,7 @@ test("enter unlocks and passes the result on", async () => {
 });
 
 test("lock holder hint is shown", () => {
-  render(<LockHolderNotice holder={{ host: "OFFICE-PC", pid: 4242 }} onDismiss={() => {}} />);
+  render(<LockHolderNotice holder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismiss={() => {}} />);
   expect(screen.getByText(/OFFICE-PC/)).toHaveTextContent("process 4242");
 });
 

@@ -356,6 +356,10 @@ export interface BackupInfo {
 export interface LockHolder {
   host: string;
   pid: number;
+  /** open: renewed recently; stale: left behind; legacy: written by RAK 1.7 or older. */
+  state: "open" | "stale" | "legacy";
+  /** Unix ms: last renewal, or for legacy when the lock file was written. */
+  at: number | null;
 }
 
 export interface OpenResult {
