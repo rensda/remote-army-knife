@@ -332,7 +332,11 @@ fn lock_notice(path: &Path, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<
     }
     let state = LockState::from(lockfile::freshness(&h, now_ms));
     let at = if state == LockState::Legacy { lockfile::modified_ms(path) } else { h.at };
-    Some(LockHolderDto { host: h.host, pid: h.pid, state, at })
+    // Anybody who can write to the shared folder writes this name: shown like any other
+    // colleague-writable name, without hidden characters and cut to a name's length.
+    let host = crate::commands::dialog_text(&h.host, crate::commands::DIALOG_NAME_MAX);
+    let host = if host.trim().is_empty() { "unknown".into() } else { host };
+    Some(LockHolderDto { host, pid: h.pid, state, at })
 }
 
 /// Errors after which a change stays in memory: it is saved by a retry, resolved, or kept
@@ -4063,6 +4067,28 @@ mod tests {
         let p = f.path();
         lockfile::write(&p, lock_host()).unwrap();
         assert_eq!(lock_notice(&p, rm_vault::now_ms(), |_| true), None);
+    }
+
+    #[test]
+    fn lock_notice_shows_the_host_without_hidden_characters_and_at_most_64_long() {
+        // The host comes from a file anybody can write to the shared folder: no text of theirs
+        // may read differently than it is or run on as long as they like.
+        let f = fixture();
+        let p = f.path();
+        let host = format!("EVIL\u{202E}PC\u{200B}{}", "x".repeat(200));
+        fs::write(lockfile::lock_path(&p), format!("{host}\n4242\n{}\n", rm_vault::now_ms())).unwrap();
+        let n = lock_notice(&p, rm_vault::now_ms(), |_| true).unwrap();
+        assert!(n.host.starts_with("EVILPCxxx"), "{}", n.host);
+        assert_eq!(n.host.chars().count(), 64);
+        assert!(n.host.ends_with('…'));
+    }
+
+    #[test]
+    fn lock_notice_names_a_host_of_hidden_characters_only_unknown() {
+        let f = fixture();
+        let p = f.path();
+        fs::write(lockfile::lock_path(&p), format!("\u{202E}\u{200B}\n4242\n{}\n", rm_vault::now_ms())).unwrap();
+        assert_eq!(lock_notice(&p, rm_vault::now_ms(), |_| true).unwrap().host, "unknown");
     }
 
     #[test]

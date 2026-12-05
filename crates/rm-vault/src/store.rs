@@ -158,7 +158,7 @@ pub fn bak_path(path: &Path) -> PathBuf {
 
 /// Write `bytes` to a random temp file next to `path`, flush it to disk and rename it
 /// over `path`. On any error the temp file is removed and `path` is left untouched.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, bytes, || Ok(()))
 }
 

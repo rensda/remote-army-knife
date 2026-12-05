@@ -46,3 +46,9 @@ test.each(["open", "stale", "legacy"] as const)("each_variant_can_be_dismissed (
   await userEvent.click(screen.getByRole("button", { name: "Close" }));
   expect(onDismiss).toHaveBeenCalled();
 });
+
+test("a_time_it_cannot_show_falls_back_to_the_plain_warning", () => {
+  const { container } = show({ host: "OFFICE-PC", pid: 4242, state: "stale", at: 9e18 });
+  expect(screen.getByRole("status")).toHaveTextContent("This vault is also open on OFFICE-PC (process 4242).");
+  expect(container.firstChild).toHaveClass("warn");
+});

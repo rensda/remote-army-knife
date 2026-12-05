@@ -37,7 +37,10 @@ export function formatSize(bytes: number, lang: string): string {
   return `${n} ${UNITS[u]}`;
 }
 
+/** Date and time in the UI language; empty without a time or for one no date can hold. */
 export function formatDate(unix: number | null, lang: string): string {
   if (unix === null) return "";
-  return new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short" }).format(new Date(unix * 1000));
+  const date = new Date(unix * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short" }).format(date);
 }

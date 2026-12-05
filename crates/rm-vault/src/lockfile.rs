@@ -9,16 +9,28 @@
 //! It is only a hint for the UI ("in use by …"). It never blocks opening, because lock
 //! files survive crashes and get copied around by cloud sync tools. Real protection
 //! against lost updates is the conflict check in [`crate::UnlockedVault::save`].
+//!
+//! Anybody who can write to the shared folder can put anything at the lock's place, without
+//! the master password. So only a plain file counts as a lock (a symbolic link never does),
+//! only its first [`MAX_LOCK_BYTES`] are read, a time from [`LATEST_MS`] on counts as none,
+//! and writing replaces whatever is there through a rename instead of writing into it.
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// A lock whose time is at most this far from now (either way, for clocks that differ)
 /// counts as held: three missed renewals of five minutes.
 pub const FRESH_MS: i64 = 15 * 60 * 1000;
+
+/// A lock is a few dozen bytes; nothing beyond this many is read.
+pub const MAX_LOCK_BYTES: u64 = 4096;
+
+/// 2100-01-01 UTC (Unix ms). A lock time or file time from here on is no real one, and the UI
+/// cannot show every such value (`9e18` is beyond a JavaScript date): it counts as none.
+pub const LATEST_MS: i64 = 4_102_444_800_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockHolder {
@@ -45,15 +57,29 @@ pub fn lock_path(vault: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// A lock or file time worth showing: after 1970 and before [`LATEST_MS`].
+fn plausible(t: i64) -> bool {
+    t > 0 && t < LATEST_MS
+}
+
+/// The lock file of `vault` if it is a plain file. A symbolic link is never a lock: one in the
+/// shared folder can point anywhere on the reader's PC.
+fn plain_lock(vault: &Path) -> Option<PathBuf> {
+    let path = lock_path(vault);
+    fs::symlink_metadata(&path).ok()?.file_type().is_file().then_some(path)
+}
+
 pub fn read(vault: &Path) -> Option<LockHolder> {
-    let text = fs::read_to_string(lock_path(vault)).ok()?;
+    let mut bytes = Vec::new();
+    fs::File::open(plain_lock(vault)?).ok()?.take(MAX_LOCK_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map(str::trim);
     let host = lines.next()?.to_string();
     let pid = lines.next()?.parse().ok()?;
     if host.is_empty() {
         return None;
     }
-    let at = lines.next().and_then(|l| l.parse::<i64>().ok()).filter(|&t| t > 0);
+    let at = lines.next().and_then(|l| l.parse::<i64>().ok()).filter(|&t| plausible(t));
     Some(LockHolder { host, pid, at })
 }
 
@@ -63,9 +89,12 @@ pub fn write(vault: &Path, host: &str) -> io::Result<()> {
     write_at(vault, host, crate::now_ms())
 }
 
-/// Name `host` and this process as holder, as of `at_ms`.
+/// Name `host` and this process as holder, as of `at_ms`. Written like the vault, to a temp
+/// file renamed over the lock: the rename replaces a symbolic link at the lock's place instead
+/// of writing to its target.
 pub fn write_at(vault: &Path, host: &str, at_ms: i64) -> io::Result<()> {
-    fs::write(lock_path(vault), format!("{}\n{}\n{}\n", host, std::process::id(), at_ms))
+    let text = format!("{}\n{}\n{}\n", host, std::process::id(), at_ms);
+    crate::store::write_atomic(&lock_path(vault), text.as_bytes())
 }
 
 /// Remove the lock file if it is ours (`host`, this process). Errors are ignored: a stale
@@ -84,10 +113,12 @@ pub fn freshness(holder: &LockHolder, now_ms: i64) -> Freshness {
     }
 }
 
-/// The lock file's modification time (Unix ms), if it exists.
+/// The lock file's modification time (Unix ms), if it is a plain file with a time after 1970
+/// and before [`LATEST_MS`].
 pub fn modified_ms(vault: &Path) -> Option<i64> {
-    let modified = fs::metadata(lock_path(vault)).ok()?.modified().ok()?;
-    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
+    let modified = fs::symlink_metadata(plain_lock(vault)?).ok()?.modified().ok()?;
+    let ms = i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+    plausible(ms).then_some(ms)
 }
 
 /// Does the lock name this process on `host`?
