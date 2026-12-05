@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- RAK no longer writes through a symbolic link placed at a vault's lock file (`<vault>.lock`). Anybody who could write to the shared folder could make RAK overwrite a file of whoever unlocks the vault, again every 5 minutes. The lock is now written like the vault, through a temp file and a rename, and a link in its place never counts as a lock.
+- RAK checks the lock file's content before showing it: it reads only the first 4 KiB, a time from the year 2100 on counts as none, and the PC name loses hidden characters and is cut at 64 characters. A forged time no longer leaves the window empty after unlocking.
+
 ## 1.7.1 – 2026-12-04
 
 ### Fixes

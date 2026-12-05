@@ -135,6 +135,93 @@ fn heartbeat_leaves_a_legacy_foreign_lock() {
 }
 
 #[test]
+fn a_time_from_2100_on_counts_as_none() {
+    // A time the UI cannot show (`9e18`) must not reach it: anybody who can write to the
+    // shared folder can put one there.
+    let (_d, p) = vault();
+    for third in ["4102444800000", "9000000000000000000"] {
+        put(&p, &format!("X\n1\n{third}\n"));
+        assert_eq!(lockfile::read(&p), Some(holder(None)), "third line {third:?}");
+    }
+    put(&p, "X\n1\n4102444799999\n");
+    assert_eq!(lockfile::read(&p), Some(holder(Some(4_102_444_799_999))));
+}
+
+#[test]
+fn read_looks_at_the_first_4_kib_only() {
+    let (_d, p) = vault();
+    put(&p, &format!("{}\n1\n", "H".repeat(5000)));
+    assert_eq!(lockfile::read(&p), None);
+    put(&p, &format!("X\n1\n1000\n{}", "j".repeat(10_000)));
+    assert_eq!(lockfile::read(&p), Some(holder(Some(1_000))));
+}
+
+#[test]
+fn write_leaves_no_temp_file() {
+    let (d, p) = vault();
+    lockfile::write_at(&p, "PC-01", NOW).unwrap();
+    lockfile::write_at(&p, "PC-01", NOW + 1).unwrap();
+    let names: Vec<_> = fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, [lockfile::lock_path(&p).file_name().unwrap().to_owned()]);
+}
+
+/// Make the lock file of `p` a symbolic link to a file outside the vault folder.
+#[cfg(unix)]
+fn link_lock_to_outside(p: &std::path::Path, content: &str) -> (tempfile::TempDir, PathBuf) {
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("precious.txt");
+    fs::write(&target, content).unwrap();
+    std::os::unix::fs::symlink(&target, lockfile::lock_path(p)).unwrap();
+    (other, target)
+}
+
+#[cfg(unix)]
+fn lock_is_a_plain_file(p: &std::path::Path) -> bool {
+    fs::symlink_metadata(lockfile::lock_path(p)).unwrap().file_type().is_file()
+}
+
+#[cfg(unix)]
+#[test]
+fn write_replaces_a_symlinked_lock_instead_of_writing_through_it() {
+    let (_d, p) = vault();
+    let (_o, target) = link_lock_to_outside(&p, "precious\n");
+    lockfile::write_at(&p, "PC-01", NOW).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "precious\n");
+    assert!(lock_is_a_plain_file(&p));
+    assert_eq!(lockfile::read(&p).unwrap().at, Some(NOW));
+}
+
+#[cfg(unix)]
+#[test]
+fn heartbeat_replaces_a_symlinked_lock_instead_of_writing_through_it() {
+    let (_d, p) = vault();
+    let (_o, target) = link_lock_to_outside(&p, "precious\n");
+    assert!(lockfile::heartbeat(&p, "PC-01", NOW).unwrap());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "precious\n");
+    assert!(lock_is_a_plain_file(&p));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_lock_counts_as_none() {
+    // Even one that points at a well-formed, fresh lock: only a plain file is a lock.
+    let (_d, p) = vault();
+    let (_o, _target) = link_lock_to_outside(&p, &format!("OTHER\n4242\n{NOW}\n"));
+    assert_eq!(lockfile::read(&p), None);
+    assert_eq!(lockfile::modified_ms(&p), None);
+}
+
+#[test]
+fn modified_ms_from_2100_on_counts_as_none() {
+    let (_d, p) = vault();
+    put(&p, "X\n1\n");
+    let f = fs::File::options().write(true).open(lockfile::lock_path(&p)).unwrap();
+    f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(4_102_444_800_000)).unwrap();
+    drop(f);
+    assert_eq!(lockfile::modified_ms(&p), None);
+}
+
+#[test]
 fn modified_ms_is_the_lock_files_time() {
     let (_d, p) = vault();
     assert_eq!(lockfile::modified_ms(&p), None);

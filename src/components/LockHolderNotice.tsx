@@ -11,7 +11,8 @@ export default function LockHolderNotice({
   onDismiss: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const time = holder.at == null ? null : formatDate(Math.floor(holder.at / 1000), i18n.language);
+  // No time either when there is one but no date can hold it.
+  const time = (holder.at == null ? "" : formatDate(Math.floor(holder.at / 1000), i18n.language)) || null;
   const stale = holder.state === "stale" && time !== null;
   let text: string;
   if (stale) text = t("unlock.last_opened", { host: holder.host, time });
