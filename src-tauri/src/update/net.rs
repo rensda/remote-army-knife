@@ -86,7 +86,14 @@ impl HttpFetch {
         // reqwest is built without its own crypto provider (no aws-lc); use ring, which
         // russh and IronRDP use already. Installing fails harmlessly if one is set.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            // rustls 0.23.48 deprecates ring's provider because it has no post-quantum key
+            // exchange. Kept on purpose (user decision 2026-12-09): an update is trusted
+            // through the ed25519 signature of its manifest, not through TLS, and the
+            // downloads are public, so the missing PQ key exchange costs no confidentiality
+            // that matters here. aws-lc-rs would bring the aws-lc-sys C build back in.
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
+            let _ = provider.install_default();
         }
         let policy = reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > MAX_REDIRECTS {

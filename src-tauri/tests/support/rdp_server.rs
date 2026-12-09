@@ -131,7 +131,10 @@ async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counte
     if tcp.write_all(&connection_confirm(select)).await.is_err() || !matches!(select, Select::Hybrid | Select::HybridKerberos) {
         return;
     }
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // ring, like the app (see update/net.rs); rustls 0.23.48 deprecates it for lacking PQ key exchange.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
