@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- serde_json is updated to 1.0.157. Older versions could skip JSON validation, overflow the stack on crafted nested input, or produce an error message that is not valid UTF-8 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659). RAK reads JSON from the update server and from `settings.json`.
+
+### Libraries
+
+- Tauri 2.13, the core and its JavaScript API together.
+- New versions of rustls, picky-krb, md-5, sha2, rcgen and the Tauri dialog and file system plugins.
+- serde 1.0.229 was withdrawn by its authors and is replaced by 1.0.230.
+
 ## 1.7.2 – 2026-12-05
 
 ### Security
