@@ -9,10 +9,16 @@ updates:
     # wired in through `[patch.crates-io]` in the workspace Cargo.toml, and src-tauri/Cargo.toml
     # pins sspi exactly (=0.23.0). A Dependabot bump would conflict with the patch, so they are
     # excluded and updated by hand together with the patches (see third_party/patched/README.md).
+    # windows-core has to stay on the version webview2-com (and so Tauri) uses; a newer 0.x
+    # line does not compile with it (0.100 and 0.101 were tried, PR #28). Patch updates stay.
     ignore:
       - dependency-name: "sspi"
       - dependency-name: "picky"
       - dependency-name: "winscard"
+      - dependency-name: "windows-core"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     groups:
       minor-and-patch:
         update-types:
