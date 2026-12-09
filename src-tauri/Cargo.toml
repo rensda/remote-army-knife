@@ -60,7 +60,7 @@ des = { version = "0.9", features = ["zeroize"] }
 # Apple screen sharing sign-in (RFB security type 30, plan 14): DH, MD5 key, AES-128-ECB.
 # All already in Cargo.lock.
 num-bigint = "0.4.8"
-md-5 = "0.10.6"
+md-5 = "0.11.0"
 aes = "0.9"
 rand_core = "0.9"
 getrandom = "0.4.3"
