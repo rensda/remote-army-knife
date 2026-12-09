@@ -74,7 +74,7 @@ CPU takes the `arm64` files, and a Mac with Apple Silicon takes the DMG.
 start ("More info" → "Run anyway"). Check the download against `SHA256SUMS.txt` first:
 
 ```powershell
-Get-FileHash .\RAK_1.7.2_x64_de-DE.msi -Algorithm SHA256
+Get-FileHash .\RAK_1.7.3_x64_de-DE.msi -Algorithm SHA256
 ```
 
 The hash must equal the line for that file in `SHA256SUMS.txt` (`SHA256SUMS-arm64.txt` for the
