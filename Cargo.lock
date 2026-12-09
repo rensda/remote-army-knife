@@ -4274,6 +4274,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "picky-krb"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b300156670040903d54971d95cc644e6f6a6c588406d8e15304a53e79d0f7e"
+dependencies = [
+ "aes",
+ "block-padding",
+ "byteorder",
+ "cbc",
+ "cipher",
+ "crypto-bigint",
+ "des",
+ "hmac 0.13.0",
+ "inout",
+ "oid",
+ "pbkdf2",
+ "picky-asn1",
+ "picky-asn1-der",
+ "picky-asn1-x509",
+ "rand 0.10.4",
+ "rand_core 0.10.1",
+ "serde",
+ "sha1",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4792,7 +4820,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "picky-asn1-der",
- "picky-krb",
+ "picky-krb 0.13.2",
  "quick-xml",
  "rand_core 0.9.5",
  "rcgen",
@@ -5951,7 +5979,7 @@ dependencies = [
  "picky-asn1",
  "picky-asn1-der",
  "picky-asn1-x509",
- "picky-krb",
+ "picky-krb 0.12.4",
  "pkcs1 0.8.0",
  "rand 0.10.4",
  "rand_core 0.10.1",
