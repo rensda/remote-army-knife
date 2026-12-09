@@ -62,7 +62,7 @@ des = { version = "0.9", features = ["zeroize"] }
 num-bigint = "0.4.8"
 md-5 = "0.10.6"
 aes = "0.9"
-rand_core = "0.9"
+rand_core = "0.10"
 getrandom = "0.4.3"
 flate2 = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
