@@ -4448,7 +4448,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rak-sign"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4611,7 +4611,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote-manager"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "aes",
  "arboard",
@@ -4770,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "rm-update"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "rm-vault"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "argon2",
  "chacha20poly1305",
