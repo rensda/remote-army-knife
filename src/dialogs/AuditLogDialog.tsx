@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, ApiError } from "../api";
@@ -106,11 +106,16 @@ export default function AuditLogDialog({
     return f;
   }, [recordId, who, from, to]);
 
+  // Only the newest request counts: an older answer arriving late (the filter changed
+  // meanwhile, e.g. while typing a date) must not replace the list.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setEntries(await api.auditList(filter()));
+      const list = await api.auditList(filter());
+      if (seq === loadSeq.current) setEntries(list);
     } catch (e) {
-      setError(e instanceof ApiError ? e.code : "unknown");
+      if (seq === loadSeq.current) setError(e instanceof ApiError ? e.code : "unknown");
     }
   }, [filter]);
 

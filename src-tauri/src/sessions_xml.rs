@@ -599,6 +599,28 @@ mod tests {
     }
 
     #[test]
+    fn an_import_that_changes_nothing_writes_nothing() {
+        let mut d = VaultData::default();
+        d.folders = vec![folder(0xf, None, "Ordner", None, None)];
+        d.sessions = vec![session(1, Some(0xf), "web01", Protocol::Ssh, "h.example", 22, None, Auth::None)];
+        let xml = emit(&d, None);
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("v.rmvault");
+        let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        svc.vault_create(&vault, "master").unwrap();
+        let import = |svc: &mut VaultService| {
+            let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+            let asked = svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
+            svc.sessions_import_apply(&p.token, xml.as_bytes(), &asked).unwrap()
+        };
+        assert_eq!(import(&mut svc).created, 2);
+        let before = std::fs::read(&vault).unwrap();
+        let again = import(&mut svc);
+        assert_eq!((again.created, again.changed, again.deleted), (0, 0, 0));
+        assert_eq!(std::fs::read(&vault).unwrap(), before, "no write, no `Imported` entry");
+    }
+
+    #[test]
     fn a_name_that_cleans_to_nothing_exports_as_a_placeholder() {
         // Saved before names were checked with `clean_name`: invisible characters only.
         let mut d = VaultData::default();

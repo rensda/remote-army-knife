@@ -110,8 +110,23 @@ pub fn spawn(app: AppHandle) {
                 }
                 None => {}
             }
+            // A rollback repaired by the poll saves like a command does: the same notices.
+            let (names, raised) = notices(&state.svc);
+            if !names.is_empty() {
+                let _ = app.emit("vault-restored", serde_json::json!({ "names": names }));
+            }
+            if raised {
+                let _ = app.emit("vault-format-raised", ());
+            }
         }
     });
+}
+
+/// What a save of the poll left to report (restored records, file converted to a newer
+/// format), each only once; the commands report theirs the same way (`saving`).
+fn notices(svc: &Mutex<VaultService>) -> (Vec<String>, bool) {
+    let mut svc = svc.lock().unwrap_or_else(|e| e.into_inner());
+    (svc.take_restored(), svc.take_format_raised())
 }
 
 #[cfg(test)]

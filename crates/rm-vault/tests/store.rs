@@ -572,6 +572,37 @@ fn legacy_change_on_a_file_a_colleague_converted_is_merged() {
 }
 
 #[test]
+fn password_changed_elsewhere_is_reported_for_a_personal_vault_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let mut setup = UnlockedVault::create(&p, "pw", kdf()).unwrap(); // no `vault_id`
+    setup.data.sessions.push(session("s1"));
+    setup.save().unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    a.change_password("neu", kdf()).unwrap();
+    b.data.sessions.push(session("from-b"));
+
+    assert!(matches!(b.save(), Err(VaultError::PasswordChanged)), "not the 1.1 conflict");
+    b.reopen("neu").unwrap();
+    b.save().unwrap();
+    assert!(on_disk(&p, "neu").sessions.iter().any(|s| s.name == "from-b"), "B's change is in");
+}
+
+#[test]
+fn change_password_records_the_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    UnlockedVault::create(&p, "pw", kdf()).unwrap();
+    let mut a = opened_by(&p, "a@pc1");
+    a.change_password("neu", kdf()).unwrap();
+    let w = on_disk(&p, "neu").last_writer.expect("last_writer set");
+    assert_eq!(w.who, "a@pc1");
+    let audit = on_disk(&p, "neu").audit;
+    assert_eq!(audit.last().unwrap().at_ms, w.at_ms, "same time as the audit entry");
+}
+
+#[test]
 fn password_changed_elsewhere_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let (p, s1, s2) = team_vault(dir.path());

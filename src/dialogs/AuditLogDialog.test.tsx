@@ -77,6 +77,24 @@ test("AuditLogDialog lists entries newest first and filters by user and period",
   });
 });
 
+test("a late answer for an older filter does not replace the newer list", async () => {
+  const user = userEvent.setup();
+  let answerOld!: (v: AuditEntry[]) => void;
+  vi.mocked(api.auditList)
+    .mockResolvedValueOnce(LOG)
+    .mockImplementationOnce(() => new Promise((r) => (answerOld = r)))
+    .mockResolvedValue([entry({ seq: 3, name: "anna only", who: "anna@PC1" })]);
+  render(<AuditLogDialog onClose={() => {}} />);
+  await screen.findAllByTestId("audit-row");
+  await user.selectOptions(screen.getByLabelText("User"), "ben@PC2");
+  await user.selectOptions(screen.getByLabelText("User"), "anna@PC1");
+  await waitFor(() => expect(screen.getByTestId("audit-row")).toHaveTextContent("anna only"));
+  answerOld(LOG);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.getAllByTestId("audit-row")).toHaveLength(1);
+  expect(screen.getByTestId("audit-row")).toHaveTextContent("anna only");
+});
+
 test("shows the integrity warning with Hinweis gesehen calling auditAcknowledge", async () => {
   const user = userEvent.setup();
   useVault.setState({

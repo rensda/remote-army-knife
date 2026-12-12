@@ -1057,6 +1057,12 @@ impl VaultService {
             deleted: u32::try_from(preview.deleted.len()).unwrap_or(u32::MAX),
         };
         let Some(data) = plan.data else { return Err(CommandError::new("import.stale")) };
+        // A file that changes nothing (the vault's own export, read in again) writes
+        // nothing: no file write, no `Imported` entry in the log.
+        if data == self.vault()?.data {
+            self.import_pending = None;
+            return Ok(result);
+        }
         let count = |n: u32| Some(n.to_string());
         let before = self.snapshot()?;
         let team = self.team_id()?;
