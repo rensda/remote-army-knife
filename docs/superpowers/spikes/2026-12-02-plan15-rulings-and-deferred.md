@@ -23,3 +23,25 @@ Collected from the SDD ledger before deleting it (2026-12-02).
 - Task 4: minor (deferred): origin check reads remote.origin.url, not effective URL (insteadOf); attestation pins commit anyway.
 - Task 4: verify at first real release: gh finds draft by tag (view/download/delete-asset), draft assets carry digest, rak-sign prompts visible.
 - Final: minor (deferred): half-manifest dead-end hint (release-finish.ps1:160); Mac rustc vs 1.100.1 pin and plan-14 CHANGELOG merge with ## Unreleased — tell Mac session.
+
+## Status 2026-12-12 (checked against main at 1.7.3)
+
+Checked by reading the repo and the GitHub API; no runs started. Line numbers as of e791027.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Cache size / whole ~/.cargo/bin cached (review 3) | open | ci.yml:34, 58, 89, 129 |
+| node-version "26" source of truth | open | no .nvmrc/engines; hardcoded in ci.yml, audit.yml, release.yml |
+| install-ci-tools.sh automated test | open | only exercised by CI runs |
+| Read token may not see drafts in guard | done (by design) | release.yml:132-133; write-token recheck :519-528 |
+| `## ` inside fenced block in changelog | open (latent) | release-notes.mjs:16; CHANGELOG.md has no fences today |
+| CLI main() paths untested | open | test-release-helpers.mjs:3-4 |
+| Immutable releases decision | done | enabled (API); v1.6.0–v1.7.2 immutable; ec29fec |
+| Half-manifest dead end | done | 2f11e16; release-finish.mjs:194-203, :295 |
+| Origin check reads remote.origin.url | open (by design) | release-finish.mjs:105-108 |
+| First real release checks | done (inferred) | v1.6.0–v1.7.3 release runs green, digests and attestations present; rak-sign prompts not recorded |
+| Release notes attestation hint (review 4) | open | scripts/release-notes-header.md |
+| CI DMG Finder layout (review 5) | unclear | not checkable here |
+| Toolchain pin vs Mac (review 6) | partly | CHANGELOG merged; Mac rustc not checkable here |
+| Dry-run deviation (review 7) | open (doc only) | release.yml:50-57, 118-129; README.md:463-465 |
+| ci.yml shell: bash and timeout (review 1/2) | done | 6513cd2 |

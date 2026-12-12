@@ -144,3 +144,93 @@ Triage of the ledger's deferred and parked items is included here; items I consi
     all reachable cases the outcome matches the spec's intent. Note it in the spec or plan for the record.
 
 ---
+
+## Status 2026-12-12 (checked against main at 1.7.3)
+
+Checked by reading the code; no tests run. The history starts at the snapshot 81753f3 (2026-12-02), so fixes
+older than that have no commit. Line numbers as of e791027.
+
+### Tasks 1–5 and final review item 17
+
+| Item | Status | Evidence |
+|---|---|---|
+| T1 v4 + other key gives Conflict, not PasswordChanged | open | rm-vault store.rs:436-437, :552-555 |
+| T1 decrypts payload twice | open | store.rs:437 and :558 |
+| T1 v3 file into id-less vault: branch untested | open | store.rs:435; only a v4 test (tests/store.rs:544-571) |
+| T1 stale "as RAK 1.1 left it" comments | partly | tests fixed in 6a08abc; still in src-tauri service.rs:3112, :4805 |
+| T1 format.rs `UnsupportedVersion( 5)` | done | not present (grep; rustfmt not installed to confirm) |
+| T1 fuzz seeds lack version 4 | open | rm-vault fuzz.rs:94-104 (v2, v3, v6 only) |
+| T1 for_data unused param | done | format.rs:85-86 |
+| T1 needs_v2 only used by a test | done | removed in 6a08abc |
+| T2 prune take_while / clock skew | open | audit.rs:398, no comment |
+| T2 hash domain "rak-audit-v1" | done | b0c943d; audit.rs:25, :171, :183 |
+| T2 chain relies on prune never emptying log | done (invariant) | 255c324; audit.rs:387, :403 |
+| T2 verify doc / Pruned date forgeable | done | 255c324; audit.rs:326-330 |
+| T2 big_enough clamp | done | 255c324, 099ce9e; audit.rs:389, :338-342 |
+| T3 change_password no last_writer | open | store.rs:722-741 |
+| T3 KnownHost host diff dead | open | audit.rs:612-613; merge.rs:146-147, :183 |
+| T3 retract_last_event no identity check | open | store.rs:476-480 |
+| T3 extra VaultData clone per write | open | store.rs:454, :516-519 |
+| T4 acknowledge window comment | open | service.rs:890-937 |
+| T4 write_back format4 tested only on fresh v3 | open | service.rs:7293 |
+| T4 AuditWarningDto.kind free String | open | dto.rs:428-431 |
+| T4 is_old_team_file vs asks_format4 | open | store.rs:102-103 vs service.rs:618-620, :626-627 |
+| T4 accept_older_question_for outside lock | open | commands.rs:187-188, called at :543 |
+| T4 prune-after-acknowledge + tests (review 14) | done | 2405252, bd983c1, 9d88430; service.rs:222-266, tests :7485-7603 |
+| T5 AuditEntryDto::of secret old/new (review 4) | done | 7d2685f; dto.rs:680-682 |
+| T5 audit_policy_set plan before await (review 13) | done | bd983c1; commands.rs:870-910 |
+| T5 suggested_file_name fallback (review 6) | done | 004d984; commands.rs:225-243 |
+| T5 CSV action/kind via Debug | open | audit_cmd.rs:83-84 |
+| T5 command-level audit_policy_set test | partly | core tested (commands.rs:3421-3468); async command not |
+| Review 17 spec 9.4 deviation noted | open | spec 2026-12-01-13 :134 and plan :145 unchanged |
+
+### Tasks 6–13, final, favourites/history, review items 5–12
+
+| Item | Status | Evidence |
+|---|---|---|
+| T6 t() action/kind without defaultValue | open | AuditLogDialog.tsx:43, 223, 226 |
+| T6 key={f.field} collisions | open | AuditLogDialog.tsx:230 |
+| T6 reload per keystroke, no stale cancel | open | AuditLogDialog.tsx:107-117 |
+| T6 Format4 test lacks "save again" assertion | open | Format4Dialog.test.tsx:47-54 |
+| T6 fr/es/it native review | open | plan13-acceptance.md:16, 49 |
+| T7 folderSave icon/color required (review 5) | done | 17229e2; api.ts:188-194 |
+| T7 TS/Rust key-list parity test | open | folderIcons.test.tsx:4-9 |
+| T7 swatch contrast | open | no measurement found |
+| T8 Ctrl+Shift+B in terminal/RDP/VNC | won't fix (documented) | CHANGELOG.md:144 |
+| T8 settings save failures swallowed | open | MainWindow.tsx:136, SessionTree.tsx:99 |
+| T8 favourite aria-selected twice | open | SessionTree.tsx:174 |
+| T8 focused-terminal shortcut test | open | MainWindow.test.tsx:454-462 |
+| T9 export doesn't check import limits | open | service.rs:951-958, sessions_xml.rs:229 |
+| T9 parent-cycle folders (review 7) | done | 17229e2; sessions_xml.rs:241-253 |
+| T9 O(F*(F+S)) emission | open | sessions_xml.rs:142-143 |
+| T10 newline index Vec<usize> | open | parse.rs:225, 236 |
+| T10 prescan stops before structural errors | open | parse.rs:296-300 |
+| T10 line_of fallback | open | parse.rs:246-249 |
+| T10 whitespace credential double error | open | parse.rs:441-442, 458-459 |
+| T10 export port 0 / empty name (review 11) | done | 17229e2, 6c508fa, 5f537f3; sessions_xml.rs:33-40, 175-182 |
+| T11 folder import moves out-of-scope ids (warn) | open | import.rs:428, 431 only |
+| T11 dangling VNC tunnel (warn) | open | no warning in import.rs |
+| T11 no-op import writes Imported event | open | service.rs:1067 |
+| T11 set_change_note doc | open | store.rs:482-486 |
+| T11 empty private_key + passphrase warn | open | import.rs:430 |
+| T12 locale test fixed Rust file list | open | ImportDialog.test.tsx:13-16 |
+| T12 folderExportName reserved names/length | open | vaultFiles.ts:25-28 |
+| T12 merge-mode label | open | ImportDialog.tsx:145 |
+| T12 picker purpose typing | open | api.ts:130 vs vaultFiles.ts:12 |
+| T13 README RAK_1.4.0_ examples | done | c182bb3; README.md:77 |
+| Final: export target hard link | done | 17229e2; commands.rs:714-719 |
+| Final: break_acknowledged O(m^2) | open | service.rs:198-216, 261-279 |
+| Final: poll-thread rollback repair emits | open | vault_watch.rs:95-113 |
+| Final: settings two-process race | done (single instance) | 92e1811 |
+| Fav: isolation test vault without id | unclear | today's test uses vault_create (service.rs:4457-4472) |
+| Fav: toggle before initial load | open | MainWindow.tsx:145-151 |
+| Fav: debounce-reset test | open | MainWindow.test.tsx:493 |
+| Fav: __favorites id in Rust and TS | open | service.rs:153, SessionTree.tsx:31 |
+| Fav: fieldWords duplicates fieldLine | open | AuditLogDialog.tsx:32-55 |
+| Fav: "Verlauf: " title with missing session | open | MainWindow.tsx:424, AuditLogDialog.tsx:168 |
+| Fav: accept-older emit test | open | commands.rs:557-562 |
+| Review 6 dest == vault/.bak/lock refused | done | 004d984; commands.rs:708-713, service.rs:1522-1530 |
+| Review 8 accept-older log documented | done | 6a08abc; README.md:339-340 |
+| Review 9 duplicate FormatUpgraded | done | aeb8662; service.rs:605, 626-627, 844 |
+| Review 10 vault_lock queued events | done (documented) | 6a08abc; README.md:341-342 |
+| Review 12 import_pending.seen clone | open | service.rs:163, 988 (plan 16: performance out of scope) |
