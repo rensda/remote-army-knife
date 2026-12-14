@@ -90,14 +90,16 @@ export default function PingTab({ tab }: { tab: Tab }) {
 
   let status: { text: string; tone: "ok" | "bad" | "idle" };
   if (failure) status = { text: t(errorKey(failure)), tone: "bad" };
+  // Paused: no claim about reachability (the last result grows stale) and no "since" line.
+  else if (paused) status = { text: t("ping.paused"), tone: "idle" };
   else if (h.unresolved) status = { text: t("ping.unresolved"), tone: "bad" };
   else if (h.reachable == null) status = { text: t("ping.starting"), tone: "idle" };
   else if (h.reachable) status = { text: t("ping.reachable"), tone: "ok" };
   else status = { text: t("ping.unreachable"), tone: "bad" };
-  const tone = paused && status.tone !== "bad" ? "idle" : status.tone;
+  const tone = status.tone;
 
   const since =
-    h.since != null && h.reachable != null
+    !paused && h.since != null && h.reachable != null
       ? t(h.reachable ? "ping.since_reachable" : "ping.since_unreachable", {
           time: formatClock(h.since),
           duration: formatDuration(now - h.since),

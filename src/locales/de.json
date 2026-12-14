@@ -882,6 +882,7 @@
     "unreachable": "Nicht erreichbar",
     "unresolved": "Name nicht auflösbar",
     "starting": "Startet …",
+    "paused": "Pausiert",
     "since_reachable": "seit {{time}} erreichbar ({{duration}})",
     "since_unreachable": "seit {{time}} nicht erreichbar ({{duration}})",
     "via_icmp": "per ICMP",

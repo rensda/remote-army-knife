@@ -174,3 +174,23 @@ test("an unresolvable name says so", async () => {
   emit({ kind: "unresolved", atMs: at });
   expect(within(status()).getByText("Name nicht auflösbar")).toBeInTheDocument();
 });
+
+test("while paused the status says paused and shows no since line", async () => {
+  await open();
+  emit(attempt());
+  expect(status()).toHaveTextContent(/seit/);
+  await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+  expect(within(status()).getByText("Pausiert")).toBeInTheDocument();
+  expect(within(status()).queryByText("Erreichbar")).not.toBeInTheDocument();
+  expect(status()).not.toHaveTextContent(/seit/);
+});
+
+test("reset while paused still says paused, not starting", async () => {
+  await open();
+  emit(attempt());
+  await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await userEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+  expect(within(status()).getByText("Pausiert")).toBeInTheDocument();
+  expect(within(status()).queryByText("Startet …")).not.toBeInTheDocument();
+  expect(tab().state).toBe("connecting");
+});
