@@ -2138,13 +2138,15 @@ pub fn vnc_close(state: State<'_, AppState>, tab_id: String) {
 /// port are read from the vault only now; the run itself never needs the vault again.
 #[tauri::command(async)]
 pub fn ping_start(
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: String,
     events: Channel<PingEvent>,
 ) -> Res<PingTargetDto> {
     let (host, port) = state.svc().ping_target(&session_id)?;
-    state.pings.start(tab_id, host.clone(), port, move |e| {
+    // Tied to the calling window: closing it ends the run even if the tab never unmounts.
+    state.pings.start(window.label(), tab_id, host.clone(), port, move |e| {
         let _ = events.send(e);
     });
     Ok(PingTargetDto { host, port })

@@ -381,6 +381,8 @@ pub fn run() {
             WindowEvent::DragDrop(e) => on_drag_drop(window, e),
             WindowEvent::Destroyed => {
                 window.state::<AppState>().forget_tab_window(window.label());
+                // Closing a window does not unmount its tabs: their pings end here.
+                window.state::<AppState>().pings.stop_window(window.label());
                 // The main window is the app: closing it closes the tab windows too.
                 if window.label() == "main" {
                     window.app_handle().exit(0);
@@ -400,6 +402,7 @@ pub fn run() {
             handle.state::<AppState>().serial.close_all();
             handle.state::<AppState>().rdp.close_all();
             handle.state::<AppState>().vnc.close_all();
+            handle.state::<AppState>().pings.stop_all();
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending();

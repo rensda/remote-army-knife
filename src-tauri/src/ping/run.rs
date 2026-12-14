@@ -96,6 +96,8 @@ fn now_ms() -> i64 {
 
 /// A running ping of one tab.
 struct PingRun {
+    /// Label of the window that started it: closing that window ends the run.
+    window: String,
     task: AbortHandle,
     paused: Arc<AtomicBool>,
     /// Cleared on stop, under its lock; every event is sent under the same lock, so no
@@ -119,14 +121,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct PingRuns(Mutex<HashMap<String, PingRun>>);
 
 impl PingRuns {
-    /// Start pinging `host`/`port` for `tab`, replacing a run the tab already has.
-    pub fn start(&self, tab: String, host: String, port: u16, send: impl Fn(PingEvent) + Send + 'static) {
-        self.start_with(tab, host, port, send, |a| NetProbes { addr: a.ip(), port: a.port() });
+    /// Start pinging `host`/`port` for `tab` of window `window`, replacing a run the tab
+    /// already has.
+    pub fn start(&self, window: &str, tab: String, host: String, port: u16, send: impl Fn(PingEvent) + Send + 'static) {
+        self.start_with(window, tab, host, port, send, |a| NetProbes { addr: a.ip(), port: a.port() });
     }
 
     /// [`Self::start`] with injected probes.
     pub(crate) fn start_with<P>(
         &self,
+        window: &str,
         tab: String,
         host: String,
         port: u16,
@@ -150,7 +154,7 @@ impl PingRuns {
             old.stop();
         }
         let task = tokio::spawn(run_with(host, port, paused.clone(), gated, probes)).abort_handle();
-        runs.insert(tab, PingRun { task, paused, live });
+        runs.insert(tab, PingRun { window: window.to_string(), task, paused, live });
     }
 
     /// Pause or resume the tab's run; `false` when the tab has none.
@@ -164,6 +168,23 @@ impl PingRuns {
         if let Some(r) = run {
             r.stop();
         }
+    }
+
+    /// The window `label` is gone (closed without its tabs unmounting): end every run it
+    /// started; no event follows.
+    pub fn stop_window(&self, label: &str) {
+        let gone: Vec<PingRun> = {
+            let mut runs = lock(&self.0);
+            let tabs: Vec<String> = runs.iter().filter(|(_, r)| r.window == label).map(|(t, _)| t.clone()).collect();
+            tabs.iter().filter_map(|t| runs.remove(t)).collect()
+        };
+        gone.into_iter().for_each(PingRun::stop);
+    }
+
+    /// Program exit: end every run.
+    pub fn stop_all(&self) {
+        let gone: Vec<PingRun> = lock(&self.0).drain().map(|(_, r)| r).collect();
+        gone.into_iter().for_each(PingRun::stop);
     }
 }
 
@@ -255,7 +276,7 @@ mod tests {
     async fn stopped_run_sends_nothing_more() {
         let runs = PingRuns::default();
         let (events, send) = sink();
-        runs.start_with("tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        runs.start_with("main", "tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
         tokio::time::sleep(MS(1500)).await;
         assert_eq!(taken(&events).len(), 3, "resolved and two attempts");
         runs.stop("tab-1");
@@ -268,7 +289,7 @@ mod tests {
     async fn pause_and_restart_through_the_registry() {
         let runs = PingRuns::default();
         let (old, send) = sink();
-        runs.start_with("tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        runs.start_with("main", "tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
         tokio::time::sleep(MS(500)).await;
         assert!(runs.pause("tab-1", true));
         taken(&old);
@@ -276,11 +297,50 @@ mod tests {
         assert!(taken(&old).is_empty(), "paused");
         // A second start for the same tab replaces the old run.
         let (new, send) = sink();
-        runs.start_with("tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        runs.start_with("main", "tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
         tokio::time::sleep(MS(1500)).await;
         assert!(taken(&old).is_empty(), "the old run is stopped");
         assert_eq!(taken(&new).len(), 3);
         runs.stop("tab-1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_window_stops_only_that_windows_runs() {
+        let runs = PingRuns::default();
+        let (a1, send) = sink();
+        runs.start_with("a", "tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        let (a2, send) = sink();
+        runs.start_with("a", "tab-2".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        let (b, send) = sink();
+        runs.start_with("b", "tab-3".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        tokio::time::sleep(MS(500)).await;
+        runs.stop_window("a");
+        taken(&a1);
+        taken(&a2);
+        taken(&b);
+        tokio::time::sleep(MS(3000)).await;
+        assert!(taken(&a1).is_empty(), "window a's first run is stopped");
+        assert!(taken(&a2).is_empty(), "window a's second run is stopped");
+        assert_eq!(taken(&b).len(), 3, "window b's run goes on");
+        assert!(!runs.pause("tab-1", true) && !runs.pause("tab-2", true), "a's runs are gone");
+        assert!(runs.pause("tab-3", false), "b's run is still there");
+        runs.stop("tab-3");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_all_stops_everything() {
+        let runs = PingRuns::default();
+        let (a, send) = sink();
+        runs.start_with("a", "tab-1".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        let (b, send) = sink();
+        runs.start_with("b", "tab-2".into(), "127.0.0.1".into(), 22, send, |_| FakeProbes::default());
+        tokio::time::sleep(MS(500)).await;
+        runs.stop_all();
+        taken(&a);
+        taken(&b);
+        tokio::time::sleep(MS(3000)).await;
+        assert!(taken(&a).is_empty() && taken(&b).is_empty());
+        assert!(!runs.pause("tab-1", true) && !runs.pause("tab-2", true));
     }
 
     #[test]
