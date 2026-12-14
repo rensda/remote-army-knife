@@ -1,6 +1,7 @@
 //! Mode state machine of the ping tab (ICMP <-> TCP). It performs no network I/O of its
 //! own: the probes are injected through [`Probes`], so the logic is testable without a network.
 
+use std::future::Future;
 use std::time::Duration;
 
 /// ICMP attempts in a row without a reply before switching to TCP.
@@ -27,12 +28,11 @@ pub enum TcpResult {
 }
 
 /// The network probes, one attempt each. Each call has its own 1 s timeout.
-#[allow(async_fn_in_trait)] // only used with static dispatch
 pub trait Probes {
     /// One ICMP echo; `None` when there was no reply.
-    async fn icmp(&self) -> Option<Duration>;
+    fn icmp(&self) -> impl Future<Output = Option<Duration>> + Send;
     /// One TCP connect to the session's port.
-    async fn tcp(&self) -> TcpResult;
+    fn tcp(&self) -> impl Future<Output = TcpResult> + Send;
 }
 
 /// Outcome of a counted attempt.
@@ -118,32 +118,33 @@ impl Monitor {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Scripted probe answers plus call counters. An exhausted script answers "no reply".
     #[derive(Default)]
     pub(crate) struct FakeProbes {
-        pub icmp_answers: RefCell<VecDeque<Option<Duration>>>,
-        pub tcp_answers: RefCell<VecDeque<TcpResult>>,
-        pub icmp_calls: Cell<u32>,
-        pub tcp_calls: Cell<u32>,
+        pub icmp_answers: Mutex<VecDeque<Option<Duration>>>,
+        pub tcp_answers: Mutex<VecDeque<TcpResult>>,
+        pub icmp_calls: AtomicU32,
+        pub tcp_calls: AtomicU32,
     }
 
     impl FakeProbes {
         pub fn icmp_script(answers: impl IntoIterator<Item = Option<Duration>>) -> Self {
-            Self { icmp_answers: RefCell::new(answers.into_iter().collect()), ..Self::default() }
+            Self { icmp_answers: Mutex::new(answers.into_iter().collect()), ..Self::default() }
         }
     }
 
     impl Probes for FakeProbes {
         async fn icmp(&self) -> Option<Duration> {
-            self.icmp_calls.set(self.icmp_calls.get() + 1);
-            self.icmp_answers.borrow_mut().pop_front().flatten()
+            self.icmp_calls.fetch_add(1, Ordering::SeqCst);
+            self.icmp_answers.lock().unwrap().pop_front().flatten()
         }
         async fn tcp(&self) -> TcpResult {
-            self.tcp_calls.set(self.tcp_calls.get() + 1);
-            self.tcp_answers.borrow_mut().pop_front().unwrap_or(TcpResult::Failed)
+            self.tcp_calls.fetch_add(1, Ordering::SeqCst);
+            self.tcp_answers.lock().unwrap().pop_front().unwrap_or(TcpResult::Failed)
         }
     }
 }
@@ -152,8 +153,18 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::FakeProbes;
     use super::*;
+    use std::sync::atomic::Ordering;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    fn assert_send<T: Send>(_: T) {}
+
+    #[test]
+    fn tick_future_is_send() {
+        let p = FakeProbes::default();
+        let mut m = Monitor::new();
+        assert_send(m.tick(&p));
+    }
 
     /// A monitor already in TCP mode (3 lost ICMP attempts consumed).
     async fn in_tcp(p: &FakeProbes) -> Monitor {
@@ -173,7 +184,7 @@ mod tests {
             assert_eq!(a.method, Mode::Icmp);
             assert_eq!(a.outcome, Outcome::Reply(MS(1)));
         }
-        assert_eq!(p.tcp_calls.get(), 0);
+        assert_eq!(p.tcp_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -203,14 +214,14 @@ mod tests {
     async fn tcp_mode_checks_icmp_every_30_ticks() {
         let p = FakeProbes::default();
         let mut m = in_tcp(&p).await;
-        let icmp_before = p.icmp_calls.get();
+        let icmp_before = p.icmp_calls.load(Ordering::SeqCst);
         for _ in 1..=29 {
             assert_eq!(m.tick(&p).await.method, Mode::Tcp);
         }
-        assert_eq!(p.icmp_calls.get(), icmp_before);
-        assert_eq!(p.tcp_calls.get(), 29);
+        assert_eq!(p.icmp_calls.load(Ordering::SeqCst), icmp_before);
+        assert_eq!(p.tcp_calls.load(Ordering::SeqCst), 29);
         m.tick(&p).await;
-        assert_eq!(p.icmp_calls.get(), icmp_before + 1);
+        assert_eq!(p.icmp_calls.load(Ordering::SeqCst), icmp_before + 1);
     }
 
     #[tokio::test]
@@ -220,7 +231,7 @@ mod tests {
         for _ in 1..=29 {
             m.tick(&p).await;
         }
-        p.tcp_answers.borrow_mut().push_back(TcpResult::Open(MS(5)));
+        p.tcp_answers.lock().unwrap().push_back(TcpResult::Open(MS(5)));
         let a = m.tick(&p).await;
         assert_eq!(
             a,
@@ -235,14 +246,14 @@ mod tests {
         for _ in 1..=29 {
             m.tick(&p).await;
         }
-        let tcp_before = p.tcp_calls.get();
-        p.icmp_answers.borrow_mut().push_back(Some(MS(2)));
+        let tcp_before = p.tcp_calls.load(Ordering::SeqCst);
+        p.icmp_answers.lock().unwrap().push_back(Some(MS(2)));
         let a = m.tick(&p).await;
         assert_eq!(
             a,
             Attempt { method: Mode::Icmp, outcome: Outcome::Reply(MS(2)), mode_after: Mode::Icmp }
         );
-        assert_eq!(p.tcp_calls.get(), tcp_before);
+        assert_eq!(p.tcp_calls.load(Ordering::SeqCst), tcp_before);
         // Back in ICMP mode: the next tick probes ICMP.
         assert_eq!(m.tick(&p).await.method, Mode::Icmp);
     }
@@ -251,7 +262,7 @@ mod tests {
     async fn refused_counts_as_answer() {
         let p = FakeProbes::default();
         let mut m = in_tcp(&p).await;
-        p.tcp_answers.borrow_mut().extend([TcpResult::Refused(MS(3)), TcpResult::Failed]);
+        p.tcp_answers.lock().unwrap().extend([TcpResult::Refused(MS(3)), TcpResult::Failed]);
         assert_eq!(m.tick(&p).await.outcome, Outcome::Refused(MS(3)));
         assert_eq!(m.tick(&p).await.outcome, Outcome::Lost);
     }
