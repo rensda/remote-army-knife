@@ -19,6 +19,7 @@ pub mod app_menu;
 pub mod instance;
 pub mod links;
 pub mod mac_menu;
+pub mod ping;
 pub mod platform;
 pub mod prompts;
 pub mod rdp;
