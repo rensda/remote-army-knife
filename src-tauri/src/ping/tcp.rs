@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 
 use super::TcpResult;
 
@@ -12,13 +12,56 @@ use super::TcpResult;
 /// a timeout or any other error is [`TcpResult::Failed`].
 pub async fn tcp_probe(addr: SocketAddr, timeout: Duration) -> TcpResult {
     let start = Instant::now();
-    match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+    match tokio::time::timeout(timeout, connect(addr)).await {
         Ok(Ok(_)) => TcpResult::Open(start.elapsed()),
         Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
             TcpResult::Refused(start.elapsed())
         }
         Ok(Err(_)) | Err(_) => TcpResult::Failed,
     }
+}
+
+async fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+    let socket = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+    #[cfg(windows)]
+    no_syn_retransmissions(&socket);
+    socket.connect(addr).await
+}
+
+/// Windows answers an RST to the SYN by retransmitting the SYN, so a closed port is reported
+/// only after 1-2 s, later than the probe timeout. Without SYN retransmissions the RST fails
+/// the connect at once. Best effort: if the ioctl fails, the system default stays.
+#[cfg(windows)]
+fn no_syn_retransmissions(socket: &TcpSocket) {
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS,
+    };
+
+    let params = TCP_INITIAL_RTO_PARAMETERS {
+        // TCP_INITIAL_RTO_UNSPECIFIED_RTT, `((USHORT)-1)` in mstcpip.h (not in windows-sys).
+        Rtt: u16::MAX,
+        // `((USHORT)-2)` in mstcpip.h; C truncates it to this UCHAR field (0xFE).
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0u32;
+    // SAFETY: the socket is open and not yet connected; the input buffer is a valid
+    // TCP_INITIAL_RTO_PARAMETERS of the size passed; no output buffer, no overlapped I/O.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_TCP_INITIAL_RTO,
+            (&params as *const TCP_INITIAL_RTO_PARAMETERS).cast(),
+            std::mem::size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
 }
 
 #[cfg(test)]
