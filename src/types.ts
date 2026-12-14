@@ -114,6 +114,20 @@ export interface SessionOptions {
   hypervVm?: string;
 }
 
+/** Event of a ping tab, sent by the core over a channel. */
+export type PingEvent =
+  | { kind: "resolved"; ip: string }
+  | { kind: "unresolved"; atMs: number }
+  | {
+      kind: "attempt";
+      atMs: number;
+      method: "icmp" | "tcp";
+      port: number | null;
+      outcome: "reply" | "refused" | "lost";
+      ms: number | null;
+      mode: "icmp" | "tcp";
+    };
+
 /** What a separate tab window shows (it connects on its own). */
 export interface TabWindowSpec {
   protocol: Protocol;

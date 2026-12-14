@@ -1,5 +1,5 @@
 // The only module that talks to the Rust core.
-import { invoke, type Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppMenuModel,
   TabWindowSpec,
@@ -24,6 +24,7 @@ import type {
   PromptAnswer,
   RdpEvent,
   RdpInput,
+  PingEvent,
   VncEvent,
   VncInput,
   SshEvent,
@@ -311,6 +312,15 @@ export const api = {
   vncAck: (tabId: string, bytes: number) => call<void>("vnc_ack", { tabId, bytes }),
   vncClipboardPoll: (tabId: string) => call<void>("vnc_clipboard_poll", { tabId }),
   vncClose: (tabId: string) => call<void>("vnc_close", { tabId }),
+
+  /** Ping tab: starts probing the session's host; events arrive on the channel. */
+  pingStart: (tabId: string, sessionId: string, onEvent: (e: PingEvent) => void) => {
+    const events = new Channel<PingEvent>();
+    events.onmessage = onEvent;
+    return call<{ host: string; port: number }>("ping_start", { tabId, sessionId, events });
+  },
+  pingPause: (tabId: string, paused: boolean) => call<void>("ping_pause", { tabId, paused }),
+  pingStop: (tabId: string) => call<void>("ping_stop", { tabId }),
   /**
    * "Senden und merken" after `session.target_unconfirmed`: pass the error's `token`. The core
    * asks natively; `false`: the user said no there, nothing was confirmed.
