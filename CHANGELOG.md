@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Ping: right-click a session to watch whether its host answers (ICMP, or TCP to the session's port when ICMP is blocked), with a live chart in its own tab.
+
 ## 1.7.4 – 2026-12-14
 
 ### Security

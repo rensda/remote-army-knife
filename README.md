@@ -39,6 +39,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 - **XML import and export:** edit larger network structures in a plain text editor and import them in one go, with a preview, line-numbered errors and an optional sync that also deletes. The file never holds passwords or keys. See [Import and export (XML)](#import-and-export-xml).
 - **Signed updates:** RAK checks GitHub for new versions and installs them only after verifying an Ed25519-signed file list, also from the unlock screen. See [Updates](#updates).
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
+- **Ping:** right-click a session and choose "Ping" to watch in a tab of its own whether its host answers, once a second, by ICMP or, when ICMP is blocked, by TCP to the session's port. Shows a live chart, min/avg/max and lost pings; no admin rights needed. Not for serial sessions or VNC through an SSH tunnel.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
 - **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked.
 - **Windows 11 and Mac look:** RAK follows the system: Windows 11 surfaces and switches on Windows, and on macOS the real menu bar, a title bar with a toolbar and Mac shortcuts. Settings has an Appearance choice (System, Light or Dark) that is saved on this PC.

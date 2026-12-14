@@ -185,3 +185,18 @@ test("windows_detached_window_has_no_drag_strip", async () => {
   await screen.findByRole("tab", { name: /dc01/ });
   expect(document.querySelector(".mac-drag-strip")).toBeNull();
 });
+
+test("a_ping_spec_opens_a_ping_tab_that_pings_again_here", async () => {
+  vi.mocked(api.windowTabSpec).mockResolvedValueOnce({
+    protocol: "ssh",
+    title: "Ping: web01",
+    sessionId: "s1",
+    target: null,
+    kind: "ping",
+  });
+  render(<DetachedWindow />);
+  await screen.findByRole("tab", { name: /Ping: web01/ });
+  expect(useTabs.getState().tabs[0]).toMatchObject({ kind: "ping", sessionId: "s1", state: "connecting" });
+  expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+  expect(api.rdpConnect).not.toHaveBeenCalled();
+});

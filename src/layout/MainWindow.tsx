@@ -26,6 +26,7 @@ import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, pickSessionsImport, vaultName } from "../lib/vaultFiles";
 import { useTabs } from "../stores/tabs";
 import { saveProblemOf, useVault } from "../stores/vault";
+import PingTab from "../tabs/PingTab";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import PromptLayer from "./PromptLayer";
@@ -195,17 +196,38 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
     tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
   };
 
-  /** A second tab for the same session or quick-connect target. */
-  const duplicateTab = (tab: Tab) =>
+  /** The ping tab of a session, always in this window; a second "Ping" brings the open one up. */
+  const openPing = (sessionId: string) => {
+    const s = session(sessionId);
+    if (!s) return;
+    const open = tabs.tabs.find((x) => x.kind === "ping" && x.sessionId === sessionId);
+    if (open) {
+      tabs.activate(open.id);
+      return;
+    }
     tabs.open({
       id: newTabId(),
-      sessionId: tab.sessionId,
-      protocol: tab.protocol,
-      title: tab.title,
-      state: "placeholder",
-      target: tab.target,
-      info: { target: tab.info?.target },
+      kind: "ping",
+      sessionId,
+      protocol: s.protocol,
+      title: t("ping.tab_title", { name: s.name }),
+      state: "connecting",
     });
+  };
+
+  /** A second tab for the same session or quick-connect target. */
+  const duplicateTab = (tab: Tab) =>
+    tab.kind === "ping" && tab.sessionId
+      ? openPing(tab.sessionId)
+      : tabs.open({
+          id: newTabId(),
+          sessionId: tab.sessionId,
+          protocol: tab.protocol,
+          title: tab.title,
+          state: "placeholder",
+          target: tab.target,
+          info: { target: tab.info?.target },
+        });
 
   /** Close all other tabs; ask first when more than one live connection would end. */
   const closeOthers = (keep: Tab) => {
@@ -237,7 +259,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
           closeOthers: () => closeOthers(tab),
           openInWindow: () => {
             api
-              .openTabWindow({ protocol: tab.protocol, title: tab.title, sessionId: tab.sessionId, target: tab.target ?? null })
+              .openTabWindow({
+                protocol: tab.protocol,
+                title: tab.title,
+                sessionId: tab.sessionId,
+                target: tab.target ?? null,
+                ...(tab.kind ? { kind: tab.kind } : {}),
+              })
               .then(() => tabs.close(tab.id))
               .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
           },
@@ -416,6 +444,9 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
         ? { label: t("menu.connect_here"), onSelect: () => connect(sel.id, false, "here") }
         : { label: t("menu.connect_new_window"), onSelect: () => connect(sel.id, false, "window") },
         ...(s?.protocol === "ssh" ? [{ label: t("files.open_files"), onSelect: () => connect(sel.id, true) }] : []),
+        ...(s && s.protocol !== "serial" && !s.vncTunnel
+          ? [{ label: t("ping.menu"), onSelect: () => openPing(sel.id) }]
+          : []),
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
@@ -633,7 +664,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
           <div className="tab-content">
             {/* All tabs stay mounted so their connections keep running; only the active one is visible. */}
             {tabs.tabs.map((tb) => {
-              const R = tabRenderers[tb.protocol];
+              const R = tb.kind === "ping" ? PingTab : tabRenderers[tb.protocol];
               return (
                 <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
                   {/* behind the lock screen a tab's dialog is not in front either */}

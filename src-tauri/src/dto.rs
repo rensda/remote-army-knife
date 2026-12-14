@@ -47,6 +47,9 @@ pub struct SessionSummary {
     /// Serial sessions: the line settings, for the tree's "9600 8N1" instead of a host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serial: Option<SerialLineDto>,
+    /// VNC sessions reached through an SSH tunnel (no "Ping" for them).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vnc_tunnel: bool,
 }
 
 /// Per-session options as the UI sees them (camelCase); stored as

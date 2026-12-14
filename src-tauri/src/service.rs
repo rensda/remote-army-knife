@@ -484,6 +484,7 @@ fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
         },
         open_in_window: s.options.open_in_window,
         serial: s.options.serial.clone().filter(|_| s.protocol == Protocol::Serial).map(Into::into),
+        vnc_tunnel: s.protocol == Protocol::Vnc && s.options.vnc_tunnel.is_some(),
     }
 }
 
@@ -4723,6 +4724,21 @@ mod tests {
         let t = p.tunnel.unwrap();
         assert_eq!(t.username, "root");
         assert!(matches!(&t.auth, Auth::Password { password } if password.expose() == "tunnel-pw"));
+    }
+
+    #[test]
+    fn tree_marks_vnc_sessions_behind_a_tunnel() {
+        let mut f = unlocked();
+        let jump = f.svc.session_save(input("jump", Protocol::Ssh, pw("x"))).unwrap();
+        let mut v = input("vnc", Protocol::Vnc, pw("vnc-pw"));
+        v.options.vnc_tunnel = Some(jump.clone());
+        let tunnelled = f.svc.session_save(v).unwrap();
+        let plain = f.svc.session_save(input("plain", Protocol::Vnc, pw("vnc-pw"))).unwrap();
+        let tree = f.svc.tree().unwrap();
+        let flag = |id: &str| tree.sessions.iter().find(|s| s.id == id).unwrap().vnc_tunnel;
+        assert!(flag(&tunnelled));
+        assert!(!flag(&plain));
+        assert!(!flag(&jump));
     }
 
     #[cfg(windows)]

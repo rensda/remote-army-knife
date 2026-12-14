@@ -46,6 +46,8 @@ export interface SessionSummary {
   openInWindow?: boolean;
   /** Serial sessions: the line settings (the tree shows them instead of a host). */
   serial?: SerialLine;
+  /** VNC session reached through an SSH tunnel (no "Ping" for it). */
+  vncTunnel?: boolean;
 }
 
 /** Line settings of a serial session (src-tauri dto `SerialLineDto`). */
