@@ -95,6 +95,8 @@ mod imp {
         let handle = IcmpHandle::new(unsafe { IcmpCreateFile() })?;
         let size = size_of::<ICMP_ECHO_REPLY>() + payload.len() + ICMP_ERROR_SPACE;
         let mut buf = reply_buffer(size);
+        // Measured here like IPv6: the reply's RoundTripTime is whole milliseconds (a LAN shows 0).
+        let start = Instant::now();
         // SAFETY: the handle is open; the request data and the reply buffer are valid for the
         // sizes passed; the destination is the address in network byte order.
         let replies = unsafe {
@@ -109,13 +111,14 @@ mod imp {
                 timeout_ms(timeout),
             )
         };
+        let rtt = start.elapsed();
         if replies == 0 {
             return no_reply();
         }
         // SAFETY: with at least one reply, the buffer (8-byte aligned) starts with an
         // ICMP_ECHO_REPLY.
         let reply = unsafe { buf.as_ptr().cast::<ICMP_ECHO_REPLY>().read() };
-        Ok((reply.Status == IP_SUCCESS).then(|| Duration::from_millis(reply.RoundTripTime.into())))
+        Ok((reply.Status == IP_SUCCESS).then_some(rtt))
     }
 
     fn echo_v6(addr: Ipv6Addr, payload: &[u8], timeout: Duration) -> io::Result<Option<Duration>> {
@@ -333,13 +336,15 @@ mod tests {
     fn loopback_echo(addr: IpAddr) -> Option<Option<Duration>> {
         match icmp_echo(addr, Duration::from_secs(1)) {
             Ok(reply) => Some(reply),
+            // Linux only: on other systems these errors mean a broken ICMP path and must fail.
+            #[cfg(target_os = "linux")]
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 println!(
                     "skipped: ICMP sockets not permitted here (net.ipv4.ping_group_range): {e}"
                 );
                 None
             }
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {
                 println!("skipped: {addr:?} not supported on this host (IPv6 disabled): {e}");
                 None

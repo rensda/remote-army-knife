@@ -18,13 +18,9 @@ use crate::dto::PingEvent;
 const TICK: Duration = Duration::from_secs(1);
 
 /// Runs until aborted: resolves `host` (again each tick until it resolves; the first address
-/// is used), then makes one attempt per tick with the real network probes. Nothing happens
-/// while `paused` is set.
-pub async fn run(host: String, port: u16, paused: Arc<AtomicBool>, send: impl Fn(PingEvent) + Send) {
-    run_with(host, port, paused, send, |a| NetProbes { addr: a.ip(), port: a.port() }).await;
-}
-
-/// [`run`] with the probes made by `probes` from the resolved address (tests inject fakes).
+/// is used), then makes one attempt per tick with the probes made by `probes` from the
+/// resolved address (the registry passes the real network probes, tests inject fakes).
+/// Nothing happens while `paused` is set.
 pub(crate) async fn run_with<P>(
     host: String,
     port: u16,
