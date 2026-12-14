@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.4 – 2026-12-14
+
+### Security
+
+- p521 is updated to 0.14.1 (with ecdsa 0.17.1). The old version could leak a private P-521 key when it signs long prehashes (RUSTSEC-2026-0662).
+
+### Fixes
+
+- If a colleague changed the master password of a vault without team features, saving now asks for the new password instead of reporting a conflict.
+- Changing the master password now records who wrote the vault and when, like any other save.
+- An import that changes nothing no longer writes the vault and no longer adds an import entry to the change log.
+- When RAK repairs a vault that was put back to an older state on its own, it now shows the same notices as after a save: restored records, and a vault converted to the newer format.
+- The change log window no longer shows the list for an older filter when an answer arrives late while you type.
+
 ## 1.7.3 – 2026-12-09
 
 ### Security
