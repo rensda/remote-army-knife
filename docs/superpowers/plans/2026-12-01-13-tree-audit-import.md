@@ -142,7 +142,7 @@
   - `write_back` adds `WrittenBack` to the write it makes;
   - `change_password` (which writes the file itself) adds `PasswordChanged`, without any value, and chains it in that write;
   - both chain any pending entries the same way `save_with` does (share one private helper `fn seal_audit(&mut self, data: &mut VaultData)`).
-- Restore: `replace_content(backup)` keeps the current `audit` (the longer valid chain that contains the newest seq) and pushes `Restored` with the backup revision in `note`. `write_back` keeps the in-memory log.
+- Restore: `replace_content(backup)` keeps the current `audit` (the longer valid chain that contains the newest seq; as built, no chains are compared: the file's chain via the merge path, or the in-memory chain for a rolled-back write-back, see spec 9.4 note) and pushes `Restored` with the backup revision in `note`. `write_back` keeps the in-memory log.
 - Pruning: `prune` runs inside `save_with` after chaining, with the merged policy; its `Pruned` entry is chained in the same write.
 
 - [ ] **Step 1: Failing tests (`crates/rm-vault/tests/store.rs` and `audit.rs`):**

@@ -527,7 +527,8 @@ impl UnlockedVault {
     /// Save under the write lock and keep the previous file as `.bak`.
     ///
     /// Is the file still what we last read or wrote, it is simply replaced. Otherwise
-    /// someone else saved meanwhile: a vault without `vault_id` fails with
+    /// someone else saved meanwhile: a file with another data key fails with
+    /// [`VaultError::PasswordChanged`]; a vault without `vault_id` fails with
     /// [`VaultError::Conflict`] as in 1.1, unless the file has become a team vault (a
     /// colleague converted it); a team vault is merged record by record with the file and
     /// written, and takes over the file's `vault_id`. Records both sides changed
@@ -545,16 +546,19 @@ impl UnlockedVault {
         let mut revision = self.header.revision;
         let mut merged = None;
         if sha256(&previous) != self.loaded_hash {
+            // Another data key: a colleague changed the master password, whether the vault is
+            // a team vault or not (as `refresh_from` reports it).
+            let their_header = Header::parse(&previous);
+            if their_header.as_ref().is_ok_and(|h| !self.same_key(h)) {
+                return Err(VaultError::PasswordChanged);
+            }
             // Without `vault_id` this is the 1.1 conflict, unless a colleague made the file a
             // team vault meanwhile (rollout day): then it is merged like a team save, and the
             // merge takes over their `vault_id`.
-            let their_header = Header::parse(&previous);
             if self.data.vault_id.is_none() && !self.their_file_is_team(&previous, &their_header) {
                 return Err(VaultError::Conflict);
             }
-            if !self.same_key(&their_header?) {
-                return Err(VaultError::PasswordChanged);
-            }
+            their_header?;
             let (their_header, theirs) = decode_with_dek(&previous, &self.dek)?;
             let m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
             revision = revision.max(their_header.revision);
@@ -728,8 +732,11 @@ impl UnlockedVault {
         }
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut data = self.unmerged();
+        let now = now_ms();
+        // Like any write: colleagues see who wrote the file last, and when.
+        data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now });
         // The event carries no value of any kind, and is chained only with this write.
-        self.seal_audit(&mut data, now_ms(), vec![vault_event(AuditAction::PasswordChanged, None)]);
+        self.seal_audit(&mut data, now, vec![vault_event(AuditAction::PasswordChanged, None)]);
         let mut header = fresh.for_data(&data)?;
         header.revision = self.header.revision + 1;
         let bytes = encode(&header, &dek, &data)?;
