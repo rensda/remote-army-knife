@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 – 2026-12-14
 
 ### New
 
 - Ping: right-click a session to watch whether its host answers (ICMP, or TCP to the session's port when ICMP is blocked), with a live chart in its own tab.
+  - One check per second. The tab shows whether the host is reachable and since when, the last response time, a chart of the last 60 checks, sent and lost counts with Min/Ø/Max, and a table of the results.
+  - After three ICMP checks without an answer, RAK checks the session's port over TCP instead and says so ("via TCP 22"). Every 30 seconds it tries ICMP again. A port that refuses the connection counts as an answer: the host is reachable.
+  - The tab bar shows a green or red dot and the last response time, so you can see the state from another tab. Pause stops the checks; closing the tab ends them.
+  - Needs no admin rights and starts no other program. Not offered for serial sessions and for VNC through an SSH tunnel; for Hyper-V it checks the Hyper-V host.
 
 ## 1.7.4 – 2026-12-14
 
