@@ -274,6 +274,41 @@ pub struct TabWindowSpec {
     pub title: String,
     pub session_id: Option<String>,
     pub target: Option<TabTarget>,
+    /// `"ping"` for a ping tab; absent for a protocol tab.
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// What a ping tab pings: the host and port read from the session at start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingTargetDto {
+    pub host: String,
+    pub port: u16,
+}
+
+/// Events of a ping run for its tab (camelCase, tag `kind`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PingEvent {
+    /// The host name resolved to this address; the attempts go there.
+    Resolved { ip: String },
+    /// The host name did not resolve at this tick (ms since the Unix epoch); retried next tick.
+    Unresolved { at_ms: i64 },
+    /// One counted attempt.
+    Attempt {
+        at_ms: i64,
+        /// `"icmp"` or `"tcp"`.
+        method: String,
+        /// The session's port, for a TCP attempt.
+        port: Option<u16>,
+        /// `"reply"`, `"refused"` (port closed, host reachable) or `"lost"`.
+        outcome: String,
+        /// Round-trip / connect time in milliseconds; `None` when lost.
+        ms: Option<f64>,
+        /// The mode for the next attempt (`"icmp"` or `"tcp"`).
+        mode: String,
+    },
 }
 
 /// A central credential as the UI sees it: never the password itself.

@@ -2523,6 +2523,20 @@ impl VaultService {
         }
     }
 
+    // ----- Ping --------------------------------------------------------------------------
+
+    /// Host and port a ping tab probes for session `session_id`. Nothing stored leaves, so
+    /// no binding check. Not for serial sessions (no host) nor for a VNC session reached
+    /// through an SSH tunnel (its host is only meaningful from the tunnel's end).
+    pub fn ping_target(&self, session_id: &str) -> Res<(String, u16)> {
+        let s = self.session(session_id)?;
+        let tunnelled = s.protocol == Protocol::Vnc && s.options.vnc_tunnel.is_some();
+        if s.protocol == Protocol::Serial || tunnelled || s.host.trim().is_empty() {
+            return Err(CommandError::invalid());
+        }
+        Ok((s.host.trim().to_string(), s.port))
+    }
+
     // ----- RDP ---------------------------------------------------------------------------
 
     /// [`Self::check_binding`] first (M5); `without_stored_secret` as in [`Self::connect_params`].
@@ -3338,6 +3352,43 @@ mod tests {
         f.svc.session_delete(&jump).unwrap();
         assert_eq!(f.svc.vnc_params(&id, false).err().unwrap().code, "vnc.tunnel_session_missing");
         assert_eq!(f.svc.vnc_params(&jump, false).err().unwrap().code, "session.not_found");
+    }
+
+    #[test]
+    fn ping_target_of_ssh_session_is_host_and_port() {
+        let mut f = unlocked();
+        let mut i = input("s", Protocol::Ssh, pw("x"));
+        i.port = 2222;
+        let id = f.svc.session_save(i).unwrap();
+        assert_eq!(f.svc.ping_target(&id).unwrap(), ("host.example".to_string(), 2222));
+        // VNC without a tunnel pings the VNC host itself.
+        let vnc = f.svc.session_save(input("v", Protocol::Vnc, keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.ping_target(&vnc).unwrap(), ("host.example".to_string(), 5900));
+    }
+
+    #[test]
+    fn ping_target_refuses_serial() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(serial_input("com", keep(AuthKind::None))).unwrap();
+        assert_eq!(f.svc.ping_target(&id).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn ping_target_refuses_tunnelled_vnc() {
+        let mut f = unlocked();
+        let jump = f.svc.session_save(input("jump", Protocol::Ssh, pw("x"))).unwrap();
+        let mut i = input("console", Protocol::Vnc, keep(AuthKind::None));
+        i.options.vnc_tunnel = Some(jump);
+        let id = f.svc.session_save(i).unwrap();
+        assert_eq!(f.svc.ping_target(&id).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn ping_target_unknown_session_fails() {
+        let f = unlocked();
+        let unknown = "0a1b2c3d-0000-4000-8000-0000000000ff";
+        assert_eq!(f.svc.ping_target(unknown).unwrap_err().code, "session.not_found");
+        assert_eq!(f.svc.ping_target("not-a-uuid").unwrap_err().code, "input.invalid");
     }
 
     #[test]

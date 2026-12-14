@@ -52,6 +52,8 @@ pub struct AppState {
     pub serial: ConnManager<SerialTab>,
     pub rdp: ConnManager<RdpTab>,
     pub vnc: ConnManager<VncTab>,
+    /// Ping tabs: one run per tab, until `ping_stop`. They do not end when the vault locks.
+    pub pings: crate::ping::run::PingRuns,
     /// Files dropped from the OS file manager, redeemable by id.
     pub drops: DropStore,
     /// Running SSH/Telnet recordings.
@@ -393,6 +395,7 @@ impl AppState {
             serial: ConnManager::new(prompts.clone()),
             rdp: ConnManager::new(prompts.clone()),
             vnc: ConnManager::new(prompts),
+            pings: Default::default(),
             drops: DropStore::default(),
             logs: Default::default(),
             log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
@@ -2129,6 +2132,37 @@ pub fn vnc_close(state: State<'_, AppState>, tab_id: String) {
     state.vnc.close(&tab_id);
 }
 
+// ----- Ping -------------------------------------------------------------------------------
+
+/// Start pinging the session's host for a tab (replacing the tab's run, if any). Host and
+/// port are read from the vault only now; the run itself never needs the vault again.
+#[tauri::command(async)]
+pub fn ping_start(
+    state: State<'_, AppState>,
+    tab_id: String,
+    session_id: String,
+    events: Channel<PingEvent>,
+) -> Res<PingTargetDto> {
+    let (host, port) = state.svc().ping_target(&session_id)?;
+    state.pings.start(tab_id, host.clone(), port, move |e| {
+        let _ = events.send(e);
+    });
+    Ok(PingTargetDto { host, port })
+}
+
+/// Pause or resume the tab's ping. A tab without a run is left alone.
+#[tauri::command(async)]
+pub fn ping_pause(state: State<'_, AppState>, tab_id: String, paused: bool) -> Res<()> {
+    state.pings.pause(&tab_id, paused);
+    Ok(())
+}
+
+/// Tab closed: end its ping; no event follows.
+#[tauri::command(async)]
+pub fn ping_stop(state: State<'_, AppState>, tab_id: String) {
+    state.pings.stop(&tab_id);
+}
+
 // ----- Telnet -----------------------------------------------------------------------------
 
 fn telnet_not_connected() -> CommandError {
@@ -2616,6 +2650,7 @@ mod lock_tests {
             title: "dc01".into(),
             session_id: None,
             target: Some(crate::dto::TabTarget { host: "dc01".into(), port: 3389, user: None }),
+            kind: None,
         };
         let label = state.remember_tab_window(spec.clone());
         assert!(label.starts_with("tab-"));

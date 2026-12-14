@@ -120,6 +120,8 @@ export interface TabWindowSpec {
   title: string;
   sessionId: string | null;
   target: { host: string; port: number; user?: string } | null;
+  /** `"ping"` for a ping tab; absent for a protocol tab. */
+  kind?: "ping";
 }
 
 /** Header data of a recording (the folder is decided by the core). */
