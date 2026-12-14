@@ -75,3 +75,29 @@ test("recording_dot_on_the_tab", () => {
   render(<TabBar onNewTab={() => {}} />);
   expect(screen.getByTitle("Session Log running")).toHaveTextContent("●");
 });
+
+test("a ping tab shows the PING badge and its last time", () => {
+  useTabs.setState({
+    tabs: [
+      { id: "p", sessionId: "s1", protocol: "ssh", kind: "ping", title: "Ping: web01", state: "connected", info: { pingMs: 2 } },
+    ],
+    activeId: "p",
+  });
+  render(<TabBar onNewTab={() => {}} />);
+  const tab = screen.getByRole("tab", { name: /Ping: web01/ });
+  expect(tab).toHaveTextContent("PING");
+  expect(tab).not.toHaveTextContent("SSH");
+  expect(tab).toHaveTextContent("Ping: web01 · 2 ms");
+  expect(tab).toHaveClass("ping");
+});
+
+test("a ping tab without a reply shows no time", () => {
+  useTabs.setState({
+    tabs: [
+      { id: "p", sessionId: "s1", protocol: "ssh", kind: "ping", title: "Ping: web01", state: "disconnected", info: { pingMs: null } },
+    ],
+    activeId: "p",
+  });
+  render(<TabBar onNewTab={() => {}} />);
+  expect(screen.getByRole("tab", { name: /Ping: web01/ })).not.toHaveTextContent(" ms");
+});

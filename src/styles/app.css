@@ -1453,6 +1453,308 @@ table.audit-table td {
   cursor: default;
 }
 
+/* ---------- ping tab (design B) ----------
+   Grey while starting/paused, red when unreachable (other tabs keep their dot colours). */
+.tab.ping .tab-dot.connecting {
+  background: var(--muted);
+}
+
+.tab.ping .tab-dot.disconnected {
+  background: var(--danger);
+}
+
+.badge.ping {
+  background: var(--panel-2);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.ping-tab {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.ping-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.ping-top {
+  display: flex;
+  gap: 16px;
+  flex: none;
+}
+
+.ping-status {
+  width: 300px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+}
+
+.ping-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ping-state-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--muted) 18%, transparent);
+}
+
+.ping-state.ok {
+  color: var(--ok);
+}
+.ping-state.ok .ping-state-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+.ping-state.bad {
+  color: var(--danger);
+}
+.ping-state.bad .ping-state-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.ping-state.idle {
+  color: var(--muted);
+}
+
+.ping-big {
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ping-big-unit {
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.ping-meta {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ping-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ping-chart {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+}
+
+.ping-chart-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ping-card-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ping-legend {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ping-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ping-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.ping-plot {
+  display: flex;
+  gap: 8px;
+  height: 150px;
+}
+
+.ping-axis {
+  width: 44px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ping-bars {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 0 4px;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+/* 60 slots: a short history stays left-aligned at full bar width. */
+.ping-bar {
+  flex: 0 0 calc((100% - 59 * 3px) / 60);
+  border-radius: 2px 2px 0 0;
+}
+
+.ping-bar.icmp,
+.ping-swatch.icmp {
+  background: var(--accent);
+}
+
+/* TCP: its own colour, distinct from the accent (ICMP) and from red (lost). */
+.ping-bar.tcp,
+.ping-swatch.tcp {
+  background: var(--proto-sftp);
+}
+
+.ping-bar.lost,
+.ping-swatch.lost {
+  background: var(--danger);
+}
+
+.ping-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+  flex: none;
+}
+
+.ping-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+}
+
+.ping-tile-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.ping-tile-value {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ping-table {
+  flex: 1;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ping-table-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ping-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 120px 120px;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--panel-2);
+}
+
+.ping-row.ping-head {
+  padding: 8px 16px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.ping-row .num {
+  text-align: right;
+}
+
+.ping-row .muted {
+  color: var(--muted);
+}
+
+.ping-row .slow {
+  color: var(--warn);
+}
+
+.ping-row .lost {
+  color: var(--danger);
+}
+
+/* Forced colours would drop the bar colours, leaving an empty chart. */
+@media (forced-colors: active) {
+  :root .ping-bar,
+  :root .ping-swatch,
+  :root .ping-state-dot {
+    forced-color-adjust: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .ping-top {
+    flex-direction: column;
+  }
+
+  .ping-status {
+    width: auto;
+  }
+
+  .ping-tiles {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+}
+
 /* ---------- Windows High Contrast / forced colours ----------
    Forced colours drops background colours, box-shadows and our `outline: none`: the focus cue
    of text boxes, the switch state and the chosen segment would vanish. System colours only. */
