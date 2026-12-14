@@ -73,7 +73,7 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
             </span>
           )}
           {tab.info?.legacy && <span className="warn-text" title="⚠">⚠</span>}
-          {tab.protocol === "telnet" && (
+          {tab.protocol === "telnet" && tab.kind !== "ping" && (
             <span className="warn-text" title={t("telnet.unencrypted")}>
               ⚠
             </span>

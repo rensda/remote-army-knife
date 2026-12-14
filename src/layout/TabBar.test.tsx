@@ -101,3 +101,12 @@ test("a ping tab without a reply shows no time", () => {
   render(<TabBar onNewTab={() => {}} />);
   expect(screen.getByRole("tab", { name: /Ping: web01/ })).not.toHaveTextContent(" ms");
 });
+
+test("a ping tab of a telnet session shows no unencrypted marker", () => {
+  useTabs.setState({
+    tabs: [{ id: "p", sessionId: "s1", protocol: "telnet", kind: "ping", title: "Ping: router", state: "connected" }],
+    activeId: "p",
+  });
+  render(<TabBar onNewTab={() => {}} />);
+  expect(screen.queryByTitle("Unencrypted")).not.toBeInTheDocument();
+});

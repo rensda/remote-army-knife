@@ -127,6 +127,21 @@ test("close_others_without_question_for_one_connected_tab", async () => {
   expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
 });
 
+test("close_others_does_not_count_ping_tabs_as_live_connections", async () => {
+  withTabs(2);
+  useTabs.setState({
+    tabs: [
+      ...useTabs.getState().tabs,
+      { id: "p", sessionId: "s1", protocol: "rdp", kind: "ping", title: "Ping: dc01", state: "connected" },
+    ],
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc00/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
+});
+
 test("duplicate_opens_a_second_tab_of_the_same_session", async () => {
   withTabs(1, "disconnected");
   render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);

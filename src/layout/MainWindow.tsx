@@ -236,7 +236,8 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
       others.forEach((x) => tabs.close(x.id));
       tabs.activate(keep.id);
     };
-    const live = others.filter((x) => x.state === "connected" || x.state === "connecting").length;
+    // A ping tab holds no connection: closing it needs no question.
+    const live = others.filter((x) => x.kind !== "ping" && (x.state === "connected" || x.state === "connecting")).length;
     if (live > 1) {
       setDialog({ kind: "confirm", text: t("tabmenu.confirm_close_others", { count: live }), onConfirm: closeAll });
     } else {

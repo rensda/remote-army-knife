@@ -27,6 +27,7 @@ const DESKTOP = ["rdp", "vnc", "hyperv"];
 
 /** Right-click menu of a tab: only the entries that make sense for its protocol and state. */
 export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t: (key: string) => string): MenuItem[] {
+  if (tab.kind === "ping") return pingMenuItems(tab, ctx, a, t);
   const connected = tab.state === "connected";
   const live = connected || tab.state === "connecting";
   const items: MenuItem[] = [
@@ -61,6 +62,18 @@ export function tabMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t
   if (!ctx.detached) items.push({ label: t("tabmenu.open_in_window"), onSelect: a.openInWindow });
   if (tab.sessionId) items.push({ label: t("tabmenu.edit"), onSelect: a.edit });
   items.push({ label: t("tabmenu.close"), onSelect: a.close, separatorBefore: true });
+  if (!ctx.detached) {
+    items.push({ label: t("tabmenu.close_others"), onSelect: a.closeOthers, disabled: ctx.otherTabs === 0 });
+  }
+  return items;
+}
+
+/** A ping tab has no session to end, record or duplicate: window, edit and close only. */
+function pingMenuItems(tab: Tab, ctx: TabMenuContext, a: TabMenuActions, t: (key: string) => string): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (!ctx.detached) items.push({ label: t("tabmenu.open_in_window"), onSelect: a.openInWindow });
+  if (tab.sessionId) items.push({ label: t("tabmenu.edit"), onSelect: a.edit });
+  items.push({ label: t("tabmenu.close"), onSelect: a.close, separatorBefore: items.length > 0 });
   if (!ctx.detached) {
     items.push({ label: t("tabmenu.close_others"), onSelect: a.closeOthers, disabled: ctx.otherTabs === 0 });
   }
