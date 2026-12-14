@@ -10,6 +10,8 @@ export interface Tab {
   protocol: Protocol;
   title: string;
   state: TabState;
+  /** `"ping"`: a ping dashboard instead of a protocol renderer. */
+  kind?: "ping";
   /** Quick-connect target, when `sessionId` is null. */
   target?: { host: string; port: number; user?: string };
   /** Shown in the status bar / disconnect overlay. */
@@ -29,6 +31,8 @@ export interface Tab {
     recording?: string | null;
     /** SSH/Telnet: current (zoomed) font size. */
     fontSize?: number;
+    /** Ping: last round-trip time in ms, `null` without a reply. */
+    pingMs?: number | null;
   };
 }
 

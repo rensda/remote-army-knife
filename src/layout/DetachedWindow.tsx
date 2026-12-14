@@ -10,6 +10,7 @@ import { isMac } from "../lib/platform";
 import { tabCommands } from "../stores/tabCommands";
 import { useTabs, type Tab } from "../stores/tabs";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "../stores/vault";
+import PingTab from "../tabs/PingTab";
 import { tabRenderers } from "../tabs/registry";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import MacDragStrip from "./MacDragStrip";
@@ -45,6 +46,19 @@ export default function DetachedWindow() {
       .windowTabSpec()
       .then((spec) => {
         if (!spec || cancelled) return;
+        // A ping tab pings again from here (the old window stopped its run on close).
+        if (spec.kind === "ping") {
+          useTabs.getState().open({
+            id: crypto.randomUUID(),
+            kind: "ping",
+            sessionId: spec.sessionId,
+            protocol: spec.protocol,
+            title: spec.title,
+            state: "connecting",
+          });
+          setOpened(true);
+          return;
+        }
         useTabs.getState().open({
           id: crypto.randomUUID(),
           sessionId: spec.sessionId,
@@ -93,7 +107,13 @@ export default function DetachedWindow() {
           send: (cmd) => tabCommands.send(tab.id, cmd),
           duplicate: () =>
             api
-              .openTabWindow({ protocol: tab.protocol, title: tab.title, sessionId: tab.sessionId, target: tab.target ?? null })
+              .openTabWindow({
+                protocol: tab.protocol,
+                title: tab.title,
+                sessionId: tab.sessionId,
+                target: tab.target ?? null,
+                ...(tab.kind ? { kind: tab.kind } : {}),
+              })
               .catch(() => {}),
           edit: () => {},
           close: () => tabs.close(tab.id),
@@ -111,7 +131,7 @@ export default function DetachedWindow() {
         <TabBar onTabContextMenu={openTabMenu} />
         <div className="tab-content" inert={locked || undefined}>
           {tabs.tabs.map((tb) => {
-            const R = tabRenderers[tb.protocol];
+            const R = tb.kind === "ping" ? PingTab : tabRenderers[tb.protocol];
             return (
               <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
                 <PaneActive.Provider value={tb.id === tabs.activeId}>

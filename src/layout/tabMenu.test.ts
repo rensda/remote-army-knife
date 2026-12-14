@@ -147,3 +147,18 @@ test("serial break and password are greyed out while not connected and send thei
   expect(a.send).toHaveBeenCalledWith("sendBreak");
   expect(a.send).toHaveBeenCalledWith("sendPassword");
 });
+
+test("a_ping_tab_offers_only_window_edit_and_close", () => {
+  for (const protocol of ["ssh", "rdp", "vnc", "telnet", "serial", "hyperv"] as const) {
+    expect(labels(tabMenuItems(tab({ protocol, kind: "ping" }), ctx, actions(), t))).toEqual([
+      "tabmenu.open_in_window",
+      "tabmenu.edit",
+      "tabmenu.close",
+      "tabmenu.close_others",
+    ]);
+  }
+  expect(labels(tabMenuItems(tab({ kind: "ping" }), { ...ctx, detached: true }, actions(), t))).toEqual([
+    "tabmenu.edit",
+    "tabmenu.close",
+  ]);
+});

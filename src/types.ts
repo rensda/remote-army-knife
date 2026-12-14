@@ -46,6 +46,8 @@ export interface SessionSummary {
   openInWindow?: boolean;
   /** Serial sessions: the line settings (the tree shows them instead of a host). */
   serial?: SerialLine;
+  /** VNC session reached through an SSH tunnel (no "Ping" for it). */
+  vncTunnel?: boolean;
 }
 
 /** Line settings of a serial session (src-tauri dto `SerialLineDto`). */
@@ -114,12 +116,28 @@ export interface SessionOptions {
   hypervVm?: string;
 }
 
+/** Event of a ping tab, sent by the core over a channel. */
+export type PingEvent =
+  | { kind: "resolved"; ip: string }
+  | { kind: "unresolved"; atMs: number }
+  | {
+      kind: "attempt";
+      atMs: number;
+      method: "icmp" | "tcp";
+      port: number | null;
+      outcome: "reply" | "refused" | "lost";
+      ms: number | null;
+      mode: "icmp" | "tcp";
+    };
+
 /** What a separate tab window shows (it connects on its own). */
 export interface TabWindowSpec {
   protocol: Protocol;
   title: string;
   sessionId: string | null;
   target: { host: string; port: number; user?: string } | null;
+  /** `"ping"` for a ping tab; absent for a protocol tab. */
+  kind?: "ping";
 }
 
 /** Header data of a recording (the folder is decided by the core). */

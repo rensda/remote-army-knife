@@ -127,6 +127,21 @@ test("close_others_without_question_for_one_connected_tab", async () => {
   expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
 });
 
+test("close_others_does_not_count_ping_tabs_as_live_connections", async () => {
+  withTabs(2);
+  useTabs.setState({
+    tabs: [
+      ...useTabs.getState().tabs,
+      { id: "p", sessionId: "s1", protocol: "rdp", kind: "ping", title: "Ping: dc01", state: "connected" },
+    ],
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /dc00/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(useTabs.getState().tabs.map((x) => x.id)).toEqual(["t0"]);
+});
+
 test("duplicate_opens_a_second_tab_of_the_same_session", async () => {
   withTabs(1, "disconnected");
   render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
@@ -703,5 +718,109 @@ describe("native Mac menu bridge", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "View" }));
     expect(screen.getByRole("menuitem", { name: "✓ Show sidebar" })).toBeInTheDocument();
     expect(api.appMenuSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("ping", () => {
+  const base = { folderId: null, username: null, favorite: false, authKind: "password" as const };
+  function pingTree() {
+    useVault.setState({
+      status: { unlocked: true, path: "v", name: "v", recovery: null },
+      tree: {
+        folders: [],
+        sessions: [
+          { ...base, id: "s1", name: "web01", protocol: "ssh", host: "web01", port: 22, openInWindow: true },
+          { ...base, id: "s2", name: "console", protocol: "serial", host: "", port: 0 },
+          { ...base, id: "s3", name: "nas-vnc", protocol: "vnc", host: "nas", port: 5900, vncTunnel: true },
+          { ...base, id: "s4", name: "pi-vnc", protocol: "vnc", host: "pi", port: 5900 },
+        ],
+      },
+      settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
+    });
+    useTabs.setState({ tabs: [], activeId: null });
+    render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  }
+  const labels = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+
+  beforeEach(() => vi.mocked(api.openTabWindow).mockClear());
+
+  test("ssh session menu has Ping directly before Edit, after the file view", () => {
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("web01"));
+    const l = labels();
+    const ping = l.indexOf("Ping");
+    expect(ping).toBeGreaterThan(-1);
+    expect(l[ping - 1]).toBe("Open file transfer (SFTP)");
+    expect(l[ping + 1]).toBe("Edit…");
+  });
+
+  test("no Ping for serial sessions and VNC through a tunnel; plain VNC has it", () => {
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("console"));
+    expect(screen.queryByRole("menuitem", { name: "Ping" })).not.toBeInTheDocument();
+    cleanup();
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("nas-vnc"));
+    expect(screen.queryByRole("menuitem", { name: "Ping" })).not.toBeInTheDocument();
+    cleanup();
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("pi-vnc"));
+    expect(screen.getByRole("menuitem", { name: "Ping" })).toBeInTheDocument();
+  });
+
+  test("Ping opens a ping tab here, also for a session set to its own window", async () => {
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("web01"));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ping" }));
+    expect(api.openTabWindow).not.toHaveBeenCalled();
+    const tabs = useTabs.getState().tabs;
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toMatchObject({ kind: "ping", sessionId: "s1", protocol: "ssh", title: "Ping: web01", state: "connecting" });
+    expect(useTabs.getState().activeId).toBe(tabs[0].id);
+  });
+
+  test("Ping a second time for the same session activates the existing tab", async () => {
+    pingTree();
+    fireEvent.contextMenu(screen.getByText("web01"));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ping" }));
+    const pingId = useTabs.getState().tabs[0].id;
+    fireEvent.contextMenu(screen.getByText("pi-vnc"));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Connect" }));
+    expect(useTabs.getState().activeId).not.toBe(pingId);
+    fireEvent.contextMenu(screen.getByRole("treeitem", { name: /web01/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ping" }));
+    expect(useTabs.getState().tabs).toHaveLength(2);
+    expect(useTabs.getState().activeId).toBe(pingId);
+  });
+
+  test("a ping tab renders the ping dashboard, not the protocol renderer", () => {
+    pingTree();
+    act(() =>
+      useTabs.setState({
+        tabs: [{ id: "p1", kind: "ping", sessionId: "s1", protocol: "ssh", title: "Ping: web01", state: "connecting" }],
+        activeId: "p1",
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    expect(document.querySelector(".ping-tab")).not.toBeNull();
+  });
+
+  test("moving a ping tab to its own window passes its kind", async () => {
+    pingTree();
+    act(() =>
+      useTabs.setState({
+        tabs: [{ id: "p1", kind: "ping", sessionId: "s1", protocol: "ssh", title: "Ping: web01", state: "connecting" }],
+        activeId: "p1",
+      }),
+    );
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /Ping: web01/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open in new window" }));
+    expect(api.openTabWindow).toHaveBeenCalledWith({
+      protocol: "ssh",
+      title: "Ping: web01",
+      sessionId: "s1",
+      target: null,
+      kind: "ping",
+    });
   });
 });

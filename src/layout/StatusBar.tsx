@@ -105,26 +105,29 @@ export default function StatusBar({
   }, []);
 
   let left = activeTab ? activeTab.title : "";
+  // A ping tab shows its title only: no protocol, no security claim and no connection state
+  // of the session it pings (spec 20).
+  const conn = activeTab?.kind === "ping" ? undefined : activeTab;
   let warn: string | null = null;
-  if (activeTab?.protocol === "ssh" || activeTab?.protocol === "sftp") {
-    const target = activeTab.info?.target ?? activeTab.title;
-    const key = activeTab.protocol === "ssh" ? "status.ssh" : activeTab.info?.mode === "scp" ? "status.scp" : "status.sftp";
+  if (conn?.protocol === "ssh" || conn?.protocol === "sftp") {
+    const target = conn.info?.target ?? conn.title;
+    const key = conn.protocol === "ssh" ? "status.ssh" : conn.info?.mode === "scp" ? "status.scp" : "status.sftp";
     const base = t(key, { target });
-    if (activeTab.state === "connected") {
+    if (conn.state === "connected") {
       left = `${base} · ${t("status.host_key_ok")}`;
-      if (activeTab.info?.legacy) warn = t("status.legacy");
-    } else if (activeTab.state === "connecting") {
+      if (conn.info?.legacy) warn = t("status.legacy");
+    } else if (conn.state === "connecting") {
       left = `${base} · ${t("status.connecting")}`;
-    } else if (activeTab.state === "disconnected") {
+    } else if (conn.state === "disconnected") {
       left = `${base} · ${t("status.disconnected")}`;
     }
   }
-  if (activeTab?.protocol === "telnet") {
-    const base = t("status.telnet", { target: activeTab.info?.target ?? activeTab.title });
+  if (conn?.protocol === "telnet") {
+    const base = t("status.telnet", { target: conn.info?.target ?? conn.title });
     const state =
-      activeTab.state === "connected"
+      conn.state === "connected"
         ? ""
-        : activeTab.state === "connecting"
+        : conn.state === "connecting"
           ? ` · ${t("status.connecting")}`
           : ` · ${t("status.disconnected")}`;
     left = `${base}${state}`;
@@ -132,49 +135,49 @@ export default function StatusBar({
     warn = t("status.unencrypted");
   }
 
-  if (activeTab?.protocol === "serial") {
+  if (conn?.protocol === "serial") {
     // The port is known once picked in this tab; otherwise the line settings ("9600 8N1").
-    const line = tree.sessions.find((x) => x.id === activeTab.sessionId)?.serial;
-    const base = t("status.serial", { target: activeTab.info?.target ?? serialLabel(line) });
+    const line = tree.sessions.find((x) => x.id === conn.sessionId)?.serial;
+    const base = t("status.serial", { target: conn.info?.target ?? serialLabel(line) });
     const state =
-      activeTab.state === "connecting"
+      conn.state === "connecting"
         ? ` · ${t("status.connecting")}`
-        : activeTab.state === "disconnected"
+        : conn.state === "disconnected"
           ? ` · ${t("status.disconnected")}`
           : "";
     left = `${base}${state}`;
   }
 
   // A running recording is always visible (it writes an unencrypted file).
-  const recordsText = activeTab?.protocol === "ssh" || activeTab?.protocol === "telnet" || activeTab?.protocol === "serial";
-  if (activeTab?.info?.recording && recordsText) {
-    left = `${left} · ${t("recording.status", { file: activeTab.info.recording })}`;
+  const recordsText = conn?.protocol === "ssh" || conn?.protocol === "telnet" || conn?.protocol === "serial";
+  if (conn?.info?.recording && recordsText) {
+    left = `${left} · ${t("recording.status", { file: conn.info.recording })}`;
   }
 
-  if (activeTab?.protocol === "rdp" || activeTab?.protocol === "hyperv") {
-    const parts = [t("status.rdp", { target: activeTab.info?.target ?? activeTab.title })];
-    if (activeTab.state === "connected") {
-      if (activeTab.info?.cert) parts.push(t(activeTab.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));
-      if (activeTab.info?.size) parts.push(activeTab.info.size);
-      if (activeTab.info?.scaled) parts.push(t("status.scaled"));
-    } else if (activeTab.state === "connecting") {
+  if (conn?.protocol === "rdp" || conn?.protocol === "hyperv") {
+    const parts = [t("status.rdp", { target: conn.info?.target ?? conn.title })];
+    if (conn.state === "connected") {
+      if (conn.info?.cert) parts.push(t(conn.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));
+      if (conn.info?.size) parts.push(conn.info.size);
+      if (conn.info?.scaled) parts.push(t("status.scaled"));
+    } else if (conn.state === "connecting") {
       parts.push(t("status.connecting"));
-    } else if (activeTab.state === "disconnected") {
+    } else if (conn.state === "disconnected") {
       parts.push(t("status.disconnected"));
     }
     left = parts.join(" · ");
   }
 
-  if (activeTab?.protocol === "vnc") {
-    const parts = [t("status.vnc", { target: activeTab.info?.target ?? activeTab.title })];
-    if (activeTab.info?.tunnel) parts.push(t("status.vnc_tunnel", { name: activeTab.info.tunnel }));
+  if (conn?.protocol === "vnc") {
+    const parts = [t("status.vnc", { target: conn.info?.target ?? conn.title })];
+    if (conn.info?.tunnel) parts.push(t("status.vnc_tunnel", { name: conn.info.tunnel }));
     else warn = t("status.unencrypted"); // spec 7: VNC without tunnel is unencrypted
-    if (activeTab.state === "connected") {
-      if (activeTab.info?.size) parts.push(activeTab.info.size);
-      if (activeTab.info?.viewOnly) parts.push(t("status.view_only"));
-    } else if (activeTab.state === "connecting") {
+    if (conn.state === "connected") {
+      if (conn.info?.size) parts.push(conn.info.size);
+      if (conn.info?.viewOnly) parts.push(t("status.view_only"));
+    } else if (conn.state === "connecting") {
       parts.push(t("status.connecting"));
-    } else if (activeTab.state === "disconnected") {
+    } else if (conn.state === "disconnected") {
       parts.push(t("status.disconnected"));
     }
     left = parts.join(" · ");

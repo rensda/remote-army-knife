@@ -2,7 +2,14 @@ import { useTranslation } from "react-i18next";
 import { usePointerDrag } from "../lib/pointerDrag";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
+import { formatMs } from "../tabs/ping/format";
 import { PROTOCOL_BADGE } from "../types";
+
+/** Title as shown: a ping tab adds its last reply time ("Ping: web01 · 2 ms"). */
+function shownTitle(tab: Tab, lang: string): string {
+  const ms = tab.kind === "ping" ? tab.info?.pingMs : null;
+  return ms != null ? `${tab.title} · ${formatMs(ms, lang)} ms` : tab.title;
+}
 
 interface Props {
   /** Without it there is no "+" (a tab window shows only its own tab). */
@@ -12,7 +19,7 @@ interface Props {
 }
 
 export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { tabs, activeId, activate, close, move } = useTabs();
   const dragTab = usePointerDrag<number>({
     onDrop: (from, target) => {
@@ -33,8 +40,8 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
           role="tab"
           aria-selected={tab.id === activeId}
           tabIndex={tab.id === activeId ? 0 : -1}
-          className={`tab${tab.id === activeId ? " active" : ""}`}
-          title={tab.title}
+          className={`tab${tab.id === activeId ? " active" : ""}${tab.kind === "ping" ? " ping" : ""}`}
+          title={shownTitle(tab, i18n.language)}
           data-drop={`tab:${i}`}
           {...dragTab(i)}
           onMouseDown={(e) => {
@@ -54,15 +61,19 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
           ) : (
             tab.state !== "placeholder" && <span className={`tab-dot ${tab.state}`} aria-hidden="true" />
           )}
-          <span className={`badge ${tab.protocol}`}>{PROTOCOL_BADGE[tab.protocol]}</span>
-          <span className="tab-title">{tab.title}</span>
+          {tab.kind === "ping" ? (
+            <span className="badge ping">PING</span>
+          ) : (
+            <span className={`badge ${tab.protocol}`}>{PROTOCOL_BADGE[tab.protocol]}</span>
+          )}
+          <span className="tab-title">{shownTitle(tab, i18n.language)}</span>
           {tab.info?.recording && (
             <span className="rec-dot" title={t("recording.active")}>
               ●
             </span>
           )}
           {tab.info?.legacy && <span className="warn-text" title="⚠">⚠</span>}
-          {tab.protocol === "telnet" && (
+          {tab.protocol === "telnet" && tab.kind !== "ping" && (
             <span className="warn-text" title={t("telnet.unencrypted")}>
               ⚠
             </span>

@@ -235,3 +235,15 @@ test("shows_the_format_raised_notice_for_10_seconds", async () => {
     vi.useRealTimers();
   }
 });
+
+test("a ping tab shows only its title, no protocol, security or disconnected claim", () => {
+  for (const protocol of ["ssh", "rdp", "hyperv", "telnet", "vnc", "sftp", "serial"] as const) {
+    for (const state of ["connected", "connecting", "disconnected"] as const) {
+      show({ protocol, kind: "ping", title: "Ping: web01", state, info: { pingMs: 2 } });
+      const bar = document.querySelector(".statusbar") as HTMLElement;
+      expect(screen.getByText("Ping: web01")).toBeInTheDocument();
+      expect(bar).not.toHaveTextContent(/SSH|SFTP|RDP|VNC|Telnet|Serial|TLS|NLA|Host key|Unencrypted|Disconnected|Connecting/);
+      cleanup();
+    }
+  }
+});
