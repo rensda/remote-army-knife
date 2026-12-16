@@ -1,3 +1,5 @@
+import tauriConf from "../../src-tauri/tauri.conf.json";
+import indexHtml from "../../index.html?raw";
 import { applyInlineStyle, installCspStyles, parseDeclarations } from "./cspStyles";
 
 test("parseDeclarations splits on top-level semicolons only", () => {
@@ -51,4 +53,12 @@ test("installCspStyles routes style attributes through the CSSOM and nonces new 
     Element.prototype.setAttribute = nativeSetAttribute;
     source.remove();
   }
+});
+
+test("CSP: no 'unsafe-inline' for styles in production; index.html carries the nonce <style>", () => {
+  const csp = tauriConf.app.security.csp;
+  const styleSrc = csp.split(";").map((d) => d.trim()).find((d) => d.startsWith("style-src "));
+  expect(styleSrc).toBe("style-src 'self'");
+  expect(csp).not.toContain("unsafe-inline");
+  expect(indexHtml).toMatch(/<style><\/style>/);
 });
