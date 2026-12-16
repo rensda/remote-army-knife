@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1 – 2026-12-16
+
+### Libraries
+
+- russh 0.66 for SSH and SFTP. The same key exchange, cipher, MAC and host key algorithms as before are offered; ECDSA host keys and passphrase-protected keys (including PuTTY .ppk) keep working.
+- Tauri 2.13.1, tokio 1.54.2, rustls 0.23.49, rcgen 0.14.12 and windows-sys 0.101.
+- New versions of IronRDP (display control 0.11 and patch releases of its other parts), picky-krb, picky-asn1-der and num-bigint 0.5.
+
 ## 1.8.0 – 2026-12-14
 
 ### New
