@@ -208,7 +208,6 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connecting":
           update(tab.id, { state: "connecting", info: { message: undefined } });
           break;
-        case "hostKeyQuestion":
         case "credentials":
           prompts.push(tab.id, e);
           break;

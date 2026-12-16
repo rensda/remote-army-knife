@@ -469,12 +469,6 @@
     "paste": "Pegar"
   },
   "hostkey": {
-    "title_unknown": "Servidor desconocido",
-    "text_unknown": "Aún no se puede verificar la identidad de {{host}}:{{port}}. Compare la huella con la que le dio el administrador del servidor antes de continuar.",
-    "other_known": "Ya se conoce una clave de otro tipo para este servidor.",
-    "algorithm": "Tipo de clave",
-    "fingerprint": "Huella",
-    "trust": "Confiar y conectar",
     "title_changed": "Advertencia: la clave del servidor ha cambiado",
     "text_changed": "La clave de {{host}}:{{port}} es distinta de la guardada. Es posible que alguien esté interceptando la conexión. Si el servidor se reinstaló, elimine la clave antigua en Herramientas → Hosts conocidos y vuelva a conectar.",
     "old": "Clave guardada",
@@ -562,19 +556,6 @@
     "send_cad": "Enviar Ctrl+Alt+Supr",
     "fullscreen": "Pantalla completa (F11)",
     "closed": "La sesión remota ha terminado.",
-    "cert": {
-      "title_unknown": "Certificado desconocido",
-      "text_unknown": "{{host}}:{{port}} se identifica con un certificado que ninguna autoridad de confianza confirma. Compare la huella con la del administrador del servidor antes de continuar.",
-      "title_changed": "El certificado ha cambiado",
-      "text_changed": "{{host}}:{{port}} presenta un certificado distinto al de la última vez. Es posible que alguien esté interceptando la conexión.",
-      "renewal_hint": "Windows renueva los certificados autofirmados periódicamente por sí solo. Si no esperaba un cambio, cancele.",
-      "trust": "Confiar y conectar",
-      "trust_new": "Confiar en el nuevo certificado",
-      "old": "Certificado guardado",
-      "new": "Certificado presentado",
-      "fingerprint": "Huella (SHA-256)",
-      "name_mismatch": "Este certificado se emitió para un nombre distinto de {{host}}. Ocurre al conectar por dirección IP o con un nombre que el certificado no incluye, o cuando alguien intercepta la conexión."
-    },
     "login_title": "Iniciar sesión",
     "login_user": "Nombre de usuario",
     "login_password": "Contraseña",

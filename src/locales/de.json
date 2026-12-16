@@ -469,12 +469,6 @@
     "paste": "Einfügen"
   },
   "hostkey": {
-    "title_unknown": "Unbekannter Server",
-    "text_unknown": "Die Identität von {{host}}:{{port}} kann noch nicht bestätigt werden. Vergleichen Sie den Fingerabdruck mit dem des Server-Administrators, bevor Sie fortfahren.",
-    "other_known": "Für diesen Server ist bereits ein Schlüssel eines anderen Typs bekannt.",
-    "algorithm": "Schlüsseltyp",
-    "fingerprint": "Fingerabdruck",
-    "trust": "Vertrauen und verbinden",
     "title_changed": "Warnung: Der Server-Schlüssel hat sich geändert",
     "text_changed": "Der Schlüssel von {{host}}:{{port}} weicht vom gespeicherten ab. Möglicherweise wird die Verbindung abgefangen. Wurde der Server neu installiert, entfernen Sie den alten Schlüssel unter Extras → Bekannte Hosts und verbinden Sie sich erneut.",
     "old": "Gespeicherter Schlüssel",
@@ -562,19 +556,6 @@
     "send_cad": "Strg+Alt+Entf senden",
     "fullscreen": "Vollbild (F11)",
     "closed": "Die entfernte Sitzung wurde beendet.",
-    "cert": {
-      "title_unknown": "Unbekanntes Zertifikat",
-      "text_unknown": "{{host}}:{{port}} weist sich mit einem Zertifikat aus, das keine vertrauenswürdige Stelle bestätigt. Vergleichen Sie den Fingerabdruck mit dem vom Administrator des Servers, bevor Sie fortfahren.",
-      "title_changed": "Zertifikat hat sich geändert",
-      "text_changed": "{{host}}:{{port}} zeigt ein anderes Zertifikat als beim letzten Mal. Möglicherweise wird die Verbindung abgehört.",
-      "renewal_hint": "Windows erneuert selbstsignierte Zertifikate regelmäßig von selbst. Wenn Sie das nicht erwartet haben, brechen Sie ab.",
-      "trust": "Vertrauen und verbinden",
-      "trust_new": "Neuem Zertifikat vertrauen",
-      "old": "Gespeichertes Zertifikat",
-      "new": "Vorgelegtes Zertifikat",
-      "fingerprint": "Fingerabdruck (SHA-256)",
-      "name_mismatch": "Dieses Zertifikat wurde für einen anderen Namen als {{host}} ausgestellt. Das passiert, wenn Sie über die IP-Adresse oder einen Namen verbinden, den das Zertifikat nicht enthält – oder wenn jemand die Verbindung abfängt."
-    },
     "login_title": "Anmelden",
     "login_user": "Benutzername",
     "login_password": "Passwort",
