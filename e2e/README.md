@@ -2,8 +2,9 @@
 
 `smoke.test.mjs` drives the built app through [tauri-driver](https://crates.io/crates/tauri-driver)
 and Edge WebDriver (msedgedriver): start RAK, create a vault in a temp folder with a test
-password, wait for the main window, lock (Ctrl+L), unlock. CI: `.github/workflows/e2e.yml`
-(Windows). Selectors use the page structure, not text, so the UI language does not matter.
+password, wait for the main window, lock (Ctrl+L), unlock. CI: `.github/workflows/e2e.yml` (Windows), started by hand for now (Actions → "E2E
+smoke test" → Run workflow) until its session-creation failure on the runner is solved (see
+the comment there). Selectors use the page structure, not text, so the UI language does not matter.
 
 ## Test-only hooks (debug builds only)
 
