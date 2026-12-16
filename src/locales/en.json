@@ -143,6 +143,7 @@
       "not_connected": "Not connected.",
       "not_found": "The serial port was not found. Is the device plugged in?",
       "busy": "The serial port is in use by another program.",
+      "denied": "No permission for the serial port. On Linux, add your account to the group “dialout” (sudo usermod -aG dialout $USER), then log out and back in.",
       "io": "An error occurred on the serial port."
     }
   },
@@ -723,7 +724,8 @@
     "downloading_mb": "{{received}} of {{total}} MB",
     "file_for_this_pc": "File for this computer: {{name}}",
     "file_sha256": "SHA-256: {{hash}}",
-    "file_compare": "After the download, compare this value with Get-FileHash in PowerShell."
+    "file_compare": "After the download, compare this value with Get-FileHash in PowerShell.",
+    "file_compare_sha256sum": "After the download, compare this value with the output of sha256sum in a terminal."
   },
   "audit": {
     "title": "Change log",
@@ -887,6 +889,8 @@
     "since_unreachable": "unreachable since {{time}} ({{duration}})",
     "via_icmp": "via ICMP",
     "via_tcp": "via TCP {{port}} (ICMP not answering)",
+    "via_tcp_icmp_denied": "via TCP {{port}} (ICMP not permitted on this computer)",
+    "icmp_denied_hint": "Linux permits ICMP only for the groups in net.ipv4.ping_group_range. An administrator can allow it: sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pause",
     "resume": "Resume",
     "reset": "Reset",

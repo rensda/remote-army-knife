@@ -143,6 +143,7 @@
       "not_connected": "No conectado.",
       "not_found": "No se encontró el puerto serie. ¿Está conectado el dispositivo?",
       "busy": "El puerto serie lo está usando otro programa.",
+      "denied": "No tiene permiso para el puerto serie. En Linux, añada su cuenta al grupo «dialout» (sudo usermod -aG dialout $USER) y vuelva a iniciar sesión.",
       "io": "Se produjo un error en el puerto serie."
     }
   },
@@ -723,7 +724,8 @@
     "downloading_mb": "{{received}} de {{total}} MB",
     "file_for_this_pc": "Archivo para este equipo: {{name}}",
     "file_sha256": "SHA-256: {{hash}}",
-    "file_compare": "Tras la descarga, compare este valor con Get-FileHash en PowerShell."
+    "file_compare": "Tras la descarga, compare este valor con Get-FileHash en PowerShell.",
+    "file_compare_sha256sum": "Tras la descarga, compare este valor con la salida de sha256sum en un terminal."
   },
   "audit": {
     "title": "Registro de cambios",
@@ -887,6 +889,8 @@
     "since_unreachable": "no accesible desde las {{time}} ({{duration}})",
     "via_icmp": "por ICMP",
     "via_tcp": "por TCP {{port}} (ICMP no responde)",
+    "via_tcp_icmp_denied": "por TCP {{port}} (ICMP no permitido en este equipo)",
+    "icmp_denied_hint": "Linux solo permite ICMP a los grupos de net.ipv4.ping_group_range. Un administrador puede habilitarlo: sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pausa",
     "resume": "Reanudar",
     "reset": "Restablecer",

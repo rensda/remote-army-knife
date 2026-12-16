@@ -752,6 +752,7 @@ test("cancelling the port dialog leaves the tab disconnected with a reconnect bu
 test.each([
   ["serial.busy", /in use/i],
   ["serial.io", /serial port/i],
+  ["serial.denied", /dialout/],
 ])("connect failure %s is shown like a telnet connect error", async (code, text) => {
   vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
   connectsAndReportsConnected(api.serialConnect as never);

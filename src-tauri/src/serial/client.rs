@@ -35,6 +35,8 @@ pub struct SerialParams {
 pub enum SerialError {
     NotFound(String),
     Busy(String),
+    /// Unix: no permission for the device file (Linux: the user is not in `dialout`).
+    Denied(String),
     Io(String),
 }
 
@@ -43,6 +45,7 @@ impl SerialError {
         match self {
             SerialError::NotFound(_) => "serial.not_found",
             SerialError::Busy(_) => "serial.busy",
+            SerialError::Denied(_) => "serial.denied",
             SerialError::Io(_) => "serial.io",
         }
     }
@@ -74,6 +77,9 @@ fn classify(kind: ErrorKind, detail: String) -> SerialError {
         ErrorKind::ResourceBusy => SerialError::Busy(detail),
         #[cfg(windows)]
         ErrorKind::PermissionDenied => SerialError::Busy(detail),
+        // Linux and macOS: the device file's group (`dialout`, `uucp`) lacks this user.
+        #[cfg(unix)]
+        ErrorKind::PermissionDenied => SerialError::Denied(detail),
         _ => SerialError::Io(detail),
     }
 }
@@ -429,5 +435,14 @@ mod tests {
         let r = connect(params("/dev/cu.rak-gibt-es-nicht".into(), SerialLine::default()), Arc::new(Rec::default())).await;
         assert!(matches!(r, Err(SerialError::NotFound(_))));
         assert_eq!(SerialError::NotFound(String::new()).code(), "serial.not_found");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_is_its_own_error_on_unix() {
+        let e = classify(ErrorKind::PermissionDenied, "x".into());
+        assert_eq!(e, SerialError::Denied("x".into()));
+        assert_eq!(e.code(), "serial.denied");
+        assert_eq!(classify(ErrorKind::ResourceBusy, "x".into()).code(), "serial.busy");
     }
 }
