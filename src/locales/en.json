@@ -31,7 +31,9 @@
       "rolled_back": "The vault file is older than the last state seen on this PC.",
       "backup_foreign": "This backup belongs to a different vault.",
       "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved.",
-      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved."
+      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved.",
+      "changed_meanwhile": "The vault was opened, locked or changed while the password was being checked. Please try again.",
+      "settings_reset_unconfirmed": "Please confirm the notice about the reset settings first."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -166,6 +168,12 @@
     "last_opened": "Last opened on {{host}} at {{time}}.",
     "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}",
     "recovery_dismiss": "Dismiss",
+    "settings_reset_damaged": "The RAK settings on this PC (settings.json) were damaged and have been reset.",
+    "settings_reset_entries": "Some entries in the RAK settings on this PC (settings.json) could not be read and were removed.",
+    "settings_reset_unreadable": "The RAK settings on this PC (settings.json) could not be read. Until RAK is restarted, it works without them and saves no settings.",
+    "settings_reset_effect": "This resets the rollback protection and the connection targets confirmed on this PC. The next time you open an affected vault, its current state and the targets of its sessions are accepted without checking. If you suspect that someone has changed the vault file, check with your team before opening it.",
+    "settings_reset_copy": "A copy of the file as it was read is kept at: {{path}}",
+    "settings_reset_ack": "Understood",
     "update_now": "Update now…"
   },
   "create": {
@@ -470,12 +478,6 @@
     "paste": "Paste"
   },
   "hostkey": {
-    "title_unknown": "Unknown server",
-    "text_unknown": "The identity of {{host}}:{{port}} cannot be verified yet. Compare the fingerprint with the one from the server's administrator before you continue.",
-    "other_known": "A different type of key is already known for this server.",
-    "algorithm": "Key type",
-    "fingerprint": "Fingerprint",
-    "trust": "Trust and connect",
     "title_changed": "Warning: the server key has changed",
     "text_changed": "The key of {{host}}:{{port}} differs from the stored one. Someone may be intercepting the connection. If the server was reinstalled, remove the old key under Tools → Known hosts and connect again.",
     "old": "Stored key",
@@ -563,19 +565,6 @@
     "send_cad": "Send Ctrl+Alt+Del",
     "fullscreen": "Full screen (F11)",
     "closed": "The remote session has ended.",
-    "cert": {
-      "title_unknown": "Unknown certificate",
-      "text_unknown": "{{host}}:{{port}} identifies itself with a certificate that no trusted authority confirms. Compare the fingerprint with the one from the server's administrator before you continue.",
-      "title_changed": "Certificate has changed",
-      "text_changed": "{{host}}:{{port}} presents a different certificate than last time. Someone may be intercepting the connection.",
-      "renewal_hint": "Windows renews self-signed certificates regularly by itself. If you did not expect a change, cancel.",
-      "trust": "Trust and connect",
-      "trust_new": "Trust new certificate",
-      "old": "Stored certificate",
-      "new": "Presented certificate",
-      "fingerprint": "Fingerprint (SHA-256)",
-      "name_mismatch": "This certificate was issued for a different name than {{host}}. That happens when you connect by IP address or by a name the certificate does not list – or when someone is intercepting the connection."
-    },
     "login_title": "Sign in",
     "login_user": "User name",
     "login_password": "Password",

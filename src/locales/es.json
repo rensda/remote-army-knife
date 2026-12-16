@@ -31,7 +31,9 @@
       "rolled_back": "El archivo de la bóveda es más antiguo que el último estado visto en este PC.",
       "backup_foreign": "Esta copia de seguridad pertenece a otra bóveda.",
       "format4_question": "La bóveda debe convertirse al formato de RAK 1.5 antes de poder guardar este cambio.",
-      "format5_question": "La bóveda debe convertirse al formato de RAK 1.6 antes de poder guardar este cambio."
+      "format5_question": "La bóveda debe convertirse al formato de RAK 1.6 antes de poder guardar este cambio.",
+      "changed_meanwhile": "La bóveda se abrió, se bloqueó o cambió mientras se comprobaba la contraseña. Inténtelo de nuevo.",
+      "settings_reset_unconfirmed": "Confirme primero el aviso sobre la configuración restablecida."
     },
     "session": {
       "not_found": "La sesión ya no existe.",
@@ -166,6 +168,12 @@
     "last_opened": "Abierta por última vez en {{host}} el {{time}}.",
     "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia que se abre con la misma contraseña: {{path}}",
     "recovery_dismiss": "Ocultar",
+    "settings_reset_damaged": "La configuración de RAK en este PC (settings.json) estaba dañada y se ha restablecido.",
+    "settings_reset_entries": "Algunas entradas de la configuración de RAK en este PC (settings.json) no se pudieron leer y se eliminaron.",
+    "settings_reset_unreadable": "No se pudo leer la configuración de RAK en este PC (settings.json). Hasta el próximo inicio, RAK funciona sin ella y no guarda ninguna configuración.",
+    "settings_reset_effect": "Con ello se restablecen la protección contra reversiones y los destinos de conexión confirmados en este PC. La próxima vez que abra una bóveda afectada, su estado actual y los destinos de sus sesiones se aceptarán sin comprobación. Si sospecha que alguien ha modificado el archivo de la bóveda, consúltelo con su equipo antes de abrirla.",
+    "settings_reset_copy": "Se conserva una copia del archivo tal como se leyó en: {{path}}",
+    "settings_reset_ack": "Entendido",
     "update_now": "Actualizar ahora…"
   },
   "create": {
@@ -470,12 +478,6 @@
     "paste": "Pegar"
   },
   "hostkey": {
-    "title_unknown": "Servidor desconocido",
-    "text_unknown": "Aún no se puede verificar la identidad de {{host}}:{{port}}. Compare la huella con la que le dio el administrador del servidor antes de continuar.",
-    "other_known": "Ya se conoce una clave de otro tipo para este servidor.",
-    "algorithm": "Tipo de clave",
-    "fingerprint": "Huella",
-    "trust": "Confiar y conectar",
     "title_changed": "Advertencia: la clave del servidor ha cambiado",
     "text_changed": "La clave de {{host}}:{{port}} es distinta de la guardada. Es posible que alguien esté interceptando la conexión. Si el servidor se reinstaló, elimine la clave antigua en Herramientas → Hosts conocidos y vuelva a conectar.",
     "old": "Clave guardada",
@@ -563,19 +565,6 @@
     "send_cad": "Enviar Ctrl+Alt+Supr",
     "fullscreen": "Pantalla completa (F11)",
     "closed": "La sesión remota ha terminado.",
-    "cert": {
-      "title_unknown": "Certificado desconocido",
-      "text_unknown": "{{host}}:{{port}} se identifica con un certificado que ninguna autoridad de confianza confirma. Compare la huella con la del administrador del servidor antes de continuar.",
-      "title_changed": "El certificado ha cambiado",
-      "text_changed": "{{host}}:{{port}} presenta un certificado distinto al de la última vez. Es posible que alguien esté interceptando la conexión.",
-      "renewal_hint": "Windows renueva los certificados autofirmados periódicamente por sí solo. Si no esperaba un cambio, cancele.",
-      "trust": "Confiar y conectar",
-      "trust_new": "Confiar en el nuevo certificado",
-      "old": "Certificado guardado",
-      "new": "Certificado presentado",
-      "fingerprint": "Huella (SHA-256)",
-      "name_mismatch": "Este certificado se emitió para un nombre distinto de {{host}}. Ocurre al conectar por dirección IP o con un nombre que el certificado no incluye, o cuando alguien intercepta la conexión."
-    },
     "login_title": "Iniciar sesión",
     "login_user": "Nombre de usuario",
     "login_password": "Contraseña",

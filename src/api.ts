@@ -121,6 +121,7 @@ export const api = {
   vaultOpen: (path: string, password: string) => call<OpenResult>("vault_open", { path, password }),
   vaultLock: () => call<void>("vault_lock"),
   vaultRecoveryDismiss: () => call<void>("vault_recovery_dismiss"),
+  settingsResetAcknowledge: () => call<void>("settings_reset_acknowledge"),
   vaultChangePassword: (old: string, newPassword: string) =>
     call<void>("vault_change_password", { old, new: newPassword }),
   vaultExport: (dest: string) => call<void>("vault_export", { dest }),

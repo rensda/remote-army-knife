@@ -124,7 +124,7 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
         {c.action === "link" && c.file && (
           <>
             <p>{t("update.file_for_this_pc", { name: c.file.name })}</p>
-            <p className="selectable" style={{ fontFamily: "monospace", wordBreak: "break-all" }}>
+            <p className="selectable update-hash">
               {t("update.file_sha256", { hash: c.file.sha256 })}
             </p>
             <p className="muted small">

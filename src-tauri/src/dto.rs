@@ -459,6 +459,11 @@ pub struct VaultStatus {
     /// since this PC last saw it. Stays until "Hinweis gesehen" (`audit_acknowledge`).
     #[serde(rename = "auditWarning", skip_serializing_if = "Option::is_none")]
     pub audit_warning: Option<AuditWarningDto>,
+    /// `settings.json` could not be read and the rollback protection and confirmed targets of
+    /// this PC were reset; no vault opens until the user acknowledged it
+    /// (`settings_reset_acknowledge`).
+    #[serde(rename = "settingsReset", skip_serializing_if = "Option::is_none")]
+    pub settings_reset: Option<crate::settings::SettingsReset>,
 }
 
 /// What the audit check found: `kind` `"broken"` (the entry `seq` does not match its hash

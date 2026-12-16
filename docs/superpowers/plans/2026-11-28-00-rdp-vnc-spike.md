@@ -4,7 +4,7 @@
 
 **Goal:** Klären, ob IronRDP und ein Rust-VNC-Client ihr Bild flüssig genug in einem Tauri-Fenster darstellen und ob IronRDP sich an Standard-Windows-RDP anmelden kann. Bevor Plan 3+ (Protokolle) darauf aufbauen.
 
-**Architecture:** Eigenständige Mini-Tauri-App unter `spikes/rdp-vnc/` (nicht Teil des Produkts, wird nie ausgeliefert). Der Rust-Kern verbindet sich, dekodiert und schickt geänderte Rechtecke als Binärdaten über `tauri::ipc::Channel` an ein `<canvas>`. Eine FPS-/Latenzanzeige misst das Ergebnis.
+**Architecture:** Eigenständige Mini-Tauri-App unter `spikes/rdp-vnc/` (nicht Teil des Produkts, wird nie ausgeliefert) (removed from the repository in December 2026; in the git history up to commit 30f8f39). Der Rust-Kern verbindet sich, dekodiert und schickt geänderte Rechtecke als Binärdaten über `tauri::ipc::Channel` an ein `<canvas>`. Eine FPS-/Latenzanzeige misst das Ergebnis.
 
 **Tech Stack:** Tauri 2, Rust stable, IronRDP (`ironrdp` Crates), `vnc-rs` (oder eigener minimaler RFB-Client), TypeScript ohne Framework.
 

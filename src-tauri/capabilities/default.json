@@ -18,6 +18,7 @@
     "allow-vault-open",
     "allow-vault-lock",
     "allow-vault-recovery-dismiss",
+    "allow-settings-reset-acknowledge",
     "allow-vault-change-password",
     "allow-vault-export",
     "allow-vault-save-as-copy",
