@@ -44,16 +44,22 @@ use crate::vnc::client::VncEvent;
 use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriVncUi, VncTab};
 
 mod audit;
+mod credentials;
 mod import;
+mod recording;
 mod sessions;
+mod settings;
 mod targets;
 mod vault;
 #[cfg(test)]
 mod test_support;
 
 pub use audit::*;
+pub use credentials::*;
 pub use import::*;
+pub use recording::*;
 pub use sessions::*;
+pub use settings::*;
 pub use targets::*;
 pub use vault::*;
 
@@ -463,159 +469,6 @@ fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
         return Err(CommandError::new("input.vault_file"));
     }
     Ok(())
-}
-
-/// Start recording a terminal tab. The folder is the session's (or the default) folder, or —
-/// with `choose_folder` ("Start Session Log" from the tab menu) — the one the user picks in a
-/// native dialog opened here: a path never comes from the UI. The stored secrets of the
-/// session are masked in every line.
-#[tauri::command]
-pub async fn terminal_log_start(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tab_id: String,
-    target: crate::terminal_log::LogTarget,
-    choose_folder: bool,
-) -> Res<String> {
-    let (dir, secrets, name) = match target.session_id.as_deref() {
-        Some(id) => {
-            let svc = state.svc();
-            let detail = svc.session_get(id)?;
-            (svc.session_log_dir(id)?, svc.session_log_secrets(id)?, Some(detail.summary.name))
-        }
-        None => (None, Vec::new(), None),
-    };
-    let default_dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
-    let dir = if choose_folder {
-        let start = state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(default_dir);
-        let _ = std::fs::create_dir_all(&start);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut dialog = app.dialog().file().set_directory(&start);
-        if let Some(w) = main_window(&app) {
-            dialog = dialog.set_parent(&w);
-        }
-        dialog.pick_folder(move |r| {
-            let _ = tx.send(r);
-        });
-        let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
-            return Err(CommandError::new("log.cancelled"));
-        };
-        *state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(picked.clone());
-        picked
-    } else {
-        default_dir
-    };
-    let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target };
-    let path = state
-        .logs
-        .start(&tab_id, &target, &dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"))
-        .map_err(|_| CommandError::new("log.start_failed"))?;
-    Ok(path.to_string_lossy().into_owned())
-}
-
-#[tauri::command(async)]
-pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<String>) -> Res<()> {
-    state.log_write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
-}
-
-/// `reason`: "disconnected", "closed" (tab closed) or "stopped" (by the user).
-#[tauri::command(async)]
-pub fn terminal_log_stop(state: State<'_, AppState>, tab_id: String, reason: String) {
-    let text = match reason.as_str() {
-        "disconnected" => "disconnected",
-        "closed" => "tab closed",
-        _ => "recording stopped",
-    };
-    state.logs.stop(&tab_id, text, crate::platform::local_time());
-}
-
-#[tauri::command(async)]
-pub fn credentials_list(state: State<'_, AppState>) -> Res<Vec<CredentialDto>> {
-    state.svc().credentials_list()
-}
-
-#[tauri::command(async)]
-pub fn credential_save(app: AppHandle, state: State<'_, AppState>, input: CredentialInput) -> Res<CredentialSaveResult> {
-    saving(&app, &state, |svc| svc.credential_save(input))
-}
-
-#[tauri::command(async)]
-pub fn credential_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    saving(&app, &state, |svc| svc.credential_delete(&id))
-}
-
-/// Explicit "show password" in the credentials dialog (spec 6.4).
-#[tauri::command(async)]
-pub fn credential_reveal(state: State<'_, AppState>, id: String) -> Res<String> {
-    Ok(state.svc().credential_reveal(&id)?.expose().to_string())
-}
-
-#[tauri::command(async)]
-pub fn credential_copy(state: State<'_, AppState>, id: String) -> Res<()> {
-    let secret = state.svc().credential_reveal(&id)?;
-    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
-        .map_err(|_| CommandError::new("clipboard.unavailable"))
-}
-
-#[tauri::command(async)]
-pub fn credential_merge_candidates(state: State<'_, AppState>) -> Res<Vec<MergeGroupDto>> {
-    state.svc().credential_merge_candidates()
-}
-
-#[tauri::command(async)]
-pub fn credential_merge(app: AppHandle, state: State<'_, AppState>, session_ids: Vec<String>, name: String) -> Res<String> {
-    saving(&app, &state, |svc| svc.credential_merge(session_ids, name))
-}
-
-#[tauri::command(async)]
-pub fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<()> {
-    let secret = state.svc().reveal_secret(&id, field)?;
-    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
-        .map_err(|_| CommandError::new("clipboard.unavailable"))
-}
-
-/// Text for pasting into a terminal. Read here and not with `navigator.clipboard.readText()`:
-/// WKWebView (macOS) answers that with a "Paste" bubble the user must click on every paste.
-/// Empty when the clipboard holds no text.
-#[tauri::command(async)]
-pub fn clipboard_read_text() -> String {
-    use crate::desktop::clipboard::{LocalClipboard, SystemClipboard};
-    SystemClipboard.get_text().unwrap_or_default()
-}
-
-#[tauri::command(async)]
-pub fn settings_get(state: State<'_, AppState>) -> Settings {
-    state.svc().settings_get()
-}
-
-#[tauri::command(async)]
-pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Res<()> {
-    let old = state.svc().settings_get().appearance;
-    let new = settings.appearance;
-    state.svc().settings_set(settings)?;
-    if new != old {
-        // Cosmetic: a window that refuses the theme keeps its old title bar.
-        for window in app.webview_windows().values() {
-            let _ = window.set_theme(crate::settings::window_theme(new));
-        }
-        let _ = app.emit("appearance-changed", new);
-    }
-    Ok(())
-}
-
-/// Replaces the native macOS menu bar with the model the UI sends. The model is checked
-/// first (`input.invalid`, and the current menu stays); building can still fail, which
-/// leaves the previous menu too. No-op on other systems.
-///
-/// Calls are serialised. Callers keep at most one call in flight and send the newest model
-/// next, which publishAppMenu (Task 7) does. The core does not reorder.
-#[tauri::command(async)]
-pub fn app_menu_set(window: tauri::Window, app: AppHandle, model: crate::app_menu::AppMenuModel) -> Res<()> {
-    // Only the main window owns the menu bar (tab windows share the capability).
-    if !crate::app_menu::menu_caller_allowed(window.label()) {
-        return Err(CommandError::invalid());
-    }
-    crate::app_menu::apply(&model, |m| crate::app_menu::install(&app, m))
 }
 
 /// Ask GitHub for a newer, signed release and remember the verified result for the
@@ -1654,67 +1507,6 @@ mod tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
-    }
-
-    #[test]
-    fn a_password_changed_during_a_recording_is_masked_too() {
-        use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
-        let dir = tempfile::tempdir().unwrap();
-        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
-        state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
-        let cred_input = |id: Option<String>, pw: &str| CredentialInput {
-            id,
-            name: "A".into(),
-            username: "u".into(),
-            password: Some(pw.into()),
-            notes: String::new(),
-            allow_duplicate: false,
-            base_modified_ms: None,
-            overwrite: false,
-        };
-        let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap() else {
-            panic!()
-        };
-        let session = state
-            .svc()
-            .session_save(SessionInput {
-                id: None,
-                folder_id: None,
-                name: "s".into(),
-                protocol: rm_vault::Protocol::Ssh,
-                host: "h".into(),
-                port: 22,
-                username: None,
-                favorite: false,
-                notes: String::new(),
-                auth: AuthInput {
-                    kind: AuthKind::Credential,
-                    password: None,
-                    private_key: None,
-                    passphrase: None,
-                    credential_id: Some(cred.clone()),
-                },
-                options: SessionOptionsDto::default(),
-                base_modified_ms: None,
-                overwrite: false,
-            })
-            .unwrap();
-        let target = crate::terminal_log::LogTarget {
-            session_id: Some(session.clone()),
-            session_name: None,
-            protocol: "ssh".into(),
-            host: "h".into(),
-            port: 22,
-            user: None,
-        };
-        let at = crate::platform::local_time();
-        let secrets = state.svc().session_log_secrets(&session).unwrap();
-        let path = state.logs.start("t1", &target, dir.path(), secrets, at, "1.1.0").unwrap();
-        state.svc().credential_save(cred_input(Some(cred), "Neues-Geheimnis")).unwrap();
-        state.log_write("t1", &["Neues-Geheimnis".into(), "Altes-Geheimnis".into()]).unwrap();
-        state.logs.stop("t1", "disconnected", at);
-        let text = std::fs::read_to_string(path).unwrap();
-        assert!(!text.contains("Geheimnis"), "{text}");
     }
 
     #[test]
