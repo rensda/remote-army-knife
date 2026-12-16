@@ -1,13 +1,12 @@
 import { useSshPrompts, type PromptEvent } from "./sshPrompts";
 
 const hk = (promptId: number): PromptEvent => ({
-  type: "hostKeyQuestion",
+  type: "credentials",
   promptId,
-  host: "h",
-  port: 22,
-  algorithm: "ssh-ed25519",
-  fingerprint: "SHA256:x",
-  otherAlgorithmsKnown: false,
+  kind: "password",
+  prompts: [{ text: "", echo: false }],
+  attempt: 1,
+  canSave: true,
 });
 
 beforeEach(() => useSshPrompts.setState({ byTab: {} }));

@@ -1,0 +1,32 @@
+name: Feature request
+description: An idea for something RAK should do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please check the open issues first; maybe someone asked already.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The task or problem, not only the solution. What do you do today instead?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could RAK help?
+      description: Your idea of how it should work.
+    validations:
+      required: true
+  - type: input
+    id: area
+    attributes:
+      label: Protocol or area
+      placeholder: "SSH, RDP, team vault, session tree, ..."
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else
+      description: Other tools that do this well, screenshots, links.

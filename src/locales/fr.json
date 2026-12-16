@@ -31,7 +31,9 @@
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
       "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
       "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée.",
-      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée."
+      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée.",
+      "changed_meanwhile": "Le coffre a été ouvert, verrouillé ou modifié pendant la vérification du mot de passe. Veuillez réessayer.",
+      "settings_reset_unconfirmed": "Veuillez d’abord confirmer l’avertissement concernant les paramètres réinitialisés."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -165,6 +167,12 @@
     "last_opened": "Dernière ouverture sur {{host}} le {{time}}.",
     "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie qui s'ouvre avec le même mot de passe : {{path}}",
     "recovery_dismiss": "Masquer",
+    "settings_reset_damaged": "Les paramètres de RAK sur ce PC (settings.json) étaient endommagés et ont été réinitialisés.",
+    "settings_reset_entries": "Certaines entrées des paramètres de RAK sur ce PC (settings.json) étaient illisibles et ont été supprimées.",
+    "settings_reset_unreadable": "Les paramètres de RAK sur ce PC (settings.json) n’ont pas pu être lus. Jusqu’au prochain démarrage, RAK fonctionne sans eux et n’enregistre aucun paramètre.",
+    "settings_reset_effect": "La protection contre le retour en arrière et les cibles de connexion confirmées sur ce PC sont donc réinitialisées. À la prochaine ouverture d’un coffre concerné, son état actuel et les cibles de ses sessions sont acceptés sans vérification. Si vous pensez que quelqu’un a modifié le fichier du coffre, vérifiez-le avec votre équipe avant de l’ouvrir.",
+    "settings_reset_copy": "Une copie du fichier tel qu’il a été lu est conservée ici : {{path}}",
+    "settings_reset_ack": "Compris",
     "update_now": "Mettre à jour maintenant…"
   },
   "create": {
@@ -469,12 +477,6 @@
     "paste": "Coller"
   },
   "hostkey": {
-    "title_unknown": "Serveur inconnu",
-    "text_unknown": "L’identité de {{host}}:{{port}} ne peut pas encore être vérifiée. Comparez l’empreinte avec celle fournie par l’administrateur du serveur avant de continuer.",
-    "other_known": "Une clé d’un autre type est déjà connue pour ce serveur.",
-    "algorithm": "Type de clé",
-    "fingerprint": "Empreinte",
-    "trust": "Faire confiance et se connecter",
     "title_changed": "Attention : la clé du serveur a changé",
     "text_changed": "La clé de {{host}}:{{port}} diffère de celle enregistrée. Quelqu’un intercepte peut-être la connexion. Si le serveur a été réinstallé, supprimez l’ancienne clé dans Outils → Hôtes connus et reconnectez-vous.",
     "old": "Clé enregistrée",
@@ -562,19 +564,6 @@
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
     "closed": "La session distante est terminée.",
-    "cert": {
-      "title_unknown": "Certificat inconnu",
-      "text_unknown": "{{host}}:{{port}} s'identifie avec un certificat qu'aucune autorité de confiance ne confirme. Comparez l'empreinte avec celle fournie par l'administrateur du serveur avant de continuer.",
-      "title_changed": "Le certificat a changé",
-      "text_changed": "{{host}}:{{port}} présente un autre certificat que la dernière fois. Quelqu'un intercepte peut-être la connexion.",
-      "renewal_hint": "Windows renouvelle régulièrement les certificats auto-signés de lui-même. Si vous ne vous attendiez pas à ce changement, annulez.",
-      "trust": "Faire confiance et se connecter",
-      "trust_new": "Faire confiance au nouveau certificat",
-      "old": "Certificat enregistré",
-      "new": "Certificat présenté",
-      "fingerprint": "Empreinte (SHA-256)",
-      "name_mismatch": "Ce certificat a été émis pour un autre nom que {{host}}. Cela arrive si vous vous connectez par adresse IP ou par un nom que le certificat ne contient pas – ou si quelqu'un intercepte la connexion."
-    },
     "login_title": "Connexion",
     "login_user": "Nom d'utilisateur",
     "login_password": "Mot de passe",

@@ -94,18 +94,6 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           resizable.current = false;
           update(tab.id, { state: "connecting", info: { message: undefined } });
           break;
-        case "certQuestion":
-          prompts.push(tab.id, {
-            type: "rdpCertQuestion",
-            promptId: e.promptId,
-            host: e.host,
-            port: e.port,
-            fingerprint: e.fingerprint,
-            oldFingerprint: e.oldFingerprint,
-            nameMismatch: e.nameMismatch,
-            changedBy: e.changedBy ?? undefined,
-          });
-          break;
         case "credentials":
           // Without a user name (quick connect "rdp host", session without user) the
           // prompt asks for both; that password is not saved to the session.
