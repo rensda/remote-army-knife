@@ -1,0 +1,90 @@
+name: Coverage
+
+# Test coverage of the Rust workspace (cargo-llvm-cov) and of the UI (Vitest, V8), as the
+# coverage artifact (HTML, lcov, JSON) and a short job summary. Report only: there is no
+# threshold, and a failing test does not fail this job (ci.yml is what gates a change).
+# Runner image pinned: see .github/dependabot.yml on how to bump it.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  coverage:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # webkit2gtk and GTK: the app crate builds Tauri for Linux.
+      - name: Install the Tauri Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin
+            target
+          key: cargo-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-cov-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - name: Install pinned tools
+        run: |
+          rustup component add llvm-tools-preview
+          bash scripts/install-ci-tools.sh cargo-llvm-cov
+      # The same test runs as `npm run check`, without the fuzz smoke test (fuzz.yml).
+      - name: Rust tests with coverage
+        id: rust
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          status=0
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --workspace --no-fail-fast || status=1
+          cargo llvm-cov --no-report -p rm-update --features update-test || status=1
+          cargo llvm-cov --no-report -p remote-manager --features update-test --lib -- update title || status=1
+          exit "$status"
+      - name: Rust coverage report
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p coverage/rust
+          cargo llvm-cov report --json --summary-only --output-path coverage/rust/summary.json
+          cargo llvm-cov report --lcov --output-path coverage/rust/lcov.info
+          cargo llvm-cov report --html --output-dir coverage/rust
+      - name: Vitest with coverage
+        id: vitest
+        continue-on-error: true
+        run: npm run test:coverage
+      - name: Job summary
+        if: always()
+        env:
+          RUST_TESTS: ${{ steps.rust.outcome }}
+          VITEST: ${{ steps.vitest.outcome }}
+        run: node scripts/coverage-summary.mjs coverage/rust/summary.json coverage/vitest/coverage-summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: warn
+          retention-days: 14

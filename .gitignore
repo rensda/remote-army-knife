@@ -6,3 +6,4 @@ dist/
 *.rmvault.*
 src-tauri/gen/schemas/
 dist-release/
+coverage/
