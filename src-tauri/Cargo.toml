@@ -82,6 +82,10 @@ quick-xml = "0.42"
 # `system-proxy`: the Windows/macOS proxy settings, besides HTTPS_PROXY.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Biometric unlock (spec 21): the wrapped unlock key next to the settings. Both already in
+# Cargo.lock (rm-vault, russh).
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+hkdf = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -131,6 +135,7 @@ core-foundation = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1.92"
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
 ed25519-dalek = "3"
 rm-vault = { path = "../crates/rm-vault", features = ["test-util"] }
 tempfile = "3"

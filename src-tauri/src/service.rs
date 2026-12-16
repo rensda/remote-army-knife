@@ -1278,11 +1278,22 @@ impl VaultService {
     }
 
     fn open_checked(&mut self, path: &Path, password: &str, accept_revision: Option<u64>) -> Res<OpenResult> {
+        self.open_checked_with(path, |mark| UnlockedVault::open_above(path, password, mark, accept_revision))
+    }
+
+    /// [`Self::open_checked`] with any way to open the file below the mark `open` is given:
+    /// the master password, or the vault key's unlock key (spec 21). Back-off, mark, lock
+    /// file, bindings, audit check and recovery notice are the same for every way.
+    fn open_checked_with(
+        &mut self,
+        path: &Path,
+        open: impl FnOnce(Option<rm_vault::Floor>) -> Result<UnlockedVault, VaultError>,
+    ) -> Res<OpenResult> {
         self.vault_lock();
         std::thread::sleep(backoff(self.failed_attempts));
         let canonical = canonical_path(path);
         let mark = self.settings.mark_for_path(&canonical);
-        let v = match UnlockedVault::open_above(path, password, mark, accept_revision) {
+        let v = match open(mark) {
             Ok(v) => v,
             // Told from the header: no password was tried.
             Err(e @ VaultError::RolledBack { .. }) => return Err(e.into()),
@@ -3085,6 +3096,8 @@ impl VaultService {
         settings.update_last_check_ms = self.settings.update_last_check_ms;
         // The collapsed folders change through their own command; a UI copy is only as new as its load.
         settings.tree_collapsed = self.settings.tree_collapsed.clone();
+        // Biometric enrolments change through their own commands, after the master password.
+        settings.biometric = self.settings.biometric.clone();
         // A file that could not be read is not replaced by the UI's copy either: `vault.io`.
         settings.unreadable = self.settings.unreadable;
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
@@ -3097,6 +3110,36 @@ impl VaultService {
     pub fn note_update_check(&mut self, now_ms: i64) {
         self.settings.update_last_check_ms = Some(now_ms);
         let _ = self.settings.save(&self.data_dir);
+    }
+
+    // ----- biometric unlock (spec 21; the logic is in crate::biometric) --------------------
+
+    /// Open the vault file at `path` with its unlock key: the same way as
+    /// [`Self::vault_open`] (mark, back-off, lock file, bindings, audit), only without the
+    /// key derivation. Never takes over an older file.
+    pub fn vault_open_with_key(&mut self, path: &Path, key: &rm_vault::UnlockKey) -> Res<OpenResult> {
+        self.open_checked_with(path, |mark| UnlockedVault::open_above_with_key(path, key, mark, None))
+    }
+
+    /// The open vault for biometric enrolment: its file, its mark key ([`mark_key`]) and
+    /// what checks the master password against its key. `vault.locked` if none is open.
+    pub fn biometric_target(&self) -> Res<(PathBuf, String, rm_vault::KeyCheck)> {
+        let v = self.vault()?;
+        let canonical = self.mark_path.clone().unwrap_or_else(|| canonical_path(v.path()));
+        Ok((v.path().to_path_buf(), mark_key(v.data.vault_id, &canonical), v.key_check()))
+    }
+
+    /// Change the biometric enrolments in the settings and write them. The core alone
+    /// changes them; `settings_set` keeps them.
+    pub fn biometric_update<R>(&mut self, change: impl FnOnce(&mut Settings) -> R) -> (R, std::io::Result<()>) {
+        let r = change(&mut self.settings);
+        let saved = self.settings.save(&self.data_dir);
+        (r, saved)
+    }
+
+    /// Where the wrapped unlock keys are kept: `<data dir>/biometric`.
+    pub fn biometric_dir(&self) -> PathBuf {
+        self.data_dir.join("biometric")
     }
 }
 

@@ -122,6 +122,10 @@ const COMMANDS: &[&str] = &[
     "update_open_page",
     "link_open",
     "build_info",
+    "biometric_status",
+    "biometric_enable",
+    "biometric_disable",
+    "biometric_unlock",
 ];
 
 fn main() {

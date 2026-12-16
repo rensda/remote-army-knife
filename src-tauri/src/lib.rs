@@ -6,6 +6,7 @@ compile_error!("update-test builds must be debug builds; release builds never in
 
 pub mod audit_cmd;
 pub mod autolock;
+pub mod biometric;
 pub mod clipboard;
 pub mod commands;
 pub mod desktop;
@@ -193,6 +194,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .manage(biometric::Biometric::platform())
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
             commands::vault_create,
@@ -315,6 +317,10 @@ pub fn run() {
             commands::update_open_page,
             commands::link_open,
             commands::build_info,
+            commands::biometric_status,
+            commands::biometric_enable,
+            commands::biometric_disable,
+            commands::biometric_unlock,
         ])
         .setup(move |app| {
             std::fs::create_dir_all(&paths.data_dir)?;

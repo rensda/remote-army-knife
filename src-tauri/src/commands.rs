@@ -917,7 +917,9 @@ pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: Stat
 #[tauri::command(async)]
 pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
     let password = Zeroizing::new(password);
-    saving(&app, &state, |svc| svc.vault_reopen(&password))
+    let r = saving(&app, &state, |svc| svc.vault_reopen(&password));
+    biometric_after_key_change(&app, &state);
+    r
 }
 
 /// "Meinen Stand zurückschreiben" (after `vault.rolled_back` while the vault is open).
@@ -1094,7 +1096,9 @@ pub fn vault_change_password(app: AppHandle, state: State<'_, AppState>, old: St
     if !master_password_ok(&new) {
         return Err(CommandError::new("vault.password_too_short"));
     }
-    saving(&app, &state, |svc| svc.vault_change_password(&old, &new))
+    let r = saving(&app, &state, |svc| svc.vault_change_password(&old, &new));
+    biometric_after_key_change(&app, &state);
+    r
 }
 
 #[tauri::command(async)]
@@ -2530,6 +2534,71 @@ pub fn carried_vnc_password(carried: &TabCreds, params: &crate::vnc::VncParams, 
         return None;
     }
     carried.get(&params.host, params.port, &vnc_route(params))
+}
+
+// ----- biometric unlock (spec 21; the logic is in crate::biometric::flow) ---------------
+
+/// Whether Windows Hello or Touch ID can be offered here, and whether the vault file at
+/// `path` (the open vault without one) is enrolled on this PC.
+#[tauri::command(async)]
+pub fn biometric_status(
+    state: State<'_, AppState>,
+    bio: State<'_, crate::biometric::Biometric>,
+    path: Option<PathBuf>,
+) -> Res<crate::biometric::flow::BiometricStatus> {
+    if let Some(p) = &path {
+        state.check_path("open", p)?;
+    }
+    Ok(crate::biometric::flow::status(&state.svc, bio.provider.as_ref(), path.as_deref()))
+}
+
+/// Turn biometric unlock on for the open vault. `password`: its master password, checked
+/// by the core. `lang`: the UI language, picks one of the core's fixed prompt texts.
+#[tauri::command]
+pub async fn biometric_enable(app: AppHandle, password: String, lang: String) -> Res<()> {
+    let password = Zeroizing::new(password);
+    // Argon2 and the system prompt: off the async workers, never under the service lock.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let bio = app.state::<crate::biometric::Biometric>();
+        crate::biometric::flow::enroll(&state.svc, bio.provider.as_ref(), &password, &lang)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?
+}
+
+/// Turn biometric unlock off for the open vault (no password: it only removes a way in).
+#[tauri::command(async)]
+pub fn biometric_disable(state: State<'_, AppState>, bio: State<'_, crate::biometric::Biometric>) -> Res<()> {
+    crate::biometric::flow::disable(&state.svc, bio.provider.as_ref())
+}
+
+/// Unlock the vault file at `path` with Windows Hello or Touch ID: the same open path as
+/// `vault_open` after the prompt.
+#[tauri::command]
+pub async fn biometric_unlock(app: AppHandle, path: PathBuf, lang: String) -> Res<OpenResult> {
+    app.state::<AppState>().check_path("open", &path)?;
+    let handle = app.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        let bio = handle.state::<crate::biometric::Biometric>();
+        let r = crate::biometric::flow::unlock(&state.svc, bio.provider.as_ref(), &path, &lang, || state.forget_vault_secrets());
+        state.touch();
+        r
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))?;
+    if r.is_ok() {
+        let _ = app.emit("vault-unlocked", ());
+    }
+    r
+}
+
+/// The open vault's key changed (own password change, a colleague's taken over): an
+/// enrolment made for the earlier key goes at once (spec 21).
+fn biometric_after_key_change(app: &AppHandle, state: &AppState) {
+    let bio = app.state::<crate::biometric::Biometric>();
+    crate::biometric::flow::drop_stale(&state.svc, bio.provider.as_ref());
 }
 
 #[cfg(test)]
