@@ -573,11 +573,24 @@ mod tests {
         );
         assert_eq!(pick(&m, Macos, Arch::Arm64, "de"), n("RAK_x_arm64.dmg"));
         assert_eq!(pick(&m, Macos, Arch::X64, "de"), None);
-        assert_eq!(pick(&m, LinuxAppImage, Arch::X64, "de"), n("RAK_x_x64.AppImage"));
+        assert_eq!(
+            pick(&m, LinuxAppImage, Arch::X64, "de"),
+            n("RAK_x_x64.AppImage")
+        );
         assert_eq!(pick(&m, LinuxDeb, Arch::X64, "de"), n("RAK_x_x64.deb"));
-        assert_eq!(pick(&m, LinuxAppImage, Arch::Arm64, "de"), None, "no x64 file for an ARM64 Linux");
+        assert_eq!(
+            pick(&m, LinuxAppImage, Arch::Arm64, "de"),
+            None,
+            "no x64 file for an ARM64 Linux"
+        );
         assert_eq!(pick(&m, LinuxDeb, Arch::Arm64, "de"), None);
-        for p in [WindowsInstalled, WindowsPortable, Macos, LinuxAppImage, LinuxDeb] {
+        for p in [
+            WindowsInstalled,
+            WindowsPortable,
+            Macos,
+            LinuxAppImage,
+            LinuxDeb,
+        ] {
             assert_eq!(pick(&m, p, Arch::Unknown, "de"), None);
         }
     }
@@ -699,13 +712,23 @@ mod tests {
 
     #[test]
     fn linux_kinds_have_stable_names_and_only_windows_and_mac_install() {
-        assert_eq!(serde_json::to_value(AssetKind::LinuxAppImage).unwrap(), "linux-appimage");
-        assert_eq!(serde_json::to_value(AssetKind::LinuxDeb).unwrap(), "linux-deb");
+        assert_eq!(
+            serde_json::to_value(AssetKind::LinuxAppImage).unwrap(),
+            "linux-appimage"
+        );
+        assert_eq!(
+            serde_json::to_value(AssetKind::LinuxDeb).unwrap(),
+            "linux-deb"
+        );
         let k: AssetKind = serde_json::from_str("\"linux-appimage\"").unwrap();
         assert_eq!(k, AssetKind::LinuxAppImage);
         assert!(Platform::WindowsInstalled.installs_itself());
         assert!(Platform::Macos.installs_itself());
-        for p in [Platform::WindowsPortable, Platform::LinuxAppImage, Platform::LinuxDeb] {
+        for p in [
+            Platform::WindowsPortable,
+            Platform::LinuxAppImage,
+            Platform::LinuxDeb,
+        ] {
             assert!(!p.installs_itself(), "{p:?}");
         }
     }
