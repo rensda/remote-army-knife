@@ -63,11 +63,7 @@ function fixture(sidebar = true): MenuDef[] {
     { key: "view", items: [item("view.sidebar", { checked: sidebar })] },
     {
       key: "tools",
-      items: [
-        item("tools.credentials"),
-        item("tools.known_hosts"),
-        item("tools.settings", { separatorBefore: true }),
-      ],
+      items: [item("tools.credentials"), item("tools.known_hosts"), item("tools.settings", { separatorBefore: true })],
     },
     { key: "help", items: [item("app.updates"), item("app.about")] },
   ] as MenuDef[];
@@ -86,6 +82,7 @@ function violations(m: AppMenuModel): string[] {
   if (!["en", "de", "fr", "es", "it"].includes(m.lang)) v.push("lang");
   if (m.menus.length > 8) v.push("menus>8");
   if (m.app.length > 12) v.push("app>12");
+  // eslint-disable-next-line no-control-regex -- the test looks for control characters
   const text = (s: string) => s.length >= 1 && s.length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
   const ids = new Set<string>();
   const check = (es: MenuEntry[], where: string) => {
@@ -127,11 +124,7 @@ describe("toAppMenuModel", () => {
   it("maps the real menu shape", () => {
     const { model } = build();
     expect(model.menus.map((m) => m.title)).toEqual(["menu.file", "menu.session", "menu.view", "menu.tools"]);
-    expect(model.app.map((e) => (e.kind === "item" ? e.id : "-"))).toEqual([
-      "app.about",
-      "app.updates",
-      "tools.settings",
-    ]);
+    expect(model.app.map((e) => (e.kind === "item" ? e.id : "-"))).toEqual(["app.about", "app.updates", "tools.settings"]);
     const items = allItems(model);
     expect(items.find((i) => i.id === "tools.settings")?.shortcut).toBe("CmdOrCtrl+,");
     expect(items.find((i) => i.id === "file.lock")?.shortcut).toBe(APP_SHORTCUTS.lock);
@@ -189,9 +182,7 @@ describe("toAppMenuModel", () => {
       expect(violations(build({ dialogOpen }).model)).toEqual([]);
     }
     expect(
-      violations(
-        lockedAppMenu({ lang: "en", t, onAbout: noop, onUpdates: noop, onNewVault: noop, onOpenVault: noop }).model,
-      ),
+      violations(lockedAppMenu({ lang: "en", t, onAbout: noop, onUpdates: noop, onNewVault: noop, onOpenVault: noop }).model),
     ).toEqual([]);
     expect(violations(lockedAppMenu({ lang: "en", t, onAbout: noop, onUpdates: noop }).model)).toEqual([]);
   });

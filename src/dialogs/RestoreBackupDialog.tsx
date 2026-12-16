@@ -67,7 +67,10 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
       // false: the native confirmation was declined; the pick stays
       if (await api.vaultRestoreConfirm(info.revision)) {
         settled.current = true;
-        await useVault.getState().refresh().catch(() => {});
+        await useVault
+          .getState()
+          .refresh()
+          .catch(() => {});
         onClose();
       }
     } catch (err) {
@@ -78,7 +81,10 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
   };
 
   if (info) {
-    const when = info.savedAtMs === null ? t("restore.unknown") : `${new Date(info.savedAtMs).toLocaleString(i18n.language)} (${utcText(info.savedAtMs)})`;
+    const when =
+      info.savedAtMs === null
+        ? t("restore.unknown")
+        : `${new Date(info.savedAtMs).toLocaleString(i18n.language)} (${utcText(info.savedAtMs)})`;
     return (
       <Modal title={t("restore.title")} onClose={dismiss}>
         <ul>
@@ -107,13 +113,7 @@ export default function RestoreBackupDialog({ onClose }: { onClose: () => void }
           <p>{t("restore.intro")}</p>
           <label className="field">
             <span>{t("restore.password")}</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoFocus
-            />
+            <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
           </label>
           {error && <p className="error-text">{t(errorKey(error))}</p>}
         </div>

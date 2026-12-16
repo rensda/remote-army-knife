@@ -9,7 +9,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-const found: UpdateCheck = { status: "available", current: "1.3.0", version: "1.4.0", released: "2026-12-01", notes: "n", action: "install" };
+const found: UpdateCheck = {
+  status: "available",
+  current: "1.3.0",
+  version: "1.4.0",
+  released: "2026-12-01",
+  notes: "n",
+  action: "install",
+};
 
 beforeEach(() => useUpdate.setState({ available: null, progress: null }));
 

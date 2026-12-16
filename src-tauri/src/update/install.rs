@@ -165,8 +165,8 @@ pub fn install_text(version: &str, platform: Platform, switch_to: Option<Arch>) 
 
 /// Windows device names: `CON.msi` names a device, not a file.
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
-    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
+    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// The manifest is signed, but its file name still becomes a path here: only a plain file
@@ -488,9 +488,9 @@ mod tests {
     use super::*;
     use crate::service::VaultService;
     use rm_update::{Arch, Manifest};
-    use std::time::{Duration, SystemTime};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -586,7 +586,14 @@ mod tests {
 
     impl<'a> FakeHost<'a> {
         fn new(log: &Log, state: &'a AppState, answer: bool) -> Self {
-            FakeHost { log: log.clone(), answer, state, texts: Mutex::default(), progress: Mutex::default(), cancel_on_progress: false }
+            FakeHost {
+                log: log.clone(),
+                answer,
+                state,
+                texts: Mutex::default(),
+                progress: Mutex::default(),
+                cancel_on_progress: false,
+            }
         }
     }
 
@@ -734,9 +741,18 @@ mod tests {
         }
         // A DMG must be named .dmg; a portable ZIP is not installable.
         assert_eq!(dl(&f, &asset("RAK.msi", AssetKind::MacosDmg, BODY), dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
-        assert_eq!(dl(&f, &asset("RAK.zip", AssetKind::WindowsPortable, BODY), dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
+        assert_eq!(
+            dl(&f, &asset("RAK.zip", AssetKind::WindowsPortable, BODY), dir.path()).await.unwrap_err(),
+            InstallError::DownloadFailed
+        );
         // The hash must be 64 lowercase hex characters.
-        for sha in [hex(BODY).to_uppercase(), hex(BODY)[..63].to_string(), format!("{}g", &hex(BODY)[..63]), String::new(), format!("{}0", hex(BODY))] {
+        for sha in [
+            hex(BODY).to_uppercase(),
+            hex(BODY)[..63].to_string(),
+            format!("{}g", &hex(BODY)[..63]),
+            String::new(),
+            format!("{}0", hex(BODY)),
+        ] {
             let a = UpdateFile { sha256: sha.clone(), ..msi() };
             assert_eq!(dl(&f, &a, dir.path()).await.unwrap_err(), InstallError::DownloadFailed, "{sha:?}");
         }
@@ -769,7 +785,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = BytesFetch::new(BODY, &log);
         let cancel = AtomicBool::new(false);
-        let r = download_verified(&f, "https://github.com/x", &msi(), dir.path(), &cancel, |_, _| cancel.store(true, Ordering::SeqCst)).await;
+        let r =
+            download_verified(&f, "https://github.com/x", &msi(), dir.path(), &cancel, |_, _| cancel.store(true, Ordering::SeqCst))
+                .await;
         assert_eq!(r.unwrap_err(), InstallError::Cancelled);
         assert!(f.delivered.load(Ordering::SeqCst) < BODY.len() as u64, "stopped early");
         assert!(entries(dir.path()).is_empty());
@@ -801,7 +819,10 @@ mod tests {
         assert!(!state.update.lock().unwrap().busy);
 
         // A link-only release (no file for this PC).
-        let state = state_with(&dir.path().join("b"), Some(Checked { file: None, file_url: None, action: UpdateAction::Link, ..checked(msi()) }));
+        let state = state_with(
+            &dir.path().join("b"),
+            Some(Checked { file: None, file_url: None, action: UpdateAction::Link, ..checked(msi()) }),
+        );
         let host = FakeHost::new(&log, &state, true);
         let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, dir.path()).await;
         assert_eq!(r.unwrap_err().code(), "update.no_asset");
@@ -934,7 +955,8 @@ mod tests {
     #[test]
     fn error_codes() {
         use InstallError::*;
-        let codes: Vec<_> = [NotChecked, Busy, NoAsset, Cancelled, DownloadFailed, Checksum, LaunchFailed, PageRefused].map(|e| e.code()).into();
+        let codes: Vec<_> =
+            [NotChecked, Busy, NoAsset, Cancelled, DownloadFailed, Checksum, LaunchFailed, PageRefused].map(|e| e.code()).into();
         assert_eq!(
             codes,
             [
@@ -1084,7 +1106,13 @@ mod tests {
         let (now, min_age) = old_enough();
         assert_eq!(cleanup_downloads(t, now, min_age), 1);
         assert!(!t.join("rak-update-0123456789abcdef").exists());
-        for kept in ["rak-update-89ABCDEF01234567", "rak-update-0123456789abcde", "rak-update-0123456789abcdef0", "other", "rak-update-fedcba9876543210"] {
+        for kept in [
+            "rak-update-89ABCDEF01234567",
+            "rak-update-0123456789abcde",
+            "rak-update-0123456789abcdef0",
+            "other",
+            "rak-update-fedcba9876543210",
+        ] {
             assert!(t.join(kept).exists(), "{kept}");
         }
         // A missing temp folder is not an error.

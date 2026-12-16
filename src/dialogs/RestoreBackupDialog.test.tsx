@@ -133,7 +133,12 @@ test("cancel_is_disabled_while_confirming", async () => {
 
 test("the_backup_writer_is_shown_without_hidden_characters", async () => {
   const user = userEvent.setup();
-  vi.mocked(api.vaultRestorePick).mockResolvedValue({ revision: 5, savedAtMs: null, by: "anna\u2028\u202E@pc1" + "x".repeat(100), sessions: 1 });
+  vi.mocked(api.vaultRestorePick).mockResolvedValue({
+    revision: 5,
+    savedAtMs: null,
+    by: "anna\u2028\u202E@pc1" + "x".repeat(100),
+    sessions: 1,
+  });
   vi.mocked(api.vaultRestoreCancel).mockResolvedValue();
   render(<RestoreBackupDialog onClose={vi.fn()} />);
   await user.type(screen.getByLabelText("Master password of the backup"), "pw");

@@ -381,7 +381,9 @@ impl<'a> Planner<'a> {
             (None, prev) => Some(prev.cloned().unwrap_or(Auth::None)),
             (Some(XAuth::None), _) => Some(Auth::None),
             (Some(XAuth::Agent), _) => Some(Auth::Agent),
-            (Some(XAuth::Password), Some(a @ Auth::Password { .. })) | (Some(XAuth::Key), Some(a @ Auth::Key { .. })) => Some(a.clone()),
+            (Some(XAuth::Password), Some(a @ Auth::Password { .. })) | (Some(XAuth::Key), Some(a @ Auth::Key { .. })) => {
+                Some(a.clone())
+            }
             (Some(XAuth::Password | XAuth::Key), _) => {
                 self.error(xs.line, "secret_not_settable", xs.name.clone());
                 None
@@ -495,8 +497,7 @@ impl<'a> Planner<'a> {
         let in_scope = |x: &Session| holders.as_ref().is_none_or(|h| x.folder.is_some_and(|f| h.contains(&f)));
         let gone: HashSet<Uuid> =
             self.cur.sessions.iter().filter(|s| in_scope(s) && !self.claimed_sessions.contains(&s.id)).map(|s| s.id).collect();
-        let mut deleted: Vec<String> =
-            self.cur.sessions.iter().filter(|s| gone.contains(&s.id)).map(|s| s.name.clone()).collect();
+        let mut deleted: Vec<String> = self.cur.sessions.iter().filter(|s| gone.contains(&s.id)).map(|s| s.name.clone()).collect();
         self.new.sessions.retain(|s| !gone.contains(&s.id));
         self.touched.extend(gone.iter().copied());
         let mut candidates: HashSet<Uuid> = folders.into_iter().filter(|f| !self.claimed_folders.contains(f)).collect();

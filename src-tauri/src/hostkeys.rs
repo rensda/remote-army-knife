@@ -8,11 +8,16 @@ use serde::Serialize;
 pub enum HostKeyStatus {
     Trusted,
     #[serde(rename_all = "camelCase")]
-    Unknown { other_algorithms_known: bool },
+    Unknown {
+        other_algorithms_known: bool,
+    },
     /// `changed_by`: the vault trusts the key, but a colleague (`modified_by` of the entry)
     /// put it there in place of the one this PC trusted (`old_fingerprint`).
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String, changed_by: Option<String> },
+    Changed {
+        old_fingerprint: String,
+        changed_by: Option<String>,
+    },
 }
 
 /// Lowercase, trimmed, IPv6 without brackets — one spelling per host.
@@ -93,7 +98,10 @@ pub enum CertStatus {
     Unknown,
     /// `changed_by`: as in [`HostKeyStatus::Changed`].
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String, changed_by: Option<String> },
+    Changed {
+        old_fingerprint: String,
+        changed_by: Option<String>,
+    },
 }
 
 /// What is known about the certificate of an RDP host:port: the vault's entry and this
@@ -133,11 +141,7 @@ impl KnownCert {
 pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<String>) -> KnownCert {
     let host = normalize_host(host);
     let entry = known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host);
-    KnownCert {
-        shared: entry.map(|k| k.fingerprint_sha256.clone()),
-        shared_by: entry.and_then(|k| k.modified_by.clone()),
-        confirmed,
-    }
+    KnownCert { shared: entry.map(|k| k.fingerprint_sha256.clone()), shared_by: entry.and_then(|k| k.modified_by.clone()), confirmed }
 }
 
 /// Compare a presented RDP certificate fingerprint with the one remembered for host:port.
@@ -258,7 +262,13 @@ impl TrustDialog for CoreTrustDialog<'_> {
 /// Ask in the core's own dialog (see [`ask_trust`]) for the tab `tab`. The question is
 /// registered with `prompts` only so that closing the tab withdraws it; the page is not told
 /// about it and cannot answer it.
-pub async fn ask_trust_in_core(app: &tauri::AppHandle, window: &str, prompts: &crate::prompts::Prompts, tab: &str, text: String) -> bool {
+pub async fn ask_trust_in_core(
+    app: &tauri::AppHandle,
+    window: &str,
+    prompts: &crate::prompts::Prompts,
+    tab: &str,
+    text: String,
+) -> bool {
     let (id, rx) = prompts.ask(tab);
     let dialog = CoreTrustDialog { app, window };
     let trusted = ask_trust(&dialog, &TRUST_TURN, text, async {
@@ -274,8 +284,7 @@ mod tests {
     use super::*;
     use rm_vault::Uuid;
 
-    const TEST_PUB: &str =
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/9QOeGVFhSWwJZ4o+0bA/hsRrUDw33xjJpl/XKkEfm remote-manager-test";
+    const TEST_PUB: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/9QOeGVFhSWwJZ4o+0bA/hsRrUDw33xjJpl/XKkEfm remote-manager-test";
 
     fn known(host: &str, port: u16, alg: &str, fp: &str) -> KnownHost {
         KnownHost {
@@ -318,7 +327,16 @@ mod tests {
     fn ssh_fingerprint_shape() {
         let key = russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap();
         assert!(is_ssh_fingerprint(&fingerprint(&key)));
-        for bad in ["", "SHA256:", "MD5:aa", "SHA256:ab cd", "SHA256:ab\ncd", "SHA256:\u{202E}ab", "sha256:ab", &format!("SHA256:{}", "a".repeat(65))] {
+        for bad in [
+            "",
+            "SHA256:",
+            "MD5:aa",
+            "SHA256:ab cd",
+            "SHA256:ab\ncd",
+            "SHA256:\u{202E}ab",
+            "sha256:ab",
+            &format!("SHA256:{}", "a".repeat(65)),
+        ] {
             assert!(!is_ssh_fingerprint(bad), "{bad:?}");
         }
     }
@@ -383,7 +401,10 @@ mod tests {
         let mut e = rdp("dc", 3389, "SHA256:BB");
         e.modified_by = Some("kollege@pc2".into());
         let mine = known_cert(&[e.clone()], "DC", 3389, Some("SHA256:AA".into()));
-        assert_eq!(mine.status("SHA256:BB"), CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) });
+        assert_eq!(
+            mine.status("SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) }
+        );
         assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
         assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
         assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
@@ -410,7 +431,10 @@ mod tests {
             HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: Some("?".into()) }
         );
         // First contact (nothing confirmed here): asked as before.
-        assert_eq!(check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", None), HostKeyStatus::Unknown { other_algorithms_known: false });
+        assert_eq!(
+            check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", None),
+            HostKeyStatus::Unknown { other_algorithms_known: false }
+        );
     }
 
     #[test]

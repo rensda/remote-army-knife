@@ -47,7 +47,10 @@ const tests = {
     const t = COMPLIANT.replace("    runs-on: ubuntu-26.04\n", "    runs-on: ubuntu-26.04\n    permissions:\n      contents: write\n");
     assert.ok(rules(t, "release.yml").includes("write-outside-allowed-job"));
     const draft = t.replace("  build:", "  draft:");
-    assert.deepEqual(rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"), []);
+    assert.deepEqual(
+      rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"),
+      [],
+    );
     // a different write in the allowed job, or the same job in another file, is still refused
     assert.ok(rules(draft.replace("contents: write", "issues: write"), "release.yml").includes("write-outside-allowed-job"));
     assert.ok(rules(draft, "ci.yml").includes("write-outside-allowed-job"));
@@ -126,7 +129,10 @@ const tests = {
     assert.ok(rules(COMPLIANT.replace(" # v7.0.1", " # pinned")).includes("missing-version-comment"));
   },
   workflow_policy_requires_persist_credentials_under_with() {
-    const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "        env:\n          persist-credentials: false\n");
+    const t = COMPLIANT.replace(
+      "        with:\n          persist-credentials: false\n",
+      "        env:\n          persist-credentials: false\n",
+    );
     assert.ok(rules(t).includes("checkout-persists-credentials"));
   },
   workflow_policy_global_grammar_rejects_odd_keys_and_values() {
@@ -151,12 +157,24 @@ const tests = {
     bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions: read-all"), "inline top-level permissions");
   },
   workflow_policy_global_grammar_allows_block_scalars_and_quoted_values() {
-    const t = COMPLIANT.replace("      - run: echo hi", '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"');
+    const t = COMPLIANT.replace(
+      "      - run: echo hi",
+      '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"',
+    );
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
   workflow_policy_allows_only_printable_ascii_and_lf() {
     const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
-    for (const [label, ch] of [["lone CR", "\r"], ["NEL", "\u0085"], ["LS", "\u2028"], ["PS", "\u2029"], ["NUL", "\0"], ["non-ASCII letter", "\u00e4"], ["ESC", "\u001b"], ["VT", "\u000b"]]) {
+    for (const [label, ch] of [
+      ["lone CR", "\r"],
+      ["NEL", "\u0085"],
+      ["LS", "\u2028"],
+      ["PS", "\u2029"],
+      ["NUL", "\0"],
+      ["non-ASCII letter", "\u00e4"],
+      ["ESC", "\u001b"],
+      ["VT", "\u000b"],
+    ]) {
       const v = checkWorkflow(hidden(ch), "ci.yml");
       assert.ok(v.length > 0 && v.every((x) => /: unsupported-format$/.test(x)), label);
       assert.match(v[0], /^ci\.yml:1: /, label);

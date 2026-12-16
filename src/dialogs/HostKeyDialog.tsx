@@ -49,7 +49,9 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
     <Modal title={t("hostkey.title_changed")} onClose={onDone} width={560}>
       <p className="error-text">{t("hostkey.text_changed", { host: hostText(event.host), port: event.port })}</p>
       {changedBy && (
-        <p className="warn-text">{changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: dialogText(changedBy) })}</p>
+        <p className="warn-text">
+          {changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: dialogText(changedBy) })}
+        </p>
       )}
       <dl className="fingerprints">
         <dt>{t("hostkey.old")}</dt>

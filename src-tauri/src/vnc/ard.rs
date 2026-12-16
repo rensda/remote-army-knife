@@ -193,8 +193,7 @@ mod tests {
     fn ard_roundtrip_server_decrypts_credentials() {
         let p = prime();
         let (server_pub, sp) = server_side(&p, 2, 0x1234_5678_9abc);
-        let (cipher, client_pub) =
-            ard_response(&[2], &p, &server_pub, "rene", "Geheim-ä1", &mut Seeded(7)).unwrap();
+        let (cipher, client_pub) = ard_response(&[2], &p, &server_pub, "rene", "Geheim-ä1", &mut Seeded(7)).unwrap();
         assert_eq!(cipher.len(), 128);
         assert_eq!(client_pub.len(), 16);
         let shared = BigUint::from_bytes_be(&client_pub).modpow(&sp, &BigUint::from_bytes_be(&p));

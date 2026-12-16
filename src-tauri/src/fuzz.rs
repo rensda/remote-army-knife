@@ -36,7 +36,7 @@ pub fn telnet(data: &[u8]) {
 /// Every handshake parser on the input, then a stream of server messages.
 pub fn rfb(data: &[u8]) {
     if let Some(v) = data.get(..12) {
-        let _ = black_box(proto::parse_version(v.try_into().expect("12 bytes")));
+        let _ = black_box(proto::parse_version(v.try_into().expect("get(..12) is 12 bytes long")));
     }
     let _ = black_box(proto::parse_server_init(data));
     let _ = black_box(proto::parse_reason(data));
@@ -60,13 +60,7 @@ pub fn zrle(data: &[u8]) {
     if data.len() < 5 {
         return;
     }
-    let r = RectHeader {
-        x: u16::from(data[0]),
-        y: u16::from(data[1]),
-        w: u16::from(data[2]),
-        h: u16::from(data[3]),
-        encoding: 16,
-    };
+    let r = RectHeader { x: u16::from(data[0]), y: u16::from(data[1]), w: u16::from(data[2]), h: u16::from(data[3]), encoding: 16 };
     let pf = if data[4] & 2 != 0 { PixelFormat::low() } else { PixelFormat::high() };
     let stream = &data[5..];
     let mut fb = Framebuffer::new(256, 256);
@@ -75,11 +69,11 @@ pub fn zrle(data: &[u8]) {
     if data[4] & 1 != 0 {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let half = stream.len() / 2;
-        z.write_all(&stream[..half]).expect("in-memory");
-        z.flush().expect("in-memory");
+        z.write_all(&stream[..half]).expect("writing to a Vec cannot fail");
+        z.flush().expect("writing to a Vec cannot fail");
         let first = z.get_ref().clone();
-        z.write_all(&stream[half..]).expect("in-memory");
-        z.flush().expect("in-memory");
+        z.write_all(&stream[half..]).expect("writing to a Vec cannot fail");
+        z.flush().expect("writing to a Vec cannot fail");
         let second = z.get_ref()[first.len()..].to_vec();
         let _ = black_box(dec.zrle(&mut fb, &r, &first));
         let _ = black_box(dec.zrle(&mut fb, &r, &second));
@@ -131,7 +125,8 @@ pub fn ard(data: &[u8]) {
     let (user, password) = creds.split_at(usize::from(*split).min(creds.len()));
     let (user, password) = (String::from_utf8_lossy(user), String::from_utf8_lossy(password));
     let seed = 0x5EED ^ used as u64;
-    if let Ok((cipher, client_pub)) = ard::ard_response(&p.generator, &p.prime, &p.server_pub, &user, &password, &mut Xorshift(seed)) {
+    if let Ok((cipher, client_pub)) = ard::ard_response(&p.generator, &p.prime, &p.server_pub, &user, &password, &mut Xorshift(seed))
+    {
         assert_eq!(cipher.len(), 128);
         assert_eq!(client_pub.len(), p.prime.len());
     }

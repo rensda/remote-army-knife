@@ -14,11 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use remote_manager_lib::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
-use remote_manager_lib::terminal_log::{LocalTime, LogTarget, TerminalLogs};
 use remote_manager_lib::service::VaultService;
-use remote_manager_lib::ssh::client::{
-    connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi,
-};
+use remote_manager_lib::ssh::client::{connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi};
+use remote_manager_lib::terminal_log::{LocalTime, LogTarget, TerminalLogs};
 use rm_vault::{KdfParams, Protocol};
 use support::*;
 
@@ -128,10 +126,7 @@ fn leaks(roots: &[&Path], since: SystemTime, canaries: &[&str]) -> Vec<String> {
     }
     files.sort();
     files.dedup();
-    let needles: Vec<Vec<u8>> = canaries
-        .iter()
-        .flat_map(|c| [c.as_bytes().to_vec(), utf16(c)])
-        .collect();
+    let needles: Vec<Vec<u8>> = canaries.iter().flat_map(|c| [c.as_bytes().to_vec(), utf16(c)]).collect();
     let mut found = Vec::new();
     for f in files {
         let Ok(bytes) = std::fs::read(&f) else { continue };
@@ -198,13 +193,8 @@ async fn no_secret_reaches_the_disk() {
         other => panic!("{other:?}"),
     };
     let mut via_entry = canary_session(server.port);
-    via_entry.auth = AuthInput {
-        kind: AuthKind::Credential,
-        password: None,
-        private_key: None,
-        passphrase: None,
-        credential_id: Some(cred),
-    };
+    via_entry.auth =
+        AuthInput { kind: AuthKind::Credential, password: None, private_key: None, passphrase: None, credential_id: Some(cred) };
     let id = svc.session_save(via_entry).unwrap();
 
     // Connect with the stored password (resolved from the entry, as the app does), with a
@@ -274,8 +264,8 @@ async fn no_secret_reaches_the_disk() {
 /// data folder, nor %TEMP% may contain a secret in clear text.
 #[test]
 fn team_vault_round_leaves_no_secret_on_the_disk() {
-    use rm_vault::{RecordKind, Side};
     use remote_manager_lib::dto::PickDto;
+    use rm_vault::{RecordKind, Side};
 
     let _guard = TempGuard::enter();
     let since = SystemTime::now() - Duration::from_secs(1);
@@ -311,11 +301,8 @@ fn team_vault_round_leaves_no_secret_on_the_disk() {
     b.session_set_font_size(&id, 18).unwrap();
 
     // While both are open: lock file and write-lock traces are on the share, no secret in them.
-    let mut names: Vec<String> = std::fs::read_dir(&vault_dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut names: Vec<String> =
+        std::fs::read_dir(&vault_dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     assert!(names.iter().any(|n| n == "team.rmvault.lock"), "lock file present: {names:?}");
     let found = leaks(&[&data_a, &data_b, &vault_dir], since, &[MASTER, SESSION_PW]);

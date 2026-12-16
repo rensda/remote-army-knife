@@ -1,13 +1,13 @@
 //! In-process SSH server for the SSH client tests.
 #![allow(dead_code)]
 
+pub mod fake_kdc;
+pub mod rdp_server;
 pub mod scp_shell;
 pub mod sftp_server;
-pub mod rdp_server;
-pub mod fake_kdc;
 pub mod telnet_server;
-pub mod vnc_server;
 pub mod vfs;
+pub mod vnc_server;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -181,11 +181,7 @@ impl russh::server::Handler for Handler {
         }
     }
 
-    async fn auth_publickey(
-        &mut self,
-        user: &str,
-        key: russh::server::VerifiedPublicKey<'_>,
-    ) -> Result<Auth, Self::Error> {
+    async fn auth_publickey(&mut self, user: &str, key: russh::server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         let ok = self.opts.methods == Methods::PublicKey
             && user == USER
             && self.allowed_keys.iter().any(|k| k.key_data() == key.public_key.key_data());

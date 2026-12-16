@@ -36,11 +36,7 @@ impl LocalClipboard for Clip {
 fn log_shows_the_flow_but_never_the_text() {
     let buf = Buf::default();
     let w = buf.clone();
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(move || w.clone())
-        .with_ansi(false)
-        .init();
+    tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_writer(move || w.clone()).with_ansi(false).init();
     let mut b = ClipBridge::new(Clip(Some("Geheim-Local-123".into())), ClipQueue::default());
     b.on_request_format_list();
     b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });

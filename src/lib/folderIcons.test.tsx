@@ -3,7 +3,16 @@ import { FOLDER_COLOR_KEYS, FOLDER_ICON_KEYS, FolderIcon } from "./folderIcons";
 
 test("the ten icon keys and eight colour keys are the agreed ones", () => {
   expect([...FOLDER_ICON_KEYS]).toEqual([
-    "folder", "company", "site", "datacenter", "cloud", "network", "customer", "lab", "security", "home",
+    "folder",
+    "company",
+    "site",
+    "datacenter",
+    "cloud",
+    "network",
+    "customer",
+    "lab",
+    "security",
+    "home",
   ]);
   expect([...FOLDER_COLOR_KEYS]).toEqual(["red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"]);
 });

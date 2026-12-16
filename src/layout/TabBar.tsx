@@ -28,9 +28,7 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
     },
   });
   const byTab = useSshPrompts((s) => s.byTab);
-  const waiting: Record<string, boolean> = Object.fromEntries(
-    Object.entries(byTab).map(([id, list]) => [id, list.length > 0]),
-  );
+  const waiting: Record<string, boolean> = Object.fromEntries(Object.entries(byTab).map(([id, list]) => [id, list.length > 0]));
 
   return (
     <div className="tabbar" role="tablist">
@@ -57,7 +55,9 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
           }}
         >
           {waiting[tab.id] ? (
-            <span className="tab-question" title="?">❓</span>
+            <span className="tab-question" title="?">
+              ❓
+            </span>
           ) : (
             tab.state !== "placeholder" && <span className={`tab-dot ${tab.state}`} aria-hidden="true" />
           )}
@@ -72,7 +72,11 @@ export default function TabBar({ onNewTab, onTabContextMenu }: Props) {
               ●
             </span>
           )}
-          {tab.info?.legacy && <span className="warn-text" title="⚠">⚠</span>}
+          {tab.info?.legacy && (
+            <span className="warn-text" title="⚠">
+              ⚠
+            </span>
+          )}
           {tab.protocol === "telnet" && tab.kind !== "ping" && (
             <span className="warn-text" title={t("telnet.unencrypted")}>
               ⚠

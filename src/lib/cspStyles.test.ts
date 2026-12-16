@@ -12,9 +12,7 @@ test("parseDeclarations splits on top-level semicolons only", () => {
     ["--My-Var", "a", ""],
     ["content", '"x;y"', ""],
   ]);
-  expect(parseDeclarations("background: url(a;b.png) no-repeat; junk; ;")).toEqual([
-    ["background", "url(a;b.png) no-repeat", ""],
-  ]);
+  expect(parseDeclarations("background: url(a;b.png) no-repeat; junk; ;")).toEqual([["background", "url(a;b.png) no-repeat", ""]]);
 });
 
 test("applyInlineStyle replaces the inline style like setAttribute", () => {
@@ -57,7 +55,10 @@ test("installCspStyles routes style attributes through the CSSOM and nonces new 
 
 test("CSP: no 'unsafe-inline' for styles in production; index.html carries the nonce <style>", () => {
   const csp = tauriConf.app.security.csp;
-  const styleSrc = csp.split(";").map((d) => d.trim()).find((d) => d.startsWith("style-src "));
+  const styleSrc = csp
+    .split(";")
+    .map((d) => d.trim())
+    .find((d) => d.startsWith("style-src "));
   expect(styleSrc).toBe("style-src 'self'");
   expect(csp).not.toContain("unsafe-inline");
   expect(indexHtml).toMatch(/<style><\/style>/);

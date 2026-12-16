@@ -15,9 +15,7 @@
 //! macOS and the Linux folder.
 
 use anyhow::{anyhow, bail, Context, Result};
-use rm_update::{
-    Arch, Asset, AssetKind, File, Manifest, FORMAT, MAX_DOWNLOAD_BYTES, MAX_MANIFEST_BYTES, PRODUCT,
-};
+use rm_update::{Arch, Asset, AssetKind, File, Manifest, FORMAT, MAX_DOWNLOAD_BYTES, MAX_MANIFEST_BYTES, PRODUCT};
 use sha2::{Digest, Sha256};
 use std::io::Read as _;
 use std::path::Path;
@@ -33,8 +31,7 @@ fn is_package(name: &str) -> bool {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut f =
-        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut f = std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -60,39 +57,21 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
     let x64 = windows_files(version, &x64_dir, "SHA256SUMS.txt", Arch::X64, "x64")?;
     let arm_sums = arm_dir.join("SHA256SUMS-arm64.txt");
     if !arm_sums.is_file() {
-        bail!(
-            "Windows ARM64 files not found ({}). Build the ARM64 release first (release.ps1 -Arch arm64)",
-            arm_sums.display()
-        );
+        bail!("Windows ARM64 files not found ({}). Build the ARM64 release first (release.ps1 -Arch arm64)", arm_sums.display());
     }
-    let arm = windows_files(
-        version,
-        &arm_dir,
-        "SHA256SUMS-arm64.txt",
-        Arch::Arm64,
-        "arm64",
-    )?;
+    let arm = windows_files(version, &arm_dir, "SHA256SUMS-arm64.txt", Arch::Arm64, "arm64")?;
 
     // The legacy list (1.4-1.6 readers) is exactly the x64 Windows files in format 1 shape.
     let assets: Vec<Asset> = x64
         .iter()
-        .map(|f| Asset {
-            name: f.name.clone(),
-            kind: f.kind,
-            lang: f.lang.clone(),
-            size: f.size,
-            sha256: f.sha256.clone(),
-        })
+        .map(|f| Asset { name: f.name.clone(), kind: f.kind, lang: f.lang.clone(), size: f.size, sha256: f.sha256.clone() })
         .collect();
     let mut files = x64;
     files.extend(arm);
     if !windows_only {
         let sums = mac_dir.join("SHA256SUMS-macos.txt");
         if !sums.is_file() {
-            bail!(
-                "macOS files not found ({}). Build the Mac release first and copy it over, or pass --windows-only",
-                sums.display()
-            );
+            bail!("macOS files not found ({}). Build the Mac release first and copy it over, or pass --windows-only", sums.display());
         }
         files.extend(mac_files(version, &mac_dir)?);
         let sums = linux_dir.join("SHA256SUMS-linux.txt");
@@ -106,15 +85,7 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
     }
 
     let (released, notes) = changelog_section(&dist.join("..").join("CHANGELOG.md"), version)?;
-    let m = Manifest {
-        format: FORMAT,
-        product: PRODUCT.to_string(),
-        version: version.to_string(),
-        released,
-        notes,
-        assets,
-        files,
-    };
+    let m = Manifest { format: FORMAT, product: PRODUCT.to_string(), version: version.to_string(), released, notes, assets, files };
     let size = serde_json::to_vec_pretty(&m)?.len();
     if size > MAX_MANIFEST_BYTES {
         bail!("manifest would be {size} bytes, more than the {MAX_MANIFEST_BYTES} the updater accepts");
@@ -126,28 +97,16 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
 /// pick from it without looking at the architecture.
 pub fn legacy_assets_ok(m: &Manifest) -> bool {
     let prefix = format!("RAK_{}_x64_", m.version);
-    m.assets.iter().all(|a| {
-        matches!(a.kind, AssetKind::WindowsMsi | AssetKind::WindowsPortable)
-            && a.name.starts_with(&prefix)
-    })
+    m.assets.iter().all(|a| matches!(a.kind, AssetKind::WindowsMsi | AssetKind::WindowsPortable) && a.name.starts_with(&prefix))
 }
 
-fn windows_files(
-    version: &str,
-    dir: &Path,
-    sums_name: &str,
-    arch: Arch,
-    arch_name: &str,
-) -> Result<Vec<File>> {
+fn windows_files(version: &str, dir: &Path, sums_name: &str, arch: Arch, arch_name: &str) -> Result<Vec<File>> {
     let sums = dir.join(sums_name);
     let lines = parse_sums(&sums)?;
     let mut files: Vec<File> = Vec::new();
     let msi_prefix = format!("RAK_{version}_{arch_name}_");
     for (hash, name) in lines {
-        let (kind, lang) = if let Some(rest) = name
-            .strip_prefix(&msi_prefix)
-            .and_then(|r| r.strip_suffix(".msi"))
-        {
+        let (kind, lang) = if let Some(rest) = name.strip_prefix(&msi_prefix).and_then(|r| r.strip_suffix(".msi")) {
             if !MSI_LANGS.contains(&rest) {
                 bail!("unknown installer language in {name}");
             }
@@ -184,14 +143,7 @@ fn mac_files(version: &str, dir: &Path) -> Result<Vec<File>> {
             if !files.is_empty() {
                 bail!("{name} is listed twice in {}", sums.display());
             }
-            files.push(checked_file(
-                dir,
-                &name,
-                &hash,
-                AssetKind::MacosDmg,
-                Arch::Arm64,
-                None,
-            )?);
+            files.push(checked_file(dir, &name, &hash, AssetKind::MacosDmg, Arch::Arm64, None)?);
         } else if is_package(&name) {
             bail!("unexpected file name in {}: {name}", sums.display());
         }
@@ -205,13 +157,8 @@ fn mac_files(version: &str, dir: &Path) -> Result<Vec<File>> {
 /// The Linux x64 files: exactly one AppImage and one .deb. There is no Linux ARM64 build.
 fn linux_files(version: &str, dir: &Path) -> Result<Vec<File>> {
     let sums = dir.join("SHA256SUMS-linux.txt");
-    let wanted = [
-        (
-            format!("RAK_{version}_x64.AppImage"),
-            AssetKind::LinuxAppImage,
-        ),
-        (format!("RAK_{version}_x64.deb"), AssetKind::LinuxDeb),
-    ];
+    let wanted =
+        [(format!("RAK_{version}_x64.AppImage"), AssetKind::LinuxAppImage), (format!("RAK_{version}_x64.deb"), AssetKind::LinuxDeb)];
     let mut files: Vec<File> = Vec::new();
     for (hash, name) in parse_sums(&sums)? {
         if let Some((_, kind)) = wanted.iter().find(|(w, _)| *w == name) {
@@ -231,14 +178,7 @@ fn linux_files(version: &str, dir: &Path) -> Result<Vec<File>> {
     Ok(files)
 }
 
-fn checked_file(
-    dir: &Path,
-    name: &str,
-    listed: &str,
-    kind: AssetKind,
-    arch: Arch,
-    lang: Option<String>,
-) -> Result<File> {
+fn checked_file(dir: &Path, name: &str, listed: &str, kind: AssetKind, arch: Arch, lang: Option<String>) -> Result<File> {
     let path = dir.join(name);
     let actual = sha256_file(&path)?;
     if actual != listed {
@@ -248,25 +188,15 @@ fn checked_file(
     if size > MAX_DOWNLOAD_BYTES {
         bail!("{name} is {size} bytes, more than the {MAX_DOWNLOAD_BYTES} the updater downloads");
     }
-    Ok(File {
-        name: name.to_string(),
-        kind,
-        arch,
-        lang,
-        size,
-        sha256: actual,
-    })
+    Ok(File { name: name.to_string(), kind, arch, lang, size, sha256: actual })
 }
 
 /// `sha256sum` / `shasum -a 256` output: `<64 hex>  <name>` (or `<hex> *<name>`).
 fn parse_sums(path: &Path) -> Result<Vec<(String, String)>> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let (hash, rest) = line
-            .split_once(char::is_whitespace)
-            .ok_or_else(|| anyhow!("bad line in {}: {line}", path.display()))?;
+        let (hash, rest) = line.split_once(char::is_whitespace).ok_or_else(|| anyhow!("bad line in {}: {line}", path.display()))?;
         let name = rest.trim_start().trim_start_matches('*');
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() {
             bail!("bad line in {}: {line}", path.display());
@@ -282,8 +212,7 @@ fn parse_sums(path: &Path) -> Result<Vec<(String, String)>> {
 /// Finds `## <version> – <YYYY-MM-DD>` and returns the date and the section body
 /// with leading and trailing blank lines trimmed.
 fn changelog_section(path: &Path, version: &str) -> Result<(String, String)> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let text = text.replace("\r\n", "\n");
     let mut lines = text.lines();
     let mut released = None;
@@ -297,21 +226,9 @@ fn changelog_section(path: &Path, version: &str) -> Result<(String, String)> {
             }
         }
     }
-    let released = released.ok_or_else(|| {
-        anyhow!(
-            "no heading `## {version} \u{2013} YYYY-MM-DD` in {}",
-            path.display()
-        )
-    })?;
+    let released = released.ok_or_else(|| anyhow!("no heading `## {version} \u{2013} YYYY-MM-DD` in {}", path.display()))?;
     let b = released.as_bytes();
-    let shape_ok = b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                *c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        });
+    let shape_ok = b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
     if !shape_ok {
         bail!("release date `{released}` in the CHANGELOG is not YYYY-MM-DD");
     }

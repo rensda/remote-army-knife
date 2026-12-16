@@ -10,12 +10,12 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, Header, TEAM_VERSION};
-use crate::unlock_key::{KeyCheck, UnlockKey};
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
+use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, Header, TEAM_VERSION};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
 use crate::transient::{self, injected, Op, Patience};
+use crate::unlock_key::{KeyCheck, UnlockKey};
 use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
 
@@ -190,11 +190,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// [`write_atomic`], asking `ready` right before each attempt to rename: an error there
 /// leaves `path` untouched as well. Asked again before every retry, so a file that changed
 /// while a scanner held it is noticed then.
-fn write_atomic_with<E: From<io::Error>>(
-    path: &Path,
-    bytes: &[u8],
-    mut ready: impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
+fn write_atomic_with<E: From<io::Error>>(path: &Path, bytes: &[u8], mut ready: impl FnMut() -> Result<(), E>) -> Result<(), E> {
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(io::Error::other)?;
     let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();

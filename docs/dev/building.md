@@ -17,7 +17,7 @@ Then:
 ```powershell
 npm install
 npm run dev       # run the app
-npm run check     # all tests, smoke fuzzing, licences, advisories, clippy, type check
+npm run check     # formatting, lint, all tests, smoke fuzzing, licences, advisories, clippy, type check
 npm run release   # emergency only (see releasing.md): MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
 ```
 
@@ -44,7 +44,7 @@ cargo install --locked cargo-deny --version 0.22.2
 cargo install --locked cargo-cyclonedx --version 0.5.10
 npm install
 npm run dev           # run the app
-npm run check         # all tests, licences, advisories, clippy, type check
+npm run check         # formatting, lint, all tests, licences, advisories, clippy, type check
 npm run release:mac   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
 
@@ -60,7 +60,7 @@ libudev and the other packages CI uses), Rust, Node.js ≥ 22 and the same cargo
 bash scripts/install-linux-deps.sh
 npm install
 npm run dev            # run the app
-npm run check          # all tests, licences, advisories, clippy, type check
+npm run check          # formatting, lint, all tests, licences, advisories, clippy, type check
 npm run release:linux  # emergency only: .deb, AppImage, SBOM, SHA256SUMS-linux.txt -> dist-release/<version>-linux/
 ```
 

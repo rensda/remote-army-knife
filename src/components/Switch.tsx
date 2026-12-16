@@ -11,13 +11,7 @@ export function Switch({
 }) {
   return (
     <label className={`switch${disabled ? " is-disabled" : ""}`}>
-      <input
-        type="checkbox"
-        role="switch"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="switch-track" aria-hidden="true" />
       <span className="switch-label">{label}</span>
     </label>

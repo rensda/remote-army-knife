@@ -96,11 +96,7 @@ impl Monitor {
                     self.ticks_in_tcp = 0;
                     self.icmp_lost_in_row = 0;
                 }
-                Attempt {
-                    method: Mode::Icmp,
-                    outcome: reply.map_or(Outcome::Lost, Outcome::Reply),
-                    mode_after: self.mode,
-                }
+                Attempt { method: Mode::Icmp, outcome: reply.map_or(Outcome::Lost, Outcome::Reply), mode_after: self.mode }
             }
             Mode::Tcp => {
                 self.ticks_in_tcp += 1;
@@ -108,11 +104,7 @@ impl Monitor {
                     // Check tick: a reply counts and returns to ICMP; no reply is not counted.
                     if let Some(d) = p.icmp().await {
                         self.mode = Mode::Icmp;
-                        return Attempt {
-                            method: Mode::Icmp,
-                            outcome: Outcome::Reply(d),
-                            mode_after: Mode::Icmp,
-                        };
+                        return Attempt { method: Mode::Icmp, outcome: Outcome::Reply(d), mode_after: Mode::Icmp };
                     }
                 }
                 self.tcp_attempt(p).await
@@ -134,8 +126,8 @@ impl Monitor {
 pub(crate) mod testing {
     use super::*;
     use std::collections::VecDeque;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
 
     /// Scripted probe answers plus call counters. An exhausted script answers "no reply".
     #[derive(Default)]
@@ -267,10 +259,7 @@ mod tests {
         }
         p.tcp_answers.lock().unwrap().push_back(TcpResult::Open(MS(5)));
         let a = m.tick(&p).await;
-        assert_eq!(
-            a,
-            Attempt { method: Mode::Tcp, outcome: Outcome::Reply(MS(5)), mode_after: Mode::Tcp }
-        );
+        assert_eq!(a, Attempt { method: Mode::Tcp, outcome: Outcome::Reply(MS(5)), mode_after: Mode::Tcp });
     }
 
     #[tokio::test]
@@ -283,10 +272,7 @@ mod tests {
         let tcp_before = p.tcp_calls.load(Ordering::SeqCst);
         p.icmp_answers.lock().unwrap().push_back(Some(MS(2)));
         let a = m.tick(&p).await;
-        assert_eq!(
-            a,
-            Attempt { method: Mode::Icmp, outcome: Outcome::Reply(MS(2)), mode_after: Mode::Icmp }
-        );
+        assert_eq!(a, Attempt { method: Mode::Icmp, outcome: Outcome::Reply(MS(2)), mode_after: Mode::Icmp });
         assert_eq!(p.tcp_calls.load(Ordering::SeqCst), tcp_before);
         // Back in ICMP mode: the next tick probes ICMP.
         assert_eq!(m.tick(&p).await.method, Mode::Icmp);

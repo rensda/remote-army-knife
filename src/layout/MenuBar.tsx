@@ -36,14 +36,7 @@ export default function MenuBar({ menus }: { menus: MenuDef[] }) {
           {t(`menu.${m.key}`)}
         </button>
       ))}
-      {open && (
-        <ContextMenu
-          x={open.x}
-          y={open.y}
-          items={menus.find((m) => m.key === open.key)!.items}
-          onClose={() => setOpen(null)}
-        />
-      )}
+      {open && <ContextMenu x={open.x} y={open.y} items={menus.find((m) => m.key === open.key)!.items} onClose={() => setOpen(null)} />}
     </nav>
   );
 }

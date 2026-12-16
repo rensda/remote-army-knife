@@ -87,11 +87,7 @@ export default function AuditPolicyDialog({ onClose, onSaved }: { onClose: () =>
               disabled={!policy}
             />
           </label>
-          {policy && (
-            <p className="muted small">
-              {t("audit.policy_hint", { days: policy.minAgeDays, entries: policy.minEntries })}
-            </p>
-          )}
+          {policy && <p className="muted small">{t("audit.policy_hint", { days: policy.minAgeDays, entries: policy.minEntries })}</p>}
           {modified && <p className="muted small">{modified}</p>}
           {error && <p className="error-text">{t(errorKey(error))}</p>}
         </div>

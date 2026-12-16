@@ -107,9 +107,7 @@ impl RdpUi for TauriRdpUi {
     }
 
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
-        let a = self
-            .ask(|prompt_id| RdpEvent::Credentials { prompt_id, username: username.to_string(), failed })
-            .await;
+        let a = self.ask(|prompt_id| RdpEvent::Credentials { prompt_id, username: username.to_string(), failed }).await;
         match a {
             Some(PromptAnswer::Credentials { values, save }) => login_answer(username, values, save),
             _ => None,

@@ -49,8 +49,7 @@ impl Ctx<'_> {
 }
 
 pub(crate) async fn authenticate(h: &mut H, p: &ConnectParams, ui: &dyn SshUi) -> Result<(), SshError> {
-    let mut ctx =
-        Ctx { user: p.username.clone(), can_save: p.can_save, ui, methods: MethodSet::from(&[][..]), failures: 0 };
+    let mut ctx = Ctx { user: p.username.clone(), can_save: p.can_save, ui, methods: MethodSet::from(&[][..]), failures: 0 };
     match run(h, p, &mut ctx).await {
         // Servers drop the connection after too many wrong attempts (MaxAuthTries).
         Err(SshError::Protocol(_)) if ctx.failures > 0 => Err(SshError::AuthFailed),
@@ -129,16 +128,8 @@ async fn try_password(h: &mut H, ctx: &mut Ctx<'_>, password: &str) -> Result<bo
 
 /// Run one keyboard-interactive exchange. With `password`, the first hidden prompt is
 /// answered with it; everything else is asked from the user.
-async fn keyboard_interactive(
-    h: &mut H,
-    ctx: &mut Ctx<'_>,
-    mut password: Option<&str>,
-    attempt: u8,
-) -> Result<bool, SshError> {
-    let mut resp = h
-        .authenticate_keyboard_interactive_start(ctx.user.clone(), None::<String>)
-        .await
-        .map_err(proto)?;
+async fn keyboard_interactive(h: &mut H, ctx: &mut Ctx<'_>, mut password: Option<&str>, attempt: u8) -> Result<bool, SshError> {
+    let mut resp = h.authenticate_keyboard_interactive_start(ctx.user.clone(), None::<String>).await.map_err(proto)?;
     loop {
         match resp {
             KeyboardInteractiveAuthResponse::Success => return Ok(true),

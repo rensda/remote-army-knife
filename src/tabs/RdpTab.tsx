@@ -67,7 +67,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         counter.current = { since: performance.now(), frames: 0, bytes: 0 };
       }
     }
-  }, [painter, tab.id]);
+  }, [painter, tab.id, setDesktop]);
 
   const endedByUser = useRef(false);
 
@@ -181,6 +181,8 @@ export default function RdpTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, setDesktop, confirm.handle, confirm.withoutStored]);
   startRef.current = connect;
 

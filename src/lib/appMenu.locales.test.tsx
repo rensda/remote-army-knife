@@ -31,7 +31,13 @@ vi.mock("../api", async (orig) => {
     },
   };
 });
-vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
 
 /**
  * The rules of `validate` in src-tauri/src/app_menu.rs (LANGS l.54, MAX_* l.55-59, text_ok

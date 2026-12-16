@@ -12,7 +12,9 @@ use crate::text::clean_name;
 use rm_vault::{Auth, FlowControl, Folder, LineEnd, Parity, Protocol, Session, Uuid, VaultData};
 
 mod parse;
-pub use parse::{parse, ImportDoc, ParseError, XAuth, XFolder, XSession, MAX_BYTES, MAX_DEPTH, MAX_ERRORS, MAX_FOLDERS, MAX_SESSIONS};
+pub use parse::{
+    parse, ImportDoc, ParseError, XAuth, XFolder, XSession, MAX_BYTES, MAX_DEPTH, MAX_ERRORS, MAX_FOLDERS, MAX_SESSIONS,
+};
 
 /// Escapes an attribute value: the five predefined entities, tab, CR and LF as character
 /// references so that every element stays on one line. Other control characters are not
@@ -283,7 +285,16 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn session(n: u32, folder: Option<u32>, name: &str, protocol: Protocol, host: &str, port: u16, user: Option<&str>, auth: Auth) -> Session {
+    fn session(
+        n: u32,
+        folder: Option<u32>,
+        name: &str,
+        protocol: Protocol,
+        host: &str,
+        port: u16,
+        user: Option<&str>,
+        auth: Auth,
+    ) -> Session {
         Session {
             id: id(n),
             folder: folder.map(id),
@@ -323,12 +334,22 @@ mod tests {
             modified_ms: 1,
             modified_by: None,
         }];
-        let mut web = session(1, Some(0xf1), "Web & Co", Protocol::Ssh, "web.example", 22, Some("admin"), Auth::Credential { id: id(0xc1) });
+        let mut web =
+            session(1, Some(0xf1), "Web & Co", Protocol::Ssh, "web.example", 22, Some("admin"), Auth::Credential { id: id(0xc1) });
         web.notes = "Zeile 1\nZeile \"2\" 'x'".into();
         d.sessions = vec![
             web,
             session(2, None, "app", Protocol::Rdp, "app.example", 3389, None, Auth::Password { password: secret("app-secret-pw") }),
-            session(3, Some(0xf2), "Router", Protocol::Telnet, "10.0.0.1", 23, Some("root"), Auth::Key { private_key: secret("PRIVATE-KEY-BODY"), passphrase: Some(secret("key-passphrase")) }),
+            session(
+                3,
+                Some(0xf2),
+                "Router",
+                Protocol::Telnet,
+                "10.0.0.1",
+                23,
+                Some("root"),
+                Auth::Key { private_key: secret("PRIVATE-KEY-BODY"), passphrase: Some(secret("key-passphrase")) },
+            ),
             session(4, Some(0xf3), "agent", Protocol::Sftp, "a.example", 22, None, Auth::Agent),
             session(6, None, "VNC 10", Protocol::Vnc, "v.example", 5900, None, Auth::None),
             session(5, None, "VNC 9", Protocol::Vnc, "v.example", 5900, None, Auth::None),
@@ -371,8 +392,14 @@ mod tests {
         assert!(!serial_line.contains("host=") && !serial_line.contains("port="), "no device or port: {serial_line}");
         let doc = parse(xml.as_bytes()).unwrap();
         let sessions = &doc.folders[0].sessions;
-        assert_eq!((sessions[0].protocol, sessions[0].serial.as_ref(), sessions[0].hyperv_vm.as_deref()), (Protocol::Serial, Some(&line), None));
-        assert_eq!((sessions[1].protocol, sessions[1].serial.as_ref(), sessions[1].hyperv_vm.as_deref()), (Protocol::HyperV, None, Some("Win11 <Test>")));
+        assert_eq!(
+            (sessions[0].protocol, sessions[0].serial.as_ref(), sessions[0].hyperv_vm.as_deref()),
+            (Protocol::Serial, Some(&line), None)
+        );
+        assert_eq!(
+            (sessions[1].protocol, sessions[1].serial.as_ref(), sessions[1].hyperv_vm.as_deref()),
+            (Protocol::HyperV, None, Some("Win11 <Test>"))
+        );
         // a serial session without attributes gets the defaults; wrong attributes are errors
         let bare = "<rak-sessions version=\"1\"><session name=\"s\" protocol=\"serial\"/></rak-sessions>";
         assert_eq!(parse(bare.as_bytes()).unwrap().folders[0].sessions[0].serial, Some(SerialLine::default()));
@@ -390,7 +417,17 @@ mod tests {
     #[test]
     fn export_never_contains_secret_values() {
         let xml = emit(&sample(), None);
-        for secret in ["app-secret-pw", "PRIVATE-KEY-BODY", "key-passphrase", "cred-secret-pw", "cred-user", "fingerprintfingerprint", "SHA256", "ssh-ed25519", "favorite"] {
+        for secret in [
+            "app-secret-pw",
+            "PRIVATE-KEY-BODY",
+            "key-passphrase",
+            "cred-secret-pw",
+            "cred-user",
+            "fingerprintfingerprint",
+            "SHA256",
+            "ssh-ed25519",
+            "favorite",
+        ] {
             assert!(!xml.contains(secret), "{secret} leaked");
         }
         assert!(xml.contains("credential=\"Admin &lt;Prod&gt;\""));
@@ -476,11 +513,8 @@ mod tests {
 
     /// One line per folder and session, as the file can describe them.
     fn describe_vault(d: &VaultData) -> Vec<String> {
-        let mut out: Vec<String> = d
-            .folders
-            .iter()
-            .map(|f| format!("F {} in={:?} {:?} {:?} {:?}", f.id, f.parent, f.name, f.icon, f.color))
-            .collect();
+        let mut out: Vec<String> =
+            d.folders.iter().map(|f| format!("F {} in={:?} {:?} {:?} {:?}", f.id, f.parent, f.name, f.icon, f.color)).collect();
         for s in &d.sessions {
             let login = match &s.auth {
                 Auth::Credential { id } => d.credential(*id).map_or("-".to_string(), |c| format!("credential={}", c.name)),
@@ -579,7 +613,8 @@ mod tests {
     fn export_cleans_names_and_omits_port_zero() {
         let mut d = VaultData::default();
         d.folders = vec![folder(0xf, None, "Ord\u{200B}ner", None, None)];
-        d.sessions = vec![session(1, Some(0xf), "web\u{202E}01", Protocol::Ssh, " h\u{200B}ost.example ", 0, Some("ad\u{AD}min"), Auth::None)];
+        d.sessions =
+            vec![session(1, Some(0xf), "web\u{202E}01", Protocol::Ssh, " h\u{200B}ost.example ", 0, Some("ad\u{AD}min"), Auth::None)];
         let xml = emit(&d, None);
         assert!(xml.contains("name=\"web01\"") && xml.contains("host=\"host.example\"") && xml.contains("user=\"admin\""), "{xml}");
         assert!(xml.contains("name=\"Ordner\""), "{xml}");
@@ -589,12 +624,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
         svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
-        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        let p =
+            svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         let asked = svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
         svc.sessions_import_apply(&p.token, xml.as_bytes(), &asked).unwrap();
         let again = svc.sessions_export_xml(None).unwrap();
-        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), again.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        let p = svc
+            .sessions_import_preview(std::path::Path::new("i.xml"), again.as_bytes(), crate::dto::ImportMode::Merge, None)
+            .unwrap();
         assert!(p.errors.is_empty() && (p.created, p.changed, p.unchanged) == (0, 0, 2), "{p:?}");
     }
 
@@ -609,7 +647,9 @@ mod tests {
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
         svc.vault_create(&vault, "master").unwrap();
         let import = |svc: &mut VaultService| {
-            let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+            let p = svc
+                .sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None)
+                .unwrap();
             let asked = svc.sessions_import_confirmation(&p.token, xml.as_bytes()).unwrap();
             svc.sessions_import_apply(&p.token, xml.as_bytes(), &asked).unwrap()
         };
@@ -634,7 +674,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
         svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
-        let p = svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
+        let p =
+            svc.sessions_import_preview(std::path::Path::new("i.xml"), xml.as_bytes(), crate::dto::ImportMode::Merge, None).unwrap();
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.created, 3, "{p:?}");
         assert_eq!(xml.matches("name=\"(ohne Namen)\"").count(), 3, "{xml}");

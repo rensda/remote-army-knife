@@ -182,8 +182,12 @@ pub struct Handshaked<S> {
 enum Attempt<S> {
     Done(Handshaked<S>),
     /// `ard`: the Mac sign-in (type 30) is in play, so the prompt also asks for the user.
-    NeedPassword { ard: bool },
-    AuthFailed { ard: bool },
+    NeedPassword {
+        ard: bool,
+    },
+    AuthFailed {
+        ard: bool,
+    },
 }
 
 async fn handshake<S: AsyncRead + AsyncWrite + Send>(
@@ -195,7 +199,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
 ) -> Result<Attempt<S>, VncError> {
     let (r, mut w) = tokio::io::split(stream);
     let mut rd = Reader { r, buf: Vec::new() };
-    let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("12 bytes");
+    let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
     let version = parse_version(&ver)?;
     w.write_all(version.reply()).await?;
     #[derive(PartialEq)]
@@ -241,7 +245,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         Auth::None => {}
         Auth::Vnc => {
             let Some(pw) = password else { return Ok(Attempt::NeedPassword { ard: false }) };
-            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
+            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("exact(16) returns 16 bytes");
             w.write_all(&vnc_response(pw, &challenge)).await?;
         }
         Auth::Ard(user) => {
@@ -262,7 +266,11 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
             Err(e) => return Err(e),
         };
         if let Err(reason) = result {
-            return if use_auth { Ok(Attempt::AuthFailed { ard: matches!(auth, Auth::Ard(_)) }) } else { Err(VncError::Refused(reason)) };
+            return if use_auth {
+                Ok(Attempt::AuthFailed { ard: matches!(auth, Auth::Ard(_)) })
+            } else {
+                Err(VncError::Refused(reason))
+            };
         }
     }
     w.write_all(&[1]).await?; // shared session: do not disconnect other viewers
@@ -341,14 +349,27 @@ pub fn tcp_factory(host: String, port: u16) -> impl FnMut() -> BoxFut<Result<(Tc
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum VncInput {
-    Move { x: u16, y: u16 },
+    Move {
+        x: u16,
+        y: u16,
+    },
     /// 0 left, 1 middle, 2 right.
-    Button { button: u8, down: bool },
+    Button {
+        button: u8,
+        down: bool,
+    },
     /// 120 per notch; positive = up / right.
-    Wheel { delta: i16, horizontal: bool },
+    Wheel {
+        delta: i16,
+        horizontal: bool,
+    },
     /// X11 keysym plus the physical scan code (set 1, `0xE0xx` = extended); QEMU servers get
     /// it converted by [`qemu_keycode`].
-    Key { keysym: u32, scancode: u16, down: bool },
+    Key {
+        keysym: u32,
+        scancode: u16,
+        down: bool,
+    },
     ReleaseAll,
     CtrlAltDel,
 }
@@ -359,14 +380,31 @@ pub enum VncInput {
 pub enum VncEvent {
     Connecting,
     /// `username`: `Some` = the prompt also asks for the user (Mac sign-in), pre-filled with it.
-    Credentials { prompt_id: u64, failed: u32, username: Option<String> },
+    Credentials {
+        prompt_id: u64,
+        failed: u32,
+        username: Option<String>,
+    },
     /// `tunnel`: name of the SSH session used as tunnel, if any.
-    Connected { width: u16, height: u16, name: String, encrypted: bool, tunnel: Option<String> },
+    Connected {
+        width: u16,
+        height: u16,
+        name: String,
+        encrypted: bool,
+        tunnel: Option<String>,
+    },
     /// `physical`: the server takes scan codes (QEMU); otherwise keysyms.
-    Keyboard { physical: bool },
-    Resized { width: u16, height: u16 },
+    Keyboard {
+        physical: bool,
+    },
+    Resized {
+        width: u16,
+        height: u16,
+    },
     Bell,
-    Error { code: String },
+    Error {
+        code: String,
+    },
     Closed,
 }
 
@@ -536,10 +574,19 @@ pub fn incoming_clipboard(latin1: &[u8]) -> String {
 }
 
 /// Start the session tasks.
-pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(h: Handshaked<S>, frames: FrameOut, events: EventOut, opts: VncOpts) -> VncConn {
+pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
+    h: Handshaked<S>,
+    frames: FrameOut,
+    events: EventOut,
+    opts: VncOpts,
+) -> VncConn {
     let Handshaked { reader, writer, init, pf, keep } = h;
     let (w, hgt) = (init.width, init.height);
-    let picture = Arc::new(Mutex::new(Picture { fb: Framebuffer::new(w, hgt), sink: FrameSink::with_high_water(opts.frame_high_water), frames }));
+    let picture = Arc::new(Mutex::new(Picture {
+        fb: Framebuffer::new(w, hgt),
+        sink: FrameSink::with_high_water(opts.frame_high_water),
+        frames,
+    }));
     {
         let mut p = lock(&picture);
         let Picture { sink, frames, .. } = &mut *p;
@@ -571,11 +618,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(h: Handshaked<S>, frames:
         let end = reader_task.run().await;
         let _ = tx.send(Cmd::ReaderEnded);
         if !ended_r.swap(true, Ordering::SeqCst) {
-            ev(if closing_r.load(Ordering::SeqCst) {
-                VncEvent::Closed
-            } else {
-                VncEvent::Error { code: end.code().to_string() }
-            });
+            ev(if closing_r.load(Ordering::SeqCst) { VncEvent::Closed } else { VncEvent::Error { code: end.code().to_string() } });
         }
     });
 
@@ -646,7 +689,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
 
     /// One rectangle; `true` if the desktop size changed (a full update is needed).
     async fn rect(&mut self) -> Result<bool, VncError> {
-        let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("12 bytes");
+        let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
         let r = parse_rect_header(&hdr);
         let (fw, fh) = {
             let p = lock(&self.picture);
@@ -781,9 +824,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     async fn start(&mut self) -> std::io::Result<()> {
         let (w, h) = self.size();
         self.w.write_all(&set_pixel_format(&self.pf)).await?;
-        self.w
-            .write_all(&set_encodings(&[ENC_ZRLE, ENC_COPY_RECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_QEMU_EXTENDED_KEY]))
-            .await?;
+        self.w.write_all(&set_encodings(&[ENC_ZRLE, ENC_COPY_RECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_QEMU_EXTENDED_KEY])).await?;
         self.w.write_all(&update_request(false, 0, 0, w, h)).await
     }
 
@@ -956,7 +997,11 @@ mod tests {
     }
 
     /// RFB 3.8 server offering `types`; returns the type the client chose, then closes.
-    async fn chosen_type(types: &[u8], user: Option<&str>, password: Option<&str>) -> (Option<u8>, Result<Attempt<tokio::io::DuplexStream>, VncError>) {
+    async fn chosen_type(
+        types: &[u8],
+        user: Option<&str>,
+        password: Option<&str>,
+    ) -> (Option<u8>, Result<Attempt<tokio::io::DuplexStream>, VncError>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (client, mut server) = tokio::io::duplex(4096);
         let types = types.to_vec();
@@ -1110,11 +1155,7 @@ mod tests {
     }
 
     /// `connect` against `n` successive scripted servers; returns what each decrypted.
-    async fn connect_ard(
-        types: Vec<u8>,
-        p: &VncParams,
-        ui: &ScriptUi,
-    ) -> (Result<(), VncError>, Vec<Option<(String, String)>>) {
+    async fn connect_ard(types: Vec<u8>, p: &VncParams, ui: &ScriptUi) -> (Result<(), VncError>, Vec<Option<(String, String)>>) {
         let handles = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let h = handles.clone();
         let factory = move || -> BoxFut<Result<(tokio::io::DuplexStream, KeepAlive), VncError>> {

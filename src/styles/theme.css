@@ -199,7 +199,9 @@ select:focus {
 }
 
 .check input[type="checkbox"]:checked {
-  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+  background: var(--accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
   border-color: var(--accent);
 }
 
@@ -258,11 +260,21 @@ button:disabled {
   text-align: center;
   color: #111;
 }
-.badge.ssh { background: var(--proto-ssh); }
-.badge.rdp { background: var(--proto-rdp); }
-.badge.vnc { background: var(--proto-vnc); }
-.badge.telnet { background: var(--proto-telnet); }
-.badge.sftp { background: var(--proto-sftp); }
+.badge.ssh {
+  background: var(--proto-ssh);
+}
+.badge.rdp {
+  background: var(--proto-rdp);
+}
+.badge.vnc {
+  background: var(--proto-vnc);
+}
+.badge.telnet {
+  background: var(--proto-telnet);
+}
+.badge.sftp {
+  background: var(--proto-sftp);
+}
 
 .error-text {
   color: var(--danger);

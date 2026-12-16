@@ -38,7 +38,12 @@ function decodeBytes(m: boolean[][]): number[] {
     if ((x < 9 && y < 9) || (x < 9 && y >= size - 8) || (x >= size - 8 && y < 9)) return true;
     return align.some((ay) =>
       align.some(
-        (ax) => !(ax === 6 && ay === 6) && !(ax === 6 && ay === size - 7) && !(ax === size - 7 && ay === 6) && Math.abs(x - ax) <= 2 && Math.abs(y - ay) <= 2,
+        (ax) =>
+          !(ax === 6 && ay === 6) &&
+          !(ax === 6 && ay === size - 7) &&
+          !(ax === size - 7 && ay === 6) &&
+          Math.abs(x - ax) <= 2 &&
+          Math.abs(y - ay) <= 2,
       ),
     );
   };

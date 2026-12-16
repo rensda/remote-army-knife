@@ -153,6 +153,8 @@ export default function FileTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, list, t, confirm.handle, confirm.withoutStored]);
   startRef.current = connect;
 
@@ -274,7 +276,11 @@ export default function FileTab({ tab }: { tab: Tab }) {
       const one = names.length === 1 ? entry : null;
       if (one && isDirLike(one)) items.push({ label: t("files.open"), onSelect: () => open(one) });
       items.push({ label: t("files.download"), onSelect: () => download(names) });
-      items.push({ label: t("files.rename"), onSelect: () => setDialog({ kind: "rename", name: entry.name }), disabled: names.length !== 1 });
+      items.push({
+        label: t("files.rename"),
+        onSelect: () => setDialog({ kind: "rename", name: entry.name }),
+        disabled: names.length !== 1,
+      });
       items.push({
         label: t("files.copy_path"),
         onSelect: () => navigator.clipboard.writeText(names.map(pathOf).join("\n")).catch(() => {}),
@@ -289,8 +295,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
     setMenu({ x, y, items });
   };
 
-  const onSort = (key: SortKey) =>
-    setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  const onSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
 
   useTabCommand(tab.id, (cmd) => {
     if (cmd === "disconnect") {
@@ -310,7 +315,12 @@ export default function FileTab({ tab }: { tab: Tab }) {
       data-file-drop-dir={connected && path !== null ? path : undefined}
     >
       <div className="file-toolbar">
-        <button aria-label={t("files.up")} title={t("files.up")} disabled={!connected || !path || path === "/"} onClick={() => path && void list(parentPath(path))}>
+        <button
+          aria-label={t("files.up")}
+          title={t("files.up")}
+          disabled={!connected || !path || path === "/"}
+          onClick={() => path && void list(parentPath(path))}
+        >
           ↑
         </button>
         <button aria-label={t("files.refresh")} title={t("files.refresh")} disabled={!connected} onClick={refresh}>
@@ -404,10 +414,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
         <ConfirmDialog
           text={t("files.delete_confirm", { count: dialog.names.length })}
           onConfirm={() => {
-            api
-              .filesDelete(tab.id, dialog.names.map(pathOf))
-              .catch(report)
-              .finally(refresh);
+            api.filesDelete(tab.id, dialog.names.map(pathOf)).catch(report).finally(refresh);
           }}
           onClose={() => setDialog(null)}
         />

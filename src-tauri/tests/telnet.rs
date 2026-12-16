@@ -39,14 +39,7 @@ impl TermUi for TestUi {
 }
 
 fn params(port: u16, charset: Charset) -> TelnetParams {
-    TelnetParams {
-        host: "127.0.0.1".into(),
-        port,
-        charset,
-        cols: 80,
-        rows: 24,
-        connect_timeout: Duration::from_secs(15),
-    }
+    TelnetParams { host: "127.0.0.1".into(), port, charset, cols: 80, rows: 24, connect_timeout: Duration::from_secs(15) }
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {

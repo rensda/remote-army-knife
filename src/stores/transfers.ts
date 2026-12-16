@@ -56,8 +56,7 @@ export const useTransfers = create<TransfersStore>((set) => ({
       }
       return { byTab: { ...s.byTab, [tabId]: next } };
     }),
-  clearFinished: (tabId) =>
-    set((s) => ({ byTab: { ...s.byTab, [tabId]: (s.byTab[tabId] ?? []).filter((r) => !isFinished(r)) } })),
+  clearFinished: (tabId) => set((s) => ({ byTab: { ...s.byTab, [tabId]: (s.byTab[tabId] ?? []).filter((r) => !isFinished(r)) } })),
   clearTab: (tabId) =>
     set((s) => {
       const { [tabId]: _, ...rest } = s.byTab;

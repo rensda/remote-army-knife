@@ -97,8 +97,19 @@ export async function finish(options) {
 
   const tag = `v${version}`;
   // The exact draft contents. Names are compared case-sensitively.
-  const winFiles = [...LANGS.map((l) => `RAK_${version}_x64_${l}.msi`), `RAK_${version}_x64_portable.zip`, "sbom-rust.cdx.json", "sbom-npm.cdx.json", "SHA256SUMS.txt"];
-  const armFiles = [...LANGS.map((l) => `RAK_${version}_arm64_${l}.msi`), `RAK_${version}_arm64_portable.zip`, "sbom-rust-arm64.cdx.json", "SHA256SUMS-arm64.txt"];
+  const winFiles = [
+    ...LANGS.map((l) => `RAK_${version}_x64_${l}.msi`),
+    `RAK_${version}_x64_portable.zip`,
+    "sbom-rust.cdx.json",
+    "sbom-npm.cdx.json",
+    "SHA256SUMS.txt",
+  ];
+  const armFiles = [
+    ...LANGS.map((l) => `RAK_${version}_arm64_${l}.msi`),
+    `RAK_${version}_arm64_portable.zip`,
+    "sbom-rust-arm64.cdx.json",
+    "SHA256SUMS-arm64.txt",
+  ];
   const macFiles = [`RAK_${version}_arm64.dmg`, "sbom-rust-macos.cdx.json", "SHA256SUMS-macos.txt"];
   const linuxFiles = [`RAK_${version}_x64.AppImage`, `RAK_${version}_x64.deb`, "sbom-rust-linux.cdx.json", "SHA256SUMS-linux.txt"];
   const allFiles = [...winFiles, ...armFiles, ...macFiles, ...linuxFiles];
@@ -163,7 +174,9 @@ export async function finish(options) {
   }
   if (list.length > 0) {
     if (!known) {
-      stop(`dist-release/${version}(-arm64, -macos, -linux) ist nicht leer und enthält Fremdes:\n  ${list.join("\n  ")}\nOrdner prüfen, löschen und neu starten.`);
+      stop(
+        `dist-release/${version}(-arm64, -macos, -linux) ist nicht leer und enthält Fremdes:\n  ${list.join("\n  ")}\nOrdner prüfen, löschen und neu starten.`,
+      );
     }
     log(`Ein früherer Download von ${tag} liegt noch da:\n  ${list.join("\n  ")}`);
     if (!(await yes("Diese Dateien in dist-release löschen und neu herunterladen? (ja/nein)"))) {
@@ -197,7 +210,13 @@ export async function finish(options) {
   let draft = getDraft(true);
   let draftNames = names(draft);
   const oldManifest = draftNames.filter((n) => MANIFEST_FILES.includes(n));
-  if (oldManifest.length > 0 && sameSet(draftNames.filter((n) => !MANIFEST_FILES.includes(n)), allFiles)) {
+  if (
+    oldManifest.length > 0 &&
+    sameSet(
+      draftNames.filter((n) => !MANIFEST_FILES.includes(n)),
+      allFiles,
+    )
+  ) {
     // An earlier run uploaded the manifest (or part of it) and stopped: answer "nein", an
     // error, or a failed upload. Whatever state it is in, it is deleted and signed again.
     log(`Der Entwurf enthält schon ${oldManifest.join(" und ")} von einem früheren Lauf.`);
@@ -217,7 +236,16 @@ export async function finish(options) {
   // --- 4. download ------------------------------------------------------------------
   log(`==> Herunterladen nach ${winDir}`);
   for (const d of [winDir, armDir, macDir, linuxDir]) mkdirSync(d, { recursive: true });
-  checked("gh release download", gh, ["release", "download", tag, "--repo", REPO, "--dir", winDir, ...allFiles.flatMap((n) => ["--pattern", n])]);
+  checked("gh release download", gh, [
+    "release",
+    "download",
+    tag,
+    "--repo",
+    REPO,
+    "--dir",
+    winDir,
+    ...allFiles.flatMap((n) => ["--pattern", n]),
+  ]);
   const got = readdirSync(winDir);
   if (got.some((n) => statSync(join(winDir, n)).isDirectory()) || !sameSet(got, allFiles)) {
     stop(`Heruntergeladen wurde nicht genau die 24 erwarteten Dateien:\n  ${[...got].sort().join("\n  ")}`);
@@ -238,8 +266,20 @@ export async function finish(options) {
   const verified = new Map();
   for (const n of allFiles) {
     const p = filePath(n);
-    const r = tool(gh, ["attestation", "verify", p, "--repo", REPO, "--signer-workflow", SIGNER_WORKFLOW,
-      "--source-ref", `refs/tags/${tag}`, "--source-digest", commit, "--deny-self-hosted-runners"]);
+    const r = tool(gh, [
+      "attestation",
+      "verify",
+      p,
+      "--repo",
+      REPO,
+      "--signer-workflow",
+      SIGNER_WORKFLOW,
+      "--source-ref",
+      `refs/tags/${tag}`,
+      "--source-digest",
+      commit,
+      "--deny-self-hosted-runners",
+    ]);
     if (r.code !== 0) stop(`Attestation von ${n} ungültig, nichts signiert:\n${r.text}`);
     verified.set(n, sha256File(p));
     log(`    ok  ${n}`);
@@ -247,10 +287,17 @@ export async function finish(options) {
 
   // --- 6. hashes --------------------------------------------------------------------
   log("==> SHA-256 gegen SHA256SUMS");
-  for (const [file, group] of [["SHA256SUMS.txt", winFiles], ["SHA256SUMS-arm64.txt", armFiles], ["SHA256SUMS-macos.txt", macFiles], ["SHA256SUMS-linux.txt", linuxFiles]]) {
+  for (const [file, group] of [
+    ["SHA256SUMS.txt", winFiles],
+    ["SHA256SUMS-arm64.txt", armFiles],
+    ["SHA256SUMS-macos.txt", macFiles],
+    ["SHA256SUMS-linux.txt", linuxFiles],
+  ]) {
     const expected = group.filter((n) => n !== file);
     const listed = new Map();
-    for (const line of readFileSync(filePath(file), "utf8").split("\n").filter((l) => l !== "")) {
+    for (const line of readFileSync(filePath(file), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")) {
       const m = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
       if (!m) stop(`${file}: ungültige Zeile '${line}'`);
       if (listed.has(m[2])) stop(`${file}: ${m[2]} doppelt`);
@@ -266,8 +313,20 @@ export async function finish(options) {
   log("    alle 20 Dateien passen");
 
   // --- 7. sign ----------------------------------------------------------------------
-  const runs = tool(gh, ["run", "list", "--repo", REPO, "--workflow", "release.yml", "--branch", tag,
-    "--json", "url,databaseId,conclusion,headSha", "--limit", "20"]);
+  const runs = tool(gh, [
+    "run",
+    "list",
+    "--repo",
+    REPO,
+    "--workflow",
+    "release.yml",
+    "--branch",
+    tag,
+    "--json",
+    "url,databaseId,conclusion,headSha",
+    "--limit",
+    "20",
+  ]);
   let shown = false;
   if (runs.code === 0) {
     try {
@@ -281,11 +340,16 @@ export async function finish(options) {
       // only informational
     }
   }
-  if (!shown) log(`WARNUNG: kein release.yml-Lauf für ${tag} gefunden; die Zeilen „DMG SHA-256“ (Job build-macos) und „AppImage SHA-256“, „deb SHA-256“ (Job build-linux) im Log selbst nachsehen.`);
+  if (!shown)
+    log(
+      `WARNUNG: kein release.yml-Lauf für ${tag} gefunden; die Zeilen „DMG SHA-256“ (Job build-macos) und „AppImage SHA-256“, „deb SHA-256“ (Job build-linux) im Log selbst nachsehen.`,
+    );
   log("");
   log("DMG SHA-256 (attestiert, SHA256SUMS-macos.txt):");
   log(`    ${verified.get(`RAK_${version}_arm64.dmg`)}`);
-  log("rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen.");
+  log(
+    "rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen.",
+  );
   log("");
   log("Linux SHA-256 (attestiert, SHA256SUMS-linux.txt):");
   log(`    ${verified.get(`RAK_${version}_x64.AppImage`)}  RAK_${version}_x64.AppImage`);
@@ -304,7 +368,9 @@ export async function finish(options) {
   log("==> Manifest in den Entwurf hochladen");
   const up = tool(gh, ["release", "upload", tag, manifest, sig, "--repo", REPO]);
   if (up.code !== 0) {
-    stop(`Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.\n${up.text}`);
+    stop(
+      `Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.\n${up.text}`,
+    );
   }
 
   // The draft must hold exactly the 26 files checked here: same names, sizes and SHA-256.
@@ -325,7 +391,9 @@ export async function finish(options) {
   assertDraftAsChecked();
 
   if (!(await yes("Veröffentlichen? (ja/nein)"))) {
-    log(`Nicht veröffentlicht. Der Entwurf ${tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`);
+    log(
+      `Nicht veröffentlicht. Der Entwurf ${tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`,
+    );
     return;
   }
   // Checked again right before publishing: the time since the first check includes signing.

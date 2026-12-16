@@ -13,13 +13,7 @@ import type { ImportMode, ImportNote, ImportPreview, ImportResult } from "../typ
  * passwords, but a map of the network), then the core opens the save dialog. `folder` null:
  * the whole tree.
  */
-export function ExportSessionsDialog({
-  folder,
-  onClose,
-}: {
-  folder: { id: string; name: string } | null;
-  onClose: () => void;
-}) {
+export function ExportSessionsDialog({ folder, onClose }: { folder: { id: string; name: string } | null; onClose: () => void }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -199,11 +193,7 @@ export default function ImportDialog({
           )}
         </>
       )}
-      {result && (
-        <p role="status">
-          {t("import.done", { created: result.created, changed: result.changed, deleted: result.deleted })}
-        </p>
-      )}
+      {result && <p role="status">{t("import.done", { created: result.created, changed: result.changed, deleted: result.deleted })}</p>}
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
         {(stale || error) && !result && (

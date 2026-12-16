@@ -34,13 +34,8 @@ impl TabCreds {
 
     pub fn with_user(host: &str, port: u16, requested: &str, actual: &str, password: Zeroizing<String>) -> Self {
         let c = TabCreds::default();
-        *c.lock() = Some(Entry {
-            host: host.to_string(),
-            port,
-            requested: requested.to_string(),
-            actual: actual.to_string(),
-            password,
-        });
+        *c.lock() =
+            Some(Entry { host: host.to_string(), port, requested: requested.to_string(), actual: actual.to_string(), password });
         c
     }
 

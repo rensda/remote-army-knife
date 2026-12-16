@@ -145,15 +145,7 @@ export function FolderStyleDialog({
   );
 }
 
-export function ConfirmDialog({
-  text,
-  onConfirm,
-  onClose,
-}: {
-  text: string;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
+export function ConfirmDialog({ text, onConfirm, onClose }: { text: string; onConfirm: () => void; onClose: () => void }) {
   const { t } = useTranslation();
   return (
     <Modal title={t("menu.delete")} onClose={onClose} width={380}>
@@ -278,7 +270,9 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   const testBuild = useTestBuild();
   const name = testBuild ? `${APP_NAME} – TEST-BUILD (Updates)` : APP_NAME;
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion("?"));
+    getVersion()
+      .then(setVersion)
+      .catch(() => setVersion("?"));
   }, []);
   return (
     <Modal title={t("about.title")} onClose={onClose} width={440}>
@@ -304,9 +298,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>{t("about.feedback_title")}</h3>
         <p>{t("about.feedback_text")}</p>
         <div className="about-feedback">
-          <button onClick={() => api.linkOpen("feature_request").catch(() => {})}>
-            {t("about.feedback_button")}
-          </button>
+          <button onClick={() => api.linkOpen("feature_request").catch(() => {})}>{t("about.feedback_button")}</button>
           <span className="selectable">{FEEDBACK_MAIL}</span>
         </div>
       </section>
@@ -373,20 +365,13 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
           <PasswordStrength password={next} />
           <label className="field">
             <span>{t("changepw.repeat")}</span>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={repeat}
-              onChange={(e) => setRepeat(e.target.value)}
-            />
+            <input type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} />
           </label>
           {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
           {biometric && <p className="muted small">{t("changepw.biometric_off", { method: biometric })}</p>}
           {error && (
             <p className="error-text">
-              {error.code === "vault.busy" && error.who
-                ? t("changepw.busy", { who: error.who })
-                : t(errorKey(error.code))}
+              {error.code === "vault.busy" && error.who ? t("changepw.busy", { who: error.who }) : t(errorKey(error.code))}
             </p>
           )}
         </div>

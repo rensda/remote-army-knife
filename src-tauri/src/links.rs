@@ -50,9 +50,11 @@ fn encode_component(s: &str) -> String {
 /// A new mail to the author, subject and RAK version filled in.
 pub fn feature_request_mailto(version: &str) -> String {
     let subject = encode_component("RAK Feature Request");
-    let body = encode_component(&format!("RAK {version}
+    let body = encode_component(&format!(
+        "RAK {version}
 
-"));
+"
+    ));
     format!("mailto:{FEEDBACK_MAIL}?subject={subject}&body={body}")
 }
 
@@ -75,19 +77,25 @@ pub fn osc8_link_question(url: &url::Url) -> String {
         None => String::new(),
     };
     let address = dialog_text(url.as_str(), 500);
-    let de = format!("Dieser Link aus der Terminal-Ausgabe hat ein eigenes Ziel, das vom angezeigten Text abweichen kann.
+    let de = format!(
+        "Dieser Link aus der Terminal-Ausgabe hat ein eigenes Ziel, das vom angezeigten Text abweichen kann.
 Ziel: {host}
 {address}
 
-Nur öffnen, wenn Sie dieser Adresse trauen.");
-    let en = format!("This link in the terminal output has its own target, which can differ from the text it shows.
+Nur öffnen, wenn Sie dieser Adresse trauen."
+    );
+    let en = format!(
+        "This link in the terminal output has its own target, which can differ from the text it shows.
 Target: {host}
 {address}
 
-Only open it if you trust this address.");
-    format!("{de}
+Only open it if you trust this address."
+    );
+    format!(
+        "{de}
 
-{en}")
+{en}"
+    )
 }
 
 #[cfg(test)]
@@ -119,9 +127,14 @@ mod tests {
         assert!(q.contains("bücher.example (xn--bcher-kva.example)"), "{q}");
         assert!(q.contains("https://xn--bcher-kva.example/a"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "{q}");
-        assert!(q.contains("
+        assert!(
+            q.contains(
+                "
 
-This link in the terminal output has its own target"), "{q}");
+This link in the terminal output has its own target"
+            ),
+            "{q}"
+        );
     }
 
     #[test]

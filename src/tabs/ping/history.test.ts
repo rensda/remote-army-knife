@@ -3,10 +3,22 @@ import { applyEvent, emptyHistory, resetHistory } from "./history";
 import type { PingEvent } from "../../types";
 
 const reply = (atMs: number, ms: number): PingEvent => ({
-  kind: "attempt", atMs, method: "icmp", port: null, outcome: "reply", ms, mode: "icmp",
+  kind: "attempt",
+  atMs,
+  method: "icmp",
+  port: null,
+  outcome: "reply",
+  ms,
+  mode: "icmp",
 });
 const lost = (atMs: number): PingEvent => ({
-  kind: "attempt", atMs, method: "icmp", port: null, outcome: "lost", ms: null, mode: "icmp",
+  kind: "attempt",
+  atMs,
+  method: "icmp",
+  port: null,
+  outcome: "lost",
+  ms: null,
+  mode: "icmp",
 });
 const run = (events: PingEvent[]) => events.reduce(applyEvent, emptyHistory());
 
@@ -24,9 +36,7 @@ describe("ping history", () => {
   });
 
   it("counts refused as a reply", () => {
-    const h = run([
-      { kind: "attempt", atMs: 1000, method: "tcp", port: 22, outcome: "refused", ms: 3, mode: "tcp" },
-    ]);
+    const h = run([{ kind: "attempt", atMs: 1000, method: "tcp", port: 22, outcome: "refused", ms: 3, mode: "tcp" }]);
     expect(h).toMatchObject({ reachable: true, min: 3, avg: 3, max: 3, mode: "tcp" });
     expect(h.rows[0].port).toBe(22);
   });

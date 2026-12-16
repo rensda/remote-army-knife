@@ -11,16 +11,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ironrdp_connector::{ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind, Credentials, ServerName};
+use ironrdp_connector::{
+    ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind, Credentials, ServerName,
+};
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
 use super::cert::{CertAsk, CertGate, CertState, CertStatusLookup};
-pub use crate::hostkeys::KnownCert;
 use super::config::{build_config, split_account};
 use super::kerberos::{self, plan_auth, AuthPlan, CredsspFailure};
-use rm_vault::Protocol;
 use super::RdpParams;
+pub use crate::hostkeys::KnownCert;
+use rm_vault::Protocol;
 
 /// TCP connect (spec: 15 s).
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -257,11 +259,8 @@ pub fn scrubbed_activation(
 
 /// Preconnection PDU version 2 (MS-RDPEPS 2.2.1.2) with `Id = 0` and `vm_id` as the string.
 pub fn preconnection_bytes(vm_id: &str) -> Vec<u8> {
-    let pdu = ironrdp_pdu::pcb::PreconnectionBlob {
-        version: ironrdp_pdu::pcb::PcbVersion::V2,
-        id: 0,
-        v2_payload: Some(vm_id.to_owned()),
-    };
+    let pdu =
+        ironrdp_pdu::pcb::PreconnectionBlob { version: ironrdp_pdu::pcb::PcbVersion::V2, id: 0, v2_payload: Some(vm_id.to_owned()) };
     ironrdp_core::encode_vec(&pdu).expect("encoding a preconnection PDU into a Vec cannot fail")
 }
 
@@ -279,8 +278,7 @@ pub async fn attempt(
     password: Option<Zeroizing<String>>,
 ) -> Result<Step<Connected>, RdpError> {
     let run = async {
-        let first =
-            attempt_inner(p, size, scale, ui, channels, confirmed.clone(), username.clone(), password.clone(), None).await?;
+        let first = attempt_inner(p, size, scale, ui, channels, confirmed.clone(), username.clone(), password.clone(), None).await?;
         match first {
             Conn::Step(step) => Ok(step),
             // Kerberos failed without refusing the login: the same attempt again with NTLM, on a
@@ -306,7 +304,9 @@ enum Conn {
     Step(Step<Connected>),
     /// Kerberos failed for a reason other than a refused login (KDC error, KDC gone, sspi
     /// error); the TLS session had the certificate with this fingerprint.
-    KerberosFailed { fingerprint: String },
+    KerberosFailed {
+        fingerprint: String,
+    },
 }
 
 /// SHA-256 fingerprint of the certificate the server showed in this TLS session.
@@ -368,7 +368,7 @@ async fn attempt_inner(
                 Some(_) if ntlm_with_cert.is_some() => Err(RdpError::CertRejected),
                 Some(ask) => Ok(Conn::Step(Step::AskCert(ask))),
                 None => Err(RdpError::TlsFailed),
-            }
+            };
         }
     };
     let cert_state = if gate.pinned() { CertState::Pinned } else { CertState::Ca };
@@ -506,11 +506,7 @@ mod tests {
         async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
             self.log.lock().unwrap().push(format!("password {username} failed={failed}"));
             let next = self.passwords.lock().unwrap().remove(0);
-            next.map(|(p, s)| LoginAnswer {
-                username: username.to_string(),
-                password: Zeroizing::new(p.to_string()),
-                save: s,
-            })
+            next.map(|(p, s)| LoginAnswer { username: username.to_string(), password: Zeroizing::new(p.to_string()), save: s })
         }
         fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
             self.log.lock().unwrap().push(format!("trust {host}:{port} {fingerprint}"));
@@ -533,7 +529,11 @@ mod tests {
         let mut steps = steps.into_iter();
         let f = move |confirmed: Option<String>, user: String, pw: Option<Zeroizing<String>>| {
             let pw = pw.as_deref().map(|s| s.as_str().to_string());
-            seen2.lock().unwrap().push(if user == "alice" { format!("{confirmed:?} {pw:?}") } else { format!("{confirmed:?} {pw:?} {user}") });
+            seen2.lock().unwrap().push(if user == "alice" {
+                format!("{confirmed:?} {pw:?}")
+            } else {
+                format!("{confirmed:?} {pw:?} {user}")
+            });
             std::future::ready(steps.next().expect("no more scripted steps"))
         };
         (f, seen)
@@ -577,7 +577,12 @@ mod tests {
     #[tokio::test]
     async fn changed_cert_passes_old_fingerprint() {
         let ui = FakeUi { confirm: Mutex::new(vec![false]), ..Default::default() };
-        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk { fingerprint: "NEW".into(), old_fingerprint: Some("OLD".into()), name_mismatch: false, changed_by: None }))]);
+        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk {
+            fingerprint: "NEW".into(),
+            old_fingerprint: Some("OLD".into()),
+            name_mismatch: false,
+            changed_by: None,
+        }))]);
         let _ = drive("dc", 3389, "alice", None, &ui, f).await;
         assert_eq!(ui.log(), vec!["confirm dc:3389 NEW old=Some(\"OLD\")"]);
     }
@@ -602,10 +607,7 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_password_retries_three_times_then_auth_failed() {
-        let ui = FakeUi {
-            passwords: Mutex::new(vec![Some(("b", false)), Some(("c", false))]),
-            ..Default::default()
-        };
+        let ui = FakeUi { passwords: Mutex::new(vec![Some(("b", false)), Some(("c", false))]), ..Default::default() };
         let (f, seen) = script(vec![Ok(Step::AuthFailed), Ok(Step::AuthFailed), Ok(Step::AuthFailed)]);
         let e = drive("dc", 3389, "alice", Some(Zeroizing::new("a".into())), &ui, f).await.unwrap_err();
         assert_eq!(e, RdpError::AuthFailed);
@@ -894,7 +896,10 @@ mod preconnection_tests {
         let (connected, _login) = connect(&p, (1024, 768), 100, &AcceptUi, setup)
             .await
             .unwrap_or_else(|e| panic!("hyperv_probe: connection failed: {}", e.code()));
-        eprintln!("hyperv_probe: connected, desktop {}x{}", connected.result.desktop_size.width, connected.result.desktop_size.height);
+        eprintln!(
+            "hyperv_probe: connected, desktop {}x{}",
+            connected.result.desktop_size.width, connected.result.desktop_size.height
+        );
         assert!(connected.result.desktop_size.width > 0);
     }
 }

@@ -117,8 +117,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const api = {
   vaultStatus: () => call<VaultStatus>("vault_status"),
-  vaultCreate: (path: string, password: string) =>
-    call<VaultStatus>("vault_create", { path, password }),
+  vaultCreate: (path: string, password: string) => call<VaultStatus>("vault_create", { path, password }),
   vaultOpen: (path: string, password: string) => call<OpenResult>("vault_open", { path, password }),
   /** Windows Hello / Touch ID (spec 21). `path` null: the open vault. */
   biometricStatus: (path: string | null) => call<BiometricStatus>("biometric_status", { path }),
@@ -130,16 +129,12 @@ export const api = {
   vaultLock: () => call<void>("vault_lock"),
   vaultRecoveryDismiss: () => call<void>("vault_recovery_dismiss"),
   settingsResetAcknowledge: () => call<void>("settings_reset_acknowledge"),
-  vaultChangePassword: (old: string, newPassword: string) =>
-    call<void>("vault_change_password", { old, new: newPassword }),
+  vaultChangePassword: (old: string, newPassword: string) => call<void>("vault_change_password", { old, new: newPassword }),
   vaultExport: (dest: string) => call<void>("vault_export", { dest }),
   vaultSaveAsCopy: (dest: string) => call<void>("vault_save_as_copy", { dest }),
   /** The core opens the file dialogs; only paths chosen there work in the commands that take one. */
   vaultPickExisting: () => call<string | null>("vault_pick_existing"),
-  vaultPickNew: (
-    purpose: "create" | "export" | "copy" | "audit-export" | "sessions-export" | "sessions-import",
-    defaultName: string,
-  ) =>
+  vaultPickNew: (purpose: "create" | "export" | "copy" | "audit-export" | "sessions-export" | "sessions-import", defaultName: string) =>
     call<string | null>("vault_pick_new", { purpose, defaultName }),
   vaultReload: (password: string) => call<void>("vault_reload", { password }),
   vaultSave: () => call<void>("vault_save"),
@@ -151,8 +146,7 @@ export const api = {
   auditList: (filter: AuditFilter) => call<AuditEntry[]>("audit_list", { filter }),
   auditWho: () => call<string[]>("audit_who"),
   /** `dest` only from the core picker with purpose "audit-export". */
-  auditExport: (filter: AuditFilter, format: "csv" | "json", dest: string) =>
-    call<void>("audit_export", { filter, format, dest }),
+  auditExport: (filter: AuditFilter, format: "csv" | "json", dest: string) => call<void>("audit_export", { filter, format, dest }),
   /** `dest` only from the core picker with purpose "sessions-export"; `folderId` null: the whole tree. */
   sessionsExport: (dest: string, folderId: string | null) => call<void>("sessions_export", { dest, folderId }),
   /** `path` only from the core picker with purpose "sessions-import". */
@@ -193,15 +187,9 @@ export const api = {
   sessionSave: (input: SessionInput) => call<string>("session_save", { input }),
   sessionDelete: (id: string) => call<void>("session_delete", { id }),
   sessionDuplicate: (id: string) => call<string>("session_duplicate", { id }),
-  sessionMove: (id: string, folderId: string | null) =>
-    call<void>("session_move", { id, folderId }),
-  folderSave: (
-    id: string | null,
-    parentId: string | null,
-    name: string,
-    icon: string | null,
-    color: string | null,
-  ) => call<string>("folder_save", { id, parentId, name, icon, color }),
+  sessionMove: (id: string, folderId: string | null) => call<void>("session_move", { id, folderId }),
+  folderSave: (id: string | null, parentId: string | null, name: string, icon: string | null, color: string | null) =>
+    call<string>("folder_save", { id, parentId, name, icon, color }),
   folderDelete: (id: string) => call<void>("folder_delete", { id }),
   revealSecret: (id: string, field: SecretField) => call<string>("reveal_secret", { id, field }),
   copySecret: (id: string, field: SecretField) => call<void>("copy_secret", { id, field }),
@@ -209,14 +197,12 @@ export const api = {
   clipboardReadText: () => call<string>("clipboard_read_text"),
   sessionSetFontSize: (id: string, size: number) => call<void>("session_set_font_size", { id, size }),
   /** The star in the tree; personal in a team vault. */
-  sessionSetFavorite: (sessionId: string, favorite: boolean) =>
-    call<void>("session_set_favorite", { sessionId, favorite }),
+  sessionSetFavorite: (sessionId: string, favorite: boolean) => call<void>("session_set_favorite", { sessionId, favorite }),
   /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
   terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
     call<string>("terminal_log_start", { tabId, target, chooseFolder }),
   terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
-  terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") =>
-    call<void>("terminal_log_stop", { tabId, reason }),
+  terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") => call<void>("terminal_log_stop", { tabId, reason }),
   /** Open a window that shows only this tab (the core creates it). */
   openTabWindow: (spec: TabWindowSpec) => call<void>("open_tab_window", { spec }),
   /** In such a window: which tab it shows. */
@@ -301,8 +287,7 @@ export const api = {
   }) => call<void>("rdp_connect", { ...args }),
   rdpInput: (tabId: string, event: RdpInput) => call<void>("rdp_input", { tabId, event }),
   rdpAck: (tabId: string, bytes: number) => call<void>("rdp_ack", { tabId, bytes }),
-  rdpResize: (tabId: string, width: number, height: number, dpr: number) =>
-    call<void>("rdp_resize", { tabId, width, height, dpr }),
+  rdpResize: (tabId: string, width: number, height: number, dpr: number) => call<void>("rdp_resize", { tabId, width, height, dpr }),
   rdpClipboardPoll: (tabId: string) => call<void>("rdp_clipboard_poll", { tabId }),
   rdpClose: (tabId: string) => call<void>("rdp_close", { tabId }),
 
@@ -334,11 +319,9 @@ export const api = {
    * "Senden und merken" after `session.target_unconfirmed`: pass the error's `token`. The core
    * asks natively; `false`: the user said no there, nothing was confirmed.
    */
-  sessionConfirmTarget: (sessionId: string, token: string) =>
-    call<boolean>("session_confirm_target", { sessionId, token }),
+  sessionConfirmTarget: (sessionId: string, token: string) => call<boolean>("session_confirm_target", { sessionId, token }),
   /** SSH/SFTP: trust the key a colleague put in the vault (`changedBy`); the core asks natively. */
-  sessionTrustKey: (sessionId: string, fingerprint: string) =>
-    call<boolean>("session_trust_key", { sessionId, fingerprint }),
+  sessionTrustKey: (sessionId: string, fingerprint: string) => call<boolean>("session_trust_key", { sessionId, fingerprint }),
   sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
@@ -357,13 +340,11 @@ export const api = {
   }) => call<void>("files_connect", { ...args }),
   filesList: (tabId: string, path: string) => call<Listing>("files_list", { tabId, path }),
   filesMkdir: (tabId: string, dir: string, name: string) => call<void>("files_mkdir", { tabId, dir, name }),
-  filesRename: (tabId: string, dir: string, from: string, to: string) =>
-    call<void>("files_rename", { tabId, dir, from, to }),
+  filesRename: (tabId: string, dir: string, from: string, to: string) => call<void>("files_rename", { tabId, dir, from, to }),
   filesDelete: (tabId: string, paths: string[]) => call<number>("files_delete", { tabId, paths }),
   filesUploadPick: (tabId: string, remoteDir: string, folders: boolean) =>
     call<number | null>("files_upload_pick", { tabId, remoteDir, folders }),
-  filesUploadDrop: (tabId: string, dropId: number, remoteDir: string) =>
-    call<number>("files_upload_drop", { tabId, dropId, remoteDir }),
+  filesUploadDrop: (tabId: string, dropId: number, remoteDir: string) => call<number>("files_upload_drop", { tabId, dropId, remoteDir }),
   filesDownload: (tabId: string, paths: string[]) => call<number | null>("files_download", { tabId, paths }),
   filesCancel: (tabId: string, transferId: number) => call<void>("files_cancel", { tabId, transferId }),
   filesClose: (tabId: string) => call<void>("files_close", { tabId }),

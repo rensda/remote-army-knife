@@ -70,9 +70,7 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
               checked={save}
               onChange={setSave}
               label={
-                sharedEntry
-                  ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count })
-                  : t("credentials.save")
+                sharedEntry ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count }) : t("credentials.save")
               }
             />
           )}

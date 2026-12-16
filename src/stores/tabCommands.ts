@@ -2,15 +2,7 @@ import { useEffect, useRef } from "react";
 
 /** Commands the tab context menu sends to the component of one tab. */
 export type TabCommand =
-  | "disconnect"
-  | "reconnect"
-  | "ctrlAltDel"
-  | "fullscreen"
-  | "recordStart"
-  | "recordStop"
-  | "saveFontSize"
-  | "sendBreak"
-  | "sendPassword";
+  "disconnect" | "reconnect" | "ctrlAltDel" | "fullscreen" | "recordStart" | "recordStop" | "saveFontSize" | "sendBreak" | "sendPassword";
 
 type Listener = (cmd: TabCommand) => void;
 const listeners = new Map<string, Set<Listener>>();

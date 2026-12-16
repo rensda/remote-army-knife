@@ -12,10 +12,18 @@ vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
     ...real,
-    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), settingsResetAcknowledge: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null), updateCheck: vi.fn() },
+    api: {
+      ...real.api,
+      vaultOpen: vi.fn(),
+      vaultOpenAcceptOlder: vi.fn(),
+      vaultForgetMark: vi.fn(),
+      vaultRecoveryDismiss: vi.fn(async () => {}),
+      settingsResetAcknowledge: vi.fn(async () => {}),
+      vaultPickExisting: vi.fn(async () => null),
+      updateCheck: vi.fn(),
+    },
   };
 });
-
 
 function setup() {
   const onUnlocked = vi.fn();
@@ -178,8 +186,7 @@ test("a_failed_unlock_sets_no_weak_flag", async () => {
   expect(useVault.getState().weakPassword).toBe(false);
 });
 
-const rolledBack = (otherKey: boolean) =>
-  Object.assign(new ApiError("vault.rolled_back"), { file: 4, mark: 7, otherKey });
+const rolledBack = (otherKey: boolean) => Object.assign(new ApiError("vault.rolled_back"), { file: 4, mark: 7, otherKey });
 
 test("rolled_back_on_open_same_key_opens_only_after_the_core_confirmed", async () => {
   const result = { status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null }, lockHolder: null };

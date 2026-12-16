@@ -86,7 +86,10 @@ fn classify(kind: ErrorKind, detail: String) -> SerialError {
 
 enum Cmd {
     /// Kept in `Zeroizing`: stored passwords pass through here.
-    Input { bytes: Zeroizing<Vec<u8>>, echo: bool },
+    Input {
+        bytes: Zeroizing<Vec<u8>>,
+        echo: bool,
+    },
     Ack(usize),
     Break,
     Close,
@@ -194,9 +197,7 @@ fn open(p: &SerialParams) -> Result<Box<dyn SerialPort>, SerialError> {
 pub async fn connect(p: SerialParams, ui: Arc<dyn TermUi>) -> Result<SerialConnection, SerialError> {
     let params = p.clone();
     // Opening can block (a modem port waiting for carrier), so not on a runtime worker.
-    let port = tokio::task::spawn_blocking(move || open(&params))
-        .await
-        .map_err(|e| SerialError::Io(e.to_string()))??;
+    let port = tokio::task::spawn_blocking(move || open(&params)).await.map_err(|e| SerialError::Io(e.to_string()))??;
     let (tx, rx) = mpsc::channel::<Cmd>();
     let line_end = p.line.line_end;
     ui.connected();

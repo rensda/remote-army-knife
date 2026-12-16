@@ -124,12 +124,8 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
         {c.action === "link" && c.file && (
           <>
             <p>{t("update.file_for_this_pc", { name: c.file.name })}</p>
-            <p className="selectable update-hash">
-              {t("update.file_sha256", { hash: c.file.sha256 })}
-            </p>
-            <p className="muted small">
-              {t(LINUX_FILE.test(c.file.name) ? "update.file_compare_sha256sum" : "update.file_compare")}
-            </p>
+            <p className="selectable update-hash">{t("update.file_sha256", { hash: c.file.sha256 })}</p>
+            <p className="muted small">{t(LINUX_FILE.test(c.file.name) ? "update.file_compare_sha256sum" : "update.file_compare")}</p>
           </>
         )}
         {installing &&
@@ -137,9 +133,7 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
             <>
               <progress max={100} value={percent} aria-label={t("update.downloading", { percent })} />
               <p>{t("update.downloading", { percent })}</p>
-              <p className="muted small">
-                {t("update.downloading_mb", { received: toMb(progress.received), total: toMb(total) })}
-              </p>
+              <p className="muted small">{t("update.downloading_mb", { received: toMb(progress.received), total: toMb(total) })}</p>
             </>
           ) : (
             <>
@@ -147,7 +141,11 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
               <p>{t("update.downloading_unknown")}</p>
             </>
           ))}
-        {error && <p role="alert" className="error">{t(errorKey(error))}</p>}
+        {error && (
+          <p role="alert" className="error">
+            {t(errorKey(error))}
+          </p>
+        )}
       </>
     );
     actions = installing ? (

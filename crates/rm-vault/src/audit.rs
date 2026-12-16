@@ -143,9 +143,13 @@ impl Default for AuditPolicy {
 pub enum ChainStatus {
     Ok,
     /// The entry with this `seq` does not match its hash or does not follow its predecessor.
-    Broken { at_seq: u64 },
+    Broken {
+        at_seq: u64,
+    },
     /// The remembered mark is neither in the log nor covered by a logged prune anchor.
-    MarkMissing { mark_seq: u64 },
+    MarkMissing {
+        mark_seq: u64,
+    },
 }
 
 fn put(buf: &mut Vec<u8>, bytes: &[u8]) {
@@ -906,7 +910,10 @@ mod tests {
         // bob, whose clock is right (day 1001), prunes what is older than 730 days by his time.
         seal(&mut log, vec![pend("b")], &AuditPolicy::default(), "bob", 1_001 * DAY_MS);
         assert!(log.len() < 3_003 && log.len() >= MIN_ENTRIES as usize);
-        assert!(log.iter().filter(|e| e.who == "bob" && e.action != AuditAction::Pruned).all(|e| 1_001 * DAY_MS - e.at_ms <= 730 * DAY_MS));
+        assert!(log
+            .iter()
+            .filter(|e| e.who == "bob" && e.action != AuditAction::Pruned)
+            .all(|e| 1_001 * DAY_MS - e.at_ms <= 730 * DAY_MS));
         assert_eq!(verify(&log, Some(&mark)), ChainStatus::Ok);
     }
 
@@ -1159,7 +1166,8 @@ mod tests {
     #[test]
     fn own_changes_lists_fields_moves_and_deletions() {
         let (base, sid) = vault_with_session();
-        let f = Folder { id: Uuid::new_v4(), parent: None, name: "F".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+        let f =
+            Folder { id: Uuid::new_v4(), parent: None, name: "F".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
         let fid = f.id;
         let mut mine = base.clone();
         mine.folders.push(f);

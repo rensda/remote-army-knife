@@ -227,7 +227,10 @@ impl Default for SerialLine {
 pub enum RdpResolution {
     #[default]
     Fit,
-    Fixed { width: u16, height: u16 },
+    Fixed {
+        width: u16,
+        height: u16,
+    },
 }
 
 pub const DEFAULT_RDP_COLOR_DEPTH: u8 = 32;
@@ -361,10 +364,7 @@ impl Default for VaultData {
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -411,8 +411,7 @@ mod tests {
             font_size: u16,
             insecure_ack: bool,
         }
-        let bytes = rmp_serde::to_vec_named(&OldOptions { legacy_algorithms: false, font_size: 12, insecure_ack: true })
-            .unwrap();
+        let bytes = rmp_serde::to_vec_named(&OldOptions { legacy_algorithms: false, font_size: 12, insecure_ack: true }).unwrap();
         let o: SessionOptions = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(o.font_size, 12);
         assert_eq!(o.rdp_resolution, RdpResolution::Fit);

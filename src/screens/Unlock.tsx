@@ -85,7 +85,10 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
       setError(err instanceof ApiError ? err.code : "unknown");
       // The core knows of reset settings this screen did not show yet.
       if (err instanceof ApiError && err.code === "vault.settings_reset_unconfirmed") {
-        await useVault.getState().refresh().catch(() => {});
+        await useVault
+          .getState()
+          .refresh()
+          .catch(() => {});
       }
       setPassword("");
       field.current?.focus();
@@ -117,8 +120,7 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
     }
   };
 
-  const errorText = (code: string) =>
-    code.startsWith("unlock.") ? t(code) : t(errorKey(code), { method: biometricName(errorMethod) });
+  const errorText = (code: string) => (code.startsWith("unlock.") ? t(code) : t(errorKey(code), { method: biometricName(errorMethod) }));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -142,7 +144,8 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
       if (result) opened(result, password);
     } catch (err) {
       const info = err instanceof ApiError ? err.rolledBack : null;
-      if (info) setRolled(info); // another file is there now: ask about that one
+      if (info)
+        setRolled(info); // another file is there now: ask about that one
       else setRolledError(err instanceof ApiError ? err.code : "unknown");
     }
   };
@@ -181,99 +184,99 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
 
   return (
     <>
-    <form className="screen-card" onSubmit={submit}>
-      <h1>{t("unlock.title")}</h1>
-      <div className="vault-name">
-        <strong>{vaultName(vaultPath)}</strong>
-        <div className="muted path">{vaultPath}</div>
-      </div>
-      {settingsReset && (
-        <div className="warn-text" role="alert">
-          <p>{t(RESET_TEXT[settingsReset.kind])}</p>
-          <p>{t("unlock.settings_reset_effect")}</p>
-          {settingsReset.copy && <p>{t("unlock.settings_reset_copy", { path: settingsReset.copy })}</p>}
-          <button type="button" onClick={acknowledgeReset}>
-            {t("unlock.settings_reset_ack")}
-          </button>
+      <form className="screen-card" onSubmit={submit}>
+        <h1>{t("unlock.title")}</h1>
+        <div className="vault-name">
+          <strong>{vaultName(vaultPath)}</strong>
+          <div className="muted path">{vaultPath}</div>
         </div>
-      )}
-      {recovery && (
-        <div className="warn-text">
-          <p>{t("unlock.recovery", { path: recovery })}</p>
-          <button type="button" onClick={dismissRecovery}>
-            {t("unlock.recovery_dismiss")}
-          </button>
-        </div>
-      )}
-
-      <label className="field">
-        <span>{t("unlock.password")}</span>
-        <input
-          ref={field}
-          type="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          disabled={busy}
-          autoFocus
-        />
-      </label>
-      {error && <p className="error-text">{errorText(error)}</p>}
-      {error === "vault.unsupported_version" && (
-        <div className="actions">
-          <button type="button" onClick={() => setUpdateDialog({})}>
-            {t("unlock.update_now")}
-          </button>
-        </div>
-      )}
-
-      <div className="actions">
-        {biometric && (
-          <button type="button" onClick={unlockBiometric} disabled={busy || !!settingsReset}>
-            {t(`unlock.biometric_${biometric}`)}
-          </button>
+        {settingsReset && (
+          <div className="warn-text" role="alert">
+            <p>{t(RESET_TEXT[settingsReset.kind])}</p>
+            <p>{t("unlock.settings_reset_effect")}</p>
+            {settingsReset.copy && <p>{t("unlock.settings_reset_copy", { path: settingsReset.copy })}</p>}
+            <button type="button" onClick={acknowledgeReset}>
+              {t("unlock.settings_reset_ack")}
+            </button>
+          </div>
         )}
-        <button type="submit" className="primary" disabled={!password || busy || !!settingsReset}>
-          {busy ? t("unlock.unlocking") : t("unlock.unlock")}
-        </button>
-      </div>
+        {recovery && (
+          <div className="warn-text">
+            <p>{t("unlock.recovery", { path: recovery })}</p>
+            <button type="button" onClick={dismissRecovery}>
+              {t("unlock.recovery_dismiss")}
+            </button>
+          </div>
+        )}
 
-      {others.length > 0 && (
-        <div className="recent">
-          <div className="muted">{t("unlock.recent")}</div>
-          <ul>
-            {others.map((p) => (
-              <li key={p}>
-                <button type="button" className="link" onClick={() => onSelectVault(p)} title={p}>
-                  {vaultName(p)}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        <label className="field">
+          <span>{t("unlock.password")}</span>
+          <input
+            ref={field}
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={busy}
+            autoFocus
+          />
+        </label>
+        {error && <p className="error-text">{errorText(error)}</p>}
+        {error === "vault.unsupported_version" && (
+          <div className="actions">
+            <button type="button" onClick={() => setUpdateDialog({})}>
+              {t("unlock.update_now")}
+            </button>
+          </div>
+        )}
 
-      {available && (
-        <p className="muted">
-          {t("update.hint", { version: available.version ?? "" })}{" "}
-          <button type="button" className="link" onClick={() => setUpdateDialog({ initial: available })}>
-            {t("update.hint_show")}
+        <div className="actions">
+          {biometric && (
+            <button type="button" onClick={unlockBiometric} disabled={busy || !!settingsReset}>
+              {t(`unlock.biometric_${biometric}`)}
+            </button>
+          )}
+          <button type="submit" className="primary" disabled={!password || busy || !!settingsReset}>
+            {busy ? t("unlock.unlocking") : t("unlock.unlock")}
           </button>
-        </p>
-      )}
+        </div>
 
-      <div className="actions secondary">
-        <button type="button" onClick={openOther}>
-          {t("unlock.other")}
-        </button>
-        <button type="button" onClick={onCreateNew}>
-          {t("unlock.new")}
-        </button>
-        <button type="button" onClick={() => setUpdateDialog({})}>
-          {t("menu.check_updates")}
-        </button>
-      </div>
-    </form>
+        {others.length > 0 && (
+          <div className="recent">
+            <div className="muted">{t("unlock.recent")}</div>
+            <ul>
+              {others.map((p) => (
+                <li key={p}>
+                  <button type="button" className="link" onClick={() => onSelectVault(p)} title={p}>
+                    {vaultName(p)}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {available && (
+          <p className="muted">
+            {t("update.hint", { version: available.version ?? "" })}{" "}
+            <button type="button" className="link" onClick={() => setUpdateDialog({ initial: available })}>
+              {t("update.hint_show")}
+            </button>
+          </p>
+        )}
+
+        <div className="actions secondary">
+          <button type="button" onClick={openOther}>
+            {t("unlock.other")}
+          </button>
+          <button type="button" onClick={onCreateNew}>
+            {t("unlock.new")}
+          </button>
+          <button type="button" onClick={() => setUpdateDialog({})}>
+            {t("menu.check_updates")}
+          </button>
+        </div>
+      </form>
       {updateDialog && <UpdateDialog initial={updateDialog.initial} onClose={() => setUpdateDialog(null)} />}
       {rolled && (
         <RolledBackOpenDialog

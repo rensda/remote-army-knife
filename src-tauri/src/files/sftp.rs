@@ -29,14 +29,7 @@ fn map_err(e: SftpError) -> FsError {
 
 fn entry(name: String, a: &FileAttributes) -> Entry {
     let kind = a.permissions.map(EntryKind::from_mode).unwrap_or(EntryKind::Other);
-    Entry {
-        name,
-        kind,
-        size: a.size.unwrap_or(0),
-        modified: a.mtime.map(i64::from),
-        mode: a.permissions,
-        link_target_kind: None,
-    }
+    Entry { name, kind, size: a.size.unwrap_or(0), modified: a.mtime.map(i64::from), mode: a.permissions, link_target_kind: None }
 }
 
 impl SftpFs {

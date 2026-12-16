@@ -19,7 +19,10 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PromptAnswer {
-    Credentials { values: Vec<Zeroizing<String>>, save: bool },
+    Credentials {
+        values: Vec<Zeroizing<String>>,
+        save: bool,
+    },
     /// A transfer target exists (no time limit; cancelled with the tab).
     Conflict {
         choice: ConflictChoice,

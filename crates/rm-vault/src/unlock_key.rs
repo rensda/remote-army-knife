@@ -86,7 +86,15 @@ mod tests {
     }
 
     fn folder() -> crate::Folder {
-        crate::Folder { id: Uuid::new_v4(), parent: None, name: "f".into(), modified_ms: 1, modified_by: None, icon: None, color: None }
+        crate::Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "f".into(),
+            modified_ms: 1,
+            modified_by: None,
+            icon: None,
+            color: None,
+        }
     }
 
     #[test]
@@ -129,10 +137,7 @@ mod tests {
         let old_print = v.key_check().fingerprint();
         v.change_password("new password", KdfParams::MIN).unwrap();
         assert_ne!(v.key_check().fingerprint(), old_print);
-        assert!(matches!(
-            UnlockedVault::open_above_with_key(&p, &old, None, None),
-            Err(VaultError::WrongPasswordOrCorrupt)
-        ));
+        assert!(matches!(UnlockedVault::open_above_with_key(&p, &old, None, None), Err(VaultError::WrongPasswordOrCorrupt)));
         // Nor does it open the rotated .bak.
         assert!(UnlockedVault::open_above_with_key(&bak_path(&p), &old, None, None).is_err());
         let new = v.key_check().unlock_key("new password").unwrap();
@@ -162,10 +167,7 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let (_q, w) = vault(other.path());
         let theirs = w.key_check().unlock_key("pw").unwrap();
-        assert!(matches!(
-            UnlockedVault::open_above_with_key(&p, &theirs, None, None),
-            Err(VaultError::WrongPasswordOrCorrupt)
-        ));
+        assert!(matches!(UnlockedVault::open_above_with_key(&p, &theirs, None, None), Err(VaultError::WrongPasswordOrCorrupt)));
     }
 
     #[test]

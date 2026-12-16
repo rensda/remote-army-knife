@@ -35,6 +35,7 @@ try {
   await page.setContent('<html><body style="margin:0;background:#fff"><div id="d"></div></body></html>');
   await page.addScriptTag({ path: viewer });
   await page.evaluate((xml) => {
+    // eslint-disable-next-line no-undef -- runs in the page, where `document` exists
     const div = document.getElementById("d");
     div.className = "mxgraph";
     div.setAttribute("data-mxgraph", JSON.stringify({ xml, toolbar: "", nav: false, resize: true, border: 20 }));

@@ -75,14 +75,7 @@ test("rolled_back_on_open_same_key_needs_a_second_confirmation", async () => {
 test("rolled_back_on_open_other_key_cannot_be_opened", async () => {
   const user = userEvent.setup();
   const onForget = vi.fn(async () => {});
-  render(
-    <RolledBackOpenDialog
-      info={{ file: 4, mark: 7, otherKey: true }}
-      onAccept={vi.fn()}
-      onCancel={vi.fn()}
-      onForget={onForget}
-    />,
-  );
+  render(<RolledBackOpenDialog info={{ file: 4, mark: 7, otherKey: true }} onAccept={vi.fn()} onCancel={vi.fn()} onForget={onForget} />);
   expect(screen.getByText(/uses an earlier master password/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /adopt this state/ })).not.toBeInTheDocument();
   // the legitimate way out, with its warning

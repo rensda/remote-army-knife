@@ -17,7 +17,11 @@ export function describeTarget(t: TFunction, d: TargetDto): string {
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
   else if (d.secretKind === "credential")
-    parts.push(d.secretName ? t("targetConfirm.secret_credential", { name: dialogText(d.secretName) }) : t("targetConfirm.secret_credential_unnamed"));
+    parts.push(
+      d.secretName
+        ? t("targetConfirm.secret_credential", { name: dialogText(d.secretName) })
+        : t("targetConfirm.secret_credential_unnamed"),
+    );
   if (d.tunnelName) parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }));
   return parts.length ? `${where} (${parts.join(", ")})` : where;
 }

@@ -21,8 +21,8 @@ use ironrdp_cliprdr::CliprdrClient;
 use super::cert::CertState;
 use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
 use super::connect::{Connected, RdpError};
-use crate::desktop::frames::{FrameSink, Rect};
 use super::input::{to_operations, RdpInput};
+use crate::desktop::frames::{FrameSink, Rect};
 use crate::ssh::manager::Closeable;
 
 /// Events for the UI (camelCase, tag `type`).
@@ -30,13 +30,28 @@ use crate::ssh::manager::Closeable;
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpEvent {
     Connecting,
-    Credentials { prompt_id: u64, username: String, failed: u32 },
-    Connected { width: u16, height: u16, cert: CertState },
+    Credentials {
+        prompt_id: u64,
+        username: String,
+        failed: u32,
+    },
+    Connected {
+        width: u16,
+        height: u16,
+        cert: CertState,
+    },
     /// The server can follow the tab size (DisplayControl channel is ready).
     Resizable,
-    Resized { width: u16, height: u16 },
-    Pointer { visible: bool },
-    Error { code: String },
+    Resized {
+        width: u16,
+        height: u16,
+    },
+    Pointer {
+        visible: bool,
+    },
+    Error {
+        code: String,
+    },
     Closed,
 }
 

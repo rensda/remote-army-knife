@@ -30,11 +30,7 @@ pub struct NetProbes {
 
 impl NetProbes {
     pub fn new(addr: IpAddr, port: u16) -> Self {
-        Self {
-            addr,
-            port,
-            denied: Arc::default(),
-        }
+        Self { addr, port, denied: Arc::default() }
     }
 }
 

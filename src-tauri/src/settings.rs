@@ -56,10 +56,8 @@ impl AppPaths {
 
     /// Resolve from the running executable and the OS config directory.
     pub fn from_environment() -> AppPaths {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
+        let exe_dir =
+            std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
         let os = Os::current();
         let appdata = config_base(
             os,
@@ -77,13 +75,7 @@ impl AppPaths {
 /// Base folder that holds the `RAK` data folder. macOS: `~/Library/Application Support`;
 /// Linux: `XDG_CONFIG_HOME` if absolute, else `~/.config` (never `APPDATA`); elsewhere
 /// APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
-pub fn config_base(
-    os: Os,
-    appdata: Option<PathBuf>,
-    xdg: Option<PathBuf>,
-    home: Option<PathBuf>,
-    exe_dir: &Path,
-) -> PathBuf {
+pub fn config_base(os: Os, appdata: Option<PathBuf>, xdg: Option<PathBuf>, home: Option<PathBuf>, exe_dir: &Path) -> PathBuf {
     if os == Os::MacOs {
         if let Some(h) = home {
             return h.join("Library").join("Application Support");
@@ -99,10 +91,7 @@ pub fn config_base(
         }
         return exe_dir.to_path_buf();
     }
-    appdata
-        .or(xdg)
-        .or_else(|| home.map(|h| h.join(".config")))
-        .unwrap_or_else(|| exe_dir.to_path_buf())
+    appdata.or(xdg).or_else(|| home.map(|h| h.join(".config"))).unwrap_or_else(|| exe_dir.to_path_buf())
 }
 
 /// Recordings: portable next to the exe (`.\logs`), installed in `Documents\RAK\Logs`,
@@ -430,9 +419,9 @@ impl Binding {
     /// The same target and source of the secret; the fingerprint does not count. A binding
     /// without a protocol (written before it was recorded) is the same as none.
     pub fn same_target(&self, other: &Binding) -> bool {
-        self.protocol.is_some() &&
-        (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
-            == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
+        self.protocol.is_some()
+            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
+                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
     }
 }
 
@@ -680,11 +669,7 @@ impl Settings {
     /// file is decrypted, so before its `vault_id` is known: the highest one kept for that
     /// path under any `vault_id`.
     pub fn mark_for_path(&self, canonical: &str) -> Option<Floor> {
-        self.marks
-            .iter()
-            .filter(|(k, _)| path_of(k) == canonical)
-            .filter_map(|(_, m)| m.floor())
-            .max_by_key(|f| f.revision)
+        self.marks.iter().filter(|(k, _)| path_of(k) == canonical).filter_map(|(_, m)| m.floor()).max_by_key(|f| f.revision)
     }
 
     /// Raise the mark `key` ([`mark_key`]) to `floor`. A mark only rises: a lower or equal
@@ -713,11 +698,7 @@ impl Settings {
     /// another `vault_id`, which must not make this PC forget what it saw there. The highest
     /// one kept for that path under any `vault_id`; `None` without one or if none reads.
     pub fn audit_mark_for_path(&self, canonical: &str) -> Option<ChainMark> {
-        self.audit_marks
-            .iter()
-            .filter(|(k, _)| path_of(k) == canonical)
-            .filter_map(|(_, m)| m.chain_mark())
-            .max_by_key(|m| m.seq)
+        self.audit_marks.iter().filter(|(k, _)| path_of(k) == canonical).filter_map(|(_, m)| m.chain_mark()).max_by_key(|m| m.seq)
     }
 
     /// Set the audit chain mark of the file at `key` ([`mark_key`]) to `mark`; the marks of
@@ -896,8 +877,12 @@ mod tests {
             v[&key] = wrong.clone();
             fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
             let loaded = Settings::load(dir.path());
-            if key != "marks" { assert!(loaded.marks.contains_key("k"), "{key} cost the marks"); }
-            if key != "language" { assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language"); }
+            if key != "marks" {
+                assert!(loaded.marks.contains_key("k"), "{key} cost the marks");
+            }
+            if key != "language" {
+                assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language");
+            }
         }
     }
 
@@ -1015,7 +1000,11 @@ mod tests {
             let calls = &calls;
             move |_: &Path| {
                 calls.set(calls.get() + 1);
-                if calls.get() <= until { Err(io::Error::from(kind)) } else { Ok(b"{}".to_vec()) }
+                if calls.get() <= until {
+                    Err(io::Error::from(kind))
+                } else {
+                    Ok(b"{}".to_vec())
+                }
             }
         };
         // Held twice (an antivirus scanning it), then readable.
@@ -1186,8 +1175,7 @@ mod tests {
 
     #[test]
     fn tauri_conf_names_rak() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
         assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"), "tauri.conf.json and Cargo.toml carry the same version");

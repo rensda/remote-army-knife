@@ -14,9 +14,7 @@ pub async fn tcp_probe(addr: SocketAddr, timeout: Duration) -> TcpResult {
     let start = Instant::now();
     match tokio::time::timeout(timeout, connect(addr)).await {
         Ok(Ok(_)) => TcpResult::Open(start.elapsed()),
-        Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            TcpResult::Refused(start.elapsed())
-        }
+        Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => TcpResult::Refused(start.elapsed()),
         Ok(Err(_)) | Err(_) => TcpResult::Failed,
     }
 }
@@ -36,8 +34,7 @@ fn no_syn_retransmissions(socket: &TcpSocket) {
     use std::os::windows::io::AsRawSocket;
 
     use windows_sys::Win32::Networking::WinSock::{
-        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
-        TCP_INITIAL_RTO_PARAMETERS,
+        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
     };
 
     let params = TCP_INITIAL_RTO_PARAMETERS {

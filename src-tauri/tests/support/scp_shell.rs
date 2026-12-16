@@ -213,7 +213,11 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
         ["mv", "-f", "--", a, b] => {
             let r = {
                 let mut v = vfs.lock().unwrap();
-                if v.lstat(b).is_ok() { v.remove(b).and_then(|_| v.rename(a, b)) } else { v.rename(a, b) }
+                if v.lstat(b).is_ok() {
+                    v.remove(b).and_then(|_| v.rename(a, b))
+                } else {
+                    v.rename(a, b)
+                }
             };
             simple(&out, "mv", a, r).await
         }

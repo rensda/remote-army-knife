@@ -87,7 +87,14 @@ async function connected(options: Partial<SessionDetail["options"]> = { insecure
   vi.mocked(api.sessionGet).mockResolvedValue(detail(options));
   open();
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
-  emit({ type: "connected", width: 800, height: 600, name: "QEMU", encrypted: !!options.vncTunnel, tunnel: options.vncTunnel ? "unraid-ssh" : null });
+  emit({
+    type: "connected",
+    width: 800,
+    height: 600,
+    name: "QEMU",
+    encrypted: !!options.vncTunnel,
+    tunnel: options.vncTunnel ? "unraid-ssh" : null,
+  });
 }
 
 const desktop = () => screen.getByLabelText("Remote desktop");
@@ -281,7 +288,11 @@ test("mac_cmd_c_is_ctrl_c_and_cmd_alone_is_super", async () => {
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
     fireEvent.keyDown(desktop(), { code: "MetaLeft", key: "Meta", metaKey: true });
     fireEvent.keyUp(desktop(), { code: "MetaLeft", key: "Meta" });
-    const keysSent = () => vi.mocked(api.vncInput).mock.calls.map((c) => c[1]).filter((e) => e.type === "key");
+    const keysSent = () =>
+      vi
+        .mocked(api.vncInput)
+        .mock.calls.map((c) => c[1])
+        .filter((e) => e.type === "key");
     await waitFor(() => expect(keysSent()).toHaveLength(6));
     const keys = keysSent();
     expect(keys).toEqual([

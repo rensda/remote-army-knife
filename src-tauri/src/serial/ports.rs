@@ -13,9 +13,9 @@ pub struct PortInfo {
 /// such as console cables of switches (`ttyACM`) and built-in UARTs (`ttyS`). Other devices
 /// (Bluetooth `rfcomm`, board UARTs) can still be typed in as "Other port".
 pub fn shown_on_linux(name: &str) -> bool {
-    ["/dev/ttyUSB", "/dev/ttyACM", "/dev/ttyS"].iter().any(|p| {
-        name.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    })
+    ["/dev/ttyUSB", "/dev/ttyACM", "/dev/ttyS"]
+        .iter()
+        .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// All ports, sorted by name. On macOS only `/dev/cu.*` (the `tty.*` twins wait for carrier);
@@ -30,7 +30,12 @@ pub fn list_ports() -> Vec<PortInfo> {
         .map(|p| {
             let label = match p.port_type {
                 SerialPortType::UsbPort(u) => {
-                    let s = [u.manufacturer, u.product].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" ");
+                    let s = [u.manufacturer, u.product]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     (!s.is_empty()).then_some(s)
                 }
                 _ => None,
