@@ -76,11 +76,13 @@ function newDraft(serve) {
   const win = [...langs.map((l) => `RAK_${v}_x64_${l}.msi`), `RAK_${v}_x64_portable.zip`, "sbom-rust.cdx.json", "sbom-npm.cdx.json"];
   const arm = [...langs.map((l) => `RAK_${v}_arm64_${l}.msi`), `RAK_${v}_arm64_portable.zip`, "sbom-rust-arm64.cdx.json"];
   const mac = [`RAK_${v}_arm64.dmg`, "sbom-rust-macos.cdx.json"];
-  for (const n of [...win, ...arm, ...mac]) writeFileSync(join(serve, n), `content of ${n}\n`);
+  const linux = [`RAK_${v}_x64.AppImage`, `RAK_${v}_x64.deb`, "sbom-rust-linux.cdx.json"];
+  for (const n of [...win, ...arm, ...mac, ...linux]) writeFileSync(join(serve, n), `content of ${n}\n`);
   const sums = (names) => [...names].sort().map((n) => `${sha256(readFileSync(join(serve, n)))}  ${n}`).join("\n") + "\n";
   writeFileSync(join(serve, "SHA256SUMS.txt"), sums(win));
   writeFileSync(join(serve, "SHA256SUMS-arm64.txt"), sums(arm));
   writeFileSync(join(serve, "SHA256SUMS-macos.txt"), sums(mac));
+  writeFileSync(join(serve, "SHA256SUMS-linux.txt"), sums(linux));
 }
 
 const ENV_KEYS = ["FAKE_GH_LOG", "FAKE_GH_SERVE", "FAKE_GH_SHA", "FAKE_GH_FAIL_ATTEST", "FAKE_GH_STARTER", "FAKE_GH_TAGNAME", "FAKE_GH_FAIL_UPLOAD"];
@@ -196,15 +198,17 @@ const noop = () => {};
 let r, rs;
 
 [r] = await runCase(noop);
-check("finish_publishes_20_files", r, (r) => {
+check("finish_publishes_24_files", r, (r) => {
   const up = findCall(r, `release upload v${v}`);
   const ed = findCall(r, `release edit v${v} --draft=false --latest`);
   const verifies = calls(r, /^attestation verify /);
   const dl = r.log[findCall(r, `release download v${v}`)].join(" ");
-  return r.code === 0 && r.signed && up >= 0 && ed > up && verifies.length === 20 &&
-    (dl.match(/--pattern /g) ?? []).length === 20 && r.out.includes("alle 17 Dateien passen") &&
-    r.served.length === 22 && r.served.includes("update-manifest.json") && r.served.includes("update-manifest.json.sig") &&
+  return r.code === 0 && r.signed && up >= 0 && ed > up && verifies.length === 24 &&
+    (dl.match(/--pattern /g) ?? []).length === 24 && r.out.includes("alle 20 Dateien passen") &&
+    r.served.length === 26 && r.served.includes("update-manifest.json") && r.served.includes("update-manifest.json.sig") &&
     r.out.includes("Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs") &&
+    r.out.includes("„AppImage SHA-256“ und „deb SHA-256“ im Log des Jobs build-linux") &&
+    r.out.includes(`${sha256(`content of RAK_${v}_x64.AppImage\n`)}  RAK_${v}_x64.AppImage`) &&
     verifies.every((c) => {
       const s = c.join(" ");
       return s.includes("--signer-workflow rensda/remote-army-knife/.github/workflows/release.yml") &&
@@ -223,7 +227,7 @@ check("finish_refuses_a_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.
 check("finish_refuses_an_arm64_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.2.3_arm64_it-IT.msi"));
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "RAK_1.2.3_universal.dmg"), "x"));
-check("finish_stops_on_a_universal_dmg", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_stops_on_a_universal_dmg", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "update-manifest.json"), "{}"));
 check("finish_recovers_a_half_uploaded_manifest", r, (r) => {
@@ -232,7 +236,7 @@ check("finish_recovers_a_half_uploaded_manifest", r, (r) => {
     r.prompts.filter((p) => p === "Altes oder halbes Manifest im Entwurf löschen und neu signieren? (ja/nein)").length === 1 &&
     findCall(r, "release delete-asset") < findCall(r, `release upload v${v}`) &&
     findCall(r, "release delete-asset") < findCall(r, "release download") &&
-    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`) && r.served.length === 22;
+    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`) && r.served.length === 26;
 });
 
 [r] = await runCase((c) => {
@@ -263,7 +267,7 @@ rs = await runCase(noop, [{ publish: "nein" }, {}]);
 check("finish_rerun_after_nein_recovers_and_publishes", rs, (rs) => {
   const r = rs[1];
   const da = calls(r, new RegExp(`^release delete-asset v${v} `)).map((c) => c[3]).sort();
-  return rs[0].code === 0 && r.code === 0 && r.signed && calls(r, /^attestation verify /).length === 20 &&
+  return rs[0].code === 0 && r.code === 0 && r.signed && calls(r, /^attestation verify /).length === 24 &&
     da.join(",") === "update-manifest.json,update-manifest.json.sig" &&
     r.prompts.filter((p) => p.includes("dist-release")).length === 1 &&
     r.prompts.filter((p) => p.includes("Manifest im Entwurf")).length === 1 &&
@@ -315,16 +319,16 @@ check("finish_refuses_a_published_release", r, (r) => stopped(r, "kein Entwurf")
 check("finish_stops_when_signing_fails", r, (r) => stopped(r, "Signieren"));
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "extra.exe"), "x"));
-check("finish_refuses_a_wrong_file_set", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_wrong_file_set", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => rmSync(join(c.serve, "sbom-npm.cdx.json")));
-check("finish_refuses_a_missing_file", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_missing_file", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => {
   rmSync(join(c.serve, "sbom-rust-arm64.cdx.json"));
   writeFileSync(join(c.serve, "update-manifest.json"), "{}");
 });
-check("finish_refuses_a_manifest_with_a_missing_file", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_manifest_with_a_missing_file", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => writeFileSync(join(c.repo, "dirty.txt"), "x"));
 check("finish_refuses_a_dirty_tree", r, (r) => stopped(r, "nicht sauber") && r.log.length === 0);
@@ -345,7 +349,21 @@ check("finish_refuses_foreign_files_in_the_arm64_folder", r, (r) =>
   stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0);
 
 [r] = await runCase((c) => {
-  // An interrupted download: all 20 files (and a stray manifest) are still in the x64 folder.
+  const d = join(c.repo, "dist-release", "1.2.3-linux");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, "RAK_1.2.3_arm64.AppImage"), "old");
+});
+check("finish_refuses_foreign_files_in_the_linux_folder", r, (r) =>
+  stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0);
+
+[r] = await runCase((c) => flipFirstByte(join(c.serve, "RAK_1.2.3_x64.deb")));
+check("finish_refuses_a_linux_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.2.3_x64.deb"));
+
+[r] = await runCase((c) => rmSync(join(c.serve, "RAK_1.2.3_x64.AppImage")));
+check("finish_refuses_a_missing_appimage", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
+
+[r] = await runCase((c) => {
+  // An interrupted download: all 24 files (and a stray manifest) are still in the x64 folder.
   const d = join(c.repo, "dist-release", "1.2.3");
   mkdirSync(d, { recursive: true });
   for (const n of readdirSync(c.serve)) copyFileSync(join(c.serve, n), join(d, n));
