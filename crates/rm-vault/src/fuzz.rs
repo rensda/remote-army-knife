@@ -49,7 +49,7 @@ fn seal(plain: &[u8]) -> Vec<u8> {
     debug_assert_eq!(out.len(), PAYLOAD_OFFSET);
     let ct = XChaCha20Poly1305::new(&DEK.into())
         .encrypt(&XNonce::from([4; 24]), Payload { msg: plain, aad: &out[..PAYLOAD_OFFSET] })
-        .expect("encryption cannot fail");
+        .expect("encrypting with a 32-byte key cannot fail");
     out.extend_from_slice(&ct);
     out
 }
@@ -93,12 +93,12 @@ fn sample() -> VaultData {
 
 /// Seeds: valid files of version 2 and 3, and one with an unknown version (6).
 pub fn seeds_header() -> Vec<Vec<u8>> {
-    let file = format::encode(&header_v(2), &DEK, &sample()).expect("encode");
+    let file = format::encode(&header_v(2), &DEK, &sample()).expect("the fixed sample encodes");
     let mut team = sample();
     team.vault_id = Some(Uuid::from_u128(5));
     team.last_writer = Some(Writer { who: "anna@PC1".into(), at_ms: 1 });
     team.folders[0].modified_by = Some("anna@PC1".into());
-    let v3 = format::encode(&header_v(3), &DEK, &team).expect("encode");
+    let v3 = format::encode(&header_v(3), &DEK, &team).expect("the fixed sample encodes");
     let mut newer = file.clone();
     newer[8] = 6;
     vec![file, v3, newer]
@@ -109,7 +109,7 @@ pub fn seeds_payload() -> Vec<Vec<u8>> {
     [sample(), VaultData::default()]
         .iter()
         .map(|d| {
-            let msg = rmp_serde::to_vec_named(d).expect("serialize");
+            let msg = rmp_serde::to_vec_named(d).expect("the fixed sample serializes");
             let mut p = (msg.len() as u32).to_le_bytes().to_vec();
             p.extend_from_slice(&msg);
             p

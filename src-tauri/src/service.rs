@@ -1513,7 +1513,7 @@ impl VaultService {
             .map(|n| if n == 0 { format!("{stem}-{secs}.rmvault") } else { format!("{stem}-{secs}-{n}.rmvault") })
             .map(|name| dir.join(name))
             .find(|p| !p.exists())
-            .expect("an unused name exists")
+            .expect("one of 2^32 numbered names is unused")
     }
 
     /// Whether a save converted the vault file to format 4 since the last call.
@@ -2138,7 +2138,7 @@ impl VaultService {
             }
         }
         let before = self.snapshot()?;
-        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?;
         s.folder = folder;
         s.modified_ms = now_ms();
         self.commit(before)
@@ -2674,7 +2674,7 @@ impl VaultService {
             return self.set_personal(vault_id, id, |p| p.font_size = Some(size));
         }
         let before = self.snapshot()?;
-        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?;
         s.options.font_size = size;
         s.modified_ms = now_ms();
         self.commit(before)
@@ -2688,7 +2688,7 @@ impl VaultService {
             return self.set_personal(vault_id, id, |p| p.favorite = Some(favorite));
         }
         let before = self.snapshot()?;
-        self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap().favorite = favorite;
+        self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?.favorite = favorite;
         self.commit(before)
     }
 
@@ -2700,7 +2700,7 @@ impl VaultService {
             return self.set_personal(vault_id, id, |p| p.insecure_ack = Some(true));
         }
         let before = self.snapshot()?;
-        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?;
         s.options.insecure_ack = true;
         self.commit(before)
     }
@@ -2956,7 +2956,7 @@ impl VaultService {
         if let Auth::Credential { id } = current.auth {
             if self.vault()?.data.credential(id).is_some() {
                 let before = self.snapshot()?;
-                let c = self.vault_mut()?.data.credentials.iter_mut().find(|c| c.id == id).unwrap();
+                let c = self.vault_mut()?.data.credentials.iter_mut().find(|c| c.id == id).ok_or_else(|| CommandError::new("credentials.not_found"))?;
                 c.password = Secret::new(password.to_string());
                 c.modified_ms = now_ms();
                 return self.commit(before);
@@ -2967,7 +2967,7 @@ impl VaultService {
         }
         let id = current.id;
         let before = self.snapshot()?;
-        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?;
         s.auth = Auth::Password { password: Secret::new(password.to_string()) };
         s.modified_ms = now_ms();
         self.commit(before)
@@ -3143,7 +3143,7 @@ impl VaultService {
     /// The stored password of an entry, for an explicit "show" or "copy".
     pub fn credential_reveal(&self, id: &str) -> Res<Secret> {
         let id = self.credential_id(id)?;
-        Ok(self.vault()?.data.credential(id).unwrap().password.clone())
+        Ok(self.vault()?.data.credential(id).ok_or_else(|| CommandError::new("credentials.not_found"))?.password.clone())
     }
 
     /// Sessions storing their own, identical username and password (2 or more per group).

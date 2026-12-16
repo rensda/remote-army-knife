@@ -113,17 +113,19 @@ impl Header {
         if bytes[10] != KDF_ARGON2ID {
             return Err(VaultError::UnsupportedKdfParams);
         }
-        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().expect("a 4-byte range"));
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
         let mut wraps = [None, None, None, None, None];
-        wraps[usize::from(version) - 1] =
-            Some(Wrap { nonce: bytes[55..79].try_into().unwrap(), wrapped: bytes[79..127].try_into().unwrap() });
+        wraps[usize::from(version) - 1] = Some(Wrap {
+            nonce: bytes[55..79].try_into().expect("a 24-byte range"),
+            wrapped: bytes[79..127].try_into().expect("a 48-byte range"),
+        });
         Ok(Header {
             version,
             kdf,
-            salt: bytes[23..55].try_into().unwrap(),
-            revision: u64::from_le_bytes(bytes[127..135].try_into().unwrap()),
+            salt: bytes[23..55].try_into().expect("a 32-byte range"),
+            revision: u64::from_le_bytes(bytes[127..135].try_into().expect("an 8-byte range")),
             wraps,
         })
     }
@@ -229,7 +231,7 @@ pub(crate) fn encode(
     plain.extend_from_slice(&msg);
     plain.resize(padded_len, 0);
 
-    let nonce: [u8; 24] = out[REVISION_OFFSET + 8..PAYLOAD_OFFSET].try_into().unwrap();
+    let nonce: [u8; 24] = out[REVISION_OFFSET + 8..PAYLOAD_OFFSET].try_into().expect("the 24-byte nonce range");
     let ct = cipher(dek)
         .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &out[..PAYLOAD_OFFSET] })
         .map_err(|_| VaultError::Corrupt)?;
@@ -290,7 +292,7 @@ pub(crate) fn decode_with_dek(
     dek: &[u8; 32],
 ) -> Result<(Header, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
-    let nonce: [u8; 24] = bytes[REVISION_OFFSET + 8..PAYLOAD_OFFSET].try_into().unwrap();
+    let nonce: [u8; 24] = bytes[REVISION_OFFSET + 8..PAYLOAD_OFFSET].try_into().expect("the 24-byte nonce range");
     let plain = Zeroizing::new(
         cipher(dek)
             .decrypt(
@@ -302,7 +304,7 @@ pub(crate) fn decode_with_dek(
     if plain.len() < 4 {
         return Err(VaultError::Corrupt);
     }
-    let len = u32::from_le_bytes(plain[0..4].try_into().unwrap()) as usize;
+    let len = u32::from_le_bytes(plain[0..4].try_into().expect("a 4-byte range")) as usize;
     if len > plain.len() - 4 {
         return Err(VaultError::Corrupt);
     }

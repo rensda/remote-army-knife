@@ -195,7 +195,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
 ) -> Result<Attempt<S>, VncError> {
     let (r, mut w) = tokio::io::split(stream);
     let mut rd = Reader { r, buf: Vec::new() };
-    let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("12 bytes");
+    let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
     let version = parse_version(&ver)?;
     w.write_all(version.reply()).await?;
     #[derive(PartialEq)]
@@ -241,7 +241,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         Auth::None => {}
         Auth::Vnc => {
             let Some(pw) = password else { return Ok(Attempt::NeedPassword { ard: false }) };
-            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("16 bytes");
+            let challenge: [u8; 16] = rd.exact(16).await?.try_into().expect("exact(16) returns 16 bytes");
             w.write_all(&vnc_response(pw, &challenge)).await?;
         }
         Auth::Ard(user) => {
@@ -646,7 +646,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
 
     /// One rectangle; `true` if the desktop size changed (a full update is needed).
     async fn rect(&mut self) -> Result<bool, VncError> {
-        let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("12 bytes");
+        let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
         let r = parse_rect_header(&hdr);
         let (fw, fh) = {
             let p = lock(&self.picture);

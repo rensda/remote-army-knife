@@ -36,7 +36,7 @@ pub fn telnet(data: &[u8]) {
 /// Every handshake parser on the input, then a stream of server messages.
 pub fn rfb(data: &[u8]) {
     if let Some(v) = data.get(..12) {
-        let _ = black_box(proto::parse_version(v.try_into().expect("12 bytes")));
+        let _ = black_box(proto::parse_version(v.try_into().expect("get(..12) is 12 bytes long")));
     }
     let _ = black_box(proto::parse_server_init(data));
     let _ = black_box(proto::parse_reason(data));
@@ -75,11 +75,11 @@ pub fn zrle(data: &[u8]) {
     if data[4] & 1 != 0 {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let half = stream.len() / 2;
-        z.write_all(&stream[..half]).expect("in-memory");
-        z.flush().expect("in-memory");
+        z.write_all(&stream[..half]).expect("writing to a Vec cannot fail");
+        z.flush().expect("writing to a Vec cannot fail");
         let first = z.get_ref().clone();
-        z.write_all(&stream[half..]).expect("in-memory");
-        z.flush().expect("in-memory");
+        z.write_all(&stream[half..]).expect("writing to a Vec cannot fail");
+        z.flush().expect("writing to a Vec cannot fail");
         let second = z.get_ref()[first.len()..].to_vec();
         let _ = black_box(dec.zrle(&mut fb, &r, &first));
         let _ = black_box(dec.zrle(&mut fb, &r, &second));

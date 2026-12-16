@@ -1,3 +1,6 @@
+// Production code handles errors; tests may unwrap. An `expect` carries the reason it cannot fail.
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 // A test build trusts the public, worthless test keys. Only debug builds may have them,
 // so a release build can never include them, not even through RUSTFLAGS
 // `--cfg feature="update-test"`. Test it with `cargo test` (debug), not `--release`.
@@ -416,7 +419,7 @@ pub fn run() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("error while building RAK");
+        .expect("building the Tauri app; RAK cannot start without it");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

@@ -1,5 +1,8 @@
 //! Update manifest format 2, signature check, version rule and file choice.
 
+// Production code handles errors; tests may unwrap. An `expect` carries the reason it cannot fail.
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};

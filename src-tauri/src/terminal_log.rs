@@ -68,7 +68,7 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     (2u32..)
         .map(|n| dir.join(format!("{stem}-{n}{ext}")))
         .find(|p| !p.exists())
-        .expect("an unused name exists")
+        .expect("one of 2^32 numbered names is unused")
 }
 
 /// Every occurrence of a stored secret replaced by `********`.

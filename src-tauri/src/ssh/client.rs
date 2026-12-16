@@ -210,7 +210,7 @@ impl client::Handler for ClientHandler {
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             // Host certificates are not supported (yet): refuse rather than guess.
-            *self.refusal.lock().unwrap() = Some(SshError::HostKeyRejected);
+            *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(SshError::HostKeyRejected);
             return Ok(false);
         };
         let algorithm = key.algorithm().to_string();
@@ -221,7 +221,7 @@ impl client::Handler for ClientHandler {
                 Ok(true)
             }
             HostKeyStatus::Changed { old_fingerprint, changed_by } => {
-                *self.refusal.lock().unwrap() = Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp, changed_by });
+                *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp, changed_by });
                 Ok(false)
             }
             HostKeyStatus::Unknown { other_algorithms_known } => {
@@ -241,7 +241,7 @@ impl client::Handler for ClientHandler {
                     self.ui.host_key_accepted(&host, self.port, &fp);
                     Ok(true)
                 } else {
-                    *self.refusal.lock().unwrap() = Some(SshError::HostKeyRejected);
+                    *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(SshError::HostKeyRejected);
                     Ok(false)
                 }
             }
@@ -253,7 +253,7 @@ impl client::Handler for ClientHandler {
             client::DisconnectReason::ReceivedDisconnect(info) => info.message,
             client::DisconnectReason::Error(e) => e.to_string(),
         };
-        *self.net_error.lock().unwrap() = Some(msg);
+        *self.net_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
         Ok(())
     }
 }
@@ -337,7 +337,7 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
     let connecting = client::connect(client_config(p.legacy, &known_types), addr, handler);
     let mut handle: Handle<ClientHandler> = match with_pausable_timeout(p.connect_timeout, &asking, connecting).await {
         None => return Err(SshError::Unreachable("timeout".into())),
-        Some(Err(e)) => return Err(refusal.lock().unwrap().take().unwrap_or_else(|| map_connect_error(e))),
+        Some(Err(e)) => return Err(refusal.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_else(|| map_connect_error(e))),
         Some(Ok(h)) => h,
     };
 
@@ -398,7 +398,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                         if wtx.send(WriteCmd::Data(charset::encode(charset, &b))).is_err()
                             || write_failed.load(Ordering::SeqCst)
                         {
-                            break DisconnectReason::Network(net_error.lock().unwrap().take().unwrap_or_default());
+                            break DisconnectReason::Network(net_error.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default());
                         }
                     }
                     Some(Cmd::Resize(c, r)) => {
@@ -429,7 +429,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                     Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
                     Some(_) => {}
                     None => {
-                        let err = net_error.lock().unwrap().take();
+                        let err = net_error.lock().unwrap_or_else(|e| e.into_inner()).take();
                         break match err {
                             Some(m) if exit_status.is_none() => DisconnectReason::Network(m),
                             _ => DisconnectReason::ServerClosed { exit_status },

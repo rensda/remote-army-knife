@@ -11,6 +11,9 @@
 //! keys are compiled into RAK: it lets `sign` write a manifest although the key is not
 //! one the updater trusts yet. Real releases must not use it.
 
+// Production code handles errors; tests may unwrap. An `expect` carries the reason it cannot fail.
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 mod cmd;
 mod keyfile;
 #[cfg(test)]

@@ -1,5 +1,8 @@
 //! Encrypted, portable session vault for RAK – Remote Army Knife.
 
+// Production code handles errors; tests may unwrap. An `expect` carries the reason it cannot fail.
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod audit;
 pub mod error;
 pub(crate) mod format;
