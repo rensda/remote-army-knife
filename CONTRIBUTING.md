@@ -14,12 +14,14 @@ In short:
 ```sh
 npm install
 npm run dev     # run the app
+npm run format  # cargo fmt and Prettier, writes the files
+npm run lint    # ESLint and prettier --check
 npm run check   # everything CI runs, see below
 ```
 
-`npm run check` runs clippy with `-D warnings`, all Rust tests, the fuzz smoke test, the updater
-tests, `cargo deny`, `cargo audit`, `npm audit`, the Vitest tests, the TypeScript type check and
-the script tests (`npm run test:scripts`, which also checks the workflow files). CI runs it on
+`npm run check` runs `cargo fmt --all --check` and `npm run lint` first, then clippy with
+`-D warnings`, all Rust tests, the fuzz smoke test, the updater tests, `cargo deny`,
+`cargo audit`, `npm audit`, the Vitest tests, the TypeScript type check and the script tests (`npm run test:scripts`, which also checks the workflow files). CI runs it on
 every pull request on Windows x64, Windows ARM64 and macOS. Run it before you open a pull request;
 a pull request is merged only when it is green.
 
@@ -58,6 +60,11 @@ test(telnet): wait for the server in quiet_server_still_works
 - **Docs:** user-facing behaviour is described in [`docs/user/`](docs/user/README.md), building
   and releasing in [`docs/dev/`](docs/dev/README.md). Name UI elements by their English label from
   `en.json`.
+- **Formatting and lint:** Rust follows `rustfmt.toml`, TypeScript, CSS and the scripts follow
+  `.prettierrc.json`; `npm run format` applies both. ESLint (`eslint.config.js`) runs with
+  `--max-warnings=0`. Production Rust code has no bare `unwrap()` (clippy denies it outside
+  tests): handle the error, or use `expect("why it cannot fail")`. Mass reformatting commits go
+  into `.git-blame-ignore-revs`.
 - **Secrets:** the vault is the only place where secrets are stored. Never log, print or write a
   password, key or passphrase anywhere else; `src-tauri/tests/secrets_on_disk.rs` checks this.
 - **Workflows:** files in `.github/workflows/` pin actions to full commit SHAs, ask for the least
