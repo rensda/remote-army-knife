@@ -149,6 +149,12 @@ pub fn install_text(version: &str, platform: Platform, switch_to: Option<Arch>) 
              locks the vault, closes all connections and quits; then the installer opens in Finder. Drag Remote Army Knife to \
              Applications.{en}"
         ),
+        // Never asked: Linux builds only link to the release page (`Platform::installs_itself`).
+        Platform::LinuxAppImage | Platform::LinuxDeb => format!(
+            "RAK {v} ist verfügbar. Unter Linux installiert RAK Updates nicht selbst; laden Sie die Datei von der \
+             Release-Seite.\n\nRAK {v} is available. On Linux RAK does not install updates itself; download the file from \
+             the release page."
+        ),
         Platform::WindowsInstalled | Platform::WindowsPortable => format!(
             "RAK {v} installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
              Windows-Installer.{de}\n\nInstall RAK {v}? RAK locks the vault, closes all connections and quits; then the Windows \
@@ -169,7 +175,7 @@ fn file_name_ok(name: &str, kind: AssetKind) -> bool {
     let ext = match kind {
         AssetKind::WindowsMsi => ".msi",
         AssetKind::MacosDmg => ".dmg",
-        AssetKind::WindowsPortable | AssetKind::Unknown => return false,
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => return false,
     };
     let stem = name.split('.').next().unwrap_or("");
     name.len() <= 200
@@ -307,12 +313,12 @@ async fn fetch_to(
 }
 
 /// The text platform for a file: a DMG is the Mac's. A kind this reader does not know (and a
-/// portable ZIP) is never installed, so it has none.
+/// portable ZIP, an AppImage or a .deb) is never installed, so it has none.
 fn platform_of(kind: AssetKind) -> Option<Platform> {
     match kind {
         AssetKind::MacosDmg => Some(Platform::Macos),
         AssetKind::WindowsMsi => Some(Platform::WindowsInstalled),
-        AssetKind::WindowsPortable | AssetKind::Unknown => None,
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => None,
     }
 }
 
@@ -447,7 +453,9 @@ async fn download_and_launch(
     let started = match asset.kind {
         AssetKind::WindowsMsi => launch.run_msi(&path),
         AssetKind::MacosDmg => launch.open_dmg(&path),
-        AssetKind::WindowsPortable | AssetKind::Unknown => return Err(InstallError::NoAsset),
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => {
+            return Err(InstallError::NoAsset)
+        }
     };
     // Held until the installer was started.
     drop(held);
@@ -987,6 +995,26 @@ mod tests {
         assert!(mac.ends_with("Applications. RAK switches to the native ARM64 version."));
         // An unknown architecture adds nothing.
         assert_eq!(install_text("1.4.1", Platform::WindowsInstalled, Some(Arch::Unknown)), base_win);
+    }
+
+    #[tokio::test]
+    async fn linux_files_are_never_installed() {
+        for (name, kind) in [("RAK_1.4.1_x64.AppImage", AssetKind::LinuxAppImage), ("RAK_1.4.1_x64.deb", AssetKind::LinuxDeb)] {
+            assert!(!file_name_ok(name, kind), "{name}");
+            assert_eq!(platform_of(kind), None);
+            let log = Log::default();
+            let dir = tempfile::tempdir().unwrap();
+            let f = BytesFetch::new(BODY, &log);
+            // Even a remembered "install" result (never made for Linux) is refused before any
+            // question or download.
+            let state = state_with(&dir.path().join("u"), Some(checked(asset(name, kind, BODY))));
+            let host = FakeHost::new(&log, &state, true);
+            let tmp = tempfile::tempdir().unwrap();
+            let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await;
+            assert_eq!(r.unwrap_err(), InstallError::NoAsset);
+            assert!(log.lock().unwrap().is_empty());
+            assert_eq!(f.downloads(), 0);
+        }
     }
 
     #[tokio::test]
