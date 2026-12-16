@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Vault
+
+- Unlocking, reloading and changing the master password no longer freeze the window: the slow password check now runs in the background while connections and the rest of RAK keep working.
+- Saving a vault now retries for up to about 2 seconds when a virus scanner or a sync client such as OneDrive briefly blocks the file, instead of failing at once. A save that lands from another computer during that wait is still detected and never overwritten.
+- Creating a vault, "Save as copy" and exports no longer overwrite a file that appears at the target path at the same moment.
+- If RAK's settings file (`settings.json`) is damaged or partly unreadable, RAK now keeps a copy (`settings.json.broken-<time>`) and says so on the unlock screen: the rollback protection and the connection targets confirmed on this PC have been reset. A vault opens only after you confirm the notice.
+
 ### Security
 
 - Trusting a new SSH host key (terminal, SFTP/SCP, VNC tunnel) or a new or changed RDP/Hyper-V certificate is now asked only in a window of RAK itself, showing host, port, key type and the whole fingerprint. The question in the page is gone, so a compromised page can no longer accept an unknown host key or certificate. Only one such window is open at a time, and while RAK is locked nothing is trusted. Like RAK's other own confirmations, the window is in German and English.
