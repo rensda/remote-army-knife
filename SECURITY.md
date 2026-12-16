@@ -4,7 +4,7 @@
 
 Only the latest release of RAK gets security fixes. Please update first and check that the problem
 is still there. RAK offers new versions itself (Help → "Check for updates…"); see
-[Updates](README.md#updates).
+[Updates](docs/user/updates.md).
 
 ## Reporting a vulnerability
 
@@ -29,8 +29,8 @@ on a PC that is already compromised.
 
 ## Further reading
 
-- [Security model in short](README.md#security-model-in-short): what RAK protects and how.
-- [Verify a download](README.md#verify-a-download): how to check where a release file was built.
+- [Security model in short](docs/user/security-model.md): what RAK protects and how.
+- [Verify a download](docs/user/install.md#verify-a-download): how to check where a release file was built.
 - Honest limits: RAK is not code-signed and, on macOS, not notarized. A compromised PC can read
   an unlocked vault. The checks above prove where a file came from, not that the code is free of
   bugs. See [`docs/superpowers/security/2026-11-29-review.md`](docs/superpowers/security/2026-11-29-review.md)

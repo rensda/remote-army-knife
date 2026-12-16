@@ -1,6 +1,6 @@
 # Plan 0 – RDP/VNC-Prototyp: Ergebnis
 
-Stand: 2026-11-29 · Prototyp: `spikes/rdp-vnc/` (Wegwerf, nie Teil des Produkt-Builds)
+Stand: 2026-11-29 · Prototyp: `spikes/rdp-vnc/` (Wegwerf, nie Teil des Produkt-Builds) (removed from the repository in December 2026; in the git history up to commit 30f8f39)
 
 ## Aufbau
 

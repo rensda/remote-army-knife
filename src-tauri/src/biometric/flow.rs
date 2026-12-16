@@ -241,6 +241,10 @@ enum Prepared {
 
 fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> {
     let settings = s.settings_get();
+    // The open would refuse it anyway: no prompt for nothing.
+    if settings.settings_reset.is_some() {
+        return Err(CommandError::new("vault.settings_reset_unconfirmed"));
+    }
     let Some((_, record)) = enrollment_for(&settings, canonical) else {
         return Err(CommandError::new("biometric.not_enrolled"));
     };
@@ -274,16 +278,17 @@ fn rolled_back(mark: &Floor, file: &Floor) -> CommandError {
 }
 
 /// Unlock the vault file at `path` with the user's presence. `before_open` runs right before
-/// the vault is opened (the app forgets the secrets of the previous one there). Errors:
+/// the vault is opened (the app forgets the secrets of the previous one there and takes its
+/// unlock gate, held until the open is done). Errors:
 /// `biometric.not_enrolled`, `.stale` (the master password changed: enrolment removed),
 /// `.invalid` (blob or credential broken: removed), `.canceled`, `.locked`, `.failed`
 /// (enrolment kept), or the vault errors of the password path (`vault.rolled_back`, ...).
-pub fn unlock(
+pub fn unlock<G>(
     svc: &Mutex<VaultService>,
     bio: &dyn BiometricProvider,
     path: &Path,
     lang: &str,
-    before_open: impl FnOnce(),
+    before_open: impl FnOnce() -> G,
 ) -> Res<OpenResult> {
     let canonical = canonical_path(path);
     let (prepared, dir) = {
@@ -310,21 +315,16 @@ pub fn unlock(
     // Windows: another signature (the Hello key was replaced) gives another wrapping key.
     let Ok(key) = blob.open(&secret) else { return Err(gone("biometric.invalid")) };
     drop(secret);
-    before_open();
-    let mut s = lock(svc);
+    let _gate = before_open();
     // Turned off (or turned on again) while the prompt was open: not this enrolment any more.
-    if enrollment_for(&s.settings_get(), &canonical).is_none_or(|(_, e)| e.id != record.id) {
+    if enrollment_for(&lock(svc).settings_get(), &canonical).is_none_or(|(_, e)| e.id != record.id) {
         return Err(CommandError::new("biometric.not_enrolled"));
     }
-    match s.vault_open_with_key(path, &key) {
+    // The password's open path: settings reset, back-off, mark, epoch, lock file, audit.
+    match VaultService::open_with_key_outside(|| lock(svc), path, &key) {
         Ok(r) => Ok(r),
         // The file got another key between the check and now.
-        Err(e) if e.code == "vault.wrong_password" => {
-            let removed = forget(&mut s, &canonical);
-            drop(s);
-            cleanup(bio, &dir, &removed);
-            Err(CommandError::new("biometric.stale"))
-        }
+        Err(e) if e.code == "vault.wrong_password" => Err(gone("biometric.stale")),
         Err(e) => Err(e),
     }
 }
@@ -367,7 +367,7 @@ mod tests {
         }
 
         fn unlock(&self) -> Res<OpenResult> {
-            unlock(&self.svc, self.bio(), &self.path, "en", || {})
+            unlock(&self.svc, self.bio(), &self.path, "en", || ())
         }
 
         fn enrolled(&self) -> bool {
@@ -589,6 +589,26 @@ mod tests {
         assert_eq!(e.other_key, Some(false));
         assert!(t.fake.prompts.lock().unwrap().len() == 1, "only the enrolment prompted");
         assert!(t.enrolled(), "a rollback does not touch the enrolment");
+    }
+
+    #[test]
+    fn a_settings_reset_is_acknowledged_first_and_refused_before_any_prompt() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        // A mark entry that does not read: the protection was lost, the enrolment was not.
+        let data = lock(&t.svc).biometric_dir().parent().unwrap().to_path_buf();
+        let file = data.join("settings.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["marks"]["broken"] = serde_json::json!(5);
+        fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+        let fresh = Mutex::new(VaultService::new(data, Some(KdfParams::MIN)));
+        assert!(lock(&fresh).settings_get().settings_reset.is_some());
+        let e = unlock(&fresh, t.bio(), &t.path, "en", || ()).unwrap_err();
+        assert_eq!(e.code, "vault.settings_reset_unconfirmed");
+        assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted");
+        lock(&fresh).settings_reset_acknowledge();
+        assert!(unlock(&fresh, t.bio(), &t.path, "en", || ()).unwrap().status.unlocked);
     }
 
     #[test]

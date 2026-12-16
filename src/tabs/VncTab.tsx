@@ -145,10 +145,11 @@ export default function VncTab({ tab }: { tab: Tab }) {
           break;
       }
     };
-    // The SSH login of the tunnel asks through the usual host-key and password dialogs.
+    // The SSH login of the tunnel asks through the usual password and changed-key dialogs (a new
+    // host key is asked by the core itself).
     const tunnelEvents = new Channel<SshEvent>();
     tunnelEvents.onmessage = (e) => {
-      if (e.type === "hostKeyQuestion" || e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
+      if (e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
     };
     api
       .vncConnect({

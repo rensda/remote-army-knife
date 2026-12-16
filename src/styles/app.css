@@ -1167,6 +1167,10 @@ body.dragging * {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.update-hash {
+  font-family: monospace;
+  word-break: break-all;
+}
 .modal progress {
   width: 100%;
 }

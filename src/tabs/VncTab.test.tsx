@@ -163,18 +163,10 @@ test("fullscreen_command_toggles_fullscreen", async () => {
   await waitFor(() => expect(setFullscreen).toHaveBeenCalledWith(true));
 });
 
-test("tunnel_host_key_question_is_queued", async () => {
+test("tunnel_host_key_change_is_queued", async () => {
   await connected({ vncTunnel: "ssh-1" });
-  emitTunnel({
-    type: "hostKeyQuestion",
-    promptId: 3,
-    host: "unraid",
-    port: 22,
-    algorithm: "ssh-ed25519",
-    fingerprint: "SHA256:x",
-    otherAlgorithmsKnown: false,
-  });
-  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({ type: "hostKeyQuestion", promptId: 3 });
+  emitTunnel({ type: "hostKeyChanged", host: "unraid", port: 22, oldFingerprint: "SHA256:old", newFingerprint: "SHA256:new" });
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({ type: "hostKeyChanged", host: "unraid" });
 });
 
 test("password_prompt_is_queued", async () => {
