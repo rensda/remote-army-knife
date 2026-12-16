@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VERSION};
+use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, Header, TEAM_VERSION};
+use crate::unlock_key::{KeyCheck, UnlockKey};
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
@@ -315,6 +316,28 @@ impl UnlockedVault {
         floor: Option<Floor>,
         accept_revision: Option<u64>,
     ) -> Result<UnlockedVault, VaultError> {
+        Self::open_above_by(path, floor, accept_revision, |bytes| decode(bytes, password))
+    }
+
+    /// [`Self::open_above`] with the vault key's [`UnlockKey`] instead of the master
+    /// password (biometric unlock, spec 21): the same checks in the same order, the floor
+    /// before the key is tried; only the key derivation is left out. A key of another (an
+    /// earlier) master password is [`VaultError::WrongPasswordOrCorrupt`].
+    pub fn open_above_with_key(
+        path: &Path,
+        key: &UnlockKey,
+        floor: Option<Floor>,
+        accept_revision: Option<u64>,
+    ) -> Result<UnlockedVault, VaultError> {
+        Self::open_above_by(path, floor, accept_revision, |bytes| decode_with_kek(bytes, key.expose()))
+    }
+
+    fn open_above_by(
+        path: &Path,
+        floor: Option<Floor>,
+        accept_revision: Option<u64>,
+        decode: impl FnOnce(&[u8]) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError>,
+    ) -> Result<UnlockedVault, VaultError> {
         remove_stale_tmp_files(path);
         // Stamp first: should the file change while we read, the next poll reads it again.
         let stamp = file_stamp(path).ok();
@@ -326,10 +349,15 @@ impl UnlockedVault {
                 return Err(f.rolled_back(&theirs));
             }
         }
-        let (header, dek, data) = decode(&bytes, password)?;
+        let (header, dek, data) = decode(&bytes)?;
         let mut v = Self::loaded(path, header, dek, &bytes, data, stamp);
         v.floor = floor;
         Ok(v)
+    }
+
+    /// What checks a master password against the key this vault uses now (spec 21).
+    pub fn key_check(&self) -> KeyCheck {
+        KeyCheck::of(&self.header)
     }
 
     pub fn path(&self) -> &Path {

@@ -11,6 +11,7 @@ pub mod merge;
 pub mod model;
 pub mod secret;
 pub mod store;
+pub mod unlock_key;
 pub mod writelock;
 
 pub use error::VaultError;
@@ -18,4 +19,5 @@ pub use kdf::KdfParams;
 pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Side};
 pub use model::*;
 pub use secret::Secret;
+pub use unlock_key::{KeyCheck, UnlockKey};
 pub use store::{file_stamp, is_old_team_file, key_fingerprint, peek, FileStamp, Floor, Refreshed, SaveOutcome, UnlockedVault};
