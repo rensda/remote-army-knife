@@ -1,5 +1,5 @@
 //! Audit log commands (plan 13): listing, filtering, export (CSV, JSON) and the retention
-//! policy. The Tauri wrappers are in `commands.rs`; the vault itself is read and written
+//! policy. The Tauri wrappers are in `commands/audit.rs`; the vault itself is read and written
 //! through [`VaultService`].
 
 use rm_vault::audit::{self, AuditEntry, AuditPolicy, MIN_AGE_DAYS, MIN_ENTRIES};
