@@ -15,6 +15,7 @@
     "check:workflows": "node scripts/check-workflows.mjs .github/workflows",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "release:mac": "bash scripts/release-macos.sh",
+    "release:linux": "bash scripts/release-linux.sh",
     "release:sign": "cargo run --release -p rak-sign -- sign",
     "release:finish": "node scripts/release-finish.mjs",
     "translations": "node scripts/translations-table.mjs"

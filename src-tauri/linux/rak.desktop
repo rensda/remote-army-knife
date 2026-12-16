@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Remote access client
+Comment=SSH, Telnet, SCP/SFTP, RDP, VNC and serial in one app, with an encrypted vault
+Keywords=SSH;Telnet;SFTP;SCP;RDP;VNC;Serial;Remote;Terminal;
+Categories=Network;RemoteAccess;
+Exec={{exec}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Terminal=false
+StartupNotify=true
