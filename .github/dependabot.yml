@@ -11,7 +11,17 @@ updates:
     # excluded and updated by hand together with the patches (see third_party/patched/README.md).
     # windows-core has to stay on the version webview2-com (and so Tauri) uses; a newer 0.x
     # line does not compile with it (0.100 and 0.101 were tried, PR #28). Patch updates stay.
+    # picky-krb and ironrdp-displaycontrol stay on the versions sspi and ironrdp-session use
+    # (deny.toml refuses a second version): bump them together with those by hand.
     ignore:
+      - dependency-name: "picky-krb"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "ironrdp-displaycontrol"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
       - dependency-name: "sspi"
       - dependency-name: "picky"
       - dependency-name: "winscard"

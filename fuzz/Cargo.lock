@@ -2553,7 +2553,7 @@ dependencies = [
  "ironrdp-svc",
  "picky",
  "picky-asn1-der",
- "picky-asn1-x509 0.15.6",
+ "picky-asn1-x509",
  "rand 0.9.5",
  "serde_json",
  "sspi",
@@ -2575,19 +2575,6 @@ name = "ironrdp-displaycontrol"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2df22ebcea939c428e31f8e920cb7fe25d342fa63a445f64d185dedf0072d5a"
-dependencies = [
- "ironrdp-core",
- "ironrdp-dvc",
- "ironrdp-pdu",
- "ironrdp-svc",
- "tracing",
-]
-
-[[package]]
-name = "ironrdp-displaycontrol"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f8a64e2260754509baf37a45c952839283ee1c0aa49250a31b28fb535a43f12"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -2705,7 +2692,7 @@ checksum = "962ae82b680b3e60ad2f847f74a2b94af3330aa7a146cdb1c2be13420afa8493"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
- "ironrdp-displaycontrol 0.10.0",
+ "ironrdp-displaycontrol",
  "ironrdp-dvc",
  "ironrdp-egfx",
  "ironrdp-error",
@@ -3952,7 +3939,7 @@ dependencies = [
  "pbkdf2",
  "picky-asn1",
  "picky-asn1-der",
- "picky-asn1-x509 0.15.6",
+ "picky-asn1-x509",
  "pkcs1 0.8.0",
  "rand 0.10.4",
  "rand_core 0.10.1",
@@ -4010,19 +3997,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "picky-asn1-x509"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74af6f21c13ea47a62edc5a32b3946b33d14ef0936f9632f28e35305c587f786"
-dependencies = [
- "base64 0.23.1",
- "oid",
- "picky-asn1",
- "picky-asn1-der",
- "serde",
-]
-
-[[package]]
 name = "picky-krb"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4041,35 +4015,7 @@ dependencies = [
  "pbkdf2",
  "picky-asn1",
  "picky-asn1-der",
- "picky-asn1-x509 0.15.6",
- "rand 0.10.4",
- "rand_core 0.10.1",
- "serde",
- "sha1",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "picky-krb"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ecfbcdb82e815ca88758119a2fca5b5ff651e5dd3885eef35c88dcf713435c7"
-dependencies = [
- "aes",
- "block-padding",
- "byteorder",
- "cbc",
- "cipher",
- "crypto-bigint",
- "des",
- "hmac 0.13.0",
- "inout",
- "oid",
- "pbkdf2",
- "picky-asn1",
- "picky-asn1-der",
- "picky-asn1-x509 0.16.1",
+ "picky-asn1-x509",
  "rand 0.10.4",
  "rand_core 0.10.1",
  "serde",
@@ -4492,7 +4438,7 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
- "ironrdp-displaycontrol 0.11.0",
+ "ironrdp-displaycontrol",
  "ironrdp-dvc",
  "ironrdp-graphics",
  "ironrdp-input",
@@ -4508,7 +4454,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "picky-asn1-der",
- "picky-krb 0.13.3",
+ "picky-krb",
  "quick-xml",
  "rand_core 0.9.5",
  "reqwest",
@@ -5553,8 +5499,8 @@ dependencies = [
  "picky",
  "picky-asn1",
  "picky-asn1-der",
- "picky-asn1-x509 0.15.6",
- "picky-krb 0.12.4",
+ "picky-asn1-x509",
+ "picky-krb",
  "pkcs1 0.8.0",
  "rand 0.10.4",
  "rand_core 0.10.1",
@@ -7223,7 +7169,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "picky",
- "picky-asn1-x509 0.15.6",
+ "picky-asn1-x509",
  "rsa",
  "sha1",
  "time",
