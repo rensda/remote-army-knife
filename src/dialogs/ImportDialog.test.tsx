@@ -12,8 +12,10 @@ import it from "../locales/it.json";
 import type { ImportPreview } from "../types";
 import importRs from "../../src-tauri/src/import.rs?raw";
 import parseRs from "../../src-tauri/src/sessions_xml/parse.rs?raw";
-import serviceRs from "../../src-tauri/src/service.rs?raw";
 import commandsRs from "../../src-tauri/src/commands.rs?raw";
+
+// The vault service, split into modules by area.
+const serviceRs = import.meta.glob<string>("../../src-tauri/src/service/*.rs", { query: "?raw", import: "default", eager: true });
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
@@ -171,7 +173,7 @@ test("every import code the core can return has a string in all five languages",
     for (const m of src.matchAll(call)) keys.add(`import.${m[1] === "warn" ? "warning" : "error"}.${m[2]}`);
     for (const m of src.matchAll(/Err\(\("([a-z_]+)"/g)) keys.add(`import.error.${m[1]}`);
   }
-  for (const src of [serviceRs, commandsRs]) {
+  for (const src of [...Object.values(serviceRs), commandsRs]) {
     for (const m of src.matchAll(/"import\.([a-z_]+)"/g)) keys.add(`errors.import.${m[1]}`);
   }
   expect(keys.size).toBeGreaterThan(20);
