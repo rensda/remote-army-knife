@@ -32,7 +32,8 @@
       "backup_foreign": "Diese Sicherung gehört zu einem anderen Tresor.",
       "format4_question": "Der Tresor muss auf das Format von RAK 1.5 umgestellt werden, bevor diese Änderung gespeichert werden kann.",
       "format5_question": "Der Tresor muss auf das Format von RAK 1.6 umgestellt werden, bevor diese Änderung gespeichert werden kann.",
-      "changed_meanwhile": "Der Tresor wurde geöffnet, gesperrt oder geändert, während das Passwort geprüft wurde. Bitte versuchen Sie es noch einmal."
+      "changed_meanwhile": "Der Tresor wurde geöffnet, gesperrt oder geändert, während das Passwort geprüft wurde. Bitte versuchen Sie es noch einmal.",
+      "settings_reset_unconfirmed": "Bitte bestätigen Sie zuerst den Hinweis zu den zurückgesetzten Einstellungen."
     },
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
@@ -166,6 +167,12 @@
     "last_opened": "Zuletzt geöffnet auf {{host}} am {{time}}.",
     "recovery": "Änderungen, die vor dem letzten Sperren nicht gespeichert werden konnten, liegen in einer Kopie, die sich mit demselben Passwort öffnen lässt: {{path}}",
     "recovery_dismiss": "Ausblenden",
+    "settings_reset_damaged": "Die Einstellungen von RAK auf diesem PC (settings.json) waren beschädigt und wurden zurückgesetzt.",
+    "settings_reset_entries": "Einige Einträge in den Einstellungen von RAK auf diesem PC (settings.json) waren nicht lesbar und wurden entfernt.",
+    "settings_reset_unreadable": "Die Einstellungen von RAK auf diesem PC (settings.json) konnten nicht gelesen werden. Bis zum nächsten Start arbeitet RAK ohne sie und speichert keine Einstellungen.",
+    "settings_reset_effect": "Damit sind der Rollback-Schutz und die auf diesem PC bestätigten Verbindungsziele zurückgesetzt. Beim nächsten Öffnen eines betroffenen Tresors werden sein aktueller Stand und die Ziele seiner Sessions ungeprüft übernommen. Wenn Sie vermuten, dass jemand die Tresor-Datei verändert hat, klären Sie das vor dem Öffnen mit Ihrem Team.",
+    "settings_reset_copy": "Eine Kopie der Datei, wie sie gelesen wurde, liegt hier: {{path}}",
+    "settings_reset_ack": "Verstanden",
     "update_now": "Jetzt aktualisieren…"
   },
   "create": {

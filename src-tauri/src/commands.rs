@@ -617,6 +617,13 @@ pub fn vault_recovery_dismiss(state: State<'_, AppState>) {
     state.svc().recovery_dismiss();
 }
 
+/// The user read that `settings.json` could not be read and this PC's rollback protection and
+/// confirmed targets were reset: vaults open again.
+#[tauri::command(async)]
+pub fn settings_reset_acknowledge(state: State<'_, AppState>) {
+    state.svc().settings_reset_acknowledge();
+}
+
 #[tauri::command(async)]
 pub fn vault_save(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     saving(&app, &state, |svc| svc.vault_save())

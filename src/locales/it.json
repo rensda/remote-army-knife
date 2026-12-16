@@ -32,7 +32,8 @@
       "backup_foreign": "Questo backup appartiene a un'altra cassaforte.",
       "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica.",
       "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica.",
-      "changed_meanwhile": "La cassaforte è stata aperta, bloccata o modificata mentre veniva verificata la password. Riprovare."
+      "changed_meanwhile": "La cassaforte è stata aperta, bloccata o modificata mentre veniva verificata la password. Riprova.",
+      "settings_reset_unconfirmed": "Conferma prima l'avviso sulle impostazioni reimpostate."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -166,6 +167,12 @@
     "last_opened": "Ultima apertura su {{host}} il {{time}}.",
     "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia che si apre con la stessa password: {{path}}",
     "recovery_dismiss": "Nascondi",
+    "settings_reset_damaged": "Le impostazioni di RAK su questo PC (settings.json) erano danneggiate e sono state reimpostate.",
+    "settings_reset_entries": "Alcune voci delle impostazioni di RAK su questo PC (settings.json) non erano leggibili e sono state rimosse.",
+    "settings_reset_unreadable": "Non è stato possibile leggere le impostazioni di RAK su questo PC (settings.json). Fino al prossimo avvio RAK funziona senza di esse e non salva alcuna impostazione.",
+    "settings_reset_effect": "In questo modo la protezione dal ripristino di versioni precedenti e le destinazioni di connessione confermate su questo PC sono reimpostate. Alla prossima apertura di una cassaforte interessata, il suo stato attuale e le destinazioni delle sue sessioni vengono accettati senza verifica. Se sospetti che qualcuno abbia modificato il file della cassaforte, verificalo con il tuo team prima di aprirla.",
+    "settings_reset_copy": "Una copia del file così come è stato letto si trova qui: {{path}}",
+    "settings_reset_ack": "Ho capito",
     "update_now": "Aggiorna ora…"
   },
   "create": {

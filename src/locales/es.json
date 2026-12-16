@@ -32,7 +32,8 @@
       "backup_foreign": "Esta copia de seguridad pertenece a otra bóveda.",
       "format4_question": "La bóveda debe convertirse al formato de RAK 1.5 antes de poder guardar este cambio.",
       "format5_question": "La bóveda debe convertirse al formato de RAK 1.6 antes de poder guardar este cambio.",
-      "changed_meanwhile": "La bóveda se abrió, se bloqueó o cambió mientras se comprobaba la contraseña. Inténtelo de nuevo."
+      "changed_meanwhile": "La bóveda se abrió, se bloqueó o cambió mientras se comprobaba la contraseña. Inténtelo de nuevo.",
+      "settings_reset_unconfirmed": "Confirme primero el aviso sobre la configuración restablecida."
     },
     "session": {
       "not_found": "La sesión ya no existe.",
@@ -166,6 +167,12 @@
     "last_opened": "Abierta por última vez en {{host}} el {{time}}.",
     "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia que se abre con la misma contraseña: {{path}}",
     "recovery_dismiss": "Ocultar",
+    "settings_reset_damaged": "La configuración de RAK en este PC (settings.json) estaba dañada y se ha restablecido.",
+    "settings_reset_entries": "Algunas entradas de la configuración de RAK en este PC (settings.json) no se pudieron leer y se eliminaron.",
+    "settings_reset_unreadable": "No se pudo leer la configuración de RAK en este PC (settings.json). Hasta el próximo inicio, RAK funciona sin ella y no guarda ninguna configuración.",
+    "settings_reset_effect": "Con ello se restablecen la protección contra reversiones y los destinos de conexión confirmados en este PC. La próxima vez que abra una bóveda afectada, su estado actual y los destinos de sus sesiones se aceptarán sin comprobación. Si sospecha que alguien ha modificado el archivo de la bóveda, consúltelo con su equipo antes de abrirla.",
+    "settings_reset_copy": "Se conserva una copia del archivo tal como se leyó en: {{path}}",
+    "settings_reset_ack": "Entendido",
     "update_now": "Actualizar ahora…"
   },
   "create": {

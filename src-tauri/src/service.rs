@@ -1322,8 +1322,26 @@ impl VaultService {
                 recovery: self.recovery_path(),
                 unsaved: self.unsaved,
                 audit_warning: self.audit_warning.clone(),
+                settings_reset: self.settings.settings_reset.clone(),
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false, audit_warning: None },
+            None => VaultStatus {
+                unlocked: false,
+                path: None,
+                name: None,
+                recovery: self.recovery_path(),
+                unsaved: false,
+                audit_warning: None,
+                settings_reset: self.settings.settings_reset.clone(),
+            },
+        }
+    }
+
+    /// The user saw that the settings could not be read and their protection was reset
+    /// ([`Settings::settings_reset`]): vaults open again, each one this PC has no mark for as
+    /// a first contact. Kept in the settings, if they can be written.
+    pub fn settings_reset_acknowledge(&mut self) {
+        if self.settings.settings_reset.take().is_some() {
+            let _ = self.settings.save(&self.data_dir);
         }
     }
 
@@ -1394,6 +1412,11 @@ impl VaultService {
 
     fn open_begin(&mut self, canonical: &str) -> Res<OpenPlan> {
         self.vault_lock();
+        // Without its marks and confirmed targets this PC would take the file and its targets
+        // as they are, without a word: the user acknowledges that first.
+        if self.settings.settings_reset.is_some() {
+            return Err(CommandError::new("vault.settings_reset_unconfirmed"));
+        }
         Ok(OpenPlan { mark: self.settings.mark_for_path(canonical), delay: backoff(self.failed_attempts), epoch: self.epoch })
     }
 
@@ -3327,6 +3350,8 @@ impl VaultService {
         settings.tree_collapsed = self.settings.tree_collapsed.clone();
         // A file that could not be read is not replaced by the UI's copy either: `vault.io`.
         settings.unreadable = self.settings.unreadable;
+        // Only the user's acknowledgement ends the notice (`settings_reset_acknowledge`).
+        settings.settings_reset = self.settings.settings_reset.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -4611,6 +4636,8 @@ mod tests {
         svc.vault_create(&f.path(), "master").unwrap();
         svc.session_save(ssh("web")).unwrap();
         svc.vault_lock();
+        assert_eq!(svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.settings_reset_unconfirmed");
+        svc.settings_reset_acknowledge();
         svc.vault_open(&f.path(), "master").unwrap();
         assert_eq!(svc.tree().unwrap().sessions.len(), 1);
         assert_eq!(fs::read_to_string(&file).unwrap(), kept, "create, save, lock and open do not replace it");
@@ -4619,6 +4646,43 @@ mod tests {
         from_ui.language = Some("de".into());
         assert_eq!(svc.settings_set(from_ui).unwrap_err().code, "vault.io");
         assert_eq!(fs::read_to_string(&file).unwrap(), kept);
+    }
+
+    #[test]
+    fn damaged_settings_are_reported_and_a_vault_opens_only_after_acknowledging() {
+        let mut f = team();
+        let p = f.path();
+        f.svc.vault_lock();
+        let settings = f.data_dir.join("settings.json");
+        let damaged = fs::read(&settings).unwrap()[..20].to_vec();
+        fs::write(&settings, &damaged).unwrap();
+
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        let reset = svc.vault_status().settings_reset.expect("reported while locked");
+        assert_eq!(reset.kind, crate::settings::ResetKind::Damaged);
+        assert_eq!(fs::read(reset.copy.as_ref().unwrap()).unwrap(), damaged, "the file as read is kept");
+        // The UI's copy of the settings does not end the notice.
+        svc.settings_set(svc.settings_get()).unwrap();
+        let e = svc.vault_open(&p, "master").unwrap_err();
+        assert_eq!(e.code, "vault.settings_reset_unconfirmed");
+        assert_eq!(svc.failed_attempts(), 0);
+        // A restart before acknowledging shows it again.
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        assert_eq!(svc.vault_status().settings_reset, Some(reset));
+        svc.settings_reset_acknowledge();
+        assert_eq!(svc.vault_status().settings_reset, None);
+        svc.vault_open(&p, "master").unwrap();
+        assert_eq!(VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN)).vault_status().settings_reset, None);
+    }
+
+    #[test]
+    fn a_new_vault_can_be_created_before_acknowledging() {
+        let f = fixture();
+        fs::create_dir_all(&f.data_dir).unwrap();
+        fs::write(f.data_dir.join("settings.json"), b"{kaputt").unwrap();
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        svc.vault_create(&f.path(), "master").unwrap();
+        assert!(svc.vault_status().settings_reset.is_some(), "the notice stays for the next open");
     }
 
     #[test]

@@ -297,6 +297,15 @@ export interface VaultStatus {
   unsaved?: boolean;
   /** The audit log failed its integrity check (plan 13); stays until "Hinweis gesehen". */
   auditWarning?: AuditWarning | null;
+  /** settings.json could not be read: this PC's rollback protection and confirmed targets
+   *  were reset. No vault opens until it is acknowledged; missing = none. */
+  settingsReset?: SettingsReset | null;
+}
+
+/** How settings.json failed to read, and where the file as read was kept (or null). */
+export interface SettingsReset {
+  kind: "damaged" | "entries" | "unreadable";
+  copy: string | null;
 }
 
 /** `broken`: an entry does not match its hash or predecessor; `markMissing`: the entry this PC last saw is gone or changed. */

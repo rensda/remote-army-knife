@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-reset-acknowledge"
+description = "Enables the settings_reset_acknowledge command without any pre-configured scope."
+commands.allow = ["settings_reset_acknowledge"]
+
+[[permission]]
+identifier = "deny-settings-reset-acknowledge"
+description = "Denies the settings_reset_acknowledge command without any pre-configured scope."
+commands.deny = ["settings_reset_acknowledge"]
