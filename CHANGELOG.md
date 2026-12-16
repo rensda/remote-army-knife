@@ -6,6 +6,8 @@
 
 - Trusting a new SSH host key (terminal, SFTP/SCP, VNC tunnel) or a new or changed RDP/Hyper-V certificate is now asked only in a window of RAK itself, showing host, port, key type and the whole fingerprint. The question in the page is gone, so a compromised page can no longer accept an unknown host key or certificate. Only one such window is open at a time, and while RAK is locked nothing is trusted. Like RAK's other own confirmations, the window is in German and English.
 
+- The content security policy no longer allows inline styles (`style-src 'self'`); terminal colours and fonts keep working.
+
 ### Fixed
 
 - The window for a changed RDP certificate showed the fingerprints cut short; it now shows them whole.
