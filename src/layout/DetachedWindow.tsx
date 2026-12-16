@@ -35,7 +35,11 @@ export default function DetachedWindow() {
 
   useEffect(() => {
     const stopTracking = installActivityTracking();
-    const refresh = () => useVault.getState().refresh().catch(() => {});
+    const refresh = () =>
+      useVault
+        .getState()
+        .refresh()
+        .catch(() => {});
     void refresh();
     // A colleague's save and the save-problem dialogs reach this window too (a zoom saved
     // here can ask the team-upgrade question); locking closes such a dialog.
@@ -90,7 +94,10 @@ export default function DetachedWindow() {
 
   // The last tab closed: the window has nothing left to show.
   useEffect(() => {
-    if (opened && tabs.tabs.length === 0) getCurrentWindow().close().catch(() => {});
+    if (opened && tabs.tabs.length === 0)
+      getCurrentWindow()
+        .close()
+        .catch(() => {});
   }, [opened, tabs.tabs.length]);
 
   const locked = !status.unlocked;

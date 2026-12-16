@@ -112,9 +112,7 @@ export default function PingTab({ tab }: { tab: Tab }) {
   const who = [name.current ?? target?.host, h.ip].filter(Boolean).join(" · ");
 
   const lostText =
-    h.sent === 0
-      ? "0"
-      : `${h.lost} · ${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format((h.lost / h.sent) * 100)} %`;
+    h.sent === 0 ? "0" : `${h.lost} · ${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format((h.lost / h.sent) * 100)} %`;
   const tiles: [string, string][] = [
     [t("ping.sent"), String(h.sent)],
     [t("ping.lost"), lostText],

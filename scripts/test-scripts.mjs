@@ -121,8 +121,15 @@ if (posixBash()) {
 // --- SBOM cleanup ------------------------------------------------------------
 // The per-member sbom-rust.json must be removed under crates/ AND tools/ (rak-sign),
 // else the next release fails with "working tree not clean".
-for (const [file, cmd] of [["release.ps1", "Get-ChildItem"], ["release-macos.sh", "find"], ["release-linux.sh", "find"]]) {
-  const line = readFileSync(join("scripts", file), "utf8").split("\n").find((l) => l.includes(cmd) && l.includes("sbom-rust.json")) ?? "";
+for (const [file, cmd] of [
+  ["release.ps1", "Get-ChildItem"],
+  ["release-macos.sh", "find"],
+  ["release-linux.sh", "find"],
+]) {
+  const line =
+    readFileSync(join("scripts", file), "utf8")
+      .split("\n")
+      .find((l) => l.includes(cmd) && l.includes("sbom-rust.json")) ?? "";
   const ok = /\bcrates\b/.test(line) && /\btools\b/.test(line);
   console.log(`${ok ? "ok  " : "FAIL"} ${file} SBOM cleanup covers crates and tools`);
   if (!ok) failed++;

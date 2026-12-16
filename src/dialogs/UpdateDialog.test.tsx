@@ -140,7 +140,14 @@ test("opened_with_an_event_payload_it_does_not_check_again", async () => {
 });
 
 test("setting_toggles_start_check", async () => {
-  const settings = { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true, updateCheckOnStart: true, updateLastCheckMs: 5 };
+  const settings = {
+    language: null,
+    recentVaults: [],
+    autolockMinutes: 15,
+    copyOnSelect: true,
+    updateCheckOnStart: true,
+    updateLastCheckMs: 5,
+  };
   useVault.setState({ settings });
   render(<SettingsDialog onClose={() => {}} />);
   const box = screen.getByRole("switch", { name: /Check for updates on start/ });

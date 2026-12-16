@@ -23,9 +23,7 @@ export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts
   if (locked || !prompt || !tab) return null;
   switch (prompt.type) {
     case "credentials":
-      return (
-        <CredentialDialog key={prompt.promptId} event={prompt} title={tab.title} sharedEntry={sharedEntry} onDone={() => {}} />
-      );
+      return <CredentialDialog key={prompt.promptId} event={prompt} title={tab.title} sharedEntry={sharedEntry} onDone={() => {}} />;
     case "transferConflict":
       return <TransferConflictDialog key={prompt.promptId} event={prompt} />;
     case "hostKeyChanged":

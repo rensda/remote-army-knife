@@ -78,9 +78,7 @@ test("recording_dot_on_the_tab", () => {
 
 test("a ping tab shows the PING badge and its last time", () => {
   useTabs.setState({
-    tabs: [
-      { id: "p", sessionId: "s1", protocol: "ssh", kind: "ping", title: "Ping: web01", state: "connected", info: { pingMs: 2 } },
-    ],
+    tabs: [{ id: "p", sessionId: "s1", protocol: "ssh", kind: "ping", title: "Ping: web01", state: "connected", info: { pingMs: 2 } }],
     activeId: "p",
   });
   render(<TabBar onNewTab={() => {}} />);

@@ -18,7 +18,10 @@ export function changelogSection(text, version) {
   if (start < 0) throw new Error(`CHANGELOG has no section "## ${version}"`);
   let end = lines.findIndex((l, i) => i > start && isHeading(l));
   if (end < 0) end = lines.length;
-  const body = lines.slice(start + 1, end).join("\n").trim();
+  const body = lines
+    .slice(start + 1, end)
+    .join("\n")
+    .trim();
   if (!body) throw new Error(`CHANGELOG section "## ${version}" is empty`);
   return body;
 }

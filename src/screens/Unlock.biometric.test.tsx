@@ -62,7 +62,9 @@ test("a changed master password removes the button and says why", async () => {
   vi.mocked(api.biometricUnlock).mockRejectedValueOnce(new ApiError("biometric.stale"));
   const { onUnlocked, user } = setup(hello);
   await user.click(await screen.findByRole("button", { name: "Unlock with Windows Hello" }));
-  expect(await screen.findByText(/master password of this vault has changed, so Windows Hello unlock was turned off/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/master password of this vault has changed, so Windows Hello unlock was turned off/),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Unlock with Windows Hello" })).toBeNull();
   expect(onUnlocked).not.toHaveBeenCalled();
 });

@@ -19,9 +19,7 @@ const SHORTCUT_BY_ID: Record<string, string> = {
 };
 
 /** True for the keys the native menu owns: Cmd+L, Cmd+Shift+B, Cmd+, (no Ctrl, no Alt). */
-export function isAppShortcut(
-  e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key">,
-): boolean {
+export function isAppShortcut(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key">): boolean {
   if (!e.metaKey || e.ctrlKey || e.altKey) return false;
   const k = e.key.toLowerCase();
   if (k === "l" || k === ",") return !e.shiftKey;
@@ -42,12 +40,7 @@ interface Opts {
 
 const langCode = (lang: string) => lang.slice(0, 2).toLowerCase();
 
-function itemEntry(
-  id: string,
-  label: string,
-  enabled: boolean,
-  checked?: boolean,
-): MenuEntry {
+function itemEntry(id: string, label: string, enabled: boolean, checked?: boolean): MenuEntry {
   const e: MenuEntry = { kind: "item", id, label, enabled };
   if (checked !== undefined) e.checked = checked;
   const shortcut = SHORTCUT_BY_ID[id];
@@ -55,10 +48,7 @@ function itemEntry(
   return e;
 }
 
-export function toAppMenuModel(
-  menus: MenuDef[],
-  o: Opts & { dialogOpen: boolean },
-): Built {
+export function toAppMenuModel(menus: MenuDef[], o: Opts & { dialogOpen: boolean }): Built {
   const handlers: Handlers = new Map();
   const entryOf = (it: MenuDef["items"][number]): MenuEntry | null => {
     if (!it.id) return null;
@@ -114,10 +104,7 @@ export function lockedAppMenu(
     handlers.set(id, fn);
     return itemEntry(id, label, true);
   };
-  const app = [
-    add("app.about", o.t("menu.about"), o.onAbout),
-    add("app.updates", o.t("menu.check_updates"), o.onUpdates),
-  ];
+  const app = [add("app.about", o.t("menu.about"), o.onAbout), add("app.updates", o.t("menu.check_updates"), o.onUpdates)];
   const entries: MenuEntry[] = [];
   if (o.onNewVault) entries.push(add("file.new_vault", o.t("menu.new_vault"), o.onNewVault));
   if (o.onOpenVault) entries.push(add("file.open_vault", o.t("menu.open_vault"), o.onOpenVault));

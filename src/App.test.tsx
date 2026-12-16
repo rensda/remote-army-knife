@@ -118,7 +118,8 @@ describe("native Mac menu", () => {
 
   test("an_open_dialog_disables_the_locked_model_until_it_closes", async () => {
     const un = await lockedWelcome();
-    const allOff = () => [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
+    const allOff = () =>
+      [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
     click("app.about");
     await screen.findByRole("dialog", { name: /About/ });
     await waitFor(() => expect(allOff()).toBe(true));
@@ -136,7 +137,8 @@ describe("native Mac menu", () => {
     useTabs.setState({ tabs: [], activeId: null });
     useVault.setState({ settings: null });
     render(<App />);
-    const allOff = () => [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
+    const allOff = () =>
+      [...lastModel().app, ...lastModel().menus.flatMap((m) => m.entries)].every((e) => e.kind !== "item" || !e.enabled);
     await screen.findByText("Unlock vault");
     await waitFor(() => expect(api.appMenuSet).toHaveBeenCalled());
     expect(allOff()).toBe(false);

@@ -9,7 +9,6 @@ vi.mock("../api", async (orig) => {
   return { ...real, api: { ...real.api, vaultCreate: vi.fn(), vaultPickNew: vi.fn(async () => "D:/x/new.rmvault") } };
 });
 
-
 const STRONG = "correct horse battery staple 42!";
 
 function setup() {

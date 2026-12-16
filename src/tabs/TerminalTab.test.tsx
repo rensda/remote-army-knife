@@ -89,8 +89,18 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
-vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { findNext() {} findPrevious() {} clearDecorations() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    findNext() {}
+    findPrevious() {}
+    clearDecorations() {}
+  },
+}));
 vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: class {
     constructor(handler: (e: MouseEvent, uri: string) => void) {
@@ -366,7 +376,15 @@ test("ctrl_0_resets_to_the_session_size", async () => {
   expect(screenState.term!.options.fontSize).toBe(16);
   let handled!: boolean;
   act(() => {
-    handled = screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+    handled = screenState.key!({
+      type: "keydown",
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      key: "0",
+      code: "Digit0",
+    } as KeyboardEvent);
   });
   expect(handled).toBe(false);
   expect(screenState.term!.options.fontSize).toBe(14);
@@ -393,7 +411,15 @@ test("save_font_size_command_stores_it_in_the_session", async () => {
   // Ctrl+0 now goes back to the saved size
   act(() => {
     wheel(true, -100);
-    screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+    screenState.key!({
+      type: "keydown",
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      key: "0",
+      code: "Digit0",
+    } as KeyboardEvent);
   });
   expect(screenState.term!.options.fontSize).toBe(15);
 });
@@ -430,7 +456,15 @@ test("personal_font_size_wins", async () => {
   expect(screenState.term!.options.fontSize).toBe(19);
   // Ctrl+0: back to the personal size, not the session default
   act(() => {
-    screenState.key!({ type: "keydown", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: "0", code: "Digit0" } as KeyboardEvent);
+    screenState.key!({
+      type: "keydown",
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      key: "0",
+      code: "Digit0",
+    } as KeyboardEvent);
   });
   expect(screenState.term!.options.fontSize).toBe(18);
 });
@@ -550,8 +584,24 @@ describe("clipboard keys", () => {
 // ----- M5: stored secrets only to targets this PC confirmed -----
 const change = (over: Partial<NonNullable<ApiError["targetChange"]>> = {}) => ({
   by: "kollege@pc2",
-  old: { host: "10.0.0.5", port: 22, username: "admin", protocol: "ssh" as const, secretKind: "credential" as const, secretName: "Domain-Admin", tunnelName: null },
-  new: { host: "evil.example", port: 2222, username: "admin", protocol: "ssh" as const, secretKind: "credential" as const, secretName: "Domain-Admin", tunnelName: "Jump" },
+  old: {
+    host: "10.0.0.5",
+    port: 22,
+    username: "admin",
+    protocol: "ssh" as const,
+    secretKind: "credential" as const,
+    secretName: "Domain-Admin",
+    tunnelName: null,
+  },
+  new: {
+    host: "evil.example",
+    port: 2222,
+    username: "admin",
+    protocol: "ssh" as const,
+    secretKind: "credential" as const,
+    secretName: "Domain-Admin",
+    tunnelName: "Jump",
+  },
   token: "tok-1",
   ...over,
 });
@@ -696,11 +746,9 @@ test("colleague_text_is_neutralised_in_the_dialog", async () => {
 
 // ----- serial -----------------------------------------------------------------------------
 
-const serialDetail = (over: Partial<SessionDetail> = {}) =>
-  detail({ protocol: "serial", host: "", port: 0, username: null, ...over });
+const serialDetail = (over: Partial<SessionDetail> = {}) => detail({ protocol: "serial", host: "", port: 0, username: null, ...over });
 const openSerial = () => open({ protocol: "serial", title: "console" });
-const serialEvents = () =>
-  (vi.mocked(api.serialConnect).mock.calls.at(-1)![0].events as unknown as { onmessage: (e: SshEvent) => void });
+const serialEvents = () => vi.mocked(api.serialConnect).mock.calls.at(-1)![0].events as unknown as { onmessage: (e: SshEvent) => void };
 
 test("serial tab connects with the serial commands and no insecure warning", async () => {
   vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
@@ -731,9 +779,7 @@ test("choosing a port saves it and connects", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Use port" }));
   await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
   expect(api.serialSetPort).toHaveBeenCalledWith("s1", "/dev/cu.usbserial-1");
-  expect(vi.mocked(api.serialSetPort).mock.invocationCallOrder[0]).toBeLessThan(
-    vi.mocked(api.serialConnect).mock.invocationCallOrder[1],
-  );
+  expect(vi.mocked(api.serialSetPort).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.serialConnect).mock.invocationCallOrder[1]);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 

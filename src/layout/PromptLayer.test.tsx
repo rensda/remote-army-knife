@@ -8,7 +8,16 @@ const tab = (protocol: Tab["protocol"]): Tab => ({ id: "t1", sessionId: "s1", pr
 beforeEach(() => {
   useSshPrompts.setState({
     byTab: {
-      t1: [{ type: "hostKeyChanged", host: "web01", port: 22, oldFingerprint: "SHA256:old", newFingerprint: "SHA256:new", changedBy: "kollege@pc2" }],
+      t1: [
+        {
+          type: "hostKeyChanged",
+          host: "web01",
+          port: 22,
+          oldFingerprint: "SHA256:old",
+          newFingerprint: "SHA256:new",
+          changedBy: "kollege@pc2",
+        },
+      ],
     },
   });
 });

@@ -35,7 +35,14 @@ vi.mock("../api", async (orig) => {
       buildInfo: vi.fn(async () => ({ testBuild: false })),
       credentialsList: vi.fn(async () => []),
       appMenuSet: vi.fn(async () => {}),
-      updateCheck: vi.fn(async () => ({ status: "upToDate", current: "1.3.0", version: null, released: null, notes: null, action: null })),
+      updateCheck: vi.fn(async () => ({
+        status: "upToDate",
+        current: "1.3.0",
+        version: null,
+        released: null,
+        notes: null,
+        action: null,
+      })),
       credentialMergeCandidates: vi.fn(async () => []),
       openTabWindow: vi.fn(async () => {}),
       sessionSetFavorite: vi.fn(async () => {}),
@@ -50,7 +57,14 @@ vi.mock("../api", async (orig) => {
       vaultRestoreCancel: vi.fn(async () => {}),
       sessionsExport: vi.fn(async () => {}),
       sessionsImportPreview: vi.fn(async () => ({
-        created: 1, changed: 0, deleted: [], unchanged: 0, changes: [], warnings: [], errors: [], token: "t",
+        created: 1,
+        changed: 0,
+        deleted: [],
+        unchanged: 0,
+        changes: [],
+        warnings: [],
+        errors: [],
+        token: "t",
       })),
     },
   };
@@ -173,7 +187,17 @@ test("session_menu_connects_in_a_new_window_without_a_tab_here", async () => {
     tree: {
       folders: [],
       sessions: [
-        { id: "s1", folderId: null, name: "Testserver", protocol: "rdp", host: "dc01", port: 3389, username: "admin", favorite: false, authKind: "password" },
+        {
+          id: "s1",
+          folderId: null,
+          name: "Testserver",
+          protocol: "rdp",
+          host: "dc01",
+          port: 3389,
+          username: "admin",
+          favorite: false,
+          authKind: "password",
+        },
       ],
     },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
@@ -192,7 +216,18 @@ function ownWindowSession() {
     tree: {
       folders: [],
       sessions: [
-        { id: "s2", folderId: null, name: "Jumphost", protocol: "rdp", host: "jh", port: 3389, username: "root", favorite: false, authKind: "password", openInWindow: true },
+        {
+          id: "s2",
+          folderId: null,
+          name: "Jumphost",
+          protocol: "rdp",
+          host: "jh",
+          port: 3389,
+          username: "root",
+          favorite: false,
+          authKind: "password",
+          openInWindow: true,
+        },
       ],
     },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
@@ -262,7 +297,17 @@ test("favorite_toggle_uses_the_personal_command", async () => {
     tree: {
       folders: [],
       sessions: [
-        { id: "s1", folderId: null, name: "Testserver", protocol: "rdp", host: "dc01", port: 3389, username: "admin", favorite: false, authKind: "password" },
+        {
+          id: "s1",
+          folderId: null,
+          name: "Testserver",
+          protocol: "rdp",
+          host: "dc01",
+          port: 3389,
+          username: "admin",
+          favorite: false,
+          authKind: "password",
+        },
       ],
     },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
@@ -324,8 +369,28 @@ function twoOfEach() {
         { id: "f2", parentId: null, name: "Zwei" },
       ],
       sessions: [
-        { id: "s1", folderId: null, name: "Alpha", protocol: "ssh", host: "a", port: 22, username: "u", favorite: false, authKind: "password" },
-        { id: "s2", folderId: null, name: "Bravo", protocol: "ssh", host: "b", port: 22, username: "u", favorite: false, authKind: "password" },
+        {
+          id: "s1",
+          folderId: null,
+          name: "Alpha",
+          protocol: "ssh",
+          host: "a",
+          port: 22,
+          username: "u",
+          favorite: false,
+          authKind: "password",
+        },
+        {
+          id: "s2",
+          folderId: null,
+          name: "Bravo",
+          protocol: "ssh",
+          host: "b",
+          port: 22,
+          username: "u",
+          favorite: false,
+          authKind: "password",
+        },
       ],
     },
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
@@ -402,7 +467,7 @@ test("help_menu_opens_the_update_dialog_and_checks_manually", async () => {
   expect(await screen.findByText("RAK is up to date (version 1.3.0).")).toBeInTheDocument();
 });
 
-test("\"Symbol und Farbe…\" saves the picked keys", async () => {
+test('"Symbol und Farbe…" saves the picked keys', async () => {
   twoOfEach();
   const save = vi.spyOn(api, "folderSave").mockResolvedValue("f2");
   fireEvent.contextMenu(screen.getByText(/Zwei/));
@@ -494,8 +559,7 @@ function withFolder(path: string) {
     settings: { language: null, recentVaults: [], autolockMinutes: 15, copyOnSelect: true },
   });
 }
-const collapseProd = () =>
-  fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
+const collapseProd = () => fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
 
 describe("collapsed folders", () => {
   beforeEach(() => {
@@ -688,7 +752,9 @@ describe("native Mac menu bridge", () => {
   test("the_lock_holder_notice_sits_below_the_mac_toolbar", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
     unlock();
-    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismissLockHolder={() => {}} />);
+    const { container } = render(
+      <MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismissLockHolder={() => {}} />,
+    );
     const win = container.querySelector(".main-window")!;
     expect(win.children[0]).toHaveClass("mac-toolbar");
     expect(win.children[1]).toHaveTextContent("OFFICE-PC");
@@ -697,7 +763,13 @@ describe("native Mac menu bridge", () => {
   test("on_windows_the_lock_holder_notice_follows_the_menubar_and_dismisses", async () => {
     unlock();
     const onDismiss = vi.fn();
-    const { container } = render(<MainWindow {...mainProps} lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }} onDismissLockHolder={onDismiss} />);
+    const { container } = render(
+      <MainWindow
+        {...mainProps}
+        lockHolder={{ host: "OFFICE-PC", pid: 4242, state: "open", at: null }}
+        onDismissLockHolder={onDismiss}
+      />,
+    );
     const win = container.querySelector(".main-window")!;
     expect(win.children[0]).toHaveAttribute("role", "menubar");
     expect(win.children[1]).toHaveTextContent("OFFICE-PC");

@@ -180,7 +180,8 @@ test("every import code the core can return has a string in all five languages",
     for (const m of src.matchAll(/"import\.([a-z_]+)"/g)) keys.add(`errors.import.${m[1]}`);
   }
   expect(keys.size).toBeGreaterThan(20);
-  const look = (o: unknown, path: string) => path.split(".").reduce<unknown>((a, k) => (a as Record<string, unknown> | undefined)?.[k], o);
+  const look = (o: unknown, path: string) =>
+    path.split(".").reduce<unknown>((a, k) => (a as Record<string, unknown> | undefined)?.[k], o);
   for (const [name, l] of Object.entries({ en, de, fr, es, it })) {
     for (const k of keys) expect(typeof look(l, k), `${name}: ${k}`).toBe("string");
   }

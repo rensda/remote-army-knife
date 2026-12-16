@@ -7,16 +7,13 @@ import { fileURLToPath } from "node:url";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const langs = ["en", "de", "fr", "es", "it"];
 const names = { en: "English", de: "Deutsch", fr: "Français", es: "Español", it: "Italiano" };
-const data = Object.fromEntries(
-  langs.map((l) => [l, JSON.parse(fs.readFileSync(path.join(root, "src/locales", `${l}.json`), "utf8"))]),
-);
+const data = Object.fromEntries(langs.map((l) => [l, JSON.parse(fs.readFileSync(path.join(root, "src/locales", `${l}.json`), "utf8"))]));
 
 const flat = (o, prefix = "") =>
   Object.entries(o).flatMap(([k, v]) => (typeof v === "string" ? [[prefix + k, v]] : flat(v, `${prefix}${k}.`)));
 const maps = Object.fromEntries(langs.map((l) => [l, new Map(flat(data[l]))]));
 const keys = [...maps.en.keys()];
-const esc = (s) =>
-  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 const rows = keys
   .map((k) => {

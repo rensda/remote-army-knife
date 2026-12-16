@@ -18,7 +18,9 @@ test("ctrl_plus_minus_zero_are_recognised", () => {
   expect(k("0", "Digit0")).toBe(0);
   expect(k("0", "Numpad0")).toBe(0);
   expect(k("a", "KeyA")).toBeNull();
-  expect(zoomKey({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, key: "+", code: "NumpadAdd" } as KeyboardEvent)).toBeNull();
+  expect(
+    zoomKey({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, key: "+", code: "NumpadAdd" } as KeyboardEvent),
+  ).toBeNull();
   // AltGr (Ctrl+Alt) produces characters like ~ on German keyboards: not a zoom
   expect(k("~", "BracketRight", { altKey: true })).toBeNull();
 });

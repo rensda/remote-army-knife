@@ -33,7 +33,12 @@ test("changed host key offers no way to connect", async () => {
 
 test("host_key_dialog_names_the_colleague", () => {
   render(
-    <HostKeyDialog event={{ ...changed, changedBy: "kollege@pc2" }} onDone={() => {}} onOpenKnownHosts={() => {}} trustSessionId={null} />,
+    <HostKeyDialog
+      event={{ ...changed, changedBy: "kollege@pc2" }}
+      onDone={() => {}}
+      onOpenKnownHosts={() => {}}
+      trustSessionId={null}
+    />,
   );
   expect(screen.getByText("Changed in the vault by kollege@pc2.")).toBeInTheDocument();
   // no session to trust for (e.g. the tunnel of a VNC tab): no "Trust"
@@ -75,7 +80,11 @@ test("Trust asks the core for the new fingerprint and reconnects only when it sa
 test("host_is_shown_in_full_without_hidden_characters", () => {
   const host = "fileserver01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
   render(
-    <HostKeyDialog event={{ ...changed, host: `${host}\u2028\u202E`, changedBy: "kollege@pc2" }} onDone={() => {}} onOpenKnownHosts={() => {}} />,
+    <HostKeyDialog
+      event={{ ...changed, host: `${host}\u2028\u202E`, changedBy: "kollege@pc2" }}
+      onDone={() => {}}
+      onOpenKnownHosts={() => {}}
+    />,
   );
   const text = screen.getByRole("dialog").textContent ?? "";
   expect(text).toContain(`${host}:22`);

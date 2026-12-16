@@ -219,7 +219,9 @@ function main() {
   const dir = process.argv[2] ?? ".github/workflows";
   let files = [];
   try {
-    files = readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort();
+    files = readdirSync(dir)
+      .filter((n) => /\.ya?ml$/.test(n))
+      .sort();
   } catch (e) {
     console.log(`${dir}: cannot read directory (${e.code ?? e.message})`);
     process.exit(1);

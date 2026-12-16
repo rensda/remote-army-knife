@@ -1,7 +1,13 @@
 import { sortEntries } from "./sort";
 import type { Entry } from "../../types";
 
-const e = (name: string, kind: Entry["kind"] = "file", size = 0, modified: number | null = null, link: Entry["linkTargetKind"] = null): Entry => ({
+const e = (
+  name: string,
+  kind: Entry["kind"] = "file",
+  size = 0,
+  modified: number | null = null,
+  link: Entry["linkTargetKind"] = null,
+): Entry => ({
   name,
   kind,
   size,

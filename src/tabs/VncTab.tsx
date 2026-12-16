@@ -103,7 +103,13 @@ export default function VncTab({ tab }: { tab: Tab }) {
             promptId: e.promptId,
             kind: "password",
             // Mac sign-in: a user field (pre-filled, editable) before the password.
-            prompts: e.username != null ? [{ text: "", echo: true }, { text: "", echo: false }] : [{ text: "", echo: false }],
+            prompts:
+              e.username != null
+                ? [
+                    { text: "", echo: true },
+                    { text: "", echo: false },
+                  ]
+                : [{ text: "", echo: false }],
             defaults: e.username != null ? [e.username, ""] : undefined,
             attempt: e.failed + 1,
             canSave: tab.sessionId != null,

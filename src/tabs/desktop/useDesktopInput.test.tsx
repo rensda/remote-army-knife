@@ -2,7 +2,17 @@ import { useRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { META_ALONE_DELAY_MS, useDesktopInput, type DesktopInput, type InputMode } from "./useDesktopInput";
 
-function Harness({ send, mode = "characters", active = true, mac }: { send: (e: DesktopInput) => void; mode?: InputMode; active?: boolean; mac?: boolean }) {
+function Harness({
+  send,
+  mode = "characters",
+  active = true,
+  mac,
+}: {
+  send: (e: DesktopInput) => void;
+  mode?: InputMode;
+  active?: boolean;
+  mac?: boolean;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const remote = useRef({ w: 100, h: 50 });

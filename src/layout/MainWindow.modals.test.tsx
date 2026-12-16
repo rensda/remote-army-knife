@@ -41,7 +41,13 @@ vi.mock("../tabs/registry", () => {
   };
   return { tabRenderers: { ssh: Stub, sftp: Stub, telnet: Stub, rdp: Stub, vnc: Stub, serial: Stub, hyperv: Stub } };
 });
-vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
 
 const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
 const models = () => vi.mocked(api.appMenuSet).mock.calls.map((c) => c[0] as AppMenuModel);

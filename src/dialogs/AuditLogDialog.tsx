@@ -170,7 +170,11 @@ export default function AuditLogDialog({
 
   return (
     <>
-      <Modal title={recordId ? t("audit.history_title", { name: recordName ?? "" }) : t("audit.title")} onClose={policyOpen ? undefined : onClose} width={760}>
+      <Modal
+        title={recordId ? t("audit.history_title", { name: recordName ?? "" }) : t("audit.title")}
+        onClose={policyOpen ? undefined : onClose}
+        width={760}
+      >
         {warning && (
           <div role="alert" className="audit-warning">
             <p className="warn-text">{t(`audit.warning_${warning.kind}`, { seq: warning.seq })}</p>

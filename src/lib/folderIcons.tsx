@@ -66,24 +66,14 @@ const SHAPES: Record<FolderIconKey, ReactNode> = {
   home: <path d="M1.8 8L8 2.3 14.2 8M3.5 7v7h3.5v-4h2v4h3.5V7" />,
 };
 
-const isIconKey = (k: string | null | undefined): k is FolderIconKey =>
-  !!k && (FOLDER_ICON_KEYS as readonly string[]).includes(k);
-const isColorKey = (k: string | null | undefined): k is FolderColorKey =>
-  !!k && (FOLDER_COLOR_KEYS as readonly string[]).includes(k);
+const isIconKey = (k: string | null | undefined): k is FolderIconKey => !!k && (FOLDER_ICON_KEYS as readonly string[]).includes(k);
+const isColorKey = (k: string | null | undefined): k is FolderColorKey => !!k && (FOLDER_COLOR_KEYS as readonly string[]).includes(k);
 
 /**
  * A folder's symbol. An absent or unknown icon key (a newer version's) shows the plain folder;
  * an unknown colour shows none. The colour is the icon's, never the label's.
  */
-export function FolderIcon({
-  icon,
-  color,
-  size = 16,
-}: {
-  icon?: string | null;
-  color?: string | null;
-  size?: number;
-}) {
+export function FolderIcon({ icon, color, size = 16 }: { icon?: string | null; color?: string | null; size?: number }) {
   const key = isIconKey(icon) ? icon : "folder";
   const cls = `folder-icon${isColorKey(color) ? ` folder-color-${color}` : ""}`;
   return (
