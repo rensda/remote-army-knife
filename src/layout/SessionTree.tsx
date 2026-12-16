@@ -202,7 +202,6 @@ export default function SessionTree(props: Props) {
             role="treeitem"
             aria-expanded={favOpen}
             className={`tree-row folder${dropTarget === FAVORITES ? " drop" : ""}`}
-            style={{ paddingLeft: 6 }}
             data-drop="favorites"
             onDoubleClick={toggleFavorites}
             onContextMenu={(e) => e.preventDefault()}
