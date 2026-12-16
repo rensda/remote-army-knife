@@ -146,6 +146,16 @@
       "not_found": "La porta seriale non è stata trovata. Il dispositivo è collegato?",
       "busy": "La porta seriale è utilizzata da un altro programma.",
       "io": "Si è verificato un errore sulla porta seriale."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} non è attivo per questa cassaforte su questo computer.",
+      "stale": "La password principale di questa cassaforte è cambiata, quindi lo sblocco con {{method}} è stato disattivato. Sblocca con la password principale, poi riattivalo nelle impostazioni.",
+      "invalid": "Lo sblocco con {{method}} non funziona più per questa cassaforte ed è stato disattivato. Sblocca con la password principale, poi riattivalo nelle impostazioni.",
+      "canceled": "{{method}} non è stato confermato. Riprova o inserisci la password principale.",
+      "locked": "{{method}} è bloccato dopo troppi tentativi. Inserisci la password principale.",
+      "failed": "{{method}} non ha funzionato. Inserisci la password principale.",
+      "unsupported": "{{method}} non è disponibile su questo computer al momento.",
+      "vault_changed": "La cassaforte è cambiata durante la configurazione di {{method}}. Non è stato attivato nulla; riprova."
     }
   },
   "welcome": {
@@ -173,7 +183,10 @@
     "settings_reset_effect": "In questo modo la protezione dal ripristino di versioni precedenti e le destinazioni di connessione confermate su questo PC sono reimpostate. Alla prossima apertura di una cassaforte interessata, il suo stato attuale e le destinazioni delle sue sessioni vengono accettati senza verifica. Se sospetti che qualcuno abbia modificato il file della cassaforte, verificalo con il tuo team prima di aprirla.",
     "settings_reset_copy": "Una copia del file così come è stato letto si trova qui: {{path}}",
     "settings_reset_ack": "Ho capito",
-    "update_now": "Aggiorna ora…"
+    "update_now": "Aggiorna ora…",
+    "biometric_windowsHello": "Sblocca con Windows Hello",
+    "biometric_touchId": "Sblocca con Touch ID",
+    "biometric_rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo computer. Sblocca con la password principale per decidere come procedere."
   },
   "create": {
     "title": "Crea nuova cassaforte",
@@ -301,7 +314,17 @@
     "copy_on_select": "Copia automaticamente il testo selezionato nel terminale",
     "update_on_start": "Cerca aggiornamenti all'avvio. RAK chiede a GitHub l'ultima versione; GitHub vede il suo indirizzo IP.",
     "kerberos_kdc": "Server Kerberos",
-    "kerberos_kdc_hint": "Per RDP e Hyper-V con un account di dominio. Lasciare vuoto per trovare il server tramite il DNS del dominio. Nome o nome:porta."
+    "kerberos_kdc_hint": "Per RDP e Hyper-V con un account di dominio. Lasciare vuoto per trovare il server tramite il DNS del dominio. Nome o nome:porta.",
+    "biometric_windowsHello": "Sblocca con Windows Hello",
+    "biometric_touchId": "Sblocca con Touch ID",
+    "biometric_hint_windowsHello": "Solo questa cassaforte su questo PC. La chiave resta su questo PC e si apre solo tramite Windows Hello (volto, impronta o PIN). La password principale continua a funzionare.",
+    "biometric_hint_touchId": "Solo questa cassaforte su questo Mac. Touch ID conferma; la chiave si trova nel portachiavi e non è legata a Touch ID finché RAK non è firmato con un Developer ID. La password principale continua a funzionare.",
+    "biometric_not_set_up_windowsHello": "Configura prima Windows Hello (un PIN) nelle impostazioni di Windows.",
+    "biometric_not_set_up_touchId": "Aggiungi prima un'impronta in Impostazioni di Sistema → Touch ID e password.",
+    "biometric_unavailable": "Non disponibile su questo computer al momento.",
+    "biometric_password": "Password principale di questa cassaforte",
+    "biometric_enable": "Attiva",
+    "biometric_enabling": "Attivazione…"
   },
   "about": {
     "title": "Informazioni su Remote Army Knife",
@@ -455,7 +478,8 @@
     "new": "Nuova password principale",
     "repeat": "Ripeti nuova password principale",
     "done": "La password principale è stata cambiata.",
-    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo."
+    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo.",
+    "biometric_off": "Lo sblocco con {{method}} viene disattivato per questa cassaforte quando la password cambia. Riattivalo poi nelle impostazioni."
   },
   "export": {
     "done": "Copia di backup salvata."

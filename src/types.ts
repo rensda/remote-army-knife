@@ -394,6 +394,18 @@ export interface OpenResult {
   lockHolder: LockHolder | null;
 }
 
+/** Unlock with Windows Hello or Touch ID (spec 21). */
+export type BiometricMethod = "windowsHello" | "touchId";
+
+/** `biometric_status`: `method` null = not on this system (the option is hidden). */
+export interface BiometricStatus {
+  method: BiometricMethod | null;
+  /** `notSetUp`: no Windows Hello PIN / no fingerprint yet. */
+  availability: "available" | "notSetUp" | "unsupported";
+  /** The vault in question unlocks biometrically on this PC. */
+  enrolled: boolean;
+}
+
 import type { PromptEvent } from "./stores/sshPrompts";
 
 /** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */

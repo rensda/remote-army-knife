@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, type RolledBackInfo } from "../api";
 import { RolledBackOpenDialog } from "../dialogs/RolledBackDialog";
@@ -8,7 +8,8 @@ import { useUpdate } from "../stores/update";
 import UpdateDialog from "../dialogs/UpdateDialog";
 import { masterPasswordOk } from "../lib/passwordStrength";
 import { pickExistingVault, vaultName } from "../lib/vaultFiles";
-import type { OpenResult, SettingsReset, UpdateCheck } from "../types";
+import { biometricName } from "../lib/biometric";
+import type { BiometricMethod, OpenResult, SettingsReset, UpdateCheck } from "../types";
 
 const RESET_TEXT = {
   damaged: "unlock.settings_reset_damaged",
@@ -29,8 +30,12 @@ interface Props {
 }
 
 export default function Unlock({ vaultPath, recent, recovery, settingsReset, onUnlocked, onSelectVault, onCreateNew }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [password, setPassword] = useState("");
+  /** Windows Hello / Touch ID is on for this vault on this computer (spec 21). */
+  const [biometric, setBiometric] = useState<BiometricMethod | null>(null);
+  /** The method the last error names (kept after the button went away). */
+  const [errorMethod, setErrorMethod] = useState<BiometricMethod | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The file is older than the newest state this PC saw; the question is open (the typed
@@ -42,9 +47,24 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
   const available = useUpdate((u) => u.available);
   const field = useRef<HTMLInputElement>(null);
 
-  const opened = (result: OpenResult, typed: string) => {
-    // Judged here and only the verdict leaves this component.
-    useVault.setState({ weakPassword: !masterPasswordOk(typed) });
+  useEffect(() => {
+    let current = true;
+    setBiometric(null);
+    api
+      .biometricStatus(vaultPath)
+      .then((s) => {
+        if (current && s.method && s.enrolled && s.availability === "available") setBiometric(s.method);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [vaultPath]);
+
+  const opened = (result: OpenResult, typed: string | null) => {
+    // Judged here and only the verdict leaves this component. Unlocked without typing it:
+    // nothing to judge.
+    useVault.setState({ weakPassword: typed !== null && !masterPasswordOk(typed) });
     setPassword("");
     setRolled(null);
     onUnlocked(result);
@@ -73,6 +93,32 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
       setBusy(false);
     }
   };
+
+  /** Same open path in the core as the password; the password field stays for the fallback. */
+  const unlockBiometric = async () => {
+    if (!biometric || busy) return;
+    const method = biometric;
+    setBusy(true);
+    setError(null);
+    try {
+      opened(await api.biometricUnlock(vaultPath, i18n.language), null);
+    } catch (err) {
+      const code = err instanceof ApiError ? err.code : "unknown";
+      // Turned off by the core (password changed, key broken): the button goes.
+      if (code === "biometric.stale" || code === "biometric.invalid" || code === "biometric.not_enrolled") {
+        setBiometric(null);
+      }
+      // A rollback needs the password for the decision (accept or forget).
+      setError(code === "vault.rolled_back" ? "unlock.biometric_rolled_back" : code);
+      setErrorMethod(method);
+      field.current?.focus();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const errorText = (code: string) =>
+    code.startsWith("unlock.") ? t(code) : t(errorKey(code), { method: biometricName(errorMethod) });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -172,7 +218,7 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
           autoFocus
         />
       </label>
-      {error && <p className="error-text">{t(errorKey(error))}</p>}
+      {error && <p className="error-text">{errorText(error)}</p>}
       {error === "vault.unsupported_version" && (
         <div className="actions">
           <button type="button" onClick={() => setUpdateDialog({})}>
@@ -182,6 +228,11 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
       )}
 
       <div className="actions">
+        {biometric && (
+          <button type="button" onClick={unlockBiometric} disabled={busy || !!settingsReset}>
+            {t(`unlock.biometric_${biometric}`)}
+          </button>
+        )}
         <button type="submit" className="primary" disabled={!password || busy || !!settingsReset}>
           {busy ? t("unlock.unlocking") : t("unlock.unlock")}
         </button>

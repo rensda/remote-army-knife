@@ -82,6 +82,10 @@ quick-xml = "0.42"
 # `system-proxy`: the Windows/macOS proxy settings, besides HTTPS_PROXY.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Biometric unlock (spec 21): the wrapped unlock key next to the settings. Both already in
+# Cargo.lock (rm-vault, russh).
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+hkdf = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -108,6 +112,18 @@ windows-sys = { version = "0.101", features = [
 # Same versions as wry uses: ask the WebView2 loader whether a runtime is usable.
 webview2-com = "0.39.1"
 windows-core = "0.62"
+# Windows Hello (spec 21): KeyCredentialManager (WinRT). The version line of windows-core
+# above (webview2-com pins it); only the namespaces used.
+windows = { version = "0.62", default-features = false, features = [
+  "std",
+  "Foundation",
+  "Security_Credentials",
+  "Security_Cryptography",
+  "Security_Cryptography_Core",
+  "Storage_Streams",
+] }
+# Checks that Windows Hello signs with PKCS#1 v1.5 (deterministic); already in Cargo.lock.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
 
 # ICMP datagram sockets of the ping tab (macOS; Linux for development).
 [target.'cfg(unix)'.dependencies]
@@ -123,14 +139,24 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSDistributedNotificationCenter",
   "NSString",
   "NSOperation",
+  "NSError",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSPasteboard"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# Touch ID (spec 21): LAContext prompt, then a generic password in the login keychain.
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "LAContext",
+  "LAError",
+] }
+security-framework = { version = "3", default-features = false }
 # Carbon text input sources (keyboard layout id → RDP KLID).
 core-foundation = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1.92"
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
 ed25519-dalek = "3"
 rm-vault = { path = "../crates/rm-vault", features = ["test-util"] }
 tempfile = "3"

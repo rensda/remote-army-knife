@@ -32,6 +32,7 @@ import type {
   SessionDetail,
   SessionInput,
   BackupInfo,
+  BiometricStatus,
   Settings,
   TreeDto,
   VaultStatus,
@@ -119,6 +120,13 @@ export const api = {
   vaultCreate: (path: string, password: string) =>
     call<VaultStatus>("vault_create", { path, password }),
   vaultOpen: (path: string, password: string) => call<OpenResult>("vault_open", { path, password }),
+  /** Windows Hello / Touch ID (spec 21). `path` null: the open vault. */
+  biometricStatus: (path: string | null) => call<BiometricStatus>("biometric_status", { path }),
+  /** `lang` only picks one of the core's fixed prompt texts. */
+  biometricUnlock: (path: string, lang: string) => call<OpenResult>("biometric_unlock", { path, lang }),
+  /** For the open vault; the core checks `password` against it. */
+  biometricEnable: (password: string, lang: string) => call<void>("biometric_enable", { password, lang }),
+  biometricDisable: () => call<void>("biometric_disable"),
   vaultLock: () => call<void>("vault_lock"),
   vaultRecoveryDismiss: () => call<void>("vault_recovery_dismiss"),
   settingsResetAcknowledge: () => call<void>("settings_reset_acknowledge"),

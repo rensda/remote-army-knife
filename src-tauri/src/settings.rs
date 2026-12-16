@@ -166,6 +166,12 @@ pub struct Settings {
     /// "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); `None` = DNS SRV
     /// `_kerberos._tcp.<domain>`. For Macs whose DNS does not know the domain.
     pub kerberos_kdc: Option<String>,
+    /// Unlock with Windows Hello or Touch ID (spec 21), by [`mark_key`] of the vault file it
+    /// was turned on for. Nothing secret: the method, the id of the platform credential and
+    /// of the wrapped key next to the settings, and the fingerprint of the vault key. Owned
+    /// by the core.
+    #[serde(deserialize_with = "lenient_map")]
+    pub biometric: HashMap<String, crate::biometric::Enrollment>,
     /// `settings.json` was there but could not be read (not even after retrying): these are
     /// defaults, and [`Settings::save`] must not replace that file and its marks with them.
     /// Never written; a copy from the UI does not carry it.
@@ -351,7 +357,7 @@ pub fn mark_key(vault_id: Option<Uuid>, canonical: &str) -> String {
 }
 
 /// The canonical path part of a mark key.
-fn path_of(key: &str) -> &str {
+pub(crate) fn path_of(key: &str) -> &str {
     key.split_once('|').map_or(key, |(_, p)| p)
 }
 
@@ -459,6 +465,7 @@ impl Default for Settings {
             favorites_collapsed: false,
             tree_collapsed: HashMap::new(),
             kerberos_kdc: None,
+            biometric: HashMap::new(),
             unreadable: false,
             settings_reset: None,
         }
@@ -1245,6 +1252,7 @@ mod tests {
                 "auditMarks",
                 "autolockMinutes",
                 "bindingBaseline",
+                "biometric",
                 "copyOnSelect",
                 "favoritesCollapsed",
                 "kerberosKdc",

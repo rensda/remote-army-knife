@@ -1813,3 +1813,11 @@ table.audit-table td {
   }
   :root .segmented-option:disabled { color: GrayText; }
 }
+
+/* ---------- biometric unlock (Settings, spec 21) ---------- */
+.biometric-setting,
+.biometric-enable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

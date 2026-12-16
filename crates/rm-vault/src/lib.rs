@@ -12,6 +12,7 @@ pub mod model;
 pub mod secret;
 pub mod store;
 pub(crate) mod transient;
+pub mod unlock_key;
 pub mod writelock;
 
 pub use error::VaultError;
@@ -20,3 +21,4 @@ pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Sid
 pub use model::*;
 pub use secret::Secret;
 pub use store::{file_stamp, is_old_team_file, key_fingerprint, peek, FileStamp, Floor, NewKey, Refreshed, SaveOutcome, UnlockedVault};
+pub use unlock_key::{KeyCheck, UnlockKey};

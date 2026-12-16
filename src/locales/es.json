@@ -146,6 +146,16 @@
       "not_found": "No se encontró el puerto serie. ¿Está conectado el dispositivo?",
       "busy": "El puerto serie lo está usando otro programa.",
       "io": "Se produjo un error en el puerto serie."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} no está activado para esta bóveda en este equipo.",
+      "stale": "La contraseña maestra de esta bóveda ha cambiado, por eso se desactivó el desbloqueo con {{method}}. Desbloquee con la contraseña maestra y vuelva a activarlo en la configuración.",
+      "invalid": "El desbloqueo con {{method}} ya no funciona para esta bóveda y se desactivó. Desbloquee con la contraseña maestra y vuelva a activarlo en la configuración.",
+      "canceled": "{{method}} no se confirmó. Inténtelo de nuevo o introduzca la contraseña maestra.",
+      "locked": "{{method}} está bloqueado tras demasiados intentos. Introduzca la contraseña maestra.",
+      "failed": "{{method}} no funcionó. Introduzca la contraseña maestra.",
+      "unsupported": "{{method}} no está disponible en este equipo en este momento.",
+      "vault_changed": "La bóveda cambió mientras se configuraba {{method}}. No se activó nada; inténtelo de nuevo."
     }
   },
   "welcome": {
@@ -173,7 +183,10 @@
     "settings_reset_effect": "Con ello se restablecen la protección contra reversiones y los destinos de conexión confirmados en este PC. La próxima vez que abra una bóveda afectada, su estado actual y los destinos de sus sesiones se aceptarán sin comprobación. Si sospecha que alguien ha modificado el archivo de la bóveda, consúltelo con su equipo antes de abrirla.",
     "settings_reset_copy": "Se conserva una copia del archivo tal como se leyó en: {{path}}",
     "settings_reset_ack": "Entendido",
-    "update_now": "Actualizar ahora…"
+    "update_now": "Actualizar ahora…",
+    "biometric_windowsHello": "Desbloquear con Windows Hello",
+    "biometric_touchId": "Desbloquear con Touch ID",
+    "biometric_rolled_back": "El archivo de la bóveda es más antiguo que el último estado visto en este equipo. Desbloquee con la contraseña maestra para decidir qué hacer."
   },
   "create": {
     "title": "Crear nueva bóveda",
@@ -301,7 +314,17 @@
     "copy_on_select": "Copiar automáticamente el texto seleccionado del terminal",
     "update_on_start": "Buscar actualizaciones al iniciar. RAK pregunta a GitHub por la última versión; GitHub ve su dirección IP.",
     "kerberos_kdc": "Servidor Kerberos",
-    "kerberos_kdc_hint": "Para RDP y Hyper-V con una cuenta de dominio. Déjelo vacío para encontrar el servidor mediante el DNS del dominio. Nombre o nombre:puerto."
+    "kerberos_kdc_hint": "Para RDP y Hyper-V con una cuenta de dominio. Déjelo vacío para encontrar el servidor mediante el DNS del dominio. Nombre o nombre:puerto.",
+    "biometric_windowsHello": "Desbloquear con Windows Hello",
+    "biometric_touchId": "Desbloquear con Touch ID",
+    "biometric_hint_windowsHello": "Solo esta bóveda en este PC. La clave se queda en este PC y solo se abre con Windows Hello (rostro, huella o PIN). La contraseña maestra sigue funcionando.",
+    "biometric_hint_touchId": "Solo esta bóveda en este Mac. Touch ID confirma; la clave está en el llavero y no está vinculada a Touch ID mientras RAK no esté firmado con un Developer ID. La contraseña maestra sigue funcionando.",
+    "biometric_not_set_up_windowsHello": "Configure primero Windows Hello (un PIN) en la configuración de Windows.",
+    "biometric_not_set_up_touchId": "Añada primero una huella en Ajustes del Sistema → Touch ID y contraseña.",
+    "biometric_unavailable": "No disponible en este equipo en este momento.",
+    "biometric_password": "Contraseña maestra de esta bóveda",
+    "biometric_enable": "Activar",
+    "biometric_enabling": "Activando…"
   },
   "about": {
     "title": "Acerca de Remote Army Knife",
@@ -455,7 +478,8 @@
     "new": "Nueva contraseña maestra",
     "repeat": "Repetir nueva contraseña maestra",
     "done": "Se ha cambiado la contraseña maestra.",
-    "busy": "{{who}} está guardando la bóveda en este momento. Inténtelo de nuevo en un momento."
+    "busy": "{{who}} está guardando la bóveda en este momento. Inténtelo de nuevo en un momento.",
+    "biometric_off": "El desbloqueo con {{method}} se desactiva para esta bóveda cuando cambia la contraseña. Vuelva a activarlo después en la configuración."
   },
   "export": {
     "done": "Copia de seguridad guardada."

@@ -76,7 +76,7 @@ pub(crate) fn needs_v5(data: &VaultData) -> bool {
 }
 
 impl Header {
-    fn wrap(&self) -> &Wrap {
+    pub(crate) fn wrap(&self) -> &Wrap {
         self.wraps[usize::from(self.version) - 1].as_ref().expect("wrap of the header's own version")
     }
 
@@ -244,19 +244,42 @@ pub(crate) fn decode(
 ) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
     let kek = derive_kek(password, &header.salt, &header.kdf)?;
-    let own = header.wrap();
+    decode_with_kek(bytes, &kek)
+}
+
+/// The data key `wrap` holds for the header prefix `version`, `kdf`, `salt`, unwrapped with
+/// `kek`. [`VaultError::WrongPasswordOrCorrupt`] if `kek` is not the key it was wrapped with.
+pub(crate) fn unwrap_dek(
+    kek: &[u8; 32],
+    version: u16,
+    kdf: &KdfParams,
+    salt: &[u8; 32],
+    wrap: &Wrap,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
     let dek_vec = Zeroizing::new(
-        cipher(&kek)
-            .decrypt(&XNonce::from(own.nonce), Payload { msg: &own.wrapped, aad: &bytes[..PREFIX_LEN] })
+        cipher(kek)
+            .decrypt(&XNonce::from(wrap.nonce), Payload { msg: &wrap.wrapped, aad: &prefix_for(version, kdf, salt) })
             .map_err(|_| VaultError::WrongPasswordOrCorrupt)?,
     );
     let mut dek = Zeroizing::new([0u8; 32]);
     dek.copy_from_slice(&dek_vec);
+    Ok(dek)
+}
+
+/// Open a vault file with its key-encryption key (the Argon2id output of the master
+/// password): [`decode`] after the key derivation.
+pub(crate) fn decode_with_kek(
+    bytes: &[u8],
+    kek: &[u8; 32],
+) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
+    let header = Header::parse(bytes)?;
+    // The AAD is the file's own prefix, as written (bytes[..PREFIX_LEN]).
+    let dek = unwrap_dek(kek, header.version, &header.kdf, &header.salt, header.wrap())?;
     let (mut header, data) = decode_with_dek(bytes, &dek)?;
     // The KEK is known only now: prepare the wraps of the other versions, so a later save
     // can switch between 1 to 5 without asking for the password.
     for other in (1..=FORMAT_VERSION).filter(|v| *v != header.version) {
-        header.wraps[usize::from(other) - 1] = Some(wrap_for(other, &kek, &dek, &header.kdf, &header.salt)?);
+        header.wraps[usize::from(other) - 1] = Some(wrap_for(other, kek, &dek, &header.kdf, &header.salt)?);
     }
     Ok((header, dek, data))
 }
