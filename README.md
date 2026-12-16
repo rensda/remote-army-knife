@@ -4,7 +4,7 @@ A free, open-source connection manager for **SSH, Telnet, serial console, SCP/SF
 in the spirit of SecureCRT. All connections, credentials and trusted host keys live in **one
 encrypted vault file** protected by a master password, so you can carry it anywhere.
 
-- Windows 10/11 on x64, Windows 11 on ARM64 (native) and macOS on Apple Silicon (MSI installer, portable ZIP or DMG); the architecture is ready for Linux
+- Windows 10/11 on x64, Windows 11 on ARM64 (native) macOS on Apple Silicon and Linux x86_64 (MSI installer, portable ZIP, DMG, .deb or AppImage)
 - UI languages: English, Deutsch, Français, Español, Italiano
 - No telemetry, no account, no cloud (the optional update check only asks GitHub for the latest version)
 

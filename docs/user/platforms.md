@@ -37,4 +37,40 @@ example sign-in with Windows Hello or Touch ID, or a new OS) to the section they
 
 ## Linux
 
-Not released yet; the architecture is ready for it. Install steps and notes for Linux go here.
+**Linux (x86_64)**, for current desktop distributions with WebKitGTK 4.1 (Ubuntu 22.04 or newer,
+Debian 12 or newer), GNOME or KDE, X11 or Wayland.
+
+- Debian/Ubuntu: `sudo apt install ./RAK_<version>_x64.deb` (recommended: it uses the system's
+  WebKitGTK and gets its security updates).
+- Other distributions: `chmod +x RAK_<version>_x64.AppImage` and start it. It needs FUSE 2
+  (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`) and carries its own WebKitGTK until the next RAK
+  release.
+- Settings live in `~/.config/RAK` (created with mode 0700). Recordings go to
+  `~/Documents/RAK/Logs` (the localized documents folder).
+- Verify: `sha256sum -c --ignore-missing SHA256SUMS-linux.txt` in the download folder, and
+  `gh attestation verify RAK_<version>_x64.deb --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>`.
+- Updates: RAK checks for updates as on the other systems but does not install them on Linux. The
+  update dialog shows the new version, the file for this computer (AppImage or .deb) with its
+  signed SHA-256, and opens the release page. Download the file, compare it with `sha256sum`, and
+  install it as above.
+- The vault locks on screen lock, user switch and before sleep through systemd-logind.
+
+Known limits:
+
+- The vault locks when the screen locks only if the lock screen reports to systemd-logind; GNOME
+  and KDE do. Lockers such as `i3lock`, `xscreensaver` or `slock` without `xss-lock` do not, and
+  then only the auto-lock timer applies. Without logind (e.g. Alpine, Devuan without elogind) only
+  the timer applies.
+- Linux has no binding "keep out of clipboard history". RAK sets the hint that KDE's Klipper
+  honours; some GNOME clipboard managers may still store a copied password until RAK clears the
+  clipboard after 30 s.
+- On X11 any program of your session can read keystrokes and the clipboard; Wayland separates
+  programs.
+- Serial ports need the `dialout` group: `sudo usermod -aG dialout $USER`, then log in again.
+- Ping uses ICMP only if `net.ipv4.ping_group_range` includes your group
+  (`sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`); otherwise RAK checks the session's
+  TCP port and says so.
+- Unlock with fingerprint or other biometrics is not supported on Linux.
+- Some NVIDIA drivers show an empty window: start with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- The keyboard layout for RDP is read from GNOME, KDE or the system settings when connecting.
+  Dvorak, Colemak and unknown layouts leave the choice to the RDP server.

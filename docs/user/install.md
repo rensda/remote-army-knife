@@ -12,12 +12,16 @@ Every release provides:
 | `RAK_<version>_arm64_<language>.msi` | The same installer, native for Windows 11 on ARM64 (en-US, de-DE, fr-FR, es-ES, it-IT). |
 | `RAK_<version>_arm64_portable.zip` | The portable version, native for Windows 11 on ARM64. |
 | `RAK_<version>_arm64.dmg` | macOS disk image for Apple Silicon. Settings in `~/Library/Application Support/RAK`. |
+| `RAK_<version>_x64.deb` | Linux package for Debian 12+ / Ubuntu 22.04+ (recommended there: uses the system's WebKitGTK and its security updates). Settings in `~/.config/RAK`. |
+| `RAK_<version>_x64.AppImage` | Linux, other distributions; carries its own WebKitGTK until the next RAK release. Needs FUSE 2. |
 | `SHA256SUMS.txt` | Checksums of the Windows x64 files. |
 | `SHA256SUMS-arm64.txt` | Checksums of the Windows ARM64 files. |
 | `SHA256SUMS-macos.txt` | Checksums of the macOS files. |
+| `SHA256SUMS-linux.txt` | Checksums of the Linux files. |
 | `sbom-rust.cdx.json`, `sbom-npm.cdx.json` | Software bill of materials (CycloneDX). |
 | `sbom-rust-arm64.cdx.json` | Software bill of materials of the Windows ARM64 build. |
 | `sbom-rust-macos.cdx.json` | Software bill of materials of the macOS build. |
+| `sbom-rust-linux.cdx.json` | Software bill of materials of the Linux build. |
 | `update-manifest.json`, `update-manifest.json.sig` | Signed list of all files that RAK checks before it installs an update (see [Updates](updates.md)). |
 
 Which one is yours: a Windows PC with an x64 CPU takes the `x64` files, a Windows 11 PC with an ARM64

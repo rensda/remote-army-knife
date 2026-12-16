@@ -24,6 +24,8 @@ body:
         - Windows 10 x64
         - Windows 11 ARM64
         - macOS (Apple Silicon)
+        - Linux x86_64 (.deb)
+        - Linux x86_64 (AppImage)
         - Other
     validations:
       required: true
@@ -31,7 +33,7 @@ body:
     id: os-version
     attributes:
       label: OS version
-      placeholder: "Windows 11 24H2, macOS 15.2, ..."
+      placeholder: "Windows 11 24H2, macOS 15.2, Ubuntu 24.04 GNOME Wayland, ..."
   - type: dropdown
     id: install
     attributes:

@@ -50,3 +50,19 @@ npm run release:mac   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt ->
 
 `npm run release:mac` builds `RAK_<version>_arm64.dmg` for Apple Silicon only and prints the line
 `DMG SHA-256: <hash>  RAK_<version>_arm64.dmg`.
+
+## Linux
+
+Requirements on Ubuntu/Debian: `bash scripts/install-linux-deps.sh` (WebKitGTK 4.1, GTK 3, librsvg,
+libudev and the other packages CI uses), Rust, Node.js ≥ 22 and the same cargo tools as above.
+
+```sh
+bash scripts/install-linux-deps.sh
+npm install
+npm run dev            # run the app
+npm run check          # all tests, licences, advisories, clippy, type check
+npm run release:linux  # emergency only: .deb, AppImage, SBOM, SHA256SUMS-linux.txt -> dist-release/<version>-linux/
+```
+
+The design and the manual acceptance list are in
+[`docs/superpowers/specs/2026-12-16-22-linux-design.md`](../superpowers/specs/2026-12-16-22-linux-design.md).

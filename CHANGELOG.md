@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### Development
+
+- CI: coverage reports, a weekly fuzzing run with three new fuzz targets (update manifest, Apple Screen Sharing sign-in, Kerberos replies), a Windows end-to-end smoke test, pinned runner images and fewer duplicate crate versions.
+
 ### New
 
+- Linux (x86_64): RAK runs on current desktop distributions with WebKitGTK 4.1, as a `.deb` package and as an AppImage, on GNOME and KDE, X11 and Wayland.
+  - The vault locks when the screen locks, when another user takes over the screen, and before the computer sleeps (systemd-logind).
+  - A copied password stays pasteable until RAK clears it after 30 seconds, on lock or on exit, and is marked for clipboard managers to skip (KDE Klipper honours it).
+  - Settings live in `~/.config/RAK`, readable only by you. Recordings go to your documents folder.
+  - Serial ports `/dev/ttyUSB*`, `/dev/ttyACM*` and `/dev/ttyS*`; without access RAK explains the `dialout` group.
+  - Ping says when the system does not allow ICMP and checks the TCP port at once, without a lost ping.
+  - Updates: RAK shows the new version and the signed SHA-256 of the AppImage or `.deb` and opens the release page; it does not install updates itself on Linux.
+- Releases contain `RAK_<version>_x64.AppImage`, `RAK_<version>_x64.deb`, `SHA256SUMS-linux.txt` and `sbom-rust-linux.cdx.json`, all with a build provenance attestation. RAK 1.4 to 1.8 ignore the Linux files in the update manifest.
 - Unlock the vault with Windows Hello (face, fingerprint or PIN) or Touch ID. Opt-in per computer and per vault under Settings; the master password is needed to turn it on and always keeps working. Changing the master password (also by a colleague) turns it off. On macOS Touch ID confirms the user, but the key is kept in the login keychain and is not bound to Touch ID while RAK is not signed with a Developer ID.
 
 ### Vault
@@ -21,6 +33,7 @@
 
 ### Fixed
 
+- RDP: fitting the remote desktop to the tab size works again (1.8.1 had ironrdp-displaycontrol 0.11, which ironrdp-session 0.13 does not find).
 - The window for a changed RDP certificate showed the fingerprints cut short; it now shows them whole.
 
 ## 1.8.1 – 2026-12-16

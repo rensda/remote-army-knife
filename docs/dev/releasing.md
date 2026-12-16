@@ -16,6 +16,20 @@ The workflows (in `.github/workflows/`):
 - `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every Monday at 05:00 UTC (and on
   demand). It opens or updates one issue labelled `security-audit`; a person closes it.
 - `release.yml` builds and attests a release (below). It creates only a draft.
+- `ci.yml` also runs `npm run check` on Linux (`check-linux`, ubuntu-22.04 for glibc
+  compatibility of the AppImage).
+- `coverage.yml` uploads Rust (cargo-llvm-cov) and UI (Vitest V8) coverage reports as the
+  `coverage` artifact with a job summary; report only. Locally: `npm run test:coverage`.
+- `fuzz.yml` runs every cargo-fuzz target 10 minutes with AddressSanitizer each week and fails on a
+  crash (inputs in the `fuzz-artifacts` artifact). A manual run can set the seconds per target. To
+  bump the nightly, change `NIGHTLY` in `fuzz.yml`. To refresh `fuzz/Cargo.lock`, copy `Cargo.lock`
+  into `fuzz/` and run `cargo metadata --manifest-path fuzz/Cargo.toml`.
+- `e2e.yml` builds a Windows debug build and drives it with tauri-driver (create a vault, lock,
+  unlock). The debug-only variables `RAK_E2E=1` and `RAK_E2E_VAULT_PATH` are documented in
+  `e2e/README.md`; release builds ignore them.
+- Runner images are pinned (`ubuntu-26.04`, `ubuntu-22.04` for Linux builds, `windows-2025`,
+  `macos-26`, `windows-11-arm`); `check:workflows` rejects `-latest`. Bump them by hand following
+  the comment in `.github/dependabot.yml`.
 - `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. `sspi`,
   `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
