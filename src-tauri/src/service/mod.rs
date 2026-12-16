@@ -26,6 +26,9 @@ use rm_vault::SessionOptions;
 use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
 
+#[cfg(test)]
+mod test_support;
+
 type Res<T> = Result<T, CommandError>;
 
 /// The vault format of RAK 1.5 (audit log, folder icons): RAK 1.4 and older refuse it.
@@ -1036,8 +1039,6 @@ impl VaultService {
         Ok(())
     }
 
-    // ----- audit log: list and retention (plan 13, task 5) ----------------------------------
-
     /// The entries of the log as last read or written that pass `filter`, newest first.
     pub fn audit_list(&self, filter: &AuditFilter) -> Res<Vec<AuditEntryDto>> {
         Ok(audit_cmd::list(&self.vault()?.base().audit, filter))
@@ -1052,8 +1053,6 @@ impl VaultService {
         }
         Ok(crate::sessions_xml::emit(data, root))
     }
-
-    // ----- XML import (plan 13, task 11) ----------------------------------------------------
 
     /// Plans importing the file `bytes` (read from `path`, a path the core's own dialog
     /// chose) in `mode`; `scope_folder_id`: the folder a folder export was made of. Nothing
@@ -1310,8 +1309,6 @@ impl VaultService {
     pub(crate) fn mark_unsaved_for_test(&mut self) {
         self.unsaved = true;
     }
-
-    // ----- vault lifecycle -------------------------------------------------------------
 
     pub fn vault_status(&self) -> VaultStatus {
         match &self.vault {
@@ -1921,8 +1918,6 @@ impl VaultService {
         })
     }
 
-    // ----- tree --------------------------------------------------------------------------
-
     pub fn tree(&self) -> Res<TreeDto> {
         let d = &self.vault()?.data;
         Ok(TreeDto {
@@ -2248,7 +2243,6 @@ impl VaultService {
         found.filter(|s| !s.is_empty()).cloned().ok_or_else(CommandError::invalid)
     }
 
-    // ----- confirmed targets (M5) ----------------------------------------------------------
     //
     // A stored password, key or central entry goes only to a target this PC confirmed: the
     // binding (target + source of the secret) recorded in its own settings. What counts as
@@ -2577,8 +2571,6 @@ impl VaultService {
         }
     }
 
-    // ----- connecting --------------------------------------------------------------------
-
     /// Connection parameters for a stored SSH session, with the connection's own copy of
     /// the credentials (spec 6.4). [`Self::check_binding`] first (M5). With
     /// `without_stored_secret` (the user declined the target): no stored password, key or
@@ -2627,8 +2619,6 @@ impl VaultService {
             confirmed_key: None,
         })
     }
-
-    // ----- Telnet ------------------------------------------------------------------------
 
     /// Nothing is sent by itself (spec 7), but a session with a stored password is checked
     /// here already (M5), so the question comes before the tab is open. Declined
@@ -2724,8 +2714,6 @@ impl VaultService {
         }
     }
 
-    // ----- Serial ------------------------------------------------------------------------
-
     #[cfg(test)]
     pub(crate) fn set_port_lister(&mut self, f: fn() -> Vec<crate::serial::ports::PortInfo>) {
         self.port_lister = f;
@@ -2787,8 +2775,6 @@ impl VaultService {
         }
     }
 
-    // ----- Ping --------------------------------------------------------------------------
-
     /// Host and port a ping tab probes for session `session_id`. Nothing stored leaves, so
     /// no binding check. Not for serial sessions (no host) nor for a VNC session reached
     /// through an SSH tunnel (its host is only meaningful from the tunnel's end).
@@ -2800,8 +2786,6 @@ impl VaultService {
         }
         Ok((s.host.trim().to_string(), s.port))
     }
-
-    // ----- RDP ---------------------------------------------------------------------------
 
     /// [`Self::check_binding`] first (M5); `without_stored_secret` as in [`Self::connect_params`].
     pub fn rdp_params(&self, session_id: &str, without_stored_secret: bool) -> Res<RdpParams> {
@@ -2849,8 +2833,6 @@ impl VaultService {
             vm_id: None,
         })
     }
-
-    // ----- VNC ---------------------------------------------------------------------------
 
     /// [`Self::check_binding`] first (M5): the VNC session and the SSH session it tunnels
     /// through. `without_stored_secret`: neither of them sends anything stored.
@@ -2973,8 +2955,6 @@ impl VaultService {
         self.commit(before)
     }
 
-    // ----- session recording ---------------------------------------------------------------
-
     /// The session's own recording folder, if it has one that exists on this PC (in a
     /// shared vault it may be a folder only a colleague has). `None` = the default folder.
     pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
@@ -2999,8 +2979,6 @@ impl VaultService {
         }
         Ok(out)
     }
-
-    // ----- central credentials -----------------------------------------------------------
 
     /// Username and auth a session connects with: a central entry is resolved here, in the
     /// core, at connect time. A missing entry means "no password" (the connect asks).
@@ -3256,8 +3234,6 @@ impl VaultService {
         Ok(cid.to_string())
     }
 
-    // ----- known hosts -------------------------------------------------------------------
-
     pub fn known_host_check(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Res<HostKeyStatus> {
         Ok(hostkeys::check(&self.vault()?.data.known_hosts, host, port, algorithm, fingerprint))
     }
@@ -3325,8 +3301,6 @@ impl VaultService {
         self.commit(before)
     }
 
-    // ----- settings ----------------------------------------------------------------------
-
     pub fn settings_get(&self) -> Settings {
         self.settings.clone()
     }
@@ -3365,8 +3339,6 @@ impl VaultService {
         self.settings.update_last_check_ms = Some(now_ms);
         let _ = self.settings.save(&self.data_dir);
     }
-
-    // ----- biometric unlock (spec 21; the logic is in crate::biometric) --------------------
 
     /// Open the vault file at `path` with its unlock key: the way of [`Self::vault_open`]
     /// (settings-reset refusal, back-off, mark, epoch, lock file, bindings, audit), only
@@ -3420,108 +3392,9 @@ impl VaultService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rm_vault::{ChangeKind, Protocol, Side};
+    use crate::service::test_support::*;
     use std::fs;
-    use std::path::Path;
-    use std::time::Duration;
-
-    struct Fixture {
-        _dir: tempfile::TempDir,
-        data_dir: PathBuf,
-        vault_dir: PathBuf,
-        svc: VaultService,
-    }
-
-    fn fixture() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = dir.path().join("data");
-        let vault_dir = dir.path().join("vaults");
-        fs::create_dir_all(&vault_dir).unwrap();
-        let svc = VaultService::new(data_dir.clone(), Some(KdfParams::MIN));
-        Fixture { _dir: dir, data_dir, vault_dir, svc }
-    }
-
-    impl Fixture {
-        fn path(&self) -> PathBuf {
-            self.vault_dir.join("main.rmvault")
-        }
-    }
-
-    /// A vault as RAK 1.1 left it (no `vault_id`), opened by the service; the user declined
-    /// the team upgrade (as after "Nein"), so it saves like 1.1 until it is opened again.
-    fn unlocked() -> Fixture {
-        let mut f = fixture();
-        UnlockedVault::create(&f.path(), "master", KdfParams::MIN).unwrap();
-        f.svc.vault_open(&f.path(), "master").unwrap();
-        f.svc.upgrade_declined = true;
-        f
-    }
-
-    /// A vault created by this version: a team vault (format version 3) from the start.
-    fn team() -> Fixture {
-        let mut f = fixture();
-        f.svc.vault_create(&f.path(), "master").unwrap();
-        f
-    }
-
-    /// `f`'s vault (made with `unlocked()`) opened again: the upgrade question comes back.
-    fn reopened(f: &mut Fixture) {
-        f.svc.vault_lock();
-        f.svc.vault_open(&f.path(), "master").unwrap();
-    }
-
-    /// A colleague's RAK (other PC: its own data folder) on the same vault file.
-    fn colleague(f: &Fixture) -> VaultService {
-        let mut svc = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
-        svc.vault_open(&f.path(), "master").unwrap();
-        svc
-    }
-
-    /// Format version in the file header (bytes 8..10).
-    fn format_version(p: &Path) -> u16 {
-        let b = fs::read(p).unwrap();
-        u16::from_le_bytes([b[8], b[9]])
-    }
-
-    fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionInput {
-        SessionInput {
-            id: None,
-            folder_id: None,
-            name: name.into(),
-            protocol,
-            host: "host.example".into(),
-            port: protocol.default_port(),
-            username: Some("admin".into()),
-            favorite: false,
-            notes: "my notes".into(),
-            auth,
-            options: SessionOptionsDto::default(),
-            base_modified_ms: None,
-            overwrite: false,
-        }
-    }
-
-    /// `i` as a change of the existing session `id`.
-    fn edited(mut i: SessionInput, id: &str) -> SessionInput {
-        i.id = Some(id.into());
-        i
-    }
-
-    fn ssh(name: &str) -> SessionInput {
-        input(name, Protocol::Ssh, keep(AuthKind::None))
-    }
-
-    fn pick(id: &str, side: Side) -> PickDto {
-        PickDto { kind: RecordKind::Session, key: id.into(), side }
-    }
-
-    fn pw(p: &str) -> AuthInput {
-        AuthInput { kind: AuthKind::Password, password: Some(p.into()), private_key: None, passphrase: None, credential_id: None }
-    }
-
-    fn keep(kind: AuthKind) -> AuthInput {
-        AuthInput { kind, password: None, private_key: None, passphrase: None, credential_id: None }
-    }
+    use rm_vault::{ChangeKind, Side};
 
     #[test]
     fn rdp_cert_trust_replaces_old_entry() {
@@ -3542,14 +3415,7 @@ mod tests {
         assert_eq!(f.svc.known_hosts_raw().unwrap().len(), 2);
     }
 
-    const VM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
     const VM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
-
-    fn hyperv(name: &str, vm: Option<&str>) -> SessionInput {
-        let mut i = input(name, Protocol::HyperV, keep(AuthKind::None));
-        i.options.hyperv_vm = vm.map(Into::into);
-        i
-    }
 
     #[test]
     fn hyperv_params_use_port_2179_and_vm() {
@@ -3746,12 +3612,6 @@ mod tests {
         ok.options.rdp_resolution = rm_vault::RdpResolution::Fixed { width: 8192, height: 200 };
         ok.options.rdp_color_depth = 24;
         assert!(f.svc.session_save(ok).is_ok());
-    }
-
-    // ----- Serial (plan 14, task 3) ------------------------------------------------------
-
-    fn serial_input(name: &str, auth: AuthInput) -> SessionInput {
-        SessionInput { host: String::new(), port: 0, username: None, ..input(name, Protocol::Serial, auth) }
     }
 
     fn ports(names: &[&str]) -> Vec<crate::serial::ports::PortInfo> {
@@ -4491,29 +4351,6 @@ mod tests {
         assert_eq!(f.svc.failed_attempts(), 0);
     }
 
-    /// Run `f` as if while the next key is derived on this thread: right after the derivation,
-    /// before the service lock is taken again.
-    fn while_next_derivation(f: impl FnOnce() + 'static) {
-        WHILE_DERIVING.with(|w| w.borrow_mut().push(Box::new(f)));
-    }
-
-    type Shared = std::sync::Arc<std::sync::Mutex<VaultService>>;
-
-    /// `f`'s service behind a lock, as the app holds it; with the vault's path.
-    fn shared(f: Fixture) -> (Shared, PathBuf, tempfile::TempDir) {
-        let path = f.path();
-        (std::sync::Arc::new(std::sync::Mutex::new(f.svc)), path, f._dir)
-    }
-
-    /// While the next key is derived: the service lock is free, and the vault is (not) open.
-    fn probe(svc: &Shared, unlocked: bool) {
-        let s = svc.clone();
-        while_next_derivation(move || {
-            let svc = s.try_lock().expect("the service lock is free while the key is derived");
-            assert_eq!(svc.vault_status().unlocked, unlocked);
-        });
-    }
-
     #[test]
     fn keys_are_derived_without_the_service_lock() {
         let (svc, path, dir) = shared(team());
@@ -4910,44 +4747,6 @@ mod tests {
         assert_eq!(f.svc.vault_status().recovery, None);
     }
 
-    // ----- central credentials (plan 8, task 2) -------------------------------------------
-
-    fn cred_input(name: &str, user: &str, pw: Option<&str>) -> CredentialInput {
-        CredentialInput {
-            id: None,
-            name: name.into(),
-            username: user.into(),
-            password: pw.map(String::from),
-            notes: String::new(),
-            allow_duplicate: false,
-            base_modified_ms: None,
-            overwrite: false,
-        }
-    }
-
-    fn saved(r: CredentialSaveResult) -> String {
-        match r {
-            CredentialSaveResult::Saved { id } => id,
-            other => panic!("expected Saved, got {other:?}"),
-        }
-    }
-
-    fn via(cred: &str) -> AuthInput {
-        AuthInput {
-            kind: AuthKind::Credential,
-            password: None,
-            private_key: None,
-            passphrase: None,
-            credential_id: Some(cred.into()),
-        }
-    }
-
-    fn session_via(f: &mut Fixture, name: &str, protocol: Protocol, cred: &str) -> String {
-        let mut i = input(name, protocol, via(cred));
-        i.username = Some("ignored".into());
-        f.svc.session_save(i).unwrap()
-    }
-
     #[test]
     fn session_with_credential_connects_with_its_username_and_password() {
         let mut f = unlocked();
@@ -5258,6 +5057,7 @@ mod tests {
 
     #[cfg(unix)]
     struct DirPerm(PathBuf);
+
     #[cfg(unix)]
     impl Drop for DirPerm {
         fn drop(&mut self) {
@@ -5357,8 +5157,6 @@ mod tests {
         }
     }
 
-    // ----- shared vault (plan 9, task 4) ----------------------------------------------------
-
     #[test]
     fn first_save_of_an_old_vault_asks_for_the_team_upgrade() {
         let mut f = fixture();
@@ -5431,10 +5229,6 @@ mod tests {
         assert_eq!(f.svc.session_save(ssh("db")).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
         assert!(UnlockedVault::open(&p, "master").unwrap().data.vault_id.is_some(), "converted");
-    }
-
-    fn stamp_of(f: &Fixture) -> FileStamp {
-        rm_vault::file_stamp(&f.path()).unwrap()
     }
 
     #[test]
@@ -5898,36 +5692,6 @@ mod tests {
         assert_eq!(Settings::load(&f.data_dir).binding_baseline, baseline, "only the core changes it");
     }
 
-    // ----- high-water mark against rolled-back files (plan 10, H1) -------------------------
-
-    /// What the background poll does: stamp, read, hand over.
-    fn poll(svc: &mut VaultService, p: &Path) -> RefreshOutcome {
-        let stamp = rm_vault::file_stamp(p).unwrap();
-        let bytes = fs::read(p).unwrap();
-        svc.apply_refresh(&bytes, stamp).unwrap()
-    }
-
-    fn revision(p: &Path) -> u64 {
-        rm_vault::peek(&fs::read(p).unwrap()).unwrap().revision
-    }
-
-    /// The mark this PC keeps for the file at `p`.
-    fn mark_of(svc: &VaultService, p: &Path) -> Option<u64> {
-        svc.settings_get().mark_for_path(&crate::settings::canonical_path(p)).map(|m| m.revision)
-    }
-
-    fn names(svc: &VaultService) -> Vec<String> {
-        let mut n: Vec<String> = svc.tree().unwrap().sessions.into_iter().map(|s| s.name).collect();
-        n.sort();
-        n
-    }
-
-    /// "Aus Sicherung wiederherstellen" with the user's confirmation.
-    fn restore(svc: &mut VaultService, backup: &Path, password: &str) -> Res<()> {
-        svc.vault_restore_pick(backup, password)?;
-        svc.vault_restore_confirm()
-    }
-
     #[test]
     fn restore_pick_returns_info_and_changes_nothing() {
         let mut f = team();
@@ -6204,12 +5968,6 @@ mod tests {
         fs::write(&p, older).unwrap();
         assert!(matches!(poll(b, &p), RefreshOutcome::RolledBack { .. }));
         assert!(matches!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { .. }));
-    }
-
-    fn names_on_disk(p: &Path) -> Vec<String> {
-        let mut n: Vec<String> = UnlockedVault::open(p, "master").unwrap().data.sessions.into_iter().map(|s| s.name).collect();
-        n.sort();
-        n
     }
 
     #[test]
@@ -6547,70 +6305,6 @@ mod tests {
         assert!(revision(&export) > revision(&f.path()));
         f.svc.vault_open(&f.path(), "master").unwrap();
         assert_eq!(names(&f.svc), ["web"]);
-    }
-
-    // ----- stored secrets only to confirmed targets (plan 10, M5) ---------------------------
-
-    /// `svc` takes over what the file holds now, as the background poll does.
-    fn take_over(svc: &mut VaultService, p: &Path) {
-        let out = poll(svc, p);
-        assert!(matches!(out, RefreshOutcome::Updated { .. }), "{out:?}");
-    }
-
-    impl Fixture {
-        /// This PC's RAK takes over the file ([`take_over`]).
-        fn take_over(&mut self) {
-            let p = self.path();
-            take_over(&mut self.svc, &p);
-        }
-    }
-
-    /// A colleague's RAK (other PC) writing as `kollege@pc2`.
-    fn kollege(f: &Fixture) -> VaultService {
-        let mut b = colleague(f);
-        b.vault_mut().unwrap().set_writer("kollege@pc2".into());
-        b
-    }
-
-    /// The `session.target_unconfirmed` a call ended in.
-    fn question<T>(r: Res<T>) -> TargetChange {
-        let Err(e) = r else { panic!("went ahead without asking") };
-        assert_eq!(e.code, "session.target_unconfirmed", "{e:?}");
-        *e.target.expect("by, old, new, token")
-    }
-
-    /// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel`.
-    fn shown(t: &TargetDto) -> String {
-        let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
-        let mut s = match &t.username {
-            Some(u) => format!("{u}@{host}:{}", t.port),
-            None => format!("{host}:{}", t.port),
-        };
-        if t.secret_kind == SecretKind::Credential {
-            s.push_str(&format!(" (Eintrag {})", t.secret_name.as_deref().unwrap_or("?")));
-        }
-        if let Some(n) = &t.tunnel_name {
-            s.push_str(&format!(" via {n}"));
-        }
-        s
-    }
-
-    /// `(by, old, new)` of a `session.target_unconfirmed`, the targets as [`shown`].
-    fn asked<T>(r: Res<T>) -> (String, Option<String>, String) {
-        let t = question(r);
-        assert_eq!(t.token.len(), 64, "a token always comes along");
-        (t.by, t.old.as_ref().map(shown), shown(&t.new))
-    }
-
-    /// `i` pointing at `host`, logging in as `user`.
-    fn at(mut i: SessionInput, host: &str, user: &str) -> SessionInput {
-        i.host = host.into();
-        i.username = Some(user.into());
-        i
-    }
-
-    fn sid(id: &str) -> Uuid {
-        parse_id(id).unwrap()
     }
 
     #[test]
@@ -7452,8 +7146,6 @@ mod tests {
         assert!(f.svc.connect_params(&web, 80, 24, false).is_ok());
     }
 
-    // ----- format 4 and the audit chain mark (plan 13, task 4) ------------------------------
-
     /// A team vault as RAK 1.4 left it (format version 3), opened by the service.
     fn team_v3() -> Fixture {
         let mut f = fixture();
@@ -7461,10 +7153,6 @@ mod tests {
         UnlockedVault::create_at_version(&f.path(), "master", KdfParams::MIN, data, 3).unwrap();
         f.svc.vault_open(&f.path(), "master").unwrap();
         f
-    }
-
-    fn file_log(f: &Fixture) -> Vec<rm_vault::audit::AuditEntry> {
-        UnlockedVault::open(&f.path(), "master").unwrap().data.audit
     }
 
     /// How many `FormatUpgraded` entries the log of `f`'s vault file holds.
@@ -7496,10 +7184,6 @@ mod tests {
 
     fn warning(f: &Fixture) -> Option<(String, u64)> {
         f.svc.vault_status().audit_warning.map(|w| (w.kind, w.seq))
-    }
-
-    fn field<'a>(e: &'a rm_vault::audit::AuditEntry, name: &str) -> Option<&'a str> {
-        e.fields.iter().find(|x| x.field == name).and_then(|x| x.new.as_deref())
     }
 
     #[test]
