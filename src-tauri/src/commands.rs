@@ -1512,6 +1512,7 @@ pub struct QuickTargetDto {
 #[tauri::command(async)]
 pub fn ssh_connect(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: Option<String>,
@@ -1534,6 +1535,7 @@ pub fn ssh_connect(
     let ui = Arc::new(TauriSshUi {
         app,
         tab: tab_id.clone(),
+        window: window.label().to_string(),
         session_id,
         target: (params.host.clone(), params.port),
         prompts: state.ssh.prompts().clone(),
@@ -1664,6 +1666,7 @@ fn watch_connection(handle: Arc<russh::client::Handle<ClientHandler>>, net_error
 #[tauri::command(async)]
 pub fn files_connect(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: Option<String>,
@@ -1685,6 +1688,7 @@ pub fn files_connect(
     let ui = Arc::new(TauriSshUi {
         app,
         tab: tab_id.clone(),
+        window: window.label().to_string(),
         session_id,
         target: (params.host.clone(), params.port),
         prompts: prompts.clone(),
@@ -2011,6 +2015,7 @@ where
 #[tauri::command(async)]
 pub fn vnc_connect(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     session_id: Option<String>,
@@ -2042,6 +2047,7 @@ pub fn vnc_connect(
     let route = vnc_route(&params);
     let prompts = state.vnc.prompts().clone();
     let ui = Arc::new(TauriVncUi { tab: tab_id.clone(), prompts: prompts.clone(), events });
+    let window = window.label().to_string();
     ui.send(VncEvent::Connecting);
     let lock_app = app.clone();
     state.vnc.start_with_hook(
@@ -2053,6 +2059,7 @@ pub fn vnc_connect(
                     let ssh_ui = Arc::new(TauriSshUi {
                         app: app.clone(),
                         tab: tab_id.clone(),
+                        window,
                         session_id: params.tunnel_session_id.clone(),
                         target: (ssh.host.clone(), ssh.port),
                         prompts,
@@ -2452,7 +2459,9 @@ pub fn known_host_delete_question(host: &str, port: u16) -> String {
 /// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
 pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, name_mismatch: bool, changed_by: Option<&str>) -> String {
     let host = dialog_host(host);
-    let (old, new) = (dialog_text(old, DIALOG_NAME_MAX + 7), dialog_text(new, DIALOG_NAME_MAX + 7));
+    // Whole fingerprints: cut short, they could not be compared.
+    let max = crate::hostkeys::DIALOG_FINGERPRINT_MAX;
+    let (old, new) = (dialog_text(old, max), dialog_text(new, max));
     let (mut de, mut en) = (String::new(), String::new());
     if name_mismatch {
         de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");

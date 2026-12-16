@@ -63,10 +63,13 @@ pub struct CertAsk {
     pub changed_by: Option<String>,
 }
 
-/// Only a certificate that changed (an old fingerprint exists) gets the core's own native
-/// question, like SSH asks natively only for a changed key; a first-seen one stays page-only.
-pub fn needs_native_confirm(ask: &CertAsk) -> bool {
-    ask.old_fingerprint.is_some()
+/// Text of the core's own native question for `ask` at host:port: the first-contact question,
+/// or the one with both fingerprints when the certificate changed.
+pub fn trust_question(host: &str, port: u16, ask: &CertAsk) -> String {
+    match &ask.old_fingerprint {
+        None => crate::hostkeys::first_cert_question(host, port, &ask.fingerprint, ask.name_mismatch),
+        Some(old) => crate::commands::rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref()),
+    }
 }
 
 /// rustls reports a wrong host name as `NotValidForName` (older) or "not valid for name".
@@ -138,11 +141,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_changed_certificate_needs_native_confirm() {
-        let mut ask = CertAsk { fingerprint: "SHA256:B".into(), old_fingerprint: None, name_mismatch: false, changed_by: None };
-        assert!(!needs_native_confirm(&ask), "first-seen certificate keeps the page-only flow");
-        ask.old_fingerprint = Some("SHA256:A".into());
-        assert!(needs_native_confirm(&ask));
+    fn new_and_changed_certificates_get_their_own_native_question() {
+        let fp = fingerprint(b"new");
+        let mut ask = CertAsk { fingerprint: fp.clone(), old_fingerprint: None, name_mismatch: true, changed_by: None };
+        let first = trust_question("dc01.example", 3389, &ask);
+        assert!(first.contains("dc01.example:3389") && first.contains(&fp), "whole fingerprint: {first}");
+        assert!(first.contains("neu") && first.contains("is new to this PC"), "{first}");
+        assert!(first.contains("Namen dieses Hosts") && first.contains("this host's name"), "{first}");
+        let old = fingerprint(b"old");
+        ask.old_fingerprint = Some(old.clone());
+        ask.changed_by = Some("kollege@pc2".into());
+        let changed = trust_question("dc01.example", 3389, &ask);
+        assert!(changed.contains(&old) && changed.contains(&fp), "both fingerprints whole: {changed}");
+        assert!(changed.contains("kollege@pc2") && changed.contains("differs from the one this PC last trusted"), "{changed}");
     }
 
     #[test]
