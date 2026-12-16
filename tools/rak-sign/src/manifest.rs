@@ -6,11 +6,13 @@
 //! dist-release/<v>/SHA256SUMS.txt                 RAK_<v>_x64_<lang>.msi, RAK_<v>_x64_portable.zip
 //! dist-release/<v>-arm64/SHA256SUMS-arm64.txt     RAK_<v>_arm64_<lang>.msi, RAK_<v>_arm64_portable.zip
 //! dist-release/<v>-macos/SHA256SUMS-macos.txt     RAK_<v>_arm64.dmg
+//! dist-release/<v>-linux/SHA256SUMS-linux.txt     RAK_<v>_x64.AppImage, RAK_<v>_x64.deb
 //! ```
 //!
 //! Every file is re-hashed and compared with its SUMS line before it goes into the
 //! manifest. Other SUMS lines (sbom and the like) are skipped; an unknown
-//! `.msi`/`.zip`/`.dmg` name is an error.
+//! `.msi`/`.zip`/`.dmg`/`.AppImage`/`.deb` name is an error. `--windows-only` skips the
+//! macOS and the Linux folder.
 
 use anyhow::{anyhow, bail, Context, Result};
 use rm_update::{
@@ -21,6 +23,14 @@ use std::io::Read as _;
 use std::path::Path;
 
 pub const MSI_LANGS: [&str; 5] = ["en-US", "de-DE", "fr-FR", "es-ES", "it-IT"];
+
+/// Endings of the files the updater offers. A SUMS line with one of them must be a name
+/// the builder knows; anything else there (sbom and the like) is skipped.
+const PACKAGE_ENDINGS: [&str; 5] = [".msi", ".zip", ".dmg", ".AppImage", ".deb"];
+
+fn is_package(name: &str) -> bool {
+    PACKAGE_ENDINGS.iter().any(|e| name.ends_with(e))
+}
 
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut f =
@@ -45,6 +55,7 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
     let x64_dir = dist.join(version);
     let arm_dir = dist.join(format!("{version}-arm64"));
     let mac_dir = dist.join(format!("{version}-macos"));
+    let linux_dir = dist.join(format!("{version}-linux"));
 
     let x64 = windows_files(version, &x64_dir, "SHA256SUMS.txt", Arch::X64, "x64")?;
     let arm_sums = arm_dir.join("SHA256SUMS-arm64.txt");
@@ -84,6 +95,14 @@ pub fn build_manifest(version: &str, dist: &Path, windows_only: bool) -> Result<
             );
         }
         files.extend(mac_files(version, &mac_dir)?);
+        let sums = linux_dir.join("SHA256SUMS-linux.txt");
+        if !sums.is_file() {
+            bail!(
+                "Linux files not found ({}). Build the Linux release first and copy it over, or pass --windows-only",
+                sums.display()
+            );
+        }
+        files.extend(linux_files(version, &linux_dir)?);
     }
 
     let (released, notes) = changelog_section(&dist.join("..").join("CHANGELOG.md"), version)?;
@@ -135,7 +154,7 @@ fn windows_files(
             (AssetKind::WindowsMsi, Some(rest.to_string()))
         } else if name == format!("{msi_prefix}portable.zip") {
             (AssetKind::WindowsPortable, None)
-        } else if [".msi", ".zip", ".dmg"].iter().any(|e| name.ends_with(e)) {
+        } else if is_package(&name) {
             bail!("unexpected file name in {}: {name}", sums.display());
         } else {
             continue;
@@ -173,12 +192,41 @@ fn mac_files(version: &str, dir: &Path) -> Result<Vec<File>> {
                 Arch::Arm64,
                 None,
             )?);
-        } else if [".msi", ".zip", ".dmg"].iter().any(|e| name.ends_with(e)) {
+        } else if is_package(&name) {
             bail!("unexpected file name in {}: {name}", sums.display());
         }
     }
     if files.is_empty() {
         bail!("{want} is not listed in {}", sums.display());
+    }
+    Ok(files)
+}
+
+/// The Linux x64 files: exactly one AppImage and one .deb. There is no Linux ARM64 build.
+fn linux_files(version: &str, dir: &Path) -> Result<Vec<File>> {
+    let sums = dir.join("SHA256SUMS-linux.txt");
+    let wanted = [
+        (
+            format!("RAK_{version}_x64.AppImage"),
+            AssetKind::LinuxAppImage,
+        ),
+        (format!("RAK_{version}_x64.deb"), AssetKind::LinuxDeb),
+    ];
+    let mut files: Vec<File> = Vec::new();
+    for (hash, name) in parse_sums(&sums)? {
+        if let Some((_, kind)) = wanted.iter().find(|(w, _)| *w == name) {
+            if files.iter().any(|f| f.name == name) {
+                bail!("{name} is listed twice in {}", sums.display());
+            }
+            files.push(checked_file(dir, &name, &hash, *kind, Arch::X64, None)?);
+        } else if is_package(&name) {
+            bail!("unexpected file name in {}: {name}", sums.display());
+        }
+    }
+    for (want, _) in &wanted {
+        if !files.iter().any(|f| f.name == *want) {
+            bail!("{want} is not listed in {}", sums.display());
+        }
     }
     Ok(files)
 }

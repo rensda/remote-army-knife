@@ -33,6 +33,10 @@ pub trait Probes {
     fn icmp(&self) -> impl Future<Output = Option<Duration>> + Send;
     /// One TCP connect to the session's port.
     fn tcp(&self) -> impl Future<Output = TcpResult> + Send;
+    /// The system does not allow ICMP for this user at all (seen at an earlier `icmp`).
+    fn icmp_unavailable(&self) -> bool {
+        false
+    }
 }
 
 /// Outcome of a counted attempt.
@@ -76,6 +80,13 @@ impl Monitor {
         match self.mode {
             Mode::Icmp => {
                 let reply = p.icmp().await;
+                if reply.is_none() && p.icmp_unavailable() {
+                    // Not a lost ping: ICMP cannot be used here, so TCP answers this tick.
+                    self.mode = Mode::Tcp;
+                    self.ticks_in_tcp = 0;
+                    self.icmp_lost_in_row = 0;
+                    return self.tcp_attempt(p).await;
+                }
                 match reply {
                     Some(_) => self.icmp_lost_in_row = 0,
                     None => self.icmp_lost_in_row += 1,
@@ -93,7 +104,7 @@ impl Monitor {
             }
             Mode::Tcp => {
                 self.ticks_in_tcp += 1;
-                if self.ticks_in_tcp.is_multiple_of(ICMP_CHECK_EVERY) {
+                if self.ticks_in_tcp.is_multiple_of(ICMP_CHECK_EVERY) && !p.icmp_unavailable() {
                     // Check tick: a reply counts and returns to ICMP; no reply is not counted.
                     if let Some(d) = p.icmp().await {
                         self.mode = Mode::Icmp;
@@ -104,14 +115,18 @@ impl Monitor {
                         };
                     }
                 }
-                let outcome = match p.tcp().await {
-                    TcpResult::Open(d) => Outcome::Reply(d),
-                    TcpResult::Refused(d) => Outcome::Refused(d),
-                    TcpResult::Failed => Outcome::Lost,
-                };
-                Attempt { method: Mode::Tcp, outcome, mode_after: Mode::Tcp }
+                self.tcp_attempt(p).await
             }
         }
+    }
+
+    async fn tcp_attempt(&self, p: &impl Probes) -> Attempt {
+        let outcome = match p.tcp().await {
+            TcpResult::Open(d) => Outcome::Reply(d),
+            TcpResult::Refused(d) => Outcome::Refused(d),
+            TcpResult::Failed => Outcome::Lost,
+        };
+        Attempt { method: Mode::Tcp, outcome, mode_after: Mode::Tcp }
     }
 }
 
@@ -129,6 +144,8 @@ pub(crate) mod testing {
         pub tcp_answers: Mutex<VecDeque<TcpResult>>,
         pub icmp_calls: AtomicU32,
         pub tcp_calls: AtomicU32,
+        /// Answer like a system that refuses ICMP sockets.
+        pub icmp_denied: bool,
     }
 
     impl FakeProbes {
@@ -146,6 +163,9 @@ pub(crate) mod testing {
             self.tcp_calls.fetch_add(1, Ordering::SeqCst);
             self.tcp_answers.lock().unwrap().pop_front().unwrap_or(TcpResult::Failed)
         }
+        fn icmp_unavailable(&self) -> bool {
+            self.icmp_denied && self.icmp_calls.load(Ordering::SeqCst) > 0
+        }
     }
 }
 
@@ -158,6 +178,20 @@ mod tests {
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
     fn assert_send<T: Send>(_: T) {}
+
+    #[tokio::test]
+    async fn refused_icmp_goes_to_tcp_at_once_without_a_lost_ping() {
+        let p = FakeProbes { icmp_denied: true, ..FakeProbes::default() };
+        p.tcp_answers.lock().unwrap().extend([TcpResult::Open(MS(4)), TcpResult::Refused(MS(2))]);
+        let mut m = Monitor::new();
+        assert_eq!(m.tick(&p).await, Attempt { method: Mode::Tcp, outcome: Outcome::Reply(MS(4)), mode_after: Mode::Tcp });
+        assert_eq!(p.icmp_calls.load(Ordering::SeqCst), 1);
+        // No further ICMP attempts, also not on the check ticks.
+        for _ in 0..(ICMP_CHECK_EVERY * 2) {
+            assert_eq!(m.tick(&p).await.method, Mode::Tcp);
+        }
+        assert_eq!(p.icmp_calls.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn tick_future_is_send() {

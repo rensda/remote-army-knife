@@ -41,6 +41,8 @@ pub fn is_yes(answer: &str) -> bool {
 pub struct Scripted {
     pub passwords: std::collections::VecDeque<String>,
     pub answer: bool,
+    /// Answers used one by one before `answer`.
+    pub answers: Vec<bool>,
     pub questions: Vec<String>,
     /// Makes `password` fail like a terminal read error.
     pub password_error: bool,
@@ -52,6 +54,7 @@ impl Scripted {
         Self {
             passwords: passwords.iter().map(|s| s.to_string()).collect(),
             answer,
+            answers: Vec::new(),
             questions: Vec::new(),
             password_error: false,
         }
@@ -70,7 +73,11 @@ impl Prompt for Scripted {
     }
     fn confirm(&mut self, question: &str) -> bool {
         self.questions.push(question.to_string());
-        self.answer
+        if self.answers.is_empty() {
+            self.answer
+        } else {
+            self.answers.remove(0)
+        }
     }
 }
 

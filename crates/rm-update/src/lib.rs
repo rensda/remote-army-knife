@@ -49,6 +49,11 @@ pub enum AssetKind {
     WindowsMsi,
     WindowsPortable,
     MacosDmg,
+    /// Linux AppImage (since 1.9). Readers up to 1.8 see `Unknown` and skip it.
+    #[serde(rename = "linux-appimage")]
+    LinuxAppImage,
+    /// Linux Debian package (since 1.9). Readers up to 1.8 see `Unknown` and skip it.
+    LinuxDeb,
     /// A kind this reader does not know; the selection skips it.
     #[serde(other)]
     Unknown,
@@ -165,6 +170,18 @@ pub enum Platform {
     WindowsInstalled,
     WindowsPortable,
     Macos,
+    /// Linux, started as an AppImage.
+    LinuxAppImage,
+    /// Linux, installed from the .deb (or any other way).
+    LinuxDeb,
+}
+
+impl Platform {
+    /// Whether RAK installs the chosen file itself. The portable build and Linux only show
+    /// the release page with the signed name and SHA-256 of the chosen file.
+    pub fn installs_itself(self) -> bool {
+        matches!(self, Platform::WindowsInstalled | Platform::Macos)
+    }
 }
 
 /// Map a UI language tag to the MSI language shipped with the release.
@@ -211,6 +228,9 @@ pub fn select_file<'a>(
     };
     match platform {
         Platform::Macos => of(AssetKind::MacosDmg, native).next(),
+        // Never another CPU: there is no emulation to fall back on.
+        Platform::LinuxAppImage => of(AssetKind::LinuxAppImage, native).next(),
+        Platform::LinuxDeb => of(AssetKind::LinuxDeb, native).next(),
         Platform::WindowsPortable => of(AssetKind::WindowsPortable, native).next().or_else(|| {
             (native == Arch::Arm64)
                 .then(|| of(AssetKind::WindowsPortable, Arch::X64).next())
@@ -312,6 +332,8 @@ mod tests {
             ));
         }
         v.push(file("RAK_x_arm64.dmg", "macos-dmg", "arm64", None));
+        v.push(file("RAK_x_x64.AppImage", "linux-appimage", "x64", None));
+        v.push(file("RAK_x_x64.deb", "linux-deb", "x64", None));
         v
     }
     fn pick(m: &Manifest, p: Platform, a: Arch, l: &str) -> Option<String> {
@@ -551,7 +573,24 @@ mod tests {
         );
         assert_eq!(pick(&m, Macos, Arch::Arm64, "de"), n("RAK_x_arm64.dmg"));
         assert_eq!(pick(&m, Macos, Arch::X64, "de"), None);
-        for p in [WindowsInstalled, WindowsPortable, Macos] {
+        assert_eq!(
+            pick(&m, LinuxAppImage, Arch::X64, "de"),
+            n("RAK_x_x64.AppImage")
+        );
+        assert_eq!(pick(&m, LinuxDeb, Arch::X64, "de"), n("RAK_x_x64.deb"));
+        assert_eq!(
+            pick(&m, LinuxAppImage, Arch::Arm64, "de"),
+            None,
+            "no x64 file for an ARM64 Linux"
+        );
+        assert_eq!(pick(&m, LinuxDeb, Arch::Arm64, "de"), None);
+        for p in [
+            WindowsInstalled,
+            WindowsPortable,
+            Macos,
+            LinuxAppImage,
+            LinuxDeb,
+        ] {
             assert_eq!(pick(&m, p, Arch::Unknown, "de"), None);
         }
     }
@@ -620,7 +659,7 @@ mod tests {
     fn unknown_kind_and_arch_are_skipped() {
         use Platform::*;
         let mut files = vec![
-            file("x.AppImage", "linux-appimage", "x64", None),
+            file("x.pkg", "freebsd-pkg", "x64", None),
             file("r.msi", "windows-msi", "riscv64", Some("en-US")),
         ];
         files.extend(full_set());
@@ -662,10 +701,35 @@ mod tests {
             Platform::WindowsInstalled,
             Platform::WindowsPortable,
             Platform::Macos,
+            Platform::LinuxAppImage,
+            Platform::LinuxDeb,
         ] {
             for a in [Arch::X64, Arch::Arm64] {
                 assert_eq!(pick(&m3, p, a, "de"), None);
             }
+        }
+    }
+
+    #[test]
+    fn linux_kinds_have_stable_names_and_only_windows_and_mac_install() {
+        assert_eq!(
+            serde_json::to_value(AssetKind::LinuxAppImage).unwrap(),
+            "linux-appimage"
+        );
+        assert_eq!(
+            serde_json::to_value(AssetKind::LinuxDeb).unwrap(),
+            "linux-deb"
+        );
+        let k: AssetKind = serde_json::from_str("\"linux-appimage\"").unwrap();
+        assert_eq!(k, AssetKind::LinuxAppImage);
+        assert!(Platform::WindowsInstalled.installs_itself());
+        assert!(Platform::Macos.installs_itself());
+        for p in [
+            Platform::WindowsPortable,
+            Platform::LinuxAppImage,
+            Platform::LinuxDeb,
+        ] {
+            assert!(!p.installs_itself(), "{p:?}");
         }
     }
 

@@ -15,6 +15,7 @@ pub enum PlatformEvent {
 pub enum Os {
     Windows,
     MacOs,
+    Linux,
     Other,
 }
 
@@ -24,6 +25,8 @@ impl Os {
             Os::Windows
         } else if cfg!(target_os = "macos") {
             Os::MacOs
+        } else if cfg!(target_os = "linux") {
+            Os::Linux
         } else {
             Os::Other
         }
@@ -34,14 +37,29 @@ impl Os {
 mod windows;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod webview2;
 
-/// The user's documents folder (Windows: Known Folder "Documents").
+/// The user's documents folder (Windows: Known Folder "Documents"; Linux: the XDG user
+/// directory, which may be localized such as `~/Dokumente`).
 pub fn documents_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     return windows::documents_dir();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux::documents_dir();
+    #[cfg(not(any(windows, target_os = "linux")))]
     std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Documents"))
+}
+
+/// Create a folder of RAK's own (data, recordings) and its missing parents. Linux: mode 0700,
+/// so other accounts cannot read it (Windows and macOS keep these under the user's own
+/// protected profile folders).
+pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::create_private_dir_all(path);
+    #[cfg(not(target_os = "linux"))]
+    std::fs::create_dir_all(path)
 }
 
 /// Roots only an administrator can write to (Windows: Known Folders Program Files and
@@ -53,21 +71,26 @@ pub fn protected_roots() -> Vec<std::path::PathBuf> {
     Vec::new()
 }
 
-/// The logged-in user (Windows: `USERNAME`; macOS: `USER`, else the account database).
-/// `None` if unknown.
+/// The logged-in user (Windows: `USERNAME`; macOS and Linux: `USER`, else the account
+/// database). `None` if unknown.
 pub fn user_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::user_name_from(std::env::var("USER").ok());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::user_name_from(std::env::var("USER").ok());
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     non_empty(std::env::var("USERNAME").ok())
 }
 
 /// This computer's name as people know it (Windows: `COMPUTERNAME`; macOS: the computer
-/// name from the Sharing settings, else the host name without domain). `None` if unknown.
+/// name from the Sharing settings, else the host name without domain; Linux: the host name
+/// without domain). `None` if unknown.
 pub fn computer_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::computer_name();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::computer_name();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     non_empty(std::env::var("COMPUTERNAME").ok())
 }
 
@@ -78,7 +101,9 @@ pub fn process_alive(pid: u32) -> bool {
     return windows::process_alive(pid);
     #[cfg(target_os = "macos")]
     return macos::process_alive(pid);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    return linux::process_alive(pid);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         true
@@ -96,17 +121,22 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
     return windows::local_time();
     #[cfg(target_os = "macos")]
     return macos::local_time();
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    return linux::local_time();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     crate::terminal_log::LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
 }
 
 /// The OS display language as a UI language (`en`, `de`, `fr`, `es`, `it`), as the UI
 /// derives it from the WebView's language when no language is saved. Windows: the user's
-/// display language; elsewhere `en` (the macOS menu does the same).
+/// display language; Linux: the locale variables (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`,
+/// `LANG`); elsewhere `en` (the macOS menu does the same).
 pub fn os_language() -> &'static str {
     #[cfg(windows)]
     return lang_for_langid(windows::ui_langid());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux::os_language();
+    #[cfg(not(any(windows, target_os = "linux")))]
     "en"
 }
 
@@ -127,13 +157,16 @@ pub fn require_webview2() {
     windows::require_webview2();
 }
 
-/// Report OS session lock and suspend events on `tx`. No-op where unsupported.
+/// Report OS session lock and suspend events on `tx`. No-op where unsupported. Linux: from
+/// systemd-logind; call it from inside Tauri's setup (it runs on Tauri's async runtime).
 pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     #[cfg(windows)]
     windows::spawn_session_watcher(tx);
     #[cfg(target_os = "macos")]
     macos::spawn_session_watcher(tx);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    linux::spawn_session_watcher(tx);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     drop(tx);
 }
 
@@ -145,8 +178,33 @@ pub fn keyboard_layout() -> u32 {
     return windows::keyboard_layout_name().and_then(|s| parse_klid(&s)).unwrap_or(0);
     #[cfg(target_os = "macos")]
     return macos::current_input_source_id().map(|s| klid_for_input_source(&s)).unwrap_or(0);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    return linux::current_layout().map(|l| klid_for_xkb(&l.layout, &l.variant)).unwrap_or(0);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     0
+}
+
+/// XKB layout and variant (Linux, e.g. `de` + `nodeadkeys`) → Windows KLID, for the same
+/// languages as [`klid_for_input_source`]. Variants that only change dead keys map to their
+/// base language; layouts that move the letters (Dvorak, Colemak, BÉPO, Neo) and all others
+/// give 0 (the server's default).
+pub fn klid_for_xkb(layout: &str, variant: &str) -> u32 {
+    let variant = variant.trim().to_ascii_lowercase();
+    if ["dvorak", "colemak", "bepo", "neo", "workman"].iter().any(|v| variant.contains(v)) {
+        return 0;
+    }
+    match (layout.trim().to_ascii_lowercase().as_str(), variant.as_str()) {
+        ("ch", v) if v.starts_with("fr") => 0x100C,
+        ("de", _) => 0x0407,
+        ("ch", _) => 0x0807,
+        ("at", _) => 0x0C07,
+        ("us", _) => 0x0409,
+        ("gb", _) => 0x0809,
+        ("fr", _) => 0x040C,
+        ("es", _) => 0x040A,
+        ("it", _) => 0x0410,
+        _ => 0,
+    }
 }
 
 /// KLID string (8 hex digits, e.g. "00000407") → number.
@@ -179,7 +237,7 @@ pub fn klid_for_input_source(id: &str) -> u32 {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg(test)]
 mod local_time_tests {
     use super::*;
@@ -256,6 +314,34 @@ mod layout_tests {
     }
 
     #[test]
+    fn xkb_layouts_map_to_klids() {
+        let cases: &[(&str, &str, u32)] = &[
+            ("de", "", 0x0407),
+            ("de", "nodeadkeys", 0x0407),
+            ("ch", "", 0x0807),
+            ("ch", "de_nodeadkeys", 0x0807),
+            ("ch", "fr", 0x100C),
+            ("ch", "fr_nodeadkeys", 0x100C),
+            ("at", "", 0x0C07),
+            ("us", "", 0x0409),
+            ("us", "intl", 0x0409),
+            ("gb", "extd", 0x0809),
+            ("fr", "oss", 0x040C),
+            ("es", "", 0x040A),
+            ("it", "", 0x0410),
+            ("us", "dvorak", 0),
+            ("us", "colemak", 0),
+            ("fr", "bepo", 0),
+            ("de", "neo", 0),
+            ("ru", "", 0),
+            ("", "", 0),
+        ];
+        for (layout, variant, klid) in cases {
+            assert_eq!(klid_for_xkb(layout, variant), *klid, "{layout}({variant})");
+        }
+    }
+
+    #[test]
     fn foreign_prefixes_map_to_zero() {
         assert_eq!(klid_for_input_source("com.apple.inputmethod.Kotoeri.RomajiTyping"), 0);
         assert_eq!(klid_for_input_source("German"), 0);
@@ -286,7 +372,7 @@ mod process_tests {
         assert!(process_alive(std::process::id()));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_finished_child_is_not_alive() {
         let mut child = if cfg!(windows) {

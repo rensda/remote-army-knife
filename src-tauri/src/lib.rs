@@ -117,6 +117,20 @@ fn scrub_environment() {
     for name in loader_vars_to_remove(&vars) {
         std::env::remove_var(name);
     }
+    for name in webkit_vars_to_remove(&vars) {
+        std::env::remove_var(name);
+    }
+}
+
+/// WebKitGTK variables (Linux) that would open the web page holding the unlocked vault to
+/// other programs or turn its process sandbox off: the remote Web Inspector on a TCP port
+/// (`WEBKIT_INSPECTOR_SERVER`, `WEBKIT_INSPECTOR_HTTP_SERVER`; developers often set these
+/// for another app) and `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`. Returns the names to
+/// remove; harmless elsewhere, where nothing reads them.
+pub fn webkit_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
+    const NAMES: [&str; 3] =
+        ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER", "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"];
+    vars.iter().filter(|(name, _)| NAMES.contains(&name.as_str())).map(|(name, _)| name.clone()).collect()
 }
 
 /// macOS loader variables. `DYLD_*` names libraries the dynamic loader injects; the
@@ -324,7 +338,7 @@ pub fn run() {
             commands::biometric_unlock,
         ])
         .setup(move |app| {
-            std::fs::create_dir_all(&paths.data_dir)?;
+            platform::create_private_dir_all(&paths.data_dir)?;
             // The hard guarantee for one RAK per data folder (the plugin only covers one session).
             match instance::acquire(&paths.data_dir) {
                 instance::LockOutcome::Acquired(f) => {
@@ -333,7 +347,7 @@ pub fn run() {
                 instance::LockOutcome::Busy => {
                     let handle = app.handle().clone();
                     app.dialog()
-                        .message(instance::already_running_text(&paths.data_dir, cfg!(target_os = "macos")))
+                        .message(instance::already_running_text(&paths.data_dir, platform::Os::current()))
                         .title("RAK")
                         .kind(MessageDialogKind::Error)
                         .buttons(MessageDialogButtons::Ok)
@@ -542,6 +556,27 @@ mod environment_tests {
                 "DYLD_LIBRARY_PATH".to_string(),
                 "__XPC_DYLD_INSERT_LIBRARIES".to_string(),
                 "__XPC_SSLKEYLOGFILE".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn webkit_inspector_and_sandbox_variables_are_removed() {
+        let vars = vec![
+            v("WEBKIT_INSPECTOR_SERVER", "0.0.0.0:9222"),
+            v("WEBKIT_INSPECTOR_HTTP_SERVER", "127.0.0.1:9223"),
+            v("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1"),
+            v("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+            v("PATH", "/usr/bin"),
+        ];
+        let mut out = super::webkit_vars_to_remove(&vars);
+        out.sort();
+        assert_eq!(
+            out,
+            vec![
+                "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS".to_string(),
+                "WEBKIT_INSPECTOR_HTTP_SERVER".to_string(),
+                "WEBKIT_INSPECTOR_SERVER".to_string(),
             ]
         );
     }

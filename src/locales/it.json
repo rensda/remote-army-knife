@@ -145,6 +145,7 @@
       "not_connected": "Non connesso.",
       "not_found": "La porta seriale non è stata trovata. Il dispositivo è collegato?",
       "busy": "La porta seriale è utilizzata da un altro programma.",
+      "denied": "Nessuna autorizzazione per la porta seriale. Su Linux, aggiunga il suo account al gruppo «dialout» (sudo usermod -aG dialout $USER) e acceda di nuovo.",
       "io": "Si è verificato un errore sulla porta seriale."
     },
     "biometric": {
@@ -736,7 +737,8 @@
     "downloading_mb": "{{received}} di {{total}} MB",
     "file_for_this_pc": "File per questo computer: {{name}}",
     "file_sha256": "SHA-256: {{hash}}",
-    "file_compare": "Dopo il download, confronti questo valore con Get-FileHash in PowerShell."
+    "file_compare": "Dopo il download, confronti questo valore con Get-FileHash in PowerShell.",
+    "file_compare_sha256sum": "Dopo il download, confronti questo valore con l’output di sha256sum in un terminale."
   },
   "audit": {
     "title": "Registro delle modifiche",
@@ -900,6 +902,8 @@
     "since_unreachable": "non raggiungibile dalle {{time}} ({{duration}})",
     "via_icmp": "tramite ICMP",
     "via_tcp": "tramite TCP {{port}} (ICMP non risponde)",
+    "via_tcp_icmp_denied": "tramite TCP {{port}} (ICMP non consentito su questo computer)",
+    "icmp_denied_hint": "Linux consente l’ICMP solo ai gruppi in net.ipv4.ping_group_range. Un amministratore può abilitarlo: sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pausa",
     "resume": "Riprendi",
     "reset": "Azzera",

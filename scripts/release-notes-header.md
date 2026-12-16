@@ -1,4 +1,4 @@
-**RAK – Remote Army Knife {{version}}** for Windows 10/11 (x64), Windows 11 (ARM64) and macOS (Apple Silicon): SSH, Telnet, SCP/SFTP, RDP and VNC in one app, with an encrypted vault for your connections.
+**RAK – Remote Army Knife {{version}}** for Windows 10/11 (x64), Windows 11 (ARM64), macOS (Apple Silicon) and Linux (x86_64): SSH, Telnet, SCP/SFTP, RDP and VNC in one app, with an encrypted vault for your connections.
 
 ## Download (Windows x64)
 
@@ -30,6 +30,19 @@ For Windows 11 on ARM PCs. An x64 RAK 1.7 or newer on such a PC switches to this
 
 **Intel Macs:** 1.6.1 is the last version ([release 1.6.1](https://github.com/rensda/remote-army-knife/releases/tag/v1.6.1)).
 
+## Download (Linux, x86_64)
+
+For current desktop distributions with WebKitGTK 4.1 (for example Ubuntu 22.04 or newer and Debian 12 or newer), GNOME or KDE, X11 or Wayland. On Debian and Ubuntu prefer the `.deb`: it uses the system's WebKitGTK and gets its security updates, while the AppImage carries its own copy until the next RAK release. The AppImage needs FUSE 2 (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
+
+| File | What it is |
+|------|------------|
+| `RAK_{{version}}_x64.deb` | Package for Debian and Ubuntu: `sudo apt install ./RAK_{{version}}_x64.deb` |
+| `RAK_{{version}}_x64.AppImage` | Runs without installation: `chmod +x`, then start it |
+| `SHA256SUMS-linux.txt` | Checksums of the Linux files |
+| `sbom-rust-linux.cdx.json` | Software bill of materials (CycloneDX) |
+
+On Linux RAK does not install updates itself: it shows the new version, the file for this computer with its signed SHA-256, and opens this page. Serial ports need the `dialout` group (`sudo usermod -aG dialout $USER`, then log in again).
+
 ## Update signature
 
 | File | What it is |
@@ -42,4 +55,4 @@ For Windows 11 on ARM PCs. An x64 RAK 1.7 or newer on such a PC switches to this
 Get-FileHash .\RAK_{{version}}_x64_de-DE.msi -Algorithm SHA256
 ```
 
-The hash must equal the line for that file in `SHA256SUMS.txt` (x64), `SHA256SUMS-arm64.txt` (ARM64) or `SHA256SUMS-macos.txt` (macOS: `shasum -a 256`).
+The hash must equal the line for that file in `SHA256SUMS.txt` (x64), `SHA256SUMS-arm64.txt` (ARM64), `SHA256SUMS-macos.txt` (macOS: `shasum -a 256`) or `SHA256SUMS-linux.txt` (Linux: `sha256sum -c --ignore-missing SHA256SUMS-linux.txt` in the download folder).

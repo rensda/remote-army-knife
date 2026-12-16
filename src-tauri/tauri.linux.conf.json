@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "shortDescription": "SSH, Telnet, SCP/SFTP, RDP, VNC and serial in one app, with an encrypted vault",
+    "linux": {
+      "deb": {
+        "depends": ["libudev1"],
+        "section": "net",
+        "desktopTemplate": "linux/rak.desktop"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

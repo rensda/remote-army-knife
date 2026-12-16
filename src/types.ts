@@ -120,6 +120,8 @@ export interface SessionOptions {
 export type PingEvent =
   | { kind: "resolved"; ip: string }
   | { kind: "unresolved"; atMs: number }
+  /** The system refuses ICMP for this user (Linux `net.ipv4.ping_group_range`): TCP only. */
+  | { kind: "icmpDenied" }
   | {
       kind: "attempt";
       atMs: number;

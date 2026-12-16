@@ -15,6 +15,8 @@ mod cmd;
 mod keyfile;
 #[cfg(test)]
 mod legacy_v1;
+#[cfg(test)]
+mod legacy_v2;
 mod manifest;
 mod prompt;
 

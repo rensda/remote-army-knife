@@ -126,7 +126,7 @@ impl TerminalLogs {
         version: &str,
     ) -> io::Result<PathBuf> {
         self.stop(tab, "recording restarted", at);
-        fs::create_dir_all(dir)?;
+        crate::platform::create_private_dir_all(dir)?;
         let path = unique_path(dir, &log_file_name(&target.host, at));
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };

@@ -298,6 +298,9 @@ pub enum PingEvent {
     Resolved { ip: String },
     /// The host name did not resolve at this tick (ms since the Unix epoch); retried next tick.
     Unresolved { at_ms: i64 },
+    /// The system refuses ICMP for this user (Linux: `net.ipv4.ping_group_range`); the run
+    /// uses TCP only. Sent once, before the first attempt that used TCP because of it.
+    IcmpDenied,
     /// One counted attempt.
     Attempt {
         at_ms: i64,

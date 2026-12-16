@@ -6,6 +6,9 @@ import { errorKey } from "../i18n";
 import { applyCheckResult, useUpdate } from "../stores/update";
 import type { UpdateCheck } from "../types";
 
+/** Linux release files: their hash is checked with sha256sum, not Get-FileHash. */
+const LINUX_FILE = /\.(AppImage|deb)$/i;
+
 /**
  * The release date as the signed manifest gives it ("YYYY-MM-DD", a calendar day without a
  * time zone), shown as that same day. `new Date("2026-12-15")` would be UTC midnight, which
@@ -124,7 +127,9 @@ export default function UpdateDialog({ initial, onClose }: { initial?: UpdateChe
             <p className="selectable update-hash">
               {t("update.file_sha256", { hash: c.file.sha256 })}
             </p>
-            <p className="muted small">{t("update.file_compare")}</p>
+            <p className="muted small">
+              {t(LINUX_FILE.test(c.file.name) ? "update.file_compare_sha256sum" : "update.file_compare")}
+            </p>
           </>
         )}
         {installing &&

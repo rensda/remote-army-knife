@@ -232,6 +232,17 @@ test("link_with_file_shows_name_and_hash", async () => {
   expect(screen.queryByText(/SHA-256/)).not.toBeInTheDocument();
 });
 
+test("linux_files_name_sha256sum", () => {
+  for (const name of ["RAK_1.9.0_x64.AppImage", "RAK_1.9.0_x64.deb"]) {
+    const file = { name, sha256: "cd".repeat(32) };
+    const { unmount } = render(<UpdateDialog initial={{ ...found, action: "link", file }} onClose={() => {}} />);
+    expect(screen.getByText(`File for this computer: ${name}`)).toBeInTheDocument();
+    expect(screen.getByText(/sha256sum in a terminal/)).toBeInTheDocument();
+    expect(screen.queryByText(/Get-FileHash/)).not.toBeInTheDocument();
+    unmount();
+  }
+});
+
 test("release_date_is_the_same_day_west_of_utc", () => {
   vi.stubEnv("TZ", "America/Los_Angeles");
   try {

@@ -107,7 +107,8 @@ export default function PingTab({ tab }: { tab: Tab }) {
       : null;
 
   const tcpPort = h.rows.find((r) => r.method === "tcp")?.port ?? target?.port;
-  const method = h.sent === 0 ? null : h.mode === "tcp" ? t("ping.via_tcp", { port: tcpPort }) : t("ping.via_icmp");
+  const viaTcp = h.icmpDenied ? "ping.via_tcp_icmp_denied" : "ping.via_tcp";
+  const method = h.sent === 0 ? null : h.mode === "tcp" ? t(viaTcp, { port: tcpPort }) : t("ping.via_icmp");
   const who = [name.current ?? target?.host, h.ip].filter(Boolean).join(" · ");
 
   const lostText =
@@ -148,6 +149,7 @@ export default function PingTab({ tab }: { tab: Tab }) {
             {who && <div>{who}</div>}
             {since && <div>{since}</div>}
             {method && <div>{method}</div>}
+            {h.icmpDenied && <div className="muted small selectable">{t("ping.icmp_denied_hint")}</div>}
           </div>
           <div className="ping-actions">
             <button className="primary" onClick={togglePause} disabled={failure != null}>

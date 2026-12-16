@@ -62,6 +62,16 @@ const tests = {
     assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
     assert.ok(rules(attest.replace("attestations: write", "contents: write"), "release.yml").includes("write-outside-allowed-job"));
   },
+  workflow_policy_allows_attest_linux_writes() {
+    const attest = COMPLIANT.replace(
+      "    runs-on: ubuntu-latest\n",
+      "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+    ).replace("  build:", "  attest-linux:");
+    assert.deepEqual(rules(attest, "release.yml"), []);
+    assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
+    // the build job itself never gets an OIDC token
+    assert.ok(rules(attest.replace("attest-linux:", "build-linux:"), "release.yml").includes("write-outside-allowed-job"));
+  },
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
   },

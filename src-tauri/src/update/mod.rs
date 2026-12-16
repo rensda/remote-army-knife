@@ -46,7 +46,7 @@ pub enum CheckStatus {
 pub enum UpdateAction {
     /// The core can download and install the release on this PC.
     Install,
-    /// Only the release page can be opened (portable build, or no file for this PC).
+    /// Only the release page can be opened (portable build, Linux, or no file for this PC).
     Link,
 }
 
@@ -60,8 +60,8 @@ pub struct UpdateCheck {
     /// From the signed manifest, never from the (unsigned) GitHub release text.
     pub notes: Option<String>,
     pub action: Option<UpdateAction>,
-    /// The signed file for a link-only result (portable build): its name and SHA-256, so the
-    /// user can check the ZIP they download from the release page.
+    /// The signed file for a link-only result (portable build, Linux): its name and SHA-256,
+    /// so the user can check the ZIP, AppImage or .deb they download from the release page.
     pub file: Option<FileInfo>,
 }
 
@@ -163,11 +163,12 @@ async fn find(
     let sig = fetch.get(&sig_url, rm_update::MAX_SIG_BYTES).await.map_err(asset_status)?;
     let manifest = rm_update::verify_manifest(&bytes, &sig, keys, &release.tag_name, running)
         .map_err(|_| CheckStatus::Invalid)?;
-    // Install only when this is not a portable build, the manifest names a file for this PC's
-    // CPU and the release has it. Anything else is a link, the chosen file kept for display.
+    // Install only when this build installs itself (not portable, not Linux), the manifest
+    // names a file for this PC's CPU and the release has it. Anything else is a link, the
+    // chosen file kept for display.
     let file = rm_update::select_file(&manifest, platform, native, ui_lang).cloned();
     let file_url = file.as_ref().and_then(|f| url_of(&f.name));
-    let installable = platform != Platform::WindowsPortable && file.is_some() && file_url.is_some();
+    let installable = platform.installs_itself() && file.is_some() && file_url.is_some();
     let (file_url, action) = if installable { (file_url, UpdateAction::Install) } else { (None, UpdateAction::Link) };
     Ok(Checked { manifest, file, file_url, action, page_url: release.html_url })
 }
@@ -227,10 +228,21 @@ pub fn start_check_due(on: bool, last_ms: Option<i64>, now_ms: i64) -> bool {
     on && last_ms.is_none_or(|last| last > now_ms || now_ms - last >= START_INTERVAL_MS)
 }
 
-/// Which build runs here.
+/// Which build runs here. Linux: an AppImage when started as one (its runtime sets
+/// `APPIMAGE` to the image's path), else the .deb.
 pub fn platform(portable: bool) -> Platform {
+    platform_for(portable, std::env::var_os("APPIMAGE").is_some_and(|p| !p.is_empty()))
+}
+
+fn platform_for(portable: bool, appimage: bool) -> Platform {
     if cfg!(target_os = "macos") {
         Platform::Macos
+    } else if cfg!(target_os = "linux") {
+        if appimage {
+            Platform::LinuxAppImage
+        } else {
+            Platform::LinuxDeb
+        }
     } else if portable {
         Platform::WindowsPortable
     } else {
@@ -383,6 +395,8 @@ mod tests {
         ("RAK_1.4.0_arm64_en-US.msi", "windows-msi", "arm64", Some("en-US"), "b1"),
         ("RAK_1.4.0_arm64_portable.zip", "windows-portable", "arm64", None, "c1"),
         ("RAK_1.4.0_arm64.dmg", "macos-dmg", "arm64", None, "d1"),
+        ("RAK_1.4.0_x64.AppImage", "linux-appimage", "x64", None, "e1"),
+        ("RAK_1.4.0_x64.deb", "linux-deb", "x64", None, "f1"),
     ];
 
     fn manifest_with(version: &str, format: u32) -> Vec<u8> {
@@ -467,6 +481,21 @@ mod tests {
         let (c, checked) = check_with(&f, &test_keys(), &running(), Platform::Macos, Arch::Arm64, "en").await;
         assert_eq!(c.action, Some(UpdateAction::Install));
         assert_eq!(checked.unwrap().file_url.as_deref(), Some(dl("RAK_1.4.0_arm64.dmg").as_str()));
+
+        // Linux never installs: the release page, with the signed name and SHA-256 of the
+        // file it runs from (AppImage or .deb), although the release has that file.
+        for (platform, name, sha) in [
+            (Platform::LinuxAppImage, "RAK_1.4.0_x64.AppImage", "e1"),
+            (Platform::LinuxDeb, "RAK_1.4.0_x64.deb", "f1"),
+        ] {
+            let (c, checked) = check_with(&f, &test_keys(), &running(), platform, Arch::X64, "de").await;
+            assert_eq!(c.status, CheckStatus::Available);
+            assert_eq!(c.action, Some(UpdateAction::Link), "{platform:?}");
+            assert_eq!(c.file, Some(FileInfo { name: name.into(), sha256: sha.into() }));
+            let checked = checked.unwrap();
+            assert!(checked.file_url.is_none(), "{platform:?}: nothing to download");
+            assert_eq!(checked.action, UpdateAction::Link);
+        }
 
         // The reserve key is accepted too.
         let m = manifest("1.4.0");
@@ -734,6 +763,12 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(platform(false), Platform::Macos);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(platform_for(false, true), Platform::LinuxAppImage);
+            assert_eq!(platform_for(false, false), Platform::LinuxDeb);
+            assert_eq!(platform_for(true, false), Platform::LinuxDeb, "portable.flag means nothing on Linux");
+        }
     }
 
     #[test]
