@@ -2923,7 +2923,7 @@ mod path_tests {
 
     #[test]
     fn capabilities_grant_no_dialog_rights() {
-        let caps = include_str!("../capabilities/default.json");
+        let caps = include_str!("../../capabilities/default.json");
         let entries: Vec<&str> = caps.split('"').collect();
         assert!(!entries.iter().any(|s| s.starts_with("dialog:")), "the UI gets no dialog permission");
         assert!(entries.contains(&"allow-vault-pick-existing"));
