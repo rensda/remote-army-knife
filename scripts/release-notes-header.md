@@ -32,7 +32,7 @@ For Windows 11 on ARM PCs. An x64 RAK 1.7 or newer on such a PC switches to this
 
 ## Download (Linux, x86_64)
 
-For current desktop distributions with WebKitGTK 4.1 (for example Ubuntu 22.04 or newer and Debian 12 or newer), GNOME or KDE, X11 or Wayland. The AppImage needs FUSE 2 (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
+For current desktop distributions with WebKitGTK 4.1 (for example Ubuntu 22.04 or newer and Debian 12 or newer), GNOME or KDE, X11 or Wayland. On Debian and Ubuntu prefer the `.deb`: it uses the system's WebKitGTK and gets its security updates, while the AppImage carries its own copy until the next RAK release. The AppImage needs FUSE 2 (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`).
 
 | File | What it is |
 |------|------------|

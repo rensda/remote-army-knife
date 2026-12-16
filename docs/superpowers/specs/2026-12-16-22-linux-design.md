@@ -125,7 +125,9 @@ Abbildung auf die Windows-KLID: de 0x0407, ch 0x0807 (ch+fr 0x100C), at 0x0C07, 
 
 - `src-tauri/tauri.linux.conf.json` mit Zielen `deb`, `appimage`; Desktop-Vorlage `src-tauri/linux/rak.desktop` (Kategorie `Network;RemoteAccess;`, Stichworte SSH, RDP, VNC …, `StartupWMClass=RAK`).
 - **Gebaut auf Ubuntu 22.04 (meine Wahl):** Die AppImage läuft nur mit dieser glibc oder einer neueren. 22.04 ist das älteste Ubuntu mit WebKitGTK 4.1.
-- Die AppImage braucht FUSE 2 (`libfuse2`, auf Ubuntu 24.04 `libfuse2t64`). `libudev` kommt vom System.
+- Die AppImage braucht FUSE 2 (`libfuse2`, auf Ubuntu 24.04 `libfuse2t64`).
+- **Die AppImage bringt ihre Bibliotheken mit** (linuxdeploy): WebKitGTK 4.1, GTK, GStreamer-Grundbibliotheken und `libudev` aus dem Build-System (Ubuntu 22.04, Stand des Builds). Sicherheitsupdates der Distribution für WebKitGTK erreichen die AppImage also **nicht**; sie bleibt auf dem Stand bis zur nächsten RAK-Version. Die `.deb` nutzt die Bibliotheken des Systems und bekommt deren Updates. Empfehlung in README und Release-Notizen: auf Debian/Ubuntu die `.deb` nehmen.
+- **Die `.deb` enthält ein vorgebautes GStreamer-Plugin** `usr/lib/Remote Army Knife/gstreamer-1.0/libgsttauriasset.so`. Der Tauri-Bundler (2.11) lädt es beim Bau von GitHub (`tauri-apps/tauri-gstreamer-plugin`, v0.0.2, SHA-256 im Bundler fest) und packt es ohne Schalter in jede `.deb`; die Tauri-Laufzeit setzt `GST_PLUGIN_PATH` darauf. Es dient nur Audio/Video über `asset://`, das RAK nicht nutzt. Es ist eine Binärdatei, die nicht aus RAKs Quellen gebaut wird, steht aber in der Attestierung und in `SHA256SUMS-linux.txt`. **Offene Entscheidung für den Auftraggeber:** so lassen, oder in `release-linux.sh` aus der `.deb` entfernen (neu packen mit `dpkg-deb`). Die AppImage enthält es nicht (`bundleMediaFramework: false`).
 
 ### 5. Updater
 
@@ -163,6 +165,7 @@ Abbildung auf die Windows-KLID: de 0x0407, ch 0x0807 (ch+fr 0x100C), at 0x0C07, 
 | Tresordateien | ACL des Ordners | Modus nach umask | Modus nach umask (meist `0644`). Inhalt verschlüsselt; der Ordner entscheidet über Lesbarkeit. Nutzer mit `0755`-Home sollten den Tresorordner `0700` setzen |
 | Web-Inhalt | WebView2-Sandbox | WKWebView-Sandbox | WebKitGTK-Sandbox (bubblewrap) je nach Distribution; RAK entfernt die Variable, die sie abschaltet, und die Inspector-Variablen |
 | Updates | signiertes Manifest, Installation durch RAK | signiertes Manifest, Installation durch RAK | signiertes Manifest, **keine** Installation: der Nutzer lädt und prüft (`sha256sum`) selbst |
+| WebView-Updates | WebView2 aktualisiert sich selbst | mit macOS | `.deb`: mit der Distribution. **AppImage: eingefroren** auf dem WebKitGTK des Builds |
 | Biometrie | Windows Hello | Touch ID | nicht unterstützt |
 | Herkunft der Pakete | Attestierung, SmartScreen-Warnung | Attestierung, ad-hoc signiert | Attestierung, kein signiertes APT-Repository |
 
@@ -179,7 +182,7 @@ Abbildung auf die Windows-KLID: de 0x0407, ch 0x0807 (ch+fr 0x100C), at 0x0C07, 
 Je auf **GNOME (Wayland)**, **GNOME (X11)**, **KDE Plasma (Wayland)** und **KDE Plasma (X11)**, mit `.deb` auf Ubuntu 22.04 oder 24.04, und die AppImage mindestens einmal auf Debian 12 oder Fedora:
 
 1. Installation: `sudo apt install ./RAK_<v>_x64.deb`; RAK erscheint im Startmenü unter „Netzwerk“ mit Icon; das Dock zeigt das richtige Icon (Wayland: `StartupWMClass`). AppImage: `chmod +x`, Doppelklick startet.
-2. Ordner: `~/.config/RAK` hat `drwx------`; Mitschnitte landen in `~/Dokumente/RAK/Logs` (deutsches System) bzw. `~/Documents/RAK/Logs`, Ordner `0700`.
+2. Sprache: auf einem deutschen System (`LANG=de_DE.UTF-8`, Locale installiert) startet RAK deutsch. Ordner: `~/.config/RAK` hat `drwx------`; Mitschnitte landen in `~/Dokumente/RAK/Logs` (deutsches System) bzw. `~/Documents/RAK/Logs`, Ordner `0700`.
 3. Einzelinstanz: zweiter Start holt das Fenster nach vorne; zweite Sitzung desselben Kontos (z. B. `su - user` mit eigenem Display) meldet „läuft schon in einer anderen Sitzung“.
 4. Sperre: Tresor entsperren, Bildschirm sperren (Super+L bzw. Strg+Alt+L): nach dem Entsperren des Bildschirms ist der Tresor gesperrt. Ebenso `loginctl lock-session`.
 5. Benutzerwechsel: zu einem anderen Konto wechseln und zurück: Tresor gesperrt.
@@ -196,4 +199,6 @@ Je auf **GNOME (Wayland)**, **GNOME (X11)**, **KDE Plasma (Wayland)** und **KDE 
 
 - `cargo clippy` (Workspace, alle Ziele, `-D warnings`), `cargo test` der Plattform-, Ping-, Seriell- und Update-Module, `cargo test -p rm-update`, `cargo test -p rak-sign`, `cargo deny check`: grün auf Ubuntu 24.04.
 - Test `watcher_reports_lock_switch_and_sleep_from_logind` gegen einen nachgebauten logind auf einem privaten `dbus-daemon`: Signal `Lock`, `LockedHint`, `Active`, Ruhezustand mit Inhibitor. Ohne `dbus-daemon` wird er übersprungen (CI-Runner haben ihn).
-- `npm run test:scripts`, `npm run check:workflows`, vitest für Ping, Terminal und Update-Dialog.
+- `npm run check` vollständig auf Ubuntu 24.04 (Container): alles grün bis auf `ping::tcp::tests::tcp_unroutable_fails`. Ursache ist das Netz des Containers, nicht Linux: der Container liegt selbst in TEST-NET-1 (`192.0.2.2/24`, Gateway `192.0.2.1`), und das Gateway beantwortet jede nicht erlaubte TCP-Verbindung sofort mit RST (auch `8.8.8.8:22`). Auf GitHub-Runnern ist `192.0.2.1` nicht erreichbar und der Test läuft in den Timeout wie vorgesehen.
+- `cargo tauri build --bundles deb,appimage` gebaut, mit `verify-release-linux.sh` geprüft; die Binärdatei startet unter Xvfb bis zum Willkommensdialog, `~/.config/RAK` entsteht mit `0700`.
+- Der Linux-Zwischenablage-Test (`--ignored`) läuft unter `xvfb-run` grün.

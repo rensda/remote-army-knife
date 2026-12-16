@@ -91,10 +91,11 @@ if [ "$skip_pkg" -eq 0 ] && [ -n "$deb" ]; then
     for need in libwebkit2gtk-4.1-0 libgtk-3-0 libudev1; do
       grep -qE "(^|[ ,])$need([ ,(]|$)" <<<"$depends" || add ".deb does not depend on $need"
     done
-    # Lines are "mode owner size date time path"; the path may hold spaces.
-    contents="$(dpkg-deb -c "$deb" 2>/dev/null | sed -E 's/^([^ ]+ +){5}//')"
-    grep -qx './usr/bin/RAK' <<<"$contents" || add ".deb does not install /usr/bin/RAK"
-    grep -qE '^\./usr/share/applications/[^/]+\.desktop$' <<<"$contents" || add ".deb has no desktop file"
+    # Lines are "mode owner size date time path"; the path may hold spaces. dpkg-deb writes
+    # "./usr/...", the Tauri bundler "usr/...".
+    contents="$(dpkg-deb -c "$deb" 2>/dev/null | sed -E 's/^([^ ]+ +){5}//; s|^\./||')"
+    grep -qx 'usr/bin/RAK' <<<"$contents" || add ".deb does not install /usr/bin/RAK"
+    grep -qE '^usr/share/applications/[^/]+\.desktop$' <<<"$contents" || add ".deb has no desktop file"
   fi
 fi
 
