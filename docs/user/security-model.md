@@ -4,8 +4,10 @@
   password reaches the disk in clear text.
 - New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
   A changed SSH key is refused.
-- Deleting a known SSH host key and trusting a changed RDP certificate each ask in a native
-  dialog that the web page cannot answer on its own.
+- Trusting a new SSH host key or RDP/Hyper-V certificate (first contact), trusting a changed RDP
+  certificate and deleting a known SSH host key each ask in a native dialog of RAK's core that the
+  web page cannot answer on its own. The dialog shows host, port and the whole fingerprint to
+  compare. Like RAK's other own confirmations, it is in German and English.
 - RAK runs only once per data folder: a second start brings the open window to the front instead
   of starting another process that could overwrite its settings.
 - Links open only through the core, never from the web page itself. A link in terminal output
@@ -30,8 +32,6 @@
   malicious server, not at a compromised page.
 - The first time a PC sees a vault (a new `vault_id` at a path it does not know), it takes over
   all connection targets as they are, without asking; only later changes to a target ask.
-- A new RDP certificate or SSH host key (first contact) is asked about on the page only; a
-  native dialog backs only a changed RDP certificate and the deletion of a known key.
 - "Open anyway and adopt this state" (an older vault file) keeps that file's older change log,
   so every PC then shows that the change log was altered or shortened.
 - Locking while an import, upgrade or restore event is waiting keeps the change but loses the
