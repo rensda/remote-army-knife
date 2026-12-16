@@ -271,6 +271,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, t, backend, confirm.handle, confirm.withoutStored]);
 
   /** Connect, but for Telnet first ask (spec 7): once per stored session, always for quick connect. */

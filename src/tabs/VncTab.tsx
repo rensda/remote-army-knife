@@ -166,6 +166,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, confirm.handle, confirm.withoutStored]);
 
   /**

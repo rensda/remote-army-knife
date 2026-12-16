@@ -86,6 +86,7 @@ function violations(m: AppMenuModel): string[] {
   if (!["en", "de", "fr", "es", "it"].includes(m.lang)) v.push("lang");
   if (m.menus.length > 8) v.push("menus>8");
   if (m.app.length > 12) v.push("app>12");
+  // eslint-disable-next-line no-control-regex -- the test looks for control characters
   const text = (s: string) => s.length >= 1 && s.length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
   const ids = new Set<string>();
   const check = (es: MenuEntry[], where: string) => {

@@ -153,6 +153,8 @@ export default function FileTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, list, t, confirm.handle, confirm.withoutStored]);
   startRef.current = connect;
 

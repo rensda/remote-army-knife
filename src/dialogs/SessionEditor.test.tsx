@@ -407,7 +407,7 @@ test("save_is_disabled_while_saving", async () => {
 
 test("editor_shows_username_for_credential_without_username", async () => {
   vi.mocked(api.credentialsList).mockResolvedValueOnce([
-    { id: "c1", name: "Domain-Admin", username: "CORP\admin", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
+    { id: "c1", name: "Domain-Admin", username: "CORP\\admin", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
     { id: "c2", name: "Nur-Passwort", username: "", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
   ]);
   const user = await loginTab();
