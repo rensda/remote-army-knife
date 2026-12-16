@@ -4,7 +4,8 @@
 
 ### Development
 
-- CI: coverage reports, a weekly fuzzing run with three new fuzz targets (update manifest, Apple Screen Sharing sign-in, Kerberos replies), a Windows end-to-end smoke test, pinned runner images and fewer duplicate crate versions.
+- CI: coverage reports, a weekly fuzzing run with three new fuzz targets (update manifest, Apple Screen Sharing sign-in, Kerberos replies), a Windows end-to-end smoke test (started by hand for now), pinned runner images and fewer duplicate crate versions.
+- Code: `service.rs` and `commands.rs` split into modules per area, no bare `unwrap()` in production code (clippy denies new ones), `cargo fmt`, ESLint and Prettier checked in `npm run lint` and `npm run check`; `.git-blame-ignore-revs` hides the formatting commits.
 
 ### New
 
