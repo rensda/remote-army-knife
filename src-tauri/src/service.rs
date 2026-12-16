@@ -1,6 +1,8 @@
 //! All vault logic behind the Tauri commands, testable without a window.
 
+use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
+use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,7 +10,7 @@ use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, AuditPolicy, Cha
 use rm_vault::lockfile;
 use rm_vault::{
     now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
-    FileStamp, Refreshed, SaveOutcome, UnlockedVault, Uuid, VaultData, VaultError,
+    FileStamp, Floor, NewKey, Refreshed, SaveOutcome, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
 use crate::audit_cmd;
@@ -56,6 +58,95 @@ pub fn backoff(failures: u32) -> Duration {
     Duration::from_millis(ms.min(8_000))
 }
 
+/// How often a step whose state changed while its key was derived is tried again before
+/// `vault.changed_meanwhile` is reported.
+const UNLOCK_TRIES: u32 = 3;
+
+/// The second phase of a step with a key derivation (see [`unlock_outside`]): done, or the
+/// state it depends on changed while the key was derived, so it is derived again.
+enum Unlocked<T> {
+    Done(Res<T>),
+    Again,
+}
+
+/// Run a step with Argon2 (open, reload, reopen, password change) without holding the service
+/// lock while the key is derived: `begin` reads what the derivation needs under the lock
+/// (`svc()`), `derive` runs without it, and `finish` takes the lock again, checks that nothing
+/// it depends on changed meanwhile and applies the result, or answers [`Unlocked::Again`].
+/// Meanwhile other commands are served: a connection that just finished, the poll, auto-lock.
+fn unlock_outside<G, P, D, T>(
+    svc: impl Fn() -> G,
+    begin: impl Fn(&mut VaultService) -> Res<P>,
+    derive: impl Fn(&P) -> D,
+    finish: impl Fn(&mut VaultService, P, D) -> Unlocked<T>,
+) -> Res<T>
+where
+    G: DerefMut<Target = VaultService>,
+{
+    for _ in 0..UNLOCK_TRIES {
+        let plan = begin(&mut svc())?;
+        let derived = derive(&plan);
+        while_deriving();
+        if let Unlocked::Done(r) = finish(&mut svc(), plan, derived) {
+            return r;
+        }
+    }
+    Err(CommandError::new("vault.changed_meanwhile"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: run, one per derivation on this thread, right after it (the service lock is
+    /// still free then): what happens there happens while the key is derived.
+    static WHILE_DERIVING: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn while_deriving() {
+    let next = WHILE_DERIVING.with(|w| {
+        let mut w = w.borrow_mut();
+        (!w.is_empty()).then(|| w.remove(0))
+    });
+    if let Some(f) = next {
+        f();
+    }
+}
+
+#[cfg(not(test))]
+fn while_deriving() {}
+
+/// What an open needs from the service: the mark of the file, the back-off before this
+/// attempt, and which vault (none) the service held when the attempt began.
+struct OpenPlan {
+    mark: Option<Floor>,
+    delay: Duration,
+    epoch: u64,
+}
+
+/// What a reload, reopen or password change needs: the open vault's file, its floor and key
+/// fingerprint, and which vault the service held when it began.
+struct KeyPlan {
+    path: PathBuf,
+    floor: Floor,
+    key: [u8; 32],
+    epoch: u64,
+}
+
+/// What a password change still does after the vault file uses the new key, without the
+/// service lock: re-encrypt the recovery copies that used the old one.
+struct Rekey {
+    copies: Vec<PathBuf>,
+    kdf: KdfParams,
+}
+
+/// [`UnlockedVault::open_above`] for a reopen: a file that is gone is `vault.missing`.
+fn open_for_reopen(path: &Path, password: &str, floor: Floor) -> Result<UnlockedVault, VaultError> {
+    match UnlockedVault::open_above(path, password, Some(floor), None) {
+        Err(VaultError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(VaultError::Missing),
+        other => other,
+    }
+}
+
 /// "Vertrauen" in the changed-key dialog, checked: the binding this PC would keep for the
 /// session, and what the core's own question shows.
 struct KeyTrust {
@@ -100,6 +191,9 @@ pub struct VaultService {
     data_dir: PathBuf,
     settings: Settings,
     vault: Option<UnlockedVault>,
+    /// Counts every vault put in or taken out: a step that derived a key without the service
+    /// lock tells by it whether the vault it began with is still the one held.
+    epoch: u64,
     failed_attempts: u32,
     /// Fixed KDF parameters (tests); `None` = calibrate on this machine.
     kdf_override: Option<KdfParams>,
@@ -551,6 +645,7 @@ impl VaultService {
             data_dir,
             settings,
             vault: None,
+            epoch: 0,
             failed_attempts: 0,
             kdf_override,
             unsaved: false,
@@ -1198,6 +1293,7 @@ impl VaultService {
         v.set_writer(writer_name());
         self.import_pending = None;
         self.vault = Some(v);
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn remember(&mut self, path: &Path) {
@@ -1226,8 +1322,26 @@ impl VaultService {
                 recovery: self.recovery_path(),
                 unsaved: self.unsaved,
                 audit_warning: self.audit_warning.clone(),
+                settings_reset: self.settings.settings_reset.clone(),
             },
-            None => VaultStatus { unlocked: false, path: None, name: None, recovery: self.recovery_path(), unsaved: false, audit_warning: None },
+            None => VaultStatus {
+                unlocked: false,
+                path: None,
+                name: None,
+                recovery: self.recovery_path(),
+                unsaved: false,
+                audit_warning: None,
+                settings_reset: self.settings.settings_reset.clone(),
+            },
+        }
+    }
+
+    /// The user saw that the settings could not be read and their protection was reset
+    /// ([`Settings::settings_reset`]): vaults open again, each one this PC has no mark for as
+    /// a first contact. Kept in the settings, if they can be written.
+    pub fn settings_reset_acknowledge(&mut self) {
+        if self.settings.settings_reset.take().is_some() {
+            let _ = self.settings.save(&self.data_dir);
         }
     }
 
@@ -1257,7 +1371,8 @@ impl VaultService {
     /// password is tried; see [`Self::vault_open_accept_older`]. Without a mark (first
     /// contact) nothing is checked and the mark is created.
     pub fn vault_open(&mut self, path: &Path, password: &str) -> Res<OpenResult> {
-        self.open_checked(path, password, None)
+        let cell = RefCell::new(self);
+        Self::open_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), path, password, None)
     }
 
     /// The user chose to take over a file below the mark (`vault.rolled_back` with
@@ -1268,31 +1383,73 @@ impl VaultService {
     /// `vault.rolled_back` and its values now. Should the write-back fail, the vault is not
     /// left open.
     pub fn vault_open_accept_older(&mut self, path: &Path, password: &str, expected_revision: u64) -> Res<OpenResult> {
-        let opened = self.open_checked(path, password, Some(expected_revision))?;
-        if let Err((e, _)) = self.write_with(|v| v.write_back()) {
-            self.unsaved = false; // the file's own state: nothing to keep in a recovery copy
-            self.vault_lock();
-            return Err(e);
-        }
-        Ok(OpenResult { status: self.vault_status(), ..opened })
+        let cell = RefCell::new(self);
+        Self::open_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), path, password, Some(expected_revision))
     }
 
-    fn open_checked(&mut self, path: &Path, password: &str, accept_revision: Option<u64>) -> Res<OpenResult> {
-        self.vault_lock();
-        std::thread::sleep(backoff(self.failed_attempts));
+    /// [`Self::vault_open`] (`accept_revision`: [`Self::vault_open_accept_older`]) with the
+    /// service behind `svc`: the back-off delay and the key derivation run without its lock
+    /// (see [`unlock_outside`]). The current vault is locked first. Attempts must not overlap
+    /// (the caller serialises them), so each one waits the back-off of the failures before it.
+    pub fn open_outside<G: DerefMut<Target = VaultService>>(
+        svc: impl Fn() -> G,
+        path: &Path,
+        password: &str,
+        accept_revision: Option<u64>,
+    ) -> Res<OpenResult> {
+        // Resolved without the lock: on a share this may take a moment.
         let canonical = canonical_path(path);
-        let mark = self.settings.mark_for_path(&canonical);
-        let v = match UnlockedVault::open_above(path, password, mark, accept_revision) {
-            Ok(v) => v,
+        unlock_outside(
+            svc,
+            |s| s.open_begin(&canonical),
+            |plan| {
+                std::thread::sleep(plan.delay);
+                UnlockedVault::open_above(path, password, plan.mark, accept_revision)
+            },
+            |s, plan, opened| s.open_finish(path, &canonical, accept_revision, plan, opened),
+        )
+    }
+
+    fn open_begin(&mut self, canonical: &str) -> Res<OpenPlan> {
+        self.vault_lock();
+        // Without its marks and confirmed targets this PC would take the file and its targets
+        // as they are, without a word: the user acknowledges that first.
+        if self.settings.settings_reset.is_some() {
+            return Err(CommandError::new("vault.settings_reset_unconfirmed"));
+        }
+        Ok(OpenPlan { mark: self.settings.mark_for_path(canonical), delay: backoff(self.failed_attempts), epoch: self.epoch })
+    }
+
+    /// Install the vault opened without the lock, if the service still holds no vault and the
+    /// file's mark is still the one it was checked against. A wrong password counts in any
+    /// case.
+    fn open_finish(
+        &mut self,
+        path: &Path,
+        canonical: &str,
+        accept_revision: Option<u64>,
+        plan: OpenPlan,
+        opened: Result<UnlockedVault, VaultError>,
+    ) -> Unlocked<OpenResult> {
+        let v = match opened {
             // Told from the header: no password was tried.
-            Err(e @ VaultError::RolledBack { .. }) => return Err(e.into()),
+            Err(VaultError::RolledBack { .. }) | Ok(_) if self.epoch != plan.epoch => {
+                // Another vault was opened or created meanwhile: it stays.
+                return Unlocked::Done(Err(CommandError::new("vault.changed_meanwhile")));
+            }
+            // The mark was raised or forgotten meanwhile: the file is checked against it again.
+            Err(VaultError::RolledBack { .. }) | Ok(_) if self.settings.mark_for_path(canonical) != plan.mark => {
+                return Unlocked::Again;
+            }
+            Err(e @ VaultError::RolledBack { .. }) => return Unlocked::Done(Err(e.into())),
             Err(e) => {
                 self.failed_attempts = self.failed_attempts.saturating_add(1);
-                return Err(e.into());
+                return Unlocked::Done(Err(e.into()));
             }
+            Ok(v) => v,
         };
         self.failed_attempts = 0;
-        self.mark_path = Some(canonical);
+        self.mark_path = Some(canonical.to_string());
         let lock_holder = lock_notice(path, rm_vault::now_ms(), crate::platform::process_alive);
         let _ = lockfile::write(path, lock_host());
         self.install(v);
@@ -1303,7 +1460,32 @@ impl VaultService {
             self.settings.pending_recovery = None;
         }
         self.remember(path);
-        Ok(OpenResult { status: self.vault_status(), lock_holder })
+        let opened = OpenResult { status: self.vault_status(), lock_holder };
+        if accept_revision.is_none() {
+            return Unlocked::Done(Ok(opened));
+        }
+        if let Err((e, _)) = self.write_with(|v| v.write_back()) {
+            self.unsaved = false; // the file's own state: nothing to keep in a recovery copy
+            self.vault_lock();
+            return Unlocked::Done(Err(e));
+        }
+        Unlocked::Done(Ok(OpenResult { status: self.vault_status(), ..opened }))
+    }
+
+    /// What a reload, reopen or password change of the open vault derives its key against.
+    fn key_plan(&self) -> Res<KeyPlan> {
+        let v = self.vault()?;
+        Ok(KeyPlan { path: v.path().to_path_buf(), floor: v.floor(), key: v.key_fingerprint(), epoch: self.epoch })
+    }
+
+    /// After a derivation without the lock for `plan`: `Some` to stop with, when the vault it
+    /// began with was locked (`vault.locked`) or replaced (`vault.changed_meanwhile`) meanwhile.
+    fn key_plan_gone(&self, plan: &KeyPlan) -> Option<CommandError> {
+        match &self.vault {
+            _ if self.epoch == plan.epoch => None,
+            None => Some(CommandError::locked()),
+            Some(_) => Some(CommandError::new("vault.changed_meanwhile")),
+        }
     }
 
     fn recovery_path(&self) -> Option<String> {
@@ -1357,6 +1539,7 @@ impl VaultService {
         self.bound_scope = None;
         self.import_pending = None;
         if let Some(v) = self.vault.take() {
+            self.epoch = self.epoch.wrapping_add(1);
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 // The data folder first; if that fails, next to the vault itself.
@@ -1375,36 +1558,74 @@ impl VaultService {
     }
 
     pub fn vault_change_password(&mut self, old: &str, new: &str) -> Res<()> {
-        self.format4_first()?;
-        let v = self.vault()?;
-        let (path, floor) = (v.path().to_path_buf(), v.floor());
-        // The old password is checked against the file; one below the mark is not even tried.
-        if let Err(e) = UnlockedVault::open_above(&path, old, Some(floor), None) {
-            return Err(self.vault_error(e));
-        }
-        let kdf = self.kdf();
-        // Recovery copies of this vault use its current key: after the change the old
-        // password must open none of them either.
-        let copies: Vec<PathBuf> = std::fs::read_dir(self.recovery_dir())
-            .map(|d| d.flatten().map(|e| e.path()).filter(|p| self.vault().is_ok_and(|v| v.shares_key_with(p))).collect())
-            .unwrap_or_default();
-        let version_before = self.vault()?.file_version();
-        let changed = self.vault_mut()?.change_password(new, kdf);
-        // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
-        self.format_raised |= format_was_raised(version_before, self.vault()?.file_version());
-        // Also after `vault.backup_not_rotated`: the file uses the new key already.
-        self.raise_mark();
-        if let Err(e) = changed {
-            return Err(self.vault_error(e));
-        }
-        self.check_audit();
-        for c in copies {
-            if UnlockedVault::rekey_file(&c, old, new, kdf).is_err() {
+        let cell = RefCell::new(self);
+        Self::change_password_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), old, new)
+    }
+
+    /// [`Self::vault_change_password`] with the service behind `svc`: checking the old
+    /// password, calibrating and deriving the new key, and re-encrypting the recovery copies
+    /// run without its lock (see [`unlock_outside`]).
+    pub fn change_password_outside<G: DerefMut<Target = VaultService>>(svc: impl Fn() -> G, old: &str, new: &str) -> Res<()> {
+        let rekey = unlock_outside(
+            svc,
+            |s| s.change_password_begin(),
+            |(plan, kdf, _)| -> Result<(NewKey, KdfParams), VaultError> {
+                // The old password is checked against the file; one below the mark is not even tried.
+                UnlockedVault::open_above(&plan.path, old, Some(plan.floor), None)?;
+                let kdf = kdf.unwrap_or_else(|| KdfParams::calibrate(Duration::from_millis(1000)));
+                Ok((NewKey::derive(new, kdf)?, kdf))
+            },
+            |s, (plan, _, copies), derived| s.change_password_finish(plan, copies, derived),
+        )?;
+        for c in rekey.copies {
+            if UnlockedVault::rekey_file(&c, old, new, rekey.kdf).is_err() {
                 // Better lose the copy than keep the old password working.
                 let _ = std::fs::remove_file(&c);
             }
         }
         Ok(())
+    }
+
+    fn change_password_begin(&mut self) -> Res<(KeyPlan, Option<KdfParams>, Vec<PathBuf>)> {
+        self.format4_first()?;
+        let plan = self.key_plan()?;
+        // Recovery copies of this vault use its current key: after the change the old
+        // password must open none of them either.
+        let copies: Vec<PathBuf> = std::fs::read_dir(self.recovery_dir())
+            .map(|d| d.flatten().map(|e| e.path()).filter(|p| self.vault().is_ok_and(|v| v.shares_key_with(p))).collect())
+            .unwrap_or_default();
+        Ok((plan, self.kdf_override, copies))
+    }
+
+    fn change_password_finish(
+        &mut self,
+        plan: KeyPlan,
+        copies: Vec<PathBuf>,
+        derived: Result<(NewKey, KdfParams), VaultError>,
+    ) -> Unlocked<Rekey> {
+        if let Some(e) = self.key_plan_gone(&plan) {
+            return Unlocked::Done(Err(e));
+        }
+        // A colleague's new password was taken over meanwhile: the old one is checked again.
+        if self.vault.as_ref().map(UnlockedVault::key_fingerprint) != Some(plan.key) {
+            return Unlocked::Again;
+        }
+        let (key, kdf) = match derived {
+            Ok(k) => k,
+            Err(e) => return Unlocked::Done(Err(self.vault_error(e))),
+        };
+        let Some(v) = self.vault.as_mut() else { return Unlocked::Done(Err(CommandError::locked())) };
+        let version_before = v.file_version();
+        let changed = v.change_password_to(key);
+        // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
+        self.format_raised |= format_was_raised(version_before, v.file_version());
+        // Also after `vault.backup_not_rotated`: the file uses the new key already.
+        self.raise_mark();
+        if let Err(e) = changed {
+            return Unlocked::Done(Err(self.vault_error(e)));
+        }
+        self.check_audit();
+        Unlocked::Done(Ok(Rekey { copies, kdf }))
     }
 
     pub fn vault_export(&self, dest: &Path) -> Res<()> {
@@ -1418,11 +1639,31 @@ impl VaultService {
     /// Discard unsaved changes and re-read the file (after a conflict). A file below the mark
     /// is not taken: `vault.rolled_back`, the state in memory stays.
     pub fn vault_reload(&mut self, password: &str) -> Res<()> {
-        let v = self.vault()?;
-        let (path, floor) = (v.path().to_path_buf(), v.floor());
-        let fresh = match UnlockedVault::open_above(&path, password, Some(floor), None) {
+        let cell = RefCell::new(self);
+        Self::reload_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), password)
+    }
+
+    /// [`Self::vault_reload`] with the service behind `svc`: the file is opened without its
+    /// lock (see [`unlock_outside`]). A save or a state taken over meanwhile reads it again.
+    pub fn reload_outside<G: DerefMut<Target = VaultService>>(svc: impl Fn() -> G, password: &str) -> Res<()> {
+        unlock_outside(
+            svc,
+            |s| s.key_plan(),
+            |plan| UnlockedVault::open_above(&plan.path, password, Some(plan.floor), None),
+            |s, plan, fresh| s.reload_finish(plan, fresh),
+        )
+    }
+
+    fn reload_finish(&mut self, plan: KeyPlan, fresh: Result<UnlockedVault, VaultError>) -> Unlocked<()> {
+        if let Some(e) = self.key_plan_gone(&plan) {
+            return Unlocked::Done(Err(e));
+        }
+        if self.vault.as_ref().map(UnlockedVault::floor) != Some(plan.floor) {
+            return Unlocked::Again;
+        }
+        let fresh = match fresh {
             Ok(fresh) => fresh,
-            Err(e) => return Err(self.vault_error(e)),
+            Err(e) => return Unlocked::Done(Err(self.vault_error(e))),
         };
         self.install(fresh);
         self.unsaved = false;
@@ -1435,7 +1676,7 @@ impl VaultService {
         self.follow_binding_scope();
         self.raise_mark();
         self.check_audit();
-        Ok(())
+        Unlocked::Done(Ok(()))
     }
 
     /// "Meinen Stand zurückschreiben" after `vault.rolled_back`: the state in memory is
@@ -1635,9 +1876,31 @@ impl VaultService {
     /// that conflict, `vault.merge_conflict` lists the records (`vault_conflicts`). A file
     /// below the mark is refused before the password is tried (`vault.rolled_back`).
     pub fn vault_reopen(&mut self, password: &str) -> Res<()> {
-        let v = self.vault_mut()?;
+        let cell = RefCell::new(self);
+        Self::reopen_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), password)
+    }
+
+    /// [`Self::vault_reopen`] with the service behind `svc`: the file is opened with the new
+    /// password without its lock (see [`unlock_outside`]).
+    pub fn reopen_outside<G: DerefMut<Target = VaultService>>(svc: impl Fn() -> G, password: &str) -> Res<()> {
+        unlock_outside(
+            svc,
+            |s| s.key_plan(),
+            |plan| open_for_reopen(&plan.path, password, plan.floor),
+            |s, plan, fresh| s.reopen_finish(plan, fresh),
+        )
+    }
+
+    fn reopen_finish(&mut self, plan: KeyPlan, fresh: Result<UnlockedVault, VaultError>) -> Unlocked<()> {
+        if let Some(e) = self.key_plan_gone(&plan) {
+            return Unlocked::Done(Err(e));
+        }
+        let Some(v) = self.vault.as_mut() else { return Unlocked::Done(Err(CommandError::locked())) };
+        if v.floor() != plan.floor {
+            return Unlocked::Again;
+        }
         let id_before = v.data.vault_id;
-        let reopened = v.reopen(password);
+        let reopened = fresh.and_then(|fresh| v.reopen_with(fresh));
         v.set_writer(writer_name());
         self.follow_vault_id(id_before);
         if reopened.is_ok() {
@@ -1646,7 +1909,7 @@ impl VaultService {
         }
         // The file was checked against the mark (also when the merge conflicts).
         self.raise_mark();
-        match reopened {
+        Unlocked::Done(match reopened {
             Ok(()) if self.unsaved => self.vault_save(),
             Ok(()) => Ok(()),
             Err(VaultError::MergeConflict(c)) => {
@@ -1655,7 +1918,7 @@ impl VaultService {
                 Err(CommandError::new("vault.merge_conflict"))
             }
             Err(e) => Err(self.vault_error(e)),
-        }
+        })
     }
 
     // ----- tree --------------------------------------------------------------------------
@@ -3087,6 +3350,8 @@ impl VaultService {
         settings.tree_collapsed = self.settings.tree_collapsed.clone();
         // A file that could not be read is not replaced by the UI's copy either: `vault.io`.
         settings.unreadable = self.settings.unreadable;
+        // Only the user's acknowledgement ends the notice (`settings_reset_acknowledge`).
+        settings.settings_reset = self.settings.settings_reset.clone();
         settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
         self.settings = settings;
         Ok(())
@@ -4174,6 +4439,138 @@ mod tests {
         assert_eq!(f.svc.failed_attempts(), 0);
     }
 
+    /// Run `f` as if while the next key is derived on this thread: right after the derivation,
+    /// before the service lock is taken again.
+    fn while_next_derivation(f: impl FnOnce() + 'static) {
+        WHILE_DERIVING.with(|w| w.borrow_mut().push(Box::new(f)));
+    }
+
+    type Shared = std::sync::Arc<std::sync::Mutex<VaultService>>;
+
+    /// `f`'s service behind a lock, as the app holds it; with the vault's path.
+    fn shared(f: Fixture) -> (Shared, PathBuf, tempfile::TempDir) {
+        let path = f.path();
+        (std::sync::Arc::new(std::sync::Mutex::new(f.svc)), path, f._dir)
+    }
+
+    /// While the next key is derived: the service lock is free, and the vault is (not) open.
+    fn probe(svc: &Shared, unlocked: bool) {
+        let s = svc.clone();
+        while_next_derivation(move || {
+            let svc = s.try_lock().expect("the service lock is free while the key is derived");
+            assert_eq!(svc.vault_status().unlocked, unlocked);
+        });
+    }
+
+    #[test]
+    fn keys_are_derived_without_the_service_lock() {
+        let (svc, path, dir) = shared(team());
+        let lock = || svc.lock().unwrap();
+        probe(&svc, true);
+        VaultService::reload_outside(lock, "master").unwrap();
+        probe(&svc, true);
+        VaultService::change_password_outside(lock, "master", "neu").unwrap();
+        // An open locks the vault first; the old one is gone while the new one is derived.
+        probe(&svc, false);
+        VaultService::open_outside(lock, &path, "neu", None).unwrap();
+        // A colleague changes the master password; this PC continues with the new one.
+        let mut colleague = VaultService::new(dir.path().join("data-colleague"), Some(KdfParams::MIN));
+        colleague.vault_open(&path, "neu").unwrap();
+        colleague.vault_change_password("neu", "drei").unwrap();
+        probe(&svc, true);
+        VaultService::reopen_outside(lock, "drei").unwrap();
+        WHILE_DERIVING.with(|w| assert!(w.borrow().is_empty(), "every step derived once"));
+        lock().session_save(ssh("web")).unwrap();
+        assert_eq!(UnlockedVault::open(&path, "drei").unwrap().data.sessions.len(), 1);
+    }
+
+    #[test]
+    fn a_vault_opened_while_the_key_is_derived_stays_open() {
+        let (svc, path, dir) = shared(team());
+        svc.lock().unwrap().vault_lock();
+        let other = dir.path().join("vaults").join("other.rmvault");
+        let (s, o) = (svc.clone(), other.clone());
+        while_next_derivation(move || {
+            s.lock().unwrap().vault_create(&o, "zwei").unwrap();
+        });
+        let e = VaultService::open_outside(|| svc.lock().unwrap(), &path, "master", None).unwrap_err();
+        assert_eq!(e.code, "vault.changed_meanwhile");
+        let svc = svc.lock().unwrap();
+        assert_eq!(svc.vault_status().path.map(PathBuf::from), Some(other));
+        assert_eq!(svc.failed_attempts(), 0);
+    }
+
+    #[test]
+    fn a_mark_raised_while_the_key_is_derived_is_checked_again() {
+        let mut f = team();
+        let (id, floor) = (f.svc.vault().unwrap().data.vault_id, f.svc.vault().unwrap().floor());
+        f.svc.vault_lock();
+        let (svc, path, _dir) = shared(f);
+        let (s, key) = (svc.clone(), mark_key(id, &canonical_path(&path)));
+        // Another window of this PC saw a newer state of the file meanwhile.
+        while_next_derivation(move || {
+            s.lock().unwrap().settings.raise_mark(key, Floor { revision: floor.revision + 5, ..floor });
+        });
+        let e = VaultService::open_outside(|| svc.lock().unwrap(), &path, "master", None).unwrap_err();
+        assert_eq!(e.code, "vault.rolled_back");
+        let svc = svc.lock().unwrap();
+        assert!(!svc.vault_status().unlocked);
+        assert_eq!(svc.failed_attempts(), 0, "no password was wrong");
+    }
+
+    #[test]
+    fn a_save_while_a_reload_derives_its_key_is_read_again() {
+        let (svc, _path, _dir) = shared(team());
+        let s = svc.clone();
+        while_next_derivation(move || {
+            s.lock().unwrap().session_save(ssh("web")).unwrap();
+        });
+        VaultService::reload_outside(|| svc.lock().unwrap(), "master").unwrap();
+        assert_eq!(svc.lock().unwrap().tree().unwrap().sessions.len(), 1, "the state after the save");
+    }
+
+    #[test]
+    fn a_save_while_the_new_key_is_derived_is_kept_by_the_password_change() {
+        let (svc, path, _dir) = shared(team());
+        let s = svc.clone();
+        while_next_derivation(move || {
+            s.lock().unwrap().session_save(ssh("web")).unwrap();
+        });
+        VaultService::change_password_outside(|| svc.lock().unwrap(), "master", "neu").unwrap();
+        assert_eq!(UnlockedVault::open(&path, "neu").unwrap().data.sessions.len(), 1);
+        assert!(UnlockedVault::open(&path, "master").is_err());
+    }
+
+    #[test]
+    fn a_lock_while_the_key_is_derived_wins() {
+        for step in ["reload", "reopen", "change_password"] {
+            let (svc, _path, _dir) = shared(team());
+            let s = svc.clone();
+            while_next_derivation(move || s.lock().unwrap().vault_lock());
+            let lock = || svc.lock().unwrap();
+            let r = match step {
+                "reload" => VaultService::reload_outside(lock, "master"),
+                "reopen" => VaultService::reopen_outside(lock, "master"),
+                _ => VaultService::change_password_outside(lock, "master", "neu"),
+            };
+            assert_eq!(r.unwrap_err().code, "vault.locked", "{step}");
+            assert!(!svc.lock().unwrap().vault_status().unlocked, "{step}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_counts_even_if_another_vault_was_opened_meanwhile() {
+        let (svc, path, dir) = shared(team());
+        svc.lock().unwrap().vault_lock();
+        let (s, o) = (svc.clone(), dir.path().join("vaults").join("other.rmvault"));
+        while_next_derivation(move || {
+            s.lock().unwrap().vault_create(&o, "zwei").unwrap();
+        });
+        let e = VaultService::open_outside(|| svc.lock().unwrap(), &path, "falsch", None).unwrap_err();
+        assert_eq!(e.code, "vault.wrong_password");
+        assert_eq!(svc.lock().unwrap().failed_attempts(), 1);
+    }
+
     #[test]
     fn backoff_delays() {
         let ms = Duration::from_millis;
@@ -4239,6 +4636,8 @@ mod tests {
         svc.vault_create(&f.path(), "master").unwrap();
         svc.session_save(ssh("web")).unwrap();
         svc.vault_lock();
+        assert_eq!(svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.settings_reset_unconfirmed");
+        svc.settings_reset_acknowledge();
         svc.vault_open(&f.path(), "master").unwrap();
         assert_eq!(svc.tree().unwrap().sessions.len(), 1);
         assert_eq!(fs::read_to_string(&file).unwrap(), kept, "create, save, lock and open do not replace it");
@@ -4247,6 +4646,43 @@ mod tests {
         from_ui.language = Some("de".into());
         assert_eq!(svc.settings_set(from_ui).unwrap_err().code, "vault.io");
         assert_eq!(fs::read_to_string(&file).unwrap(), kept);
+    }
+
+    #[test]
+    fn damaged_settings_are_reported_and_a_vault_opens_only_after_acknowledging() {
+        let mut f = team();
+        let p = f.path();
+        f.svc.vault_lock();
+        let settings = f.data_dir.join("settings.json");
+        let damaged = fs::read(&settings).unwrap()[..20].to_vec();
+        fs::write(&settings, &damaged).unwrap();
+
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        let reset = svc.vault_status().settings_reset.expect("reported while locked");
+        assert_eq!(reset.kind, crate::settings::ResetKind::Damaged);
+        assert_eq!(fs::read(reset.copy.as_ref().unwrap()).unwrap(), damaged, "the file as read is kept");
+        // The UI's copy of the settings does not end the notice.
+        svc.settings_set(svc.settings_get()).unwrap();
+        let e = svc.vault_open(&p, "master").unwrap_err();
+        assert_eq!(e.code, "vault.settings_reset_unconfirmed");
+        assert_eq!(svc.failed_attempts(), 0);
+        // A restart before acknowledging shows it again.
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        assert_eq!(svc.vault_status().settings_reset, Some(reset));
+        svc.settings_reset_acknowledge();
+        assert_eq!(svc.vault_status().settings_reset, None);
+        svc.vault_open(&p, "master").unwrap();
+        assert_eq!(VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN)).vault_status().settings_reset, None);
+    }
+
+    #[test]
+    fn a_new_vault_can_be_created_before_acknowledging() {
+        let f = fixture();
+        fs::create_dir_all(&f.data_dir).unwrap();
+        fs::write(f.data_dir.join("settings.json"), b"{kaputt").unwrap();
+        let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        svc.vault_create(&f.path(), "master").unwrap();
+        assert!(svc.vault_status().settings_reset.is_some(), "the notice stays for the next open");
     }
 
     #[test]

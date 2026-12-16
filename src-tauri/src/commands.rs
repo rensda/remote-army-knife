@@ -45,6 +45,9 @@ use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriV
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
+    /// Held for a whole open or create, which derive their key without the service lock:
+    /// attempts never overlap, so each waits the back-off of the failures before it.
+    pub unlock_gate: Mutex<()>,
     pub last_activity: Mutex<Instant>,
     pub ssh: SshManager,
     pub files: FileManager,
@@ -367,20 +370,30 @@ impl AppState {
     }
 
     /// Opening or creating a vault locks the current one first: same clean-up as a lock.
+    /// The back-off and Argon2 run without the service lock, so the window and connections
+    /// finishing meanwhile do not wait for them.
     pub fn open_vault(&self, path: &Path, password: &str) -> Res<OpenResult> {
         self.forget_vault_secrets();
-        self.svc().vault_open(path, password)
+        let _gate = self.gate();
+        VaultService::open_outside(|| self.svc(), path, password, None)
     }
 
     /// [`Self::open_vault`] for a file below the high-water mark the user chose to take over.
     pub fn open_vault_accept_older(&self, path: &Path, password: &str, expected_revision: u64) -> Res<OpenResult> {
         self.forget_vault_secrets();
-        self.svc().vault_open_accept_older(path, password, expected_revision)
+        let _gate = self.gate();
+        VaultService::open_outside(|| self.svc(), path, password, Some(expected_revision))
     }
 
     pub fn create_vault(&self, path: &Path, password: &str) -> Res<VaultStatus> {
         self.forget_vault_secrets();
+        let _gate = self.gate();
         self.svc().vault_create(path, password)
+    }
+
+    /// See [`AppState::unlock_gate`]. Always taken before the service lock, never while holding it.
+    fn gate(&self) -> MutexGuard<'_, ()> {
+        self.unlock_gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn new(svc: VaultService) -> Self {
@@ -388,6 +401,7 @@ impl AppState {
         let prompts = Prompts::default();
         AppState {
             svc: Mutex::new(svc),
+            unlock_gate: Mutex::new(()),
             last_activity: Mutex::new(Instant::now()),
             ssh: SshManager::new(prompts.clone()),
             files: FileManager::new(prompts.clone()),
@@ -445,6 +459,12 @@ fn saving<T>(app: &AppHandle, state: &AppState, call: impl FnOnce(&mut VaultServ
         let _ = app.emit("vault-format-raised", ());
     }
     result
+}
+
+/// [`saving`] for a call that took the service lock itself (to derive a key without it):
+/// once it is done, the same announcements.
+fn saved<T>(app: &AppHandle, state: &AppState, result: Res<T>) -> Res<T> {
+    saving(app, state, |_| result)
 }
 
 /// Errors after which a change waits in memory for the user's decision (upgrade question,
@@ -595,6 +615,13 @@ pub fn vault_lock(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command(async)]
 pub fn vault_recovery_dismiss(state: State<'_, AppState>) {
     state.svc().recovery_dismiss();
+}
+
+/// The user read that `settings.json` could not be read and this PC's rollback protection and
+/// confirmed targets were reset: vaults open again.
+#[tauri::command(async)]
+pub fn settings_reset_acknowledge(state: State<'_, AppState>) {
+    state.svc().settings_reset_acknowledge();
 }
 
 #[tauri::command(async)]
@@ -917,7 +944,8 @@ pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: Stat
 #[tauri::command(async)]
 pub fn vault_reopen(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
     let password = Zeroizing::new(password);
-    saving(&app, &state, |svc| svc.vault_reopen(&password))
+    let r = VaultService::reopen_outside(|| state.svc(), &password);
+    saved(&app, &state, r)
 }
 
 /// "Meinen Stand zurückschreiben" (after `vault.rolled_back` while the vault is open).
@@ -1094,7 +1122,8 @@ pub fn vault_change_password(app: AppHandle, state: State<'_, AppState>, old: St
     if !master_password_ok(&new) {
         return Err(CommandError::new("vault.password_too_short"));
     }
-    saving(&app, &state, |svc| svc.vault_change_password(&old, &new))
+    let r = VaultService::change_password_outside(|| state.svc(), &old, &new);
+    saved(&app, &state, r)
 }
 
 #[tauri::command(async)]
@@ -1112,7 +1141,7 @@ pub fn vault_save_as_copy(state: State<'_, AppState>, dest: PathBuf) -> Res<()> 
 #[tauri::command(async)]
 pub fn vault_reload(state: State<'_, AppState>, password: String) -> Res<()> {
     let password = Zeroizing::new(password);
-    state.svc().vault_reload(&password)
+    VaultService::reload_outside(|| state.svc(), &password)
 }
 
 #[tauri::command(async)]
@@ -2549,6 +2578,33 @@ mod lock_tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn overlapping_unlock_attempts_wait_their_back_off_one_after_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let p = dir.path().join("v.rmvault");
+        state.create_vault(&p, "richtig").unwrap();
+        // Three failures before: the next attempt waits 1 s, the one after it 2 s.
+        for _ in 0..3 {
+            assert_eq!(state.open_vault(&p, "falsch").unwrap_err().code, "vault.wrong_password");
+        }
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| assert_eq!(state.open_vault(&p, "falsch").unwrap_err().code, "vault.wrong_password"));
+            }
+            // Meanwhile the service answers at once.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let asked = Instant::now();
+            assert!(!state.svc().vault_status().unlocked);
+            assert!(asked.elapsed() < std::time::Duration::from_millis(100), "{:?}", asked.elapsed());
+        });
+        assert!(start.elapsed() >= std::time::Duration::from_millis(3000), "not in parallel: {:?}", start.elapsed());
+        assert_eq!(state.svc().failed_attempts(), 5);
+        state.open_vault(&p, "richtig").unwrap();
+        assert_eq!(state.svc().failed_attempts(), 0);
     }
 
     #[test]

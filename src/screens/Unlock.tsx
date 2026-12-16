@@ -8,19 +8,27 @@ import { useUpdate } from "../stores/update";
 import UpdateDialog from "../dialogs/UpdateDialog";
 import { masterPasswordOk } from "../lib/passwordStrength";
 import { pickExistingVault, vaultName } from "../lib/vaultFiles";
-import type { OpenResult, UpdateCheck } from "../types";
+import type { OpenResult, SettingsReset, UpdateCheck } from "../types";
+
+const RESET_TEXT = {
+  damaged: "unlock.settings_reset_damaged",
+  entries: "unlock.settings_reset_entries",
+  unreadable: "unlock.settings_reset_unreadable",
+} as const;
 
 interface Props {
   vaultPath: string;
   recent: string[];
   /** Copy with changes the last lock could not save. */
   recovery?: string | null;
+  /** settings.json could not be read; unlocking waits until the user acknowledged it. */
+  settingsReset?: SettingsReset | null;
   onUnlocked: (result: OpenResult) => void;
   onSelectVault: (path: string) => void;
   onCreateNew: () => void;
 }
 
-export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSelectVault, onCreateNew }: Props) {
+export default function Unlock({ vaultPath, recent, recovery, settingsReset, onUnlocked, onSelectVault, onCreateNew }: Props) {
   const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,6 +63,10 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         return;
       }
       setError(err instanceof ApiError ? err.code : "unknown");
+      // The core knows of reset settings this screen did not show yet.
+      if (err instanceof ApiError && err.code === "vault.settings_reset_unconfirmed") {
+        await useVault.getState().refresh().catch(() => {});
+      }
       setPassword("");
       field.current?.focus();
     } finally {
@@ -64,7 +76,7 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!password || busy) return;
+    if (!password || busy || settingsReset) return;
     await attempt();
   };
 
@@ -109,6 +121,13 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
 
   const others = recent.filter((p) => p !== vaultPath);
 
+  const acknowledgeReset = async () => {
+    await api.settingsResetAcknowledge().catch(() => {});
+    useVault.setState((v) => ({ status: { ...v.status, settingsReset: null } }));
+    setError(null);
+    field.current?.focus();
+  };
+
   const dismissRecovery = async () => {
     await api.vaultRecoveryDismiss().catch(() => {});
     useVault.setState((v) => ({ status: { ...v.status, recovery: null } }));
@@ -122,6 +141,16 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
         <strong>{vaultName(vaultPath)}</strong>
         <div className="muted path">{vaultPath}</div>
       </div>
+      {settingsReset && (
+        <div className="warn-text" role="alert">
+          <p>{t(RESET_TEXT[settingsReset.kind])}</p>
+          <p>{t("unlock.settings_reset_effect")}</p>
+          {settingsReset.copy && <p>{t("unlock.settings_reset_copy", { path: settingsReset.copy })}</p>}
+          <button type="button" onClick={acknowledgeReset}>
+            {t("unlock.settings_reset_ack")}
+          </button>
+        </div>
+      )}
       {recovery && (
         <div className="warn-text">
           <p>{t("unlock.recovery", { path: recovery })}</p>
@@ -153,7 +182,7 @@ export default function Unlock({ vaultPath, recent, recovery, onUnlocked, onSele
       )}
 
       <div className="actions">
-        <button type="submit" className="primary" disabled={!password || busy}>
+        <button type="submit" className="primary" disabled={!password || busy || !!settingsReset}>
           {busy ? t("unlock.unlocking") : t("unlock.unlock")}
         </button>
       </div>

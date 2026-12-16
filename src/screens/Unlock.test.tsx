@@ -12,7 +12,7 @@ vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
     ...real,
-    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null), updateCheck: vi.fn() },
+    api: { ...real.api, vaultOpen: vi.fn(), vaultOpenAcceptOlder: vi.fn(), vaultForgetMark: vi.fn(), vaultRecoveryDismiss: vi.fn(async () => {}), settingsResetAcknowledge: vi.fn(async () => {}), vaultPickExisting: vi.fn(async () => null), updateCheck: vi.fn() },
   };
 });
 
@@ -94,6 +94,66 @@ test("recovery_notice_can_be_dismissed", async () => {
   await user.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(api.vaultRecoveryDismiss).toHaveBeenCalled();
   expect(useVault.getState().status.recovery).toBeNull();
+});
+
+test("reset_settings_are_shown_and_unlocking_waits_for_the_acknowledgement", async () => {
+  const user = userEvent.setup();
+  const reset = { kind: "damaged" as const, copy: "C:\\data\\settings.json.broken-1765900000" };
+  useVault.setState({ status: { unlocked: false, path: null, name: null, recovery: null, settingsReset: reset } });
+  const result = { status: { unlocked: true, path: "C:\\v\\firma.rmvault", name: "firma", recovery: null }, lockHolder: null };
+  vi.mocked(api.vaultOpen).mockResolvedValueOnce(result);
+  const onUnlocked = vi.fn();
+  const { rerender } = render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      settingsReset={reset}
+      onUnlocked={onUnlocked}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent(/were damaged and have been reset/);
+  expect(notice).toHaveTextContent(/rollback protection and the connection targets confirmed on this PC/);
+  expect(notice).toHaveTextContent("C:\\data\\settings.json.broken-1765900000");
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  expect(screen.getByRole("button", { name: "Unlock" })).toBeDisabled();
+  expect(api.vaultOpen).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Understood" }));
+  expect(api.settingsResetAcknowledge).toHaveBeenCalled();
+  expect(useVault.getState().status.settingsReset).toBeNull();
+  rerender(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      settingsReset={useVault.getState().status.settingsReset}
+      onUnlocked={onUnlocked}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Unlock" }));
+  expect(api.vaultOpen).toHaveBeenCalledWith("C:\\v\\firma.rmvault", "secret");
+  expect(onUnlocked).toHaveBeenCalledWith(result);
+});
+
+test("unreadable_settings_say_so_without_a_copy", () => {
+  render(
+    <Unlock
+      vaultPath={"C:\\v\\firma.rmvault"}
+      recent={[]}
+      settingsReset={{ kind: "unreadable", copy: null }}
+      onUnlocked={() => {}}
+      onSelectVault={() => {}}
+      onCreateNew={() => {}}
+    />,
+  );
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent(/could not be read/);
+  expect(notice).not.toHaveTextContent(/A copy of the file/);
 });
 
 test("weak_password_after_unlock_sets_the_flag", async () => {
