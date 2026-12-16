@@ -75,6 +75,23 @@ fn sign_built(o: &SignOpts, m: &Manifest, p: &mut dyn Prompt) -> Result<()> {
             bail!("DMG hash not confirmed; nothing signed");
         }
     }
+    let linux: Vec<_> = m
+        .files
+        .iter()
+        .filter(|a| matches!(a.kind, AssetKind::LinuxAppImage | AssetKind::LinuxDeb))
+        .collect();
+    if !linux.is_empty() {
+        let lines: String = linux
+            .iter()
+            .map(|a| format!("{}\n  SHA-256: {}\n", a.name, a.sha256))
+            .collect();
+        let q = format!(
+            "{lines}Stimmen diese Werte mit den Zeilen \u{201e}AppImage SHA-256\u{201c} und \u{201e}deb SHA-256\u{201c} im Log des Jobs build-linux des Release-Laufs überein? (ja/nein)"
+        );
+        if !p.confirm(&q) {
+            bail!("Linux hashes not confirmed; nothing signed");
+        }
+    }
     let kf = KeyFile::load(&o.key)?;
     let pw = p.password(&format!("Passwort fuer den Schluessel `{}`", kf.name))?;
     let sk = kf.unlock(&pw)?;
@@ -204,6 +221,7 @@ mod tests {
         root: PathBuf,
         key: PathBuf,
         dmg_sha: String,
+        appimage_sha: String,
     }
 
     impl Fx {
@@ -260,11 +278,17 @@ mod tests {
         );
         let dmg = b"content of RAK_9.9.9_arm64.dmg".to_vec();
         let dmg_sha = sha(&dmg);
+        let appimage_sha = sha(b"content of RAK_9.9.9_x64.AppImage");
         if with_mac {
             write_release(
                 &d.join("9.9.9-macos"),
                 &["RAK_9.9.9_arm64.dmg".to_string()],
                 "SHA256SUMS-macos.txt",
+            );
+            write_release(
+                &d.join("9.9.9-linux"),
+                &linux_names(),
+                "SHA256SUMS-linux.txt",
             );
         }
         fs::write(
@@ -279,7 +303,15 @@ mod tests {
             root,
             key,
             dmg_sha,
+            appimage_sha,
         }
+    }
+
+    fn linux_names() -> Vec<String> {
+        vec![
+            "RAK_9.9.9_x64.AppImage".to_string(),
+            "RAK_9.9.9_x64.deb".to_string(),
+        ]
     }
 
     fn pubkey(f: &Fx) -> [u8; 32] {
@@ -304,7 +336,7 @@ mod tests {
         .unwrap();
         assert_eq!(m.format, 2);
         assert_eq!(m.assets.len(), 6);
-        assert_eq!(m.files.len(), 13);
+        assert_eq!(m.files.len(), 15);
         assert_eq!(m.released, "2026-12-15");
         assert_eq!(m.notes, "First line.\nSecond line.");
         let arm_msis: Vec<_> = m
@@ -336,6 +368,13 @@ mod tests {
         assert_eq!(dmgs[0].name, "RAK_9.9.9_arm64.dmg");
         assert_eq!(dmgs[0].sha256, f.dmg_sha);
         assert_eq!(dmgs[0].size, 30);
+        for (name, kind) in [
+            ("RAK_9.9.9_x64.AppImage", AssetKind::LinuxAppImage),
+            ("RAK_9.9.9_x64.deb", AssetKind::LinuxDeb),
+        ] {
+            let f = m.files.iter().find(|f| f.name == name).unwrap();
+            assert_eq!((f.kind, f.arch, f.lang.as_deref()), (kind, Arch::X64, None));
+        }
         assert!(bytes.ends_with(b"\n"));
         // the verify subcommand uses the embedded release keys, not the test keys signed with here
         assert!(verify(&f.out(), "v9.9.9").is_err());
@@ -365,6 +404,74 @@ mod tests {
     }
 
     #[test]
+    fn linux_hash_confirm_no_signs_nothing() {
+        let f = fixture(true);
+        // the DMG question is answered yes, the Linux question no
+        let mut p = Scripted::new(&[PW], true);
+        p.answers = vec![true, false];
+        assert!(sign(&f.opts(false), &mut p).is_err());
+        let q = p.questions.last().unwrap();
+        assert!(q.contains(&f.appimage_sha), "{q}");
+        assert!(q.contains("RAK_9.9.9_x64.deb"), "{q}");
+        assert!(q.contains("build-linux"), "{q}");
+        assert!(!f.out().join("update-manifest.json").exists());
+        assert!(!f.out().join("update-manifest.json.sig").exists());
+    }
+
+    #[test]
+    fn missing_linux_files_needs_windows_only() {
+        let f = fixture(true);
+        fs::remove_dir_all(f.dist().join("9.9.9-linux")).unwrap();
+        let err = build_manifest("9.9.9", &f.dist(), false).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("Linux") && text.contains("--windows-only"),
+            "{text}"
+        );
+        assert_eq!(
+            build_manifest("9.9.9", &f.dist(), true)
+                .unwrap()
+                .files
+                .len(),
+            12
+        );
+    }
+
+    #[test]
+    fn linux_folder_needs_both_files_and_known_names() {
+        for missing in linux_names() {
+            let f = fixture(true);
+            let dir = f.dist().join("9.9.9-linux");
+            let names: Vec<String> = linux_names()
+                .into_iter()
+                .filter(|n| *n != missing)
+                .collect();
+            write_release(&dir, &names, "SHA256SUMS-linux.txt");
+            let err = build_manifest("9.9.9", &f.dist(), false).unwrap_err();
+            assert!(format!("{err:#}").contains(&missing), "{err:#}");
+        }
+        for odd in [
+            "RAK_9.9.9_arm64.AppImage",
+            "RAK_9.9.9_amd64.deb",
+            "RAK_9.9.9_x64.msi",
+        ] {
+            let f = fixture(true);
+            let dir = f.dist().join("9.9.9-linux");
+            let mut names = linux_names();
+            names.push(odd.to_string());
+            write_release(&dir, &names, "SHA256SUMS-linux.txt");
+            let err = build_manifest("9.9.9", &f.dist(), false).unwrap_err();
+            assert!(format!("{err:#}").contains(odd), "{err:#}");
+        }
+        // an AppImage in a Windows folder is refused too
+        let f = fixture(true);
+        let mut names = win_names("x64");
+        names.push("RAK_9.9.9_x64.AppImage".to_string());
+        write_release(&f.out(), &names, "SHA256SUMS.txt");
+        assert!(build_manifest("9.9.9", &f.dist(), false).is_err());
+    }
+
+    #[test]
     fn missing_mac_files_needs_windows_only() {
         let f = fixture(false);
         let err = build_manifest("9.9.9", &f.dist(), false).unwrap_err();
@@ -374,7 +481,10 @@ mod tests {
         assert_eq!(m.files.len(), 12);
         let mut p = Scripted::new(&[PW], true);
         sign(&f.opts(true), &mut p).unwrap();
-        assert!(p.questions.is_empty(), "no DMG, nothing to confirm");
+        assert!(
+            p.questions.is_empty(),
+            "no DMG and no Linux files, nothing to confirm"
+        );
         assert!(f.out().join("update-manifest.json.sig").exists());
     }
 
@@ -391,7 +501,7 @@ mod tests {
             assert!(!a.starts_with("sbom"), "{a}");
             assert!(!a.starts_with("SHA256SUMS"), "{a}");
         }
-        assert_eq!(m.files.len(), 13);
+        assert_eq!(m.files.len(), 15);
     }
 
     #[test]
@@ -475,7 +585,55 @@ mod tests {
         for a in &m.assets {
             assert!(!a.name.contains("arm64"), "{}", a.name);
             assert!(!a.name.contains(".dmg"), "{}", a.name);
+            assert!(!a.name.contains(".AppImage"), "{}", a.name);
+            assert!(!a.name.contains(".deb"), "{}", a.name);
         }
+    }
+
+    /// RAK 1.7-1.8 read the `files` list with a tolerant `kind`. The Linux entries must
+    /// parse as `Unknown` and never be chosen, for any platform and CPU.
+    #[test]
+    fn format2_reader_of_1_8_ignores_linux_files() {
+        use crate::legacy_v2 as old;
+        let f = fixture(true);
+        let mut p = Scripted::new(&[PW], true);
+        sign(&f.opts(false), &mut p).unwrap();
+        let bytes = fs::read(f.out().join("update-manifest.json")).unwrap();
+
+        let m: old::Manifest =
+            serde_json::from_slice(&bytes).expect("1.8.1 must parse the manifest");
+        assert_eq!(m.format, old::FORMAT);
+        assert_eq!(m.files.len(), 15);
+        let unknown: Vec<_> = m
+            .files
+            .iter()
+            .filter(|f| f.kind == old::AssetKind::Unknown)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(unknown, ["RAK_9.9.9_x64.AppImage", "RAK_9.9.9_x64.deb"]);
+        for platform in [
+            old::Platform::WindowsInstalled,
+            old::Platform::WindowsPortable,
+            old::Platform::Macos,
+        ] {
+            for arch in [old::Arch::X64, old::Arch::Arm64] {
+                for ui in ["de", "en", "pt"] {
+                    if let Some(chosen) = old::select_file(&m, platform, arch, ui) {
+                        assert_ne!(chosen.kind, old::AssetKind::Unknown);
+                        assert!(
+                            !chosen.name.ends_with(".AppImage") && !chosen.name.ends_with(".deb"),
+                            "{platform:?} {arch:?} {ui}: {}",
+                            chosen.name
+                        );
+                    }
+                }
+            }
+        }
+        // what 1.8 picked before Linux existed is unchanged
+        let x64 = old::select_file(&m, old::Platform::WindowsInstalled, old::Arch::X64, "de");
+        assert_eq!(x64.unwrap().name, "RAK_9.9.9_x64_de-DE.msi");
+        let mac = old::select_file(&m, old::Platform::Macos, old::Arch::Arm64, "en");
+        assert_eq!(mac.unwrap().name, "RAK_9.9.9_arm64.dmg");
     }
 
     #[test]
