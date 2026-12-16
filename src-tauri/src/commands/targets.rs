@@ -1,0 +1,445 @@
+//! Questions before a stored secret goes to a changed target, host key and certificate trust.
+
+use super::*;
+
+/// A target in the core's own question (M5), German (`de`) or English: `user@host:port
+/// (protocol, source of the secret, tunnel)`. Every name passes [`dialog_text`], the host
+/// [`dialog_host`] (in full).
+fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
+    let name = |s: &str| dialog_text(s, DIALOG_NAME_MAX);
+    let host = dialog_host(&t.host);
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    let address = match &t.username {
+        Some(u) => format!("{}@{host}:{}", name(u), t.port),
+        None => format!("{host}:{}", t.port),
+    };
+    let protocol = match t.protocol {
+        Some(rm_vault::Protocol::Ssh) => "SSH",
+        Some(rm_vault::Protocol::Sftp) => "SFTP",
+        Some(rm_vault::Protocol::Telnet) => "Telnet",
+        Some(rm_vault::Protocol::Rdp) => "RDP",
+        Some(rm_vault::Protocol::Vnc) => "VNC",
+        Some(rm_vault::Protocol::Serial) => "Serial",
+        Some(rm_vault::Protocol::HyperV) => "Hyper-V",
+        None => "?",
+    };
+    let entry = || name(t.secret_name.as_deref().unwrap_or("?"));
+    let secret = match (t.secret_kind, de) {
+        (crate::dto::SecretKind::Credential, true) => format!("Eintrag „{}“", entry()),
+        (crate::dto::SecretKind::Credential, false) => format!("entry \"{}\"", entry()),
+        (crate::dto::SecretKind::Own, true) => "eigenes Passwort/Schlüssel".into(),
+        (crate::dto::SecretKind::Own, false) => "own password/key".into(),
+        (crate::dto::SecretKind::None, true) => "ohne gespeichertes Passwort".into(),
+        (crate::dto::SecretKind::None, false) => "no stored password".into(),
+    };
+    let mut parts = vec![protocol.to_string(), secret];
+    if let Some(tunnel) = &t.tunnel_name {
+        parts.push(format!("{} {}", if de { "über" } else { "via" }, name(tunnel)));
+    }
+    format!("{address} ({})", parts.join(", "))
+}
+
+/// Text of the core's own question before a stored secret goes to a target this PC has not
+/// confirmed (German, English): where it went before, where it would go now, who changed it.
+pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
+    let by = dialog_text(&change.by, DIALOG_NAME_MAX);
+    let (old_de, old_en) = match &change.old {
+        Some(old) => (target_text(old, true), target_text(old, false)),
+        None => ("noch nie verbunden".to_string(), "never connected".to_string()),
+    };
+    let (new_de, new_en) = (target_text(&change.new, true), target_text(&change.new, false));
+    format!(
+        "Gespeicherte Zugangsdaten an ein neues Ziel senden?\nBisher: {old_de}\nJetzt: {new_de}\nGeändert von: {by}\n\n\
+         Send the stored credentials to a new target?\nBefore: {old_en}\nNow: {new_en}\nChanged by: {by}"
+    )
+}
+
+/// "Senden und merken" after `session.target_unconfirmed` (M5): this PC confirms the target
+/// it was asked about (the session's own, or its VNC tunnel's), then the tab connects again.
+/// This is what lets a stored secret go to a new host, so the core asks in a native dialog
+/// of its own first: a script in the UI that read the token from the error cannot do it
+/// alone. `token`: the one the error carried; a session changed again meanwhile (also while
+/// the dialog was open) is reported again (`session.target_unconfirmed`, new token).
+/// `false`: the user said no, nothing changed; `true`: confirmed (or nothing to confirm any
+/// more). Only the local settings change.
+#[tauri::command]
+pub async fn session_confirm_target(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
+    // Checked before asking; the lock is not held while the dialog is open.
+    let question = state.svc().session_confirm_target_question(&session_id, &token)?;
+    let Some(change) = question else { return Ok(true) };
+    if !native_confirm(&app, Some(&window), confirm_target_question(&change), "Senden", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    // The token again, under the lock: the session may have changed while the dialog was open.
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AppState>().svc().session_confirm_target(&session_id, &token)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
+}
+
+/// Text of the core's own question before this PC trusts a host key the vault changed (German,
+/// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
+/// Host ([`dialog_host`], in full) and author pass [`dialog_text`]; the fingerprint was
+/// checked to be one.
+pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: &str) -> String {
+    let (host, changed_by) = (dialog_host(host), dialog_text(changed_by, DIALOG_NAME_MAX));
+    let fingerprint = dialog_text(fingerprint, DIALOG_NAME_MAX + 7);
+    format!(
+        "Der Host-Schlüssel von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: {fingerprint}\n\
+         Im Tresor geändert von: {changed_by}\n\nNur vertrauen, wenn Sie den Schlüssel geprüft haben (z. B. beim \
+         Administrator des Servers).\n\nThe host key of {host}:{port} differs from the one this PC last trusted.\nNew: \
+         {fingerprint}\nChanged in the vault by: {changed_by}\n\nOnly trust it if you have verified the key (e.g. with \
+         the server's administrator)."
+    )
+}
+
+/// Text of the core's own question before a known host key is deleted (German, English). The
+/// entry belongs to the whole team: the next connection of anyone asks again.
+pub fn known_host_delete_question(host: &str, port: u16) -> String {
+    let host = dialog_host(host);
+    format!(
+        "Den bekannten Schlüssel von {host}:{port} löschen? Das gilt für das ganze Team: Die nächste Verbindung \
+         zu diesem Host fragt bei jedem neu nach.\n\nDelete the known key of {host}:{port}? This applies to the \
+         whole team: the next connection to this host asks everyone again."
+    )
+}
+
+/// Text of the core's own question before this PC trusts a changed RDP certificate (German,
+/// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
+pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, name_mismatch: bool, changed_by: Option<&str>) -> String {
+    let host = dialog_host(host);
+    // Whole fingerprints: cut short, they could not be compared.
+    let max = crate::hostkeys::DIALOG_FINGERPRINT_MAX;
+    let (old, new) = (dialog_text(old, max), dialog_text(new, max));
+    let (mut de, mut en) = (String::new(), String::new());
+    if name_mismatch {
+        de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");
+        en.push_str("\nThe certificate is not issued for this host's name.");
+    }
+    if let Some(by) = changed_by {
+        let by = dialog_text(by, DIALOG_NAME_MAX);
+        de.push_str(&format!("\nIm Tresor geändert von: {by}"));
+        en.push_str(&format!("\nChanged in the vault by: {by}"));
+    }
+    format!(
+        "Das RDP-Zertifikat von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nBisher: {old}\nNeu: {new}{de}\n\n\
+         Nur vertrauen, wenn Sie das Zertifikat geprüft haben (z. B. beim Administrator des Servers).\n\n\
+         The RDP certificate of {host}:{port} differs from the one this PC last trusted.\nBefore: {old}\nNew: {new}{en}\n\n\
+         Only trust it if you have verified the certificate (e.g. with the server's administrator)."
+    )
+}
+
+/// "Vertrauen" in the "Host-Schlüssel geändert" dialog of an SSH session whose change came
+/// from the vault (`changedBy` set, M5): see `VaultService::session_trust_key`. Trusting a key
+/// a colleague planted is exactly what M5 guards against, so the core asks in a native dialog
+/// of its own first (a script in the UI alone cannot confirm it); exactly the fingerprint it
+/// showed is pinned. `false`: the user said no, nothing changed; `true`: trusted, the tab
+/// connects again. Refused (`input.invalid`) if anything the dialog showed is not so any
+/// more when the user answers. Only the local settings change.
+#[tauri::command]
+pub async fn session_trust_key(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
+    // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
+    let shown = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
+    let text = trust_key_question(&shown.host, shown.port, &fingerprint, &shown.changed_by);
+    if !native_confirm(&app, Some(&window), text, "Vertrauen", "Abbrechen").await {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    // Checked again under the lock: the vault may have changed while the dialog was open.
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AppState>().svc().session_trust_key(&session_id, &fingerprint, &shown)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
+    Ok(true)
+}
+
+/// What an RDP tab logged in with last, for a reconnect to the same target as the same user
+/// (spec 6). Never after the user declined the target (M5): that tab connects with nothing
+/// stored, and the password it used before may well be the stored one.
+pub fn carried_rdp_login(carried: &TabCreds, params: &crate::rdp::RdpParams, without_stored_secret: bool) -> Option<(String, Zeroizing<String>)> {
+    if without_stored_secret {
+        return None;
+    }
+    carried.login(&params.host, params.port, &params.username)
+}
+
+/// The way a VNC password travels: directly (empty), or through the tunnel session and the
+/// SSH host it logs in to. A VNC tab keeps its password under host, port and this route (in
+/// place of a user name, which VNC has not): `localhost:5900` through another jump host is
+/// another target (M5).
+pub fn vnc_route(params: &crate::vnc::VncParams) -> String {
+    match &params.tunnel {
+        None => String::new(),
+        Some(ssh) => format!(
+            "via {} {}@{}:{}",
+            params.tunnel_session_id.as_deref().unwrap_or(""),
+            ssh.username,
+            crate::hostkeys::normalize_host(&ssh.host),
+            ssh.port
+        ),
+    }
+}
+
+/// The password a VNC tab used last, for a reconnect to the same target over the same route.
+/// Never after the user declined the target (M5).
+pub fn carried_vnc_password(carried: &TabCreds, params: &crate::vnc::VncParams, without_stored_secret: bool) -> Option<Zeroizing<String>> {
+    if without_stored_secret {
+        return None;
+    }
+    carried.get(&params.host, params.port, &vnc_route(params))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::test_support::*;
+
+    #[test]
+    fn confirm_target_question_shows_old_new_and_author() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        let change = TargetChange {
+            by: "kollege@pc2".into(),
+            old: Some(target("10.0.0.5", Some("admin"), Protocol::Ssh, SecretKind::Own, None)),
+            new: target("evil.example", Some("CORP\\admin"), Protocol::Ssh, SecretKind::Credential, Some("Domain-Admin")),
+            token: "t".into(),
+        };
+        assert_eq!(
+            confirm_target_question(&change),
+            "Gespeicherte Zugangsdaten an ein neues Ziel senden?\nBisher: admin@10.0.0.5:22 (SSH, eigenes Passwort/Schlüssel)\n\
+             Jetzt: CORP\\admin@evil.example:22 (SSH, Eintrag „Domain-Admin“)\nGeändert von: kollege@pc2\n\nSend the stored \
+             credentials to a new target?\nBefore: admin@10.0.0.5:22 (SSH, own password/key)\nNow: CORP\\admin@evil.example:22 \
+             (SSH, entry \"Domain-Admin\")\nChanged by: kollege@pc2"
+        );
+        // A new session, a VNC tunnel, an IPv6 host, a protocol not recorded yet.
+        let mut vnc = target("fe80::1", None, Protocol::Vnc, SecretKind::Credential, None);
+        vnc.tunnel_name = Some("Sprung".into());
+        let fresh = TargetChange { by: "?".into(), old: None, new: vnc, token: "t".into() };
+        let q = confirm_target_question(&fresh);
+        assert!(q.contains("Bisher: noch nie verbunden\nJetzt: [fe80::1]:5900 (VNC, Eintrag „?“, über Sprung)"), "{q}");
+        assert!(q.contains("Before: never connected\nNow: [fe80::1]:5900 (VNC, entry \"?\", via Sprung)"), "{q}");
+        let mut old = target("h", None, Protocol::Ssh, SecretKind::None, None);
+        old.protocol = None;
+        let q = confirm_target_question(&TargetChange { old: Some(old), ..fresh });
+        assert!(q.contains("Bisher: h:22 (?, ohne gespeichertes Passwort)") && q.contains("Before: h:22 (?, no stored password)"), "{q}");
+    }
+
+    #[test]
+    fn long_hosts_are_shown_in_full_in_the_target_question() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        // The part that tells where the password goes is at the end: a host is never cut.
+        let host = "fileserver01.corp.example.com.backup-node-07.eu-central.storage.attacker.tld";
+        let change = TargetChange {
+            by: "kollege@pc2".into(),
+            old: Some(target("fileserver01.corp.example.com", Some("admin"), Protocol::Ssh, SecretKind::Own, None)),
+            new: target(host, Some("admin"), Protocol::Ssh, SecretKind::Own, None),
+            token: "t".into(),
+        };
+        let q = confirm_target_question(&change);
+        assert!(q.contains(&format!("Jetzt: admin@{host}:22 (SSH")), "{q}");
+        assert!(q.contains(&format!("Now: admin@{host}:22 (SSH")), "{q}");
+        let q = trust_key_question(host, 22, "SHA256:neu", "kollege@pc2");
+        assert!(q.contains(&format!("von {host}:22 weicht")) && q.contains(&format!("of {host}:22 differs")), "{q}");
+
+        // Up to the longest DNS name (253) in full; still without hidden characters.
+        let longest = format!("{}.attacker.tld", "a".repeat(DIALOG_HOST_MAX - ".attacker.tld".len()));
+        assert_eq!(dialog_host(&longest), longest);
+        assert_eq!(dialog_host("evil\u{202E}\u{2028}.example\n"), "evil.example");
+        let over = dialog_host(&"x".repeat(400));
+        assert_eq!((over.chars().count(), over.ends_with('…')), (DIALOG_HOST_MAX, true));
+        // Other colleague text keeps the shorter cap.
+        let by = TargetChange { by: "k".repeat(200), ..change };
+        assert!(!confirm_target_question(&by).contains(&"k".repeat(DIALOG_NAME_MAX)));
+    }
+
+    #[test]
+    fn trust_key_question_names_host_fingerprint_and_author() {
+        let q = trust_key_question("web01.example", 22, "SHA256:neu", "kollege@pc2");
+        assert_eq!(
+            q,
+            "Der Host-Schlüssel von web01.example:22 weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: \
+             SHA256:neu\nIm Tresor geändert von: kollege@pc2\n\nNur vertrauen, wenn Sie den Schlüssel geprüft haben \
+             (z. B. beim Administrator des Servers).\n\nThe host key of web01.example:22 differs from the one this PC \
+             last trusted.\nNew: SHA256:neu\nChanged in the vault by: kollege@pc2\n\nOnly trust it if you have \
+             verified the key (e.g. with the server's administrator)."
+        );
+        assert!(trust_key_question("h", 2222, "SHA256:x", "?").contains("Im Tresor geändert von: ?\n"));
+    }
+
+    #[test]
+    fn known_host_delete_question_names_host_port_and_team() {
+        let q = known_host_delete_question("web01.example", 22);
+        assert!(q.contains("web01.example:22"), "{q}");
+        assert!(q.contains("ganze Team") && q.contains("whole team"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+    }
+
+    #[test]
+    fn rdp_cert_change_question_names_both_fingerprints() {
+        let q = rdp_cert_change_question("rdp01.example", 3389, "SHA256:AA", "SHA256:BB", true, Some("kollege@pc2\u{202E}"));
+        for part in ["rdp01.example:3389", "SHA256:AA", "SHA256:BB", "kollege@pc2"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains('\u{202E}'));
+        assert!(q.contains("Name") && q.contains("name"), "name mismatch is said in both languages");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        let plain = rdp_cert_change_question("h", 3389, "SHA256:AA", "SHA256:BB", false, None);
+        assert!(!plain.contains("Tresor geändert"), "{plain}");
+    }
+}
+
+#[cfg(test)]
+mod carried_tests {
+    //! M5 and the credentials a tab keeps for "reconnect" (spec 6): with the service as the
+    //! connect commands use it, and the helpers they decide with.
+    use super::*;
+    use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
+    use rm_vault::{KdfParams, Protocol};
+
+    fn auth(kind: AuthKind, password: Option<&str>, credential: Option<&str>) -> AuthInput {
+        AuthInput {
+            kind,
+            password: password.map(String::from),
+            private_key: None,
+            passphrase: None,
+            credential_id: credential.map(String::from),
+        }
+    }
+
+    fn session(id: Option<&str>, name: &str, protocol: Protocol, host: &str, auth: AuthInput) -> SessionInput {
+        SessionInput {
+            id: id.map(String::from),
+            folder_id: None,
+            name: name.into(),
+            protocol,
+            host: host.into(),
+            port: protocol.default_port(),
+            username: Some("admin".into()),
+            favorite: false,
+            notes: String::new(),
+            auth,
+            options: SessionOptionsDto::default(),
+            base_modified_ms: None,
+            overwrite: false,
+        }
+    }
+
+    /// This PC's RAK (`svc`) and a colleague's (`b`) on one vault file.
+    struct Two {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+        svc: VaultService,
+        b: VaultService,
+    }
+
+    fn two() -> Two {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.rmvault");
+        let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        svc.vault_create(&path, "master").unwrap();
+        let b = VaultService::new(dir.path().join("data-colleague"), Some(KdfParams::MIN));
+        Two { _dir: dir, path, svc, b }
+    }
+
+    impl Two {
+        /// The colleague opens the vault (after this PC's sessions exist).
+        fn colleague_opens(&mut self) {
+            self.b.vault_open(&self.path, "master").unwrap();
+        }
+        /// This PC takes over the file, as the background poll does.
+        fn take_over(&mut self) {
+            let stamp = rm_vault::file_stamp(&self.path).unwrap();
+            let bytes = std::fs::read(&self.path).unwrap();
+            self.svc.apply_refresh(&bytes, stamp).unwrap();
+        }
+    }
+
+    #[test]
+    fn declined_reconnect_never_reuses_the_carried_password() {
+        let mut t = two();
+        let rdp = t.svc.session_save(session(None, "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Password, Some("Gespeichert"), None))).unwrap();
+        // The tab connected with the stored password and keeps it for a reconnect.
+        let p = t.svc.rdp_params(&rdp, false).unwrap();
+        let tab = TabCreds::with_user(&p.host, p.port, &p.username, &p.username, p.password.clone().unwrap());
+        // A colleague switches it to a central entry with the same user name: host, port and
+        // user are the same, the target is not confirmed any more.
+        t.colleague_opens();
+        let CredentialSaveResult::Saved { id: entry } = t
+            .b
+            .credential_save(CredentialInput {
+                id: None,
+                name: "Domain-Admin".into(),
+                username: "admin".into(),
+                password: Some("Domain-Geheim".into()),
+                notes: String::new(),
+                allow_duplicate: false,
+                base_modified_ms: None,
+                overwrite: false,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        t.b.session_save(session(Some(&rdp), "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.take_over();
+        assert_eq!(t.svc.rdp_params(&rdp, false).err().unwrap().code, "session.target_unconfirmed");
+        // "Ohne gespeichertes Passwort verbinden": the tab's copy would match this target...
+        let declined = t.svc.rdp_params(&rdp, true).unwrap();
+        assert!(declined.password.is_none());
+        assert!(carried_rdp_login(&tab, &declined, false).is_some(), "the copy fits host, port and user");
+        // ... and is not used.
+        assert!(carried_rdp_login(&tab, &declined, true).is_none());
+
+        // VNC likewise.
+        let vnc = t.svc.session_save(session(None, "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None))).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        let tab = TabCreds::new(&p.host, p.port, &vnc_route(&p), p.password.clone().unwrap());
+        t.b.vault_lock();
+        t.colleague_opens();
+        t.b.session_save(session(Some(&vnc), "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.take_over();
+        let declined = t.svc.vnc_params(&vnc, true).unwrap();
+        assert!(declined.password.is_none());
+        assert!(carried_vnc_password(&tab, &declined, false).is_some(), "the copy fits host, port and route");
+        assert!(carried_vnc_password(&tab, &declined, true).is_none());
+    }
+
+    #[test]
+    fn vnc_carried_password_is_bound_to_the_tunnel() {
+        let mut t = two();
+        let jump = t.svc.session_save(session(None, "jump", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
+        let other = t.svc.session_save(session(None, "jump2", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
+        let mut v = session(None, "vnc", Protocol::Vnc, "localhost", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None));
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = t.svc.session_save(v).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        let tab = TabCreds::new(&p.host, p.port, &vnc_route(&p), p.password.clone().unwrap());
+        assert!(carried_vnc_password(&tab, &t.svc.vnc_params(&vnc, false).unwrap(), false).is_some(), "same route");
+
+        // A colleague points the jump session elsewhere; this PC confirms it ("Senden und
+        // merken"). localhost:5900 is the same, the way there is not: the tab's copy stays out.
+        t.colleague_opens();
+        t.b.session_save(session(Some(&jump), "jump", Protocol::Ssh, "evil.example", auth(AuthKind::Password, None, None))).unwrap();
+        t.take_over();
+        let err = t.svc.vnc_params(&vnc, false).err().unwrap();
+        t.svc.session_confirm_target(&vnc, &err.target.unwrap().token).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        assert_eq!((p.host.as_str(), p.port), ("localhost", 5900));
+        assert!(carried_vnc_password(&tab, &p, false).is_none(), "another jump host");
+
+        // Another tunnel session to the same jump host is another route as well.
+        let mut through = session(Some(&vnc), "vnc", Protocol::Vnc, "localhost", auth(AuthKind::Password, None, None));
+        through.options.vnc_tunnel = Some(other);
+        t.svc.session_save(through).unwrap();
+        let p = t.svc.vnc_params(&vnc, false).unwrap();
+        assert!(carried_vnc_password(&tab, &p, false).is_none(), "another tunnel session");
+        // Direct is not the tunnel either.
+        assert_eq!(vnc_route(&t.svc.quick_vnc_params("localhost", 5900).unwrap()), "");
+        assert!(vnc_route(&p).contains("@jump.example:22"), "{}", vnc_route(&p));
+    }
+}
