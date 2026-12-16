@@ -14,6 +14,7 @@ use crate::format::{decode, decode_with_dek, encode, new_header, Header, TEAM_VE
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
+use crate::transient::{self, injected, Op, Patience};
 use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
 
@@ -157,17 +158,20 @@ pub fn bak_path(path: &Path) -> PathBuf {
 }
 
 /// Write `bytes` to a random temp file next to `path`, flush it to disk and rename it
-/// over `path`. On any error the temp file is removed and `path` is left untouched.
+/// over `path`. On any error the temp file is removed and `path` is left untouched. A rename
+/// that a virus scanner or sync client blocks for a moment is tried again (see
+/// [`crate::transient`]).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, bytes, || Ok(()))
 }
 
-/// [`write_atomic`], asking `ready` right before the rename: an error there leaves `path`
-/// untouched as well.
+/// [`write_atomic`], asking `ready` right before each attempt to rename: an error there
+/// leaves `path` untouched as well. Asked again before every retry, so a file that changed
+/// while a scanner held it is noticed then.
 fn write_atomic_with<E: From<io::Error>>(
     path: &Path,
     bytes: &[u8],
-    ready: impl FnOnce() -> Result<(), E>,
+    mut ready: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(io::Error::other)?;
@@ -178,14 +182,26 @@ fn write_atomic_with<E: From<io::Error>>(
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        ready()?;
-        fs::rename(&tmp, path)?;
-        Ok(())
+        let mut patience = Patience::new();
+        loop {
+            ready()?;
+            match injected(Op::Rename).and_then(|()| fs::rename(&tmp, path)) {
+                Ok(()) => return Ok(()),
+                Err(e) if patience.again(Op::Rename, &e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// `fs::read`, tried again while a scanner or sync client holds the file (see
+/// [`crate::transient`]).
+fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
+    transient::retry(Op::Read, || fs::read(path))
 }
 
 #[cfg(test)]
@@ -205,26 +221,43 @@ fn before_rename() {
 #[cfg(not(test))]
 fn before_rename() {}
 
-/// Right before the final rename: we still hold the write lock, and the file is still
-/// `previous`, the state we read (and merged against) under it. A writer that hung for
-/// longer than the stale limit may have lost the lock to a colleague who saved meanwhile;
-/// it must not put an older state back. Otherwise [`VaultError::Busy`]: nothing is written
-/// and the change stays in memory, so a retry merges it with the newer file.
+/// Right before the final rename (and before each retry of it): we still hold the write
+/// lock, and the file is still `previous`, the state we read (and merged against) under it.
+/// A writer that hung for longer than the stale limit may have lost the lock to a colleague
+/// who saved meanwhile; it must not put an older state back. Otherwise
+/// [`VaultError::Busy`]: nothing is written and the change stays in memory, so a retry
+/// merges it with the newer file.
+///
+/// This narrows the lost-update window of a save to the moment between this read and the
+/// rename. File systems offer no compare-and-swap rename that would close it; a writer that
+/// keeps to the write lock never lands in it.
 fn still_ours(path: &Path, lock: &WriteLock, previous: &[u8]) -> Result<(), VaultError> {
     before_rename();
     lock.check_held()?;
-    match fs::read(path) {
+    match read_patiently(path) {
         Ok(now) if now == previous => Ok(()),
         _ => Err(VaultError::Busy { holder: UNKNOWN_WRITER.into() }),
     }
 }
 
+/// Write `bytes` to `path`, which must not exist. The name is reserved first with
+/// `create_new` (atomic, also on SMB shares), so a file that appears there meanwhile is never
+/// replaced; then the content goes in like any write, a temp file renamed over the empty
+/// reservation. On any error the reservation is removed again, if it is still empty.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
-    if path.exists() {
-        return Err(VaultError::Io(io::Error::from(io::ErrorKind::AlreadyExists)));
+    drop(File::create_new(path)?);
+    let reserved = || -> Result<(), VaultError> {
+        match fs::metadata(path) {
+            Ok(m) if m.len() == 0 => Ok(()),
+            // Someone wrote into our reservation or replaced it: theirs now.
+            _ => Err(VaultError::Io(io::Error::from(io::ErrorKind::AlreadyExists))),
+        }
+    };
+    let result = write_atomic_with(path, bytes, reserved);
+    if result.is_err() && reserved().is_ok() {
+        let _ = fs::remove_file(path);
     }
-    write_atomic(path, bytes)?;
-    Ok(())
+    result
 }
 
 /// Remove `<name>.tmp-*` files next to `path` that are older than [`STALE_TMP_AGE`].
@@ -318,7 +351,7 @@ impl UnlockedVault {
         remove_stale_tmp_files(path);
         // Stamp first: should the file change while we read, the next poll reads it again.
         let stamp = file_stamp(path).ok();
-        let bytes = fs::read(path)?;
+        let bytes = read_patiently(path)?;
         if let Some(f) = floor {
             let theirs = peek(&bytes)?;
             let confirmed = accept_revision == Some(theirs.revision) && theirs.key == f.key;
@@ -411,7 +444,7 @@ impl UnlockedVault {
     }
 
     fn read_file(&self) -> Result<Vec<u8>, VaultError> {
-        match fs::read(&self.path) {
+        match read_patiently(&self.path) {
             Ok(b) => Ok(b),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
             Err(e) => Err(e.into()),
@@ -892,6 +925,163 @@ mod tests {
             a.save().unwrap();
             assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a", "from-b"]);
         }
+    }
+
+    /// A scanner or sync client holding the file for a moment.
+    fn busy() -> io::Error {
+        transient::transient_error()
+    }
+
+    /// A lasting error (not retried).
+    fn broken() -> io::Error {
+        io::Error::other("lasting")
+    }
+
+    #[test]
+    fn a_file_blocked_for_a_moment_is_saved_after_retrying() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let before = fs::read(&p).unwrap();
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.folders.push(folder("from-a"));
+        // Reading the file under the write lock, then the vault's rename (after the .bak's).
+        transient::fail_next(Op::Read, busy);
+        transient::pass_next(Op::Rename);
+        for _ in 0..3 {
+            transient::fail_next(Op::Rename, busy);
+        }
+        a.save().unwrap();
+        transient::clear_faults();
+        assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a"]);
+        assert_eq!(fs::read(bak_path(&p)).unwrap(), before, "the .bak is the previous file");
+        assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+        assert!(!writelock::writing_path(&p).exists());
+    }
+
+    #[test]
+    fn a_lasting_error_is_reported_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let before = fs::read(&p).unwrap();
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.folders.push(folder("from-a"));
+        transient::pass_next(Op::Rename);
+        transient::fail_next(Op::Rename, broken);
+        transient::fail_next(Op::Rename, || panic!("not tried again"));
+        let start = std::time::Instant::now();
+        let r = a.save();
+        transient::clear_faults();
+        assert!(matches!(r, Err(VaultError::Io(_))), "{r:?}");
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        assert_eq!(fs::read(&p).unwrap(), before);
+        assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+    }
+
+    #[test]
+    fn a_file_blocked_for_good_is_given_up_after_about_two_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let before = fs::read(&p).unwrap();
+        let mut a = opened_by(&p, "a@pc1");
+        a.data.folders.push(folder("from-a"));
+        transient::pass_next(Op::Rename);
+        for _ in 0..50 {
+            transient::fail_next(Op::Rename, busy);
+        }
+        let start = std::time::Instant::now();
+        let r = a.save();
+        transient::clear_faults();
+        assert!(matches!(r, Err(VaultError::Io(_))), "{r:?}");
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(1500) && took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing replaced");
+        assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+        assert!(!writelock::writing_path(&p).exists(), "the write lock is released");
+        assert_eq!(names(&a.data), ["from-a"], "the change stays in memory");
+        a.save().unwrap();
+        assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a"]);
+    }
+
+    #[test]
+    fn a_save_landing_while_the_rename_waits_is_not_overwritten() {
+        for change_password in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = team(dir.path());
+            let original = fs::read(&p).unwrap();
+            let mut a = opened_by(&p, "a@pc1");
+            a.data.folders.push(folder("from-a"));
+            let mut b = opened_by(&p, "b@pc2");
+            b.data.folders.push(folder("from-b"));
+            b.save().unwrap();
+            let newer = fs::read(&p).unwrap();
+            fs::write(&p, &original).unwrap();
+            // A's rename is blocked once, and meanwhile B's save lands (a writer that ignores
+            // the write lock, as RAK 1.1 did). A save renames its .bak first.
+            if !change_password {
+                transient::pass_next(Op::Rename);
+            }
+            let (target, landed) = (p.clone(), newer.clone());
+            transient::fail_next(Op::Rename, move || {
+                fs::write(&target, &landed).unwrap();
+                busy()
+            });
+
+            let r = write(&mut a, change_password);
+            transient::clear_faults();
+            assert!(matches!(r, Err(VaultError::Busy { .. })), "{r:?}");
+            assert_eq!(fs::read(&p).unwrap(), newer, "B's save is not overwritten");
+            assert!(!writelock::writing_path(&p).exists());
+            assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+            assert_eq!(names(&a.data), ["from-a"], "the change stays in memory");
+            a.save().unwrap();
+            assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a", "from-b"]);
+        }
+    }
+
+    #[test]
+    fn a_new_file_reserves_its_name_before_the_content_goes_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let v = opened_by(&p, "a@pc1");
+        let copy = dir.path().join("copy.rmvault");
+        // While the content is written, nobody else can create the file.
+        let target = copy.clone();
+        transient::fault_next(Op::Rename, move || {
+            let other = File::create_new(&target).map(|_| ());
+            assert_eq!(other.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            None
+        });
+        v.save_as_copy(&copy).unwrap();
+        transient::clear_faults();
+        assert!(UnlockedVault::open(&copy, "pw").is_ok());
+        // An existing file is refused and left as it is.
+        assert!(matches!(v.save_as_copy(&copy), Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists));
+        assert!(UnlockedVault::open(&copy, "pw").is_ok());
+    }
+
+    #[test]
+    fn a_new_file_that_fails_leaves_nothing_behind_and_never_replaces_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let v = opened_by(&p, "a@pc1");
+        let copy = dir.path().join("copy.rmvault");
+        transient::fail_next(Op::Rename, broken);
+        assert!(v.save_as_copy(&copy).is_err());
+        transient::clear_faults();
+        assert!(!copy.exists(), "the reservation is removed");
+        assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+
+        // Somebody writes into the reservation while a scanner holds our temp file: theirs.
+        let target = copy.clone();
+        transient::fail_next(Op::Rename, move || {
+            fs::write(&target, b"theirs").unwrap();
+            busy()
+        });
+        let r = v.save_as_copy(&copy);
+        transient::clear_faults();
+        assert!(matches!(r, Err(VaultError::Io(ref e)) if e.kind() == io::ErrorKind::AlreadyExists), "{r:?}");
+        assert_eq!(fs::read(&copy).unwrap(), b"theirs");
+        assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
     }
 
     #[test]

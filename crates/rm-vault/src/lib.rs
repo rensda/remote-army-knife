@@ -11,6 +11,7 @@ pub mod merge;
 pub mod model;
 pub mod secret;
 pub mod store;
+pub(crate) mod transient;
 pub mod writelock;
 
 pub use error::VaultError;
