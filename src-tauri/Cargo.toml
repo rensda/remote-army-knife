@@ -112,6 +112,18 @@ windows-sys = { version = "0.101", features = [
 # Same versions as wry uses: ask the WebView2 loader whether a runtime is usable.
 webview2-com = "0.39.1"
 windows-core = "0.62"
+# Windows Hello (spec 21): KeyCredentialManager (WinRT). The version line of windows-core
+# above (webview2-com pins it); only the namespaces used.
+windows = { version = "0.62", default-features = false, features = [
+  "std",
+  "Foundation",
+  "Security_Credentials",
+  "Security_Cryptography",
+  "Security_Cryptography_Core",
+  "Storage_Streams",
+] }
+# Checks that Windows Hello signs with PKCS#1 v1.5 (deterministic); already in Cargo.lock.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
 
 # ICMP datagram sockets of the ping tab (macOS; Linux for development).
 [target.'cfg(unix)'.dependencies]

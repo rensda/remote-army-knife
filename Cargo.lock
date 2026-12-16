@@ -4571,6 +4571,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.101.0",
  "zeroize",

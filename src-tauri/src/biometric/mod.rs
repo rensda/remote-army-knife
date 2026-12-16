@@ -19,8 +19,11 @@
 
 pub mod blob;
 pub mod flow;
-#[cfg(test)]
+#[cfg(any(windows, test))]
 mod rsa_check;
+
+#[cfg(windows)]
+mod windows;
 
 #[cfg(test)]
 pub mod fake;
@@ -158,7 +161,11 @@ pub struct Biometric {
 
 impl Biometric {
     pub fn platform() -> Biometric {
-        Biometric { provider: Box::new(Unsupported) }
+        #[cfg(windows)]
+        let provider: Box<dyn BiometricProvider> = Box::new(windows::WindowsHello);
+        #[cfg(not(windows))]
+        let provider: Box<dyn BiometricProvider> = Box::new(Unsupported);
+        Biometric { provider }
     }
 }
 
