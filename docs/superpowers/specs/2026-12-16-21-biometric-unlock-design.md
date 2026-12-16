@@ -143,6 +143,8 @@ für Windows und macOS, `Unsupported` sonst, `Fake` für Tests. Die Kernlogik (`
      wird alles zurückgenommen (`vault.io`).
 - **Entsperren** (`biometric_unlock(path, lang)`; Pfad wie bei `vault_open` nur aus der Liste des Kerns):
   1. Unter der Sperre, ohne Abfrage:
+     - Unbestätigter Einstellungs-Reset → `vault.settings_reset_unconfirmed` (das Öffnen würde ihn
+       ohnehin verweigern; keine Abfrage umsonst).
      - Eintrag für den Pfad (sonst `biometric.not_enrolled`).
      - Header der Datei lesen.
      - Hochwassermarke prüfen: zurückgesetzt → `vault.rolled_back` wie beim Passwort; die Einrichtung
@@ -156,11 +158,15 @@ für Windows und macOS, `Unsupported` sonst, `Fake` für Tests. Die Kernlogik (`
      `biometric.invalid`.
   3. Blob öffnen. AEAD scheitert (z. B. Hello-Schlüssel neu erzeugt, andere Signatur) → entfernen,
      `biometric.invalid`.
-  4. Unter der Sperre: Geheimnisse des vorigen Tresors vergessen (wie `open_vault`), prüfen, dass die
-     Einrichtung noch dieselbe ist, dann `VaultService::vault_open_with_key`. Das ist `open_checked` mit
-     anderem Öffner: Wartezeit nach Fehlversuchen, Marke, Lock-Datei und Hinweis, Bindungen (M5),
-     Prüfung des Änderungsprotokolls, Wiederherstellungshinweis, zuletzt geöffnete Tresore. Hat die
-     Datei inzwischen einen anderen Schlüssel: entfernen, `biometric.stale`.
+  4. Wie `open_vault`: Geheimnisse des vorigen Tresors vergessen und die Entsperr-Schranke
+     (`AppState::unlock_gate`) bis zum Ende halten; prüfen, dass die Einrichtung noch dieselbe ist;
+     dann `VaultService::open_with_key_outside`. Das ist `open_outside` mit anderem Öffner, dieselben
+     Phasen `open_begin`/`open_finish`: Verweigerung bei unbestätigtem Einstellungs-Reset
+     (`vault.settings_reset_unconfirmed`), Wartezeit nach Fehlversuchen ohne Service-Sperre, Marke,
+     Epoche (`vault.changed_meanwhile`, erneute Prüfung bei geänderter Marke), Lock-Datei und
+     Hinweis, Bindungen (M5), Prüfung des Änderungsprotokolls, Wiederherstellungshinweis, zuletzt
+     geöffnete Tresore. Hat die Datei inzwischen einen anderen Schlüssel: entfernen,
+     `biometric.stale`.
   - Ein älterer Stand wird über diesen Weg nie übernommen (`accept_revision` immer leer). Die
     Entscheidung „trotzdem öffnen“ oder „Stand vergessen“ braucht das Passwort. Die Oberfläche sagt
     das, statt den Dialog zu öffnen.
@@ -225,7 +231,7 @@ für Windows und macOS, `Unsupported` sonst, `Fake` für Tests. Die Kernlogik (`
 - Neue Crates nur, wo nötig: `hkdf`, `chacha20poly1305`, `rsa` (Windows), `windows` 0.62 (Windows),
   `security-framework` und `objc2-local-authentication` (macOS). Alle MIT/Apache, `cargo deny` prüft.
 - Andere Arbeiten ändern `service.rs` und `commands.rs` gleichzeitig: Die Logik steht in
-  `src-tauri/src/biometric/`, im Service nur `open_checked_with` und vier kleine Zugänge.
+  `src-tauri/src/biometric/`, im Service nur `open_with_key_outside` (die Phasen von `open_outside`) und vier kleine Zugänge.
 
 ## Tests
 
