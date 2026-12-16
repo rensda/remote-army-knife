@@ -47,6 +47,8 @@ mod audit;
 mod credentials;
 mod files;
 mod import;
+mod ping;
+mod rdp;
 mod recording;
 mod serial;
 mod sessions;
@@ -55,6 +57,7 @@ mod ssh;
 mod targets;
 mod telnet;
 mod vault;
+mod vnc;
 #[cfg(test)]
 mod test_support;
 
@@ -62,6 +65,8 @@ pub use audit::*;
 pub use credentials::*;
 pub use files::*;
 pub use import::*;
+pub use ping::*;
+pub use rdp::*;
 pub use recording::*;
 pub use serial::*;
 pub use sessions::*;
@@ -70,6 +75,7 @@ pub use ssh::*;
 pub use targets::*;
 pub use telnet::*;
 pub use vault::*;
+pub use vnc::*;
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
@@ -614,342 +620,6 @@ fn not_connected() -> CommandError {
 
 fn main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("main")
-}
-
-/// Open (or re-open) the RDP connection of a tab. `width`/`height` are the tab size in CSS
-/// pixels, `dpr` the `devicePixelRatio`. Frames arrive on `frames` (rectangle packets),
-/// everything else on `events`. A reconnect of the same tab to the same target reuses the
-/// password the tab already used (spec 6). `without_stored_secret` as in [`ssh_connect`]; then
-/// nothing typed is saved to the session either.
-#[allow(clippy::too_many_arguments)]
-#[tauri::command(async)]
-pub fn rdp_connect(
-    app: AppHandle,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    tab_id: String,
-    session_id: Option<String>,
-    quick: Option<QuickTargetDto>,
-    width: u32,
-    height: u32,
-    dpr: f64,
-    frames: Channel<InvokeResponseBody>,
-    events: Channel<RdpEvent>,
-    without_stored_secret: Option<bool>,
-) -> Res<()> {
-    let without_stored_secret = without_stored_secret.unwrap_or(false);
-    let mut params = {
-        let svc = state.svc();
-        match (&session_id, quick) {
-            (Some(id), _) => svc.rdp_params(id, without_stored_secret)?,
-            (None, Some(q)) => svc.quick_rdp_params(&q.host, q.port, q.user)?,
-            (None, None) => return Err(CommandError::invalid()),
-        }
-    };
-    // macOS text input sources (TIS) must be queried on the main thread.
-    #[cfg(target_os = "macos")]
-    {
-        let (layout_tx, layout_rx) = std::sync::mpsc::channel();
-        let _ = app.run_on_main_thread(move || {
-            let _ = layout_tx.send(crate::platform::keyboard_layout());
-        });
-        params.keyboard_layout = layout_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(0);
-    }
-    // Windows: GetKeyboardLayoutNameW answers for the calling thread, as before the port.
-    #[cfg(not(target_os = "macos"))]
-    {
-        params.keyboard_layout = crate::platform::keyboard_layout();
-    }
-    // Reconnect: reuse what this tab logged in with, if the target is unchanged. The copy
-    // goes with the attempt because starting it closes the tab's old entry. Declined target
-    // (M5): nothing of it is used, nor kept.
-    let carried = match without_stored_secret {
-        true => TabCreds::default(),
-        false => state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default(),
-    };
-    let requested_user = params.username.clone();
-    if let Some((user, pw)) = carried_rdp_login(&carried, &params, without_stored_secret) {
-        params.username = user;
-        params.password = Some(pw);
-    }
-    let size = rdp_config::desktop_size(params.resolution, width, height, dpr);
-    let scale = rdp_config::scale_factor(dpr);
-    let fit = params.resolution == rm_vault::RdpResolution::Fit;
-    let ui = Arc::new(TauriRdpUi {
-        app: app.clone(),
-        tab: tab_id.clone(),
-        window: window.label().to_string(),
-        session_id: params.session_id.clone(),
-        prompts: state.rdp.prompts().clone(),
-        events,
-    });
-    ui.send(RdpEvent::Connecting);
-    let lock_app = app.clone();
-    state.rdp.start_with_hook(
-        tab_id,
-        async move {
-            let clip = params.clipboard.then(crate::rdp::clipboard::ClipQueue::default);
-            let channels = rdp_config::channel_setup(clip.clone());
-            let (c, login) = match rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await {
-                Ok(v) => v,
-                Err(e) => {
-                    ui.send(RdpEvent::Error { code: e.code().to_string() });
-                    return Ok::<_, ()>(tab_after_failure(&e, carried, params.session_id.clone()));
-                }
-            };
-            // Declined target (M5): nothing typed there goes into the vault either.
-            if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
-            }
-            let creds = match login.password {
-                Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),
-                None => TabCreds::default(),
-            };
-            let d = c.result.desktop_size;
-            ui.send(RdpEvent::Connected { width: d.width, height: d.height, cert: c.cert });
-            let out: rdp_session::FrameOut = Box::new(move |p| {
-                let _ = frames.send(InvokeResponseBody::Raw(p));
-            });
-            let ev = ui.clone();
-            let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), rdp_session::SessionOpts { fit, clip });
-            Ok(RdpTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
-        },
-        |_| {},
-        // Runs under the manager lock right after the entry is stored: a vault lock that
-        // happened while connecting cannot be missed by `forget_credentials`.
-        move |t: &RdpTab| {
-            if !lock_app.state::<AppState>().svc().vault_status().unlocked {
-                t.creds.clear();
-            }
-        },
-    );
-    Ok(())
-}
-
-/// Synchronous on purpose: Tauri runs these in order, so a move and the click after it
-/// (or releaseAll and the next key) cannot overtake each other.
-#[tauri::command]
-pub fn rdp_input(state: State<'_, AppState>, tab_id: String, event: RdpInput) {
-    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.input(event)));
-}
-
-#[tauri::command(async)]
-pub fn rdp_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
-    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
-}
-
-/// The tab changed size (CSS pixels); only has an effect with resolution "fit" and a
-/// server that supports DisplayControl.
-#[tauri::command(async)]
-pub fn rdp_resize(state: State<'_, AppState>, tab_id: String, width: u32, height: u32, dpr: f64) {
-    let (w, h) = rdp_config::desktop_size(rm_vault::RdpResolution::Fit, width, height, dpr);
-    let scale = rdp_config::scale_factor(dpr);
-    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.resize(w, h, scale)));
-}
-
-#[tauri::command(async)]
-pub fn rdp_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
-    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
-}
-
-/// Tab closed: end the session, cancel its questions, drop its credentials.
-#[tauri::command(async)]
-pub fn rdp_close(state: State<'_, AppState>, tab_id: String) {
-    state.rdp.close(&tab_id);
-}
-
-/// Connect over any stream (TCP or SSH tunnel) and start the session.
-async fn vnc_open<S, F>(
-    factory: F,
-    params: &crate::vnc::VncParams,
-    ui: Arc<TauriVncUi>,
-    frames: Channel<InvokeResponseBody>,
-) -> Result<(crate::vnc::client::VncConn, crate::vnc::client::Login, crate::vnc::proto::ServerInit), crate::vnc::client::VncError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
-    F: FnMut() -> crate::vnc::client::BoxFut<Result<(S, crate::vnc::client::KeepAlive), crate::vnc::client::VncError>>,
-{
-    let (h, login) = crate::vnc::client::connect(factory, params, ui.as_ref()).await?;
-    let init = h.init.clone();
-    let clipboard = params
-        .clipboard
-        .then(|| Box::new(crate::desktop::clipboard::SystemClipboard) as Box<dyn crate::desktop::clipboard::LocalClipboard>);
-    let ev = ui.clone();
-    let conn = crate::vnc::client::run(
-        h,
-        Box::new(move |p| {
-            let _ = frames.send(InvokeResponseBody::Raw(p));
-        }),
-        Arc::new(move |e| ev.send(e)),
-        crate::vnc::client::VncOpts {
-            view_only: params.view_only,
-            clipboard,
-            frame_high_water: crate::desktop::frames::FRAME_HIGH_WATER,
-        },
-    );
-    Ok((conn, login, init))
-}
-
-/// Open (or re-open) the VNC connection of a tab, directly or through the session's SSH
-/// tunnel. Questions of the tunnel's SSH login arrive on `tunnel_events` as `SshEvent`s. The
-/// tunnel's session is checked as well (M5); `without_stored_secret` as in [`ssh_connect`], for both.
-#[allow(clippy::too_many_arguments)]
-#[tauri::command(async)]
-pub fn vnc_connect(
-    app: AppHandle,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    tab_id: String,
-    session_id: Option<String>,
-    quick: Option<QuickTargetDto>,
-    frames: Channel<InvokeResponseBody>,
-    events: Channel<VncEvent>,
-    tunnel_events: Channel<SshEvent>,
-    without_stored_secret: Option<bool>,
-) -> Res<()> {
-    let without_stored_secret = without_stored_secret.unwrap_or(false);
-    let mut params = {
-        let svc = state.svc();
-        match (&session_id, quick) {
-            (Some(id), _) => svc.vnc_params(id, without_stored_secret)?,
-            (None, Some(q)) => svc.quick_vnc_params(&q.host, q.port)?,
-            (None, None) => return Err(CommandError::invalid()),
-        }
-    };
-    // Reconnect: reuse the password this tab used, if the target and the route (tunnel) are
-    // unchanged. The copy goes with the attempt because starting it closes the tab's old
-    // entry. Declined target (M5): nothing of it is used, nor kept.
-    let carried = match without_stored_secret {
-        true => TabCreds::default(),
-        false => state.vnc.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default(),
-    };
-    if let Some(pw) = carried_vnc_password(&carried, &params, without_stored_secret) {
-        params.password = Some(pw);
-    }
-    let route = vnc_route(&params);
-    let prompts = state.vnc.prompts().clone();
-    let ui = Arc::new(TauriVncUi { tab: tab_id.clone(), prompts: prompts.clone(), events });
-    let window = window.label().to_string();
-    ui.send(VncEvent::Connecting);
-    let lock_app = app.clone();
-    state.vnc.start_with_hook(
-        tab_id.clone(),
-        async move {
-            let opened = match params.tunnel.clone() {
-                None => vnc_open(crate::vnc::client::tcp_factory(params.host.clone(), params.port), &params, ui.clone(), frames).await,
-                Some(ssh) => {
-                    let ssh_ui = Arc::new(TauriSshUi {
-                        app: app.clone(),
-                        tab: tab_id.clone(),
-                        window,
-                        session_id: params.tunnel_session_id.clone(),
-                        target: (ssh.host.clone(), ssh.port),
-                        prompts,
-                        events: tunnel_events,
-                        data: None,
-                        timed_out: Default::default(),
-                    });
-                    let known_app = app.clone();
-                    let known: crate::vnc::tunnel::KnownHosts =
-                        Arc::new(move || known_app.state::<AppState>().svc().known_hosts_raw().unwrap_or_default());
-                    let factory =
-                        crate::vnc::tunnel::tunnel_factory(
-                        ssh,
-                        known,
-                        ssh_ui,
-                        params.host.clone(),
-                        params.port,
-                        crate::vnc::client::TCP_TIMEOUT,
-                    );
-                    vnc_open(factory, &params, ui.clone(), frames).await
-                }
-            };
-            let (conn, login, init) = match opened {
-                Ok(v) => v,
-                Err(e) => {
-                    ui.send(VncEvent::Error { code: e.code().to_string() });
-                    return Ok::<_, ()>(vnc_tab_after_failure(&e, carried, params.session_id.clone()));
-                }
-            };
-            // Declined target (M5): nothing typed there goes into the vault either.
-            if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
-            }
-            let creds = match login.password {
-                Some(pw) => TabCreds::new(&params.host, params.port, &route, pw),
-                None => TabCreds::default(),
-            };
-            ui.send(VncEvent::Connected {
-                width: init.width,
-                height: init.height,
-                name: init.name,
-                encrypted: params.tunnel.is_some(),
-                tunnel: params.tunnel_name.clone(),
-            });
-            Ok(VncTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
-        },
-        |_| {},
-        // Under the manager lock, right after storing: a vault lock during connect is caught.
-        move |t: &VncTab| {
-            if !lock_app.state::<AppState>().svc().vault_status().unlocked {
-                t.creds.clear();
-            }
-        },
-    );
-    Ok(())
-}
-
-/// Synchronous on purpose: inputs keep their order.
-#[tauri::command]
-pub fn vnc_input(state: State<'_, AppState>, tab_id: String, event: crate::vnc::client::VncInput) {
-    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.input(event)));
-}
-
-#[tauri::command(async)]
-pub fn vnc_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
-    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
-}
-
-#[tauri::command(async)]
-pub fn vnc_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
-    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
-}
-
-/// Tab closed: end the session (and its tunnel), cancel questions, drop the password.
-#[tauri::command(async)]
-pub fn vnc_close(state: State<'_, AppState>, tab_id: String) {
-    state.vnc.close(&tab_id);
-}
-
-/// Start pinging the session's host for a tab (replacing the tab's run, if any). Host and
-/// port are read from the vault only now; the run itself never needs the vault again.
-#[tauri::command(async)]
-pub fn ping_start(
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    tab_id: String,
-    session_id: String,
-    events: Channel<PingEvent>,
-) -> Res<PingTargetDto> {
-    let (host, port) = state.svc().ping_target(&session_id)?;
-    // Tied to the calling window: closing it ends the run even if the tab never unmounts.
-    state.pings.start(window.label(), tab_id, host.clone(), port, move |e| {
-        let _ = events.send(e);
-    });
-    Ok(PingTargetDto { host, port })
-}
-
-/// Pause or resume the tab's ping. A tab without a run is left alone.
-#[tauri::command(async)]
-pub fn ping_pause(state: State<'_, AppState>, tab_id: String, paused: bool) -> Res<()> {
-    state.pings.pause(&tab_id, paused);
-    Ok(())
-}
-
-/// Tab closed: end its ping; no event follows.
-#[tauri::command(async)]
-pub fn ping_stop(state: State<'_, AppState>, tab_id: String) {
-    state.pings.stop(&tab_id);
 }
 
 /// Whether Windows Hello or Touch ID can be offered here, and whether the vault file at
