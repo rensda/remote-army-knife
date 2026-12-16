@@ -115,6 +115,27 @@ pub struct SaveOutcome {
     pub restored: Vec<(RecordKind, String)>,
 }
 
+/// The key for a new master password: fresh salt and data key, derived with Argon2 ahead of
+/// [`UnlockedVault::change_password_to`]. Deriving is the slow part, so a caller can do it
+/// without holding its own locks. Dropping it wipes the data key.
+pub struct NewKey {
+    header: Header,
+    dek: Zeroizing<[u8; 32]>,
+}
+
+impl NewKey {
+    pub fn derive(password: &str, kdf: KdfParams) -> Result<NewKey, VaultError> {
+        let (header, dek) = new_header(password, kdf)?;
+        Ok(NewKey { header, dek })
+    }
+}
+
+impl std::fmt::Debug for NewKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewKey").finish_non_exhaustive()
+    }
+}
+
 /// Result of [`UnlockedVault::refresh_from`].
 #[derive(Debug, PartialEq)]
 pub enum Refreshed {
@@ -417,6 +438,12 @@ impl UnlockedVault {
         }
     }
 
+    /// [`key_fingerprint`] of the data key this vault reads and writes with. It changes with a
+    /// password change or a reopen with a colleague's new password, and with nothing else.
+    pub fn key_fingerprint(&self) -> [u8; 32] {
+        key_fingerprint(&self.header.salt, &self.header.kdf)
+    }
+
     /// [`VaultError::RolledBack`] if the file `bytes` is below [`Self::floor`]. A file whose
     /// header cannot be read is left to the caller, as before.
     fn refuse_below_floor(&self, bytes: &[u8]) -> Result<(), VaultError> {
@@ -679,20 +706,33 @@ impl UnlockedVault {
     /// [`Self::save_with`] resolves it. A wrong password changes nothing, nor does a file
     /// below [`Self::floor`] ([`VaultError::RolledBack`], before the password is tried).
     pub fn reopen(&mut self, password: &str) -> Result<(), VaultError> {
-        let stamp = file_stamp(&self.path).ok();
-        let bytes = self.read_file()?;
+        let fresh = match UnlockedVault::open_above(&self.path, password, Some(self.floor()), None) {
+            Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
+            other => other,
+        }?;
+        self.reopen_with(fresh)
+    }
+
+    /// [`Self::reopen`] with the file already opened with the new password (`fresh`, by
+    /// [`Self::open_above`] with [`Self::floor`]), e.g. without the caller's own lock held
+    /// while the key was derived. `fresh` must be this vault's file; should the floor have
+    /// risen meanwhile above the file read, [`VaultError::RolledBack`] and nothing changes.
+    pub fn reopen_with(&mut self, fresh: UnlockedVault) -> Result<(), VaultError> {
+        if fresh.path != self.path {
+            return Err(VaultError::Conflict);
+        }
         let floor = self.floor();
-        let file = peek(&bytes)?;
+        let file = Floor::of(&fresh.header);
         if floor.refuses(&file) {
             return Err(floor.rolled_back(&file));
         }
-        let (header, dek, theirs) = decode(&bytes, password)?;
+        let UnlockedVault { header, dek, loaded_hash, base: theirs, stamp, .. } = fresh;
         self.header = header;
         self.dek = dek;
         let m = merge(&self.base, &self.data, &theirs, &Picks::new()).map_err(|c| merge_conflict(c, &theirs))?;
         self.data = m.data;
         self.base = theirs;
-        self.loaded_hash = sha256(&bytes);
+        self.loaded_hash = loaded_hash;
         self.stamp = stamp;
         Ok(())
     }
@@ -757,13 +797,18 @@ impl UnlockedVault {
     /// [`Self::floor`] is [`VaultError::RolledBack`], else changed since we read it
     /// [`VaultError::Conflict`]. The new revision is the file's plus one, as for any write.
     pub fn change_password(&mut self, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
+        self.change_password_to(NewKey::derive(new_password, kdf)?)
+    }
+
+    /// [`Self::change_password`] with the new key derived ahead ([`NewKey::derive`]).
+    pub fn change_password_to(&mut self, key: NewKey) -> Result<(), VaultError> {
         let lock = self.write_lock()?;
         let on_disk = self.read_file()?;
         self.refuse_below_floor(&on_disk)?;
         if sha256(&on_disk) != self.loaded_hash {
             return Err(VaultError::Conflict);
         }
-        let (fresh, dek) = new_header(new_password, kdf)?;
+        let NewKey { header: fresh, dek } = key;
         let mut data = self.unmerged();
         let now = now_ms();
         // Like any write: colleagues see who wrote the file last, and when.
@@ -1082,6 +1127,40 @@ mod tests {
         assert!(matches!(r, Err(VaultError::Io(ref e)) if e.kind() == io::ErrorKind::AlreadyExists), "{r:?}");
         assert_eq!(fs::read(&copy).unwrap(), b"theirs");
         assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
+    }
+
+    #[test]
+    fn a_key_derived_ahead_changes_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        let before = a.key_fingerprint();
+        let key = NewKey::derive("neu", KdfParams::MIN).unwrap();
+        a.change_password_to(key).unwrap();
+        assert_ne!(a.key_fingerprint(), before);
+        assert_eq!(a.key_fingerprint(), UnlockedVault::open(&p, "neu").unwrap().key_fingerprint());
+        assert!(UnlockedVault::open(&p, "pw").is_err());
+    }
+
+    #[test]
+    fn reopen_with_a_file_read_below_the_floor_risen_meanwhile_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        let mut b = opened_by(&p, "b@pc2");
+        b.change_password("neu", KdfParams::MIN).unwrap();
+        let fresh = UnlockedVault::open_above(&p, "neu", Some(a.floor()), None).unwrap();
+        let before = a.key_fingerprint();
+        // Meanwhile this PC learnt of a newer state than the file read.
+        let file = fresh.floor();
+        a.set_floor(Some(Floor { revision: file.revision + 1, ..file }));
+        assert!(matches!(a.reopen_with(fresh), Err(VaultError::RolledBack { .. })));
+        assert_eq!(a.key_fingerprint(), before, "still the old key");
+        // Read again at the floor's level: taken.
+        a.set_floor(None);
+        let fresh = UnlockedVault::open_above(&p, "neu", Some(a.floor()), None).unwrap();
+        a.reopen_with(fresh).unwrap();
+        assert_eq!(a.key_fingerprint(), UnlockedVault::open(&p, "neu").unwrap().key_fingerprint());
     }
 
     #[test]

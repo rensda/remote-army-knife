@@ -31,7 +31,8 @@
       "rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo PC.",
       "backup_foreign": "Questo backup appartiene a un'altra cassaforte.",
       "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica.",
-      "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica."
+      "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica.",
+      "changed_meanwhile": "La cassaforte è stata aperta, bloccata o modificata mentre veniva verificata la password. Riprovare."
     },
     "session": {
       "not_found": "La sessione non esiste più.",

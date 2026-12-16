@@ -31,7 +31,8 @@
       "rolled_back": "The vault file is older than the last state seen on this PC.",
       "backup_foreign": "This backup belongs to a different vault.",
       "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved.",
-      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved."
+      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved.",
+      "changed_meanwhile": "The vault was opened, locked or changed while the password was being checked. Please try again."
     },
     "session": {
       "not_found": "The session no longer exists.",

@@ -31,7 +31,8 @@
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
       "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
       "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée.",
-      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée."
+      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée.",
+      "changed_meanwhile": "Le coffre a été ouvert, verrouillé ou modifié pendant la vérification du mot de passe. Veuillez réessayer."
     },
     "session": {
       "not_found": "La session n’existe plus.",
