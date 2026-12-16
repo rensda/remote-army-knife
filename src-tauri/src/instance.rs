@@ -31,8 +31,13 @@ pub fn acquire(data_dir: &Path) -> LockOutcome {
 }
 
 /// The native "already running" dialog text: German, then English.
-pub fn already_running_text(data_dir: &Path, mac: bool) -> String {
-    let (de, en) = if mac { ("einem anderen Benutzerkonto", "another user account") } else { ("einer anderen Windows-Sitzung", "another Windows session") };
+pub fn already_running_text(data_dir: &Path, os: crate::platform::Os) -> String {
+    use crate::platform::Os;
+    let (de, en) = match os {
+        Os::MacOs => ("einem anderen Benutzerkonto", "another user account"),
+        Os::Linux => ("einer anderen Sitzung", "another session"),
+        Os::Windows | Os::Other => ("einer anderen Windows-Sitzung", "another Windows session"),
+    };
     let path = crate::commands::dialog_text(&data_dir.display().to_string(), usize::MAX);
     format!(
         "RAK läuft bereits mit diesem Datenordner, in {de} oder auf einem anderen Computer. Beenden Sie es dort zuerst.\n{path}\n\nRAK is already running with this data folder, in {en} or on another computer. Quit it there first."
@@ -73,12 +78,15 @@ mod tests {
     #[test]
     fn already_running_text_names_folder_and_platform() {
         let path = Path::new("C:\\Users\\René\\AppData\\Roaming\\RAK");
-        let win = already_running_text(path, false);
+        let win = already_running_text(path, crate::platform::Os::Windows);
         assert!(win.contains("C:\\Users\\René\\AppData\\Roaming\\RAK"), "{win}");
         assert!(win.contains("Windows-Sitzung") && win.contains("Windows session"), "{win}");
-        let mac = already_running_text(path, true);
+        let mac = already_running_text(path, crate::platform::Os::MacOs);
         assert!(mac.contains("Benutzerkonto") && mac.contains("user account"), "{mac}");
-        let hidden = already_running_text(Path::new("C:\\Data\u{202E}RAK"), false);
+        let linux = already_running_text(Path::new("/home/rene/.config/RAK"), crate::platform::Os::Linux);
+        assert!(linux.contains("/home/rene/.config/RAK"), "{linux}");
+        assert!(linux.contains("anderen Sitzung") && linux.contains("another session") && !linux.contains("Windows"), "{linux}");
+        let hidden = already_running_text(Path::new("C:\\Data\u{202E}RAK"), crate::platform::Os::Windows);
         assert!(!hidden.contains('\u{202E}'), "hidden characters are left out");
     }
 }

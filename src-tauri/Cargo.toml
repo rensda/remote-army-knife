@@ -60,7 +60,7 @@ picky-asn1-der = "0.5"
 url = "2"
 idna = "1"
 sha2 = "0.11"
-# Serial ports (plan 14): Windows + macOS, USB info, break; no libudev (Linux is not a target).
+# Serial ports (plan 14): USB info, break. libudev only on Linux (target table below).
 serialport = { version = "4", default-features = false }
 tracing = "0.1"
 des = { version = "0.9", features = ["zeroize"] }
@@ -109,9 +109,19 @@ windows-sys = { version = "0.101", features = [
 webview2-com = "0.39.1"
 windows-core = "0.62"
 
-# ICMP datagram sockets of the ping tab (macOS; Linux for development).
+# ICMP datagram sockets of the ping tab; local time, account and host name (macOS, Linux).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Serial ports: the port list from udev (USB names and info) on Linux only.
+serialport = { version = "4", default-features = false, features = ["libudev"] }
+# Clipboard: the Wayland data-control protocol besides X11 (XWayland).
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# Screen lock and sleep from systemd-logind (system bus); same major version as the
+# single-instance and opener plugins already use. `tokio`: runs on Tauri's runtime.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-lite = { version = "2", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Same versions as tao/wry use: observe screen lock, user switch and sleep notifications.

@@ -34,9 +34,10 @@ pub struct AppPaths {
 impl AppPaths {
     /// Portable mode when `portable.flag` sits next to the executable: everything is
     /// then kept in `<exe_dir>/data`, nothing goes to the user profile.
-    /// On macOS the flag is ignored: settings always live in Application Support.
+    /// On macOS and Linux the flag is ignored: settings always live in Application Support
+    /// or the XDG config folder (the AppImage and the .deb install have read-only folders).
     pub fn detect(os: Os, exe_dir: &Path, appdata: &Path) -> AppPaths {
-        let portable = os != Os::MacOs && exe_dir.join(PORTABLE_FLAG).is_file();
+        let portable = !matches!(os, Os::MacOs | Os::Linux) && exe_dir.join(PORTABLE_FLAG).is_file();
         let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
         let log_dir = if portable { exe_dir.join("logs") } else { data_dir.join("logs") };
         AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir, log_dir }
@@ -73,7 +74,8 @@ impl AppPaths {
 }
 
 /// Base folder that holds the `RAK` data folder. macOS: `~/Library/Application Support`;
-/// elsewhere APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
+/// Linux: `XDG_CONFIG_HOME` if absolute, else `~/.config` (never `APPDATA`); elsewhere
+/// APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
 pub fn config_base(
     os: Os,
     appdata: Option<PathBuf>,
@@ -85,6 +87,14 @@ pub fn config_base(
         if let Some(h) = home {
             return h.join("Library").join("Application Support");
         }
+    }
+    if os == Os::Linux {
+        let xdg = xdg.filter(|p| p.is_absolute());
+        let home = home.filter(|p| p.is_absolute());
+        if let Some(base) = xdg.or_else(|| home.map(|h| h.join(".config"))) {
+            return base;
+        }
+        return exe_dir.to_path_buf();
     }
     appdata
         .or(xdg)
@@ -877,6 +887,30 @@ mod tests {
     fn mac_settings_live_in_application_support() {
         let p = config_base(Os::MacOs, None, None, Some("/Users/a".into()), Path::new("/x"));
         assert_eq!(p, PathBuf::from("/Users/a/Library/Application Support"));
+    }
+
+    #[test]
+    fn linux_settings_follow_xdg_and_ignore_appdata() {
+        let x = Path::new("/x");
+        let base = |appdata: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+            config_base(Os::Linux, appdata.map(PathBuf::from), xdg.map(PathBuf::from), home.map(PathBuf::from), x)
+        };
+        assert_eq!(base(None, None, Some("/home/a")), PathBuf::from("/home/a/.config"));
+        assert_eq!(base(None, Some("/cfg"), Some("/home/a")), PathBuf::from("/cfg"));
+        assert_eq!(base(Some("/wine/appdata"), None, Some("/home/a")), PathBuf::from("/home/a/.config"));
+        assert_eq!(base(None, Some("relative"), Some("/home/a")), PathBuf::from("/home/a/.config"), "a relative XDG path is ignored");
+        assert_eq!(base(None, None, None), PathBuf::from("/x"));
+    }
+
+    #[test]
+    fn portable_flag_is_ignored_on_linux() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let p = AppPaths::detect(Os::Linux, exe.path(), appdata.path());
+        assert!(!p.portable);
+        assert_eq!(p.data_dir, appdata.path().join("RAK"));
+        assert_eq!(p.webview_dir, appdata.path().join("RAK").join("webview"));
     }
 
     #[test]
