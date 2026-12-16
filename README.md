@@ -345,6 +345,12 @@ RAK 1.5 writes vault format 4, which holds folder icons and colours and the chan
   was restored, the waiting PC loses its newest entries at its next own save.
 - The installed and the portable RAK cannot run at the same time on one PC.
 
+## Architecture
+
+![RAK architecture: React frontend, Tauri IPC, Rust core with protocol modules and services, own crates and external systems](docs/architecture/architecture.png)
+
+Source: [`docs/architecture/architecture.drawio`](docs/architecture/architecture.drawio) (open it in draw.io). After a change, `node scripts/render-architecture.mjs` writes the PNG again.
+
 ## Building
 
 Windows requirements: Rust (MSVC toolchain), Node.js ≥ 22, Visual Studio C++ Build Tools, and
