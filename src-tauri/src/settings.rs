@@ -90,8 +90,10 @@ pub fn config_base(
         }
     }
     if os == Os::Linux {
-        let xdg = xdg.filter(|p| p.is_absolute());
-        let home = home.filter(|p| p.is_absolute());
+        // A Linux path is absolute when it starts with `/`; `has_root` says exactly that and,
+        // unlike `is_absolute`, gives the same answer when this runs as a test on Windows.
+        let xdg = xdg.filter(|p| p.has_root());
+        let home = home.filter(|p| p.has_root());
         if let Some(base) = xdg.or_else(|| home.map(|h| h.join(".config"))) {
             return base;
         }
