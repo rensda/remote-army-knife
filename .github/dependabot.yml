@@ -35,6 +35,13 @@ updates:
           - minor
           - patch
 
+  # Dependabot bumps the pinned action SHAs, not the runner images. Every `runs-on:` names a
+  # fixed image (ubuntu-26.04, windows-2025, macos-26, windows-11-arm), never `-latest`
+  # (scripts/check-workflows.mjs refuses it), so a new OS arrives through a pull request, not
+  # unannounced. To bump: take the current labels from the table "Available Images" in
+  # https://github.com/actions/runner-images (and its announcements for removals), replace the
+  # old label in every file under .github/workflows/, and let the pull request run ci.yml;
+  # release.yml runs on the same images (try it with a dry run).
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
