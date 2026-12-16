@@ -55,6 +55,14 @@ describe("ping history", () => {
     expect(h).toMatchObject({ unresolved: false, ip: "10.0.0.1" });
   });
 
+  it("remembers that ICMP is denied, also across a reset", () => {
+    let h = applyEvent(emptyHistory(), { kind: "icmpDenied" });
+    expect(h).toMatchObject({ icmpDenied: true, sent: 0 });
+    h = resetHistory(applyEvent(h, reply(1, 1)));
+    expect(h).toMatchObject({ icmpDenied: true, sent: 0 });
+    expect(emptyHistory().icmpDenied).toBe(false);
+  });
+
   it("reset keeps ip and mode, then counts on", () => {
     let h = applyEvent(emptyHistory(), { kind: "resolved", ip: "10.0.0.1" });
     h = [reply(1, 1), reply(2, 1), lost(3)].reduce(applyEvent, h);
