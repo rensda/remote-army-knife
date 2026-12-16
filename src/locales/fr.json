@@ -144,6 +144,16 @@
       "not_found": "Le port série est introuvable. L’appareil est-il branché ?",
       "busy": "Le port série est utilisé par un autre programme.",
       "io": "Une erreur s’est produite sur le port série."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} n'est pas activé pour ce coffre sur cet ordinateur.",
+      "stale": "Le mot de passe maître de ce coffre a changé, le déverrouillage avec {{method}} a donc été désactivé. Déverrouillez avec le mot de passe maître, puis réactivez-le dans les paramètres.",
+      "invalid": "Le déverrouillage avec {{method}} ne fonctionne plus pour ce coffre et a été désactivé. Déverrouillez avec le mot de passe maître, puis réactivez-le dans les paramètres.",
+      "canceled": "{{method}} n'a pas été confirmé. Réessayez ou saisissez le mot de passe maître.",
+      "locked": "{{method}} est bloqué après trop de tentatives. Saisissez le mot de passe maître.",
+      "failed": "{{method}} n'a pas fonctionné. Saisissez le mot de passe maître.",
+      "unsupported": "{{method}} n'est pas disponible sur cet ordinateur pour le moment.",
+      "vault_changed": "Le coffre a changé pendant la configuration de {{method}}. Rien n'a été activé ; veuillez réessayer."
     }
   },
   "welcome": {
@@ -165,7 +175,10 @@
     "last_opened": "Dernière ouverture sur {{host}} le {{time}}.",
     "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie qui s'ouvre avec le même mot de passe : {{path}}",
     "recovery_dismiss": "Masquer",
-    "update_now": "Mettre à jour maintenant…"
+    "update_now": "Mettre à jour maintenant…",
+    "biometric_windowsHello": "Déverrouiller avec Windows Hello",
+    "biometric_touchId": "Déverrouiller avec Touch ID",
+    "biometric_rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur cet ordinateur. Déverrouillez avec le mot de passe maître pour décider de la suite."
   },
   "create": {
     "title": "Créer un nouveau coffre",
@@ -293,7 +306,17 @@
     "copy_on_select": "Copier automatiquement le texte sélectionné du terminal",
     "update_on_start": "Rechercher des mises à jour au démarrage. RAK demande à GitHub la dernière version ; GitHub voit alors votre adresse IP.",
     "kerberos_kdc": "Serveur Kerberos",
-    "kerberos_kdc_hint": "Pour RDP et Hyper-V avec un compte de domaine. Laissez vide pour trouver le serveur via le DNS du domaine. Nom ou nom:port."
+    "kerberos_kdc_hint": "Pour RDP et Hyper-V avec un compte de domaine. Laissez vide pour trouver le serveur via le DNS du domaine. Nom ou nom:port.",
+    "biometric_windowsHello": "Déverrouiller avec Windows Hello",
+    "biometric_touchId": "Déverrouiller avec Touch ID",
+    "biometric_hint_windowsHello": "Ce coffre sur ce PC uniquement. La clé reste sur ce PC et ne s'ouvre que via Windows Hello (visage, empreinte ou code PIN). Le mot de passe maître reste valable.",
+    "biometric_hint_touchId": "Ce coffre sur ce Mac uniquement. Touch ID confirme ; la clé se trouve dans le trousseau et n'est pas liée à Touch ID tant que RAK n'est pas signé avec un Developer ID. Le mot de passe maître reste valable.",
+    "biometric_not_set_up_windowsHello": "Configurez d'abord Windows Hello (un code PIN) dans les paramètres de Windows.",
+    "biometric_not_set_up_touchId": "Ajoutez d'abord une empreinte dans Réglages Système → Touch ID et mot de passe.",
+    "biometric_unavailable": "Indisponible sur cet ordinateur pour le moment.",
+    "biometric_password": "Mot de passe maître de ce coffre",
+    "biometric_enable": "Activer",
+    "biometric_enabling": "Activation…"
   },
   "about": {
     "title": "À propos de Remote Army Knife",
@@ -447,7 +470,8 @@
     "new": "Nouveau mot de passe maître",
     "repeat": "Répéter le nouveau mot de passe maître",
     "done": "Le mot de passe maître a été changé.",
-    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant."
+    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant.",
+    "biometric_off": "Le déverrouillage avec {{method}} est désactivé pour ce coffre quand le mot de passe change. Réactivez-le ensuite dans les paramètres."
   },
   "export": {
     "done": "Copie de sauvegarde enregistrée."
