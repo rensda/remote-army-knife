@@ -35,6 +35,12 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Our own manifest must use the version the crate next to it uses; a second version compiles
+# but does not interoperate (see src-tauri/Cargo.toml).
+deny = [
+  { crate = "ironrdp-displaycontrol", deny-multiple-versions = true },
+  { crate = "picky-krb", deny-multiple-versions = true },
+]
 
 [sources]
 unknown-registry = "deny"

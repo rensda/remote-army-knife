@@ -25,5 +25,13 @@ export default defineConfig({
     // A test cut off at the 5 s default keeps running and clicks into the
     // next test's DOM, so one stall fails two tests. A hung test still fails.
     testTimeout: 30_000,
+    // Only with `--coverage` (npm run test:coverage, coverage.yml). Report only, no thresholds.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/**/*.d.ts"],
+      reporter: ["text-summary", "json-summary", "lcov", "html"],
+      reportsDirectory: "coverage/vitest",
+    },
   },
 });

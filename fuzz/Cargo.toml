@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 remote-manager = { path = "../src-tauri", features = ["fuzzing"] }
 rm-vault = { path = "../crates/rm-vault", features = ["fuzzing"] }
+rm-update = { path = "../crates/rm-update", features = ["fuzzing"] }
 
 # Own workspace: cargo-fuzz builds with nightly and sanitizer flags, separately from the app.
 [workspace]
@@ -72,6 +73,27 @@ bench = false
 [[bin]]
 name = "sessions_xml"
 path = "fuzz_targets/sessions_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ard_auth"
+path = "fuzz_targets/ard_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kdc_reply"
+path = "fuzz_targets/kdc_reply.rs"
 test = false
 doc = false
 bench = false

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 60
     permissions:
       contents: read

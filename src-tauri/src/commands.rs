@@ -1052,6 +1052,11 @@ pub async fn vault_pick_new(
     default_name: String,
 ) -> Res<Option<String>> {
     let purpose = pick_purpose(&purpose).ok_or_else(CommandError::invalid)?;
+    // End-to-end test in a debug build (crate::e2e): no dialog, the path from the environment.
+    if let Some(path) = crate::e2e::vault_path(purpose) {
+        state.remember_pick(purpose, path.clone());
+        return Ok(Some(path.to_string_lossy().into_owned()));
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     if purpose == "sessions-import" {
         // An existing file to read: an open dialog.

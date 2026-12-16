@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   guard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 10
     permissions:
       contents: read
@@ -150,7 +150,7 @@ jobs:
   build-windows:
     needs:
       - guard
-    runs-on: windows-latest
+    runs-on: windows-2025 # pinned image, see .github/dependabot.yml
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -307,7 +307,7 @@ jobs:
   build-macos:
     needs:
       - guard
-    runs-on: macos-latest
+    runs-on: macos-26 # pinned image, see .github/dependabot.yml
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -410,7 +410,7 @@ jobs:
       - guard
       - build-windows
     if: needs.guard.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 15
     permissions:
       contents: read
@@ -444,7 +444,7 @@ jobs:
       - guard
       - build-windows-arm64
     if: needs.guard.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 15
     permissions:
       contents: read
@@ -478,7 +478,7 @@ jobs:
       - guard
       - build-macos
     if: needs.guard.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 15
     permissions:
       contents: read
@@ -512,7 +512,7 @@ jobs:
       - guard
       - build-linux
     if: needs.guard.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 15
     permissions:
       contents: read
@@ -550,7 +550,7 @@ jobs:
       - attest-macos
       - attest-linux
     if: needs.guard.outputs.dry_run == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 15
     permissions:
       contents: write

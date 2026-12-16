@@ -4,6 +4,8 @@ use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 pub mod keys;
 
 /// Product identifier every manifest must carry.

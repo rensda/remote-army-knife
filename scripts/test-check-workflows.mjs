@@ -17,7 +17,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@${SHA} # v7.0.1
         with:
@@ -44,7 +44,7 @@ const tests = {
     assert.ok(rules(COMPLIANT.replace("contents: read", "contents: write")).includes("missing-top-permissions"));
   },
   workflow_policy_limits_write_permissions() {
-    const t = COMPLIANT.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n");
+    const t = COMPLIANT.replace("    runs-on: ubuntu-26.04\n", "    runs-on: ubuntu-26.04\n    permissions:\n      contents: write\n");
     assert.ok(rules(t, "release.yml").includes("write-outside-allowed-job"));
     const draft = t.replace("  build:", "  draft:");
     assert.deepEqual(rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"), []);
@@ -54,8 +54,8 @@ const tests = {
   },
   workflow_policy_allows_attest_windows_arm64_writes() {
     const attest = COMPLIANT.replace(
-      "    runs-on: ubuntu-latest\n",
-      "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
     ).replace("  build:", "  attest-windows-arm64:");
     assert.deepEqual(rules(attest, "release.yml"), []);
     // same job name in another file, or a different write, stays refused
@@ -64,13 +64,22 @@ const tests = {
   },
   workflow_policy_allows_attest_linux_writes() {
     const attest = COMPLIANT.replace(
-      "    runs-on: ubuntu-latest\n",
-      "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
     ).replace("  build:", "  attest-linux:");
     assert.deepEqual(rules(attest, "release.yml"), []);
     assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
     // the build job itself never gets an OIDC token
     assert.ok(rules(attest.replace("attest-linux:", "build-linux:"), "release.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_rejects_latest_runner_images() {
+    for (const label of ["ubuntu-latest", "windows-latest", "macos-latest", "macos-latest-large"]) {
+      assert.ok(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label}`)).includes("unpinned-runner"), label);
+      assert.ok(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label} # comment`)).includes("unpinned-runner"), label);
+    }
+    for (const label of ["ubuntu-26.04", "windows-2025", "macos-26", "windows-11-arm"]) {
+      assert.deepEqual(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label}`)), [], label);
+    }
   },
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
@@ -85,7 +94,7 @@ const tests = {
   },
   workflow_policy_fails_closed_on_job_permission_variants() {
     const withPerm = (perm, id = "build") =>
-      COMPLIANT.replace("    runs-on: ubuntu-latest\n", `    runs-on: ubuntu-latest\n${perm}\n`).replace("  build:", `  ${id}:`);
+      COMPLIANT.replace("    runs-on: ubuntu-26.04\n", `    runs-on: ubuntu-26.04\n${perm}\n`).replace("  build:", `  ${id}:`);
     const bad = (perm, rule, file = "ci.yml") => assert.ok(rules(withPerm(perm), file).includes(rule), perm);
     bad('    permissions: "write-all"', "write-outside-allowed-job");
     bad("    permissions: write-all", "write-outside-allowed-job");

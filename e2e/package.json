@@ -1,0 +1,14 @@
+{
+  "name": "rak-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "description": "End-to-end smoke test of the built RAK app via tauri-driver (Windows)",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=600000 smoke.test.mjs"
+  },
+  "devDependencies": {
+    "selenium-webdriver": "4.55.0"
+  }
+}

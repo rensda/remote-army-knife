@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod desktop;
 pub mod dto;
+pub mod e2e;
 pub mod files;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
@@ -111,8 +112,11 @@ fn scrub_environment() {
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();
     let roots = platform::protected_roots();
-    for name in webview2_vars_to_remove(&vars, &roots) {
-        std::env::remove_var(name);
+    // Debug builds under the end-to-end test only: WebDriver reaches WebView2 through them.
+    if !e2e::active() {
+        for name in webview2_vars_to_remove(&vars, &roots) {
+            std::env::remove_var(name);
+        }
     }
     for name in loader_vars_to_remove(&vars) {
         std::env::remove_var(name);
