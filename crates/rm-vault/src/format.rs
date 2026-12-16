@@ -69,9 +69,7 @@ pub(crate) struct Header {
 /// Whether `data` holds something a 1.5 reader would drop: a serial or Hyper-V session.
 pub(crate) fn needs_v5(data: &VaultData) -> bool {
     data.sessions.iter().any(|s| {
-        matches!(s.protocol, Protocol::Serial | Protocol::HyperV)
-            || s.options.serial.is_some()
-            || s.options.hyperv_vm.is_some()
+        matches!(s.protocol, Protocol::Serial | Protocol::HyperV) || s.options.serial.is_some() || s.options.hyperv_vm.is_some()
     })
 }
 
@@ -167,10 +165,7 @@ fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
 
 /// New header (version 1) with fresh random salt and DEK, wrapped for all versions;
 /// revision 0.
-pub(crate) fn new_header(
-    password: &str,
-    kdf: KdfParams,
-) -> Result<(Header, Zeroizing<[u8; 32]>), VaultError> {
+pub(crate) fn new_header(password: &str, kdf: KdfParams) -> Result<(Header, Zeroizing<[u8; 32]>), VaultError> {
     let dek = Zeroizing::new(random::<32>());
     let salt = random::<32>();
     let kek = derive_kek(password, &salt, &kdf)?;
@@ -210,11 +205,7 @@ impl std::io::Write for ByteCounter {
 }
 
 /// Serialise, pad and encrypt `data`. Every call uses a fresh payload nonce.
-pub(crate) fn encode(
-    header: &Header,
-    dek: &[u8; 32],
-    data: &VaultData,
-) -> Result<Vec<u8>, VaultError> {
+pub(crate) fn encode(header: &Header, dek: &[u8; 32], data: &VaultData) -> Result<Vec<u8>, VaultError> {
     let mut out = header_bytes(header, &random::<24>());
 
     // Measure first, then serialise into a buffer of exactly that size: growing a Vec
@@ -240,10 +231,7 @@ pub(crate) fn encode(
 }
 
 /// Open a vault file with the master password.
-pub(crate) fn decode(
-    bytes: &[u8],
-    password: &str,
-) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
+pub(crate) fn decode(bytes: &[u8], password: &str) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
     let kek = derive_kek(password, &header.salt, &header.kdf)?;
     decode_with_kek(bytes, &kek)
@@ -270,10 +258,7 @@ pub(crate) fn unwrap_dek(
 
 /// Open a vault file with its key-encryption key (the Argon2id output of the master
 /// password): [`decode`] after the key derivation.
-pub(crate) fn decode_with_kek(
-    bytes: &[u8],
-    kek: &[u8; 32],
-) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
+pub(crate) fn decode_with_kek(bytes: &[u8], kek: &[u8; 32]) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
     // The AAD is the file's own prefix, as written (bytes[..PREFIX_LEN]).
     let dek = unwrap_dek(kek, header.version, &header.kdf, &header.salt, header.wrap())?;
@@ -287,18 +272,12 @@ pub(crate) fn decode_with_kek(
 }
 
 /// Open a vault file with an already known DEK (re-reading after a save).
-pub(crate) fn decode_with_dek(
-    bytes: &[u8],
-    dek: &[u8; 32],
-) -> Result<(Header, VaultData), VaultError> {
+pub(crate) fn decode_with_dek(bytes: &[u8], dek: &[u8; 32]) -> Result<(Header, VaultData), VaultError> {
     let header = Header::parse(bytes)?;
     let nonce: [u8; 24] = bytes[REVISION_OFFSET + 8..PAYLOAD_OFFSET].try_into().expect("the 24-byte nonce range");
     let plain = Zeroizing::new(
         cipher(dek)
-            .decrypt(
-                &XNonce::from(nonce),
-                Payload { msg: &bytes[PAYLOAD_OFFSET..], aad: &bytes[..PAYLOAD_OFFSET] },
-            )
+            .decrypt(&XNonce::from(nonce), Payload { msg: &bytes[PAYLOAD_OFFSET..], aad: &bytes[..PAYLOAD_OFFSET] })
             .map_err(|_| VaultError::Corrupt)?,
     );
     if plain.len() < 4 {
@@ -308,8 +287,7 @@ pub(crate) fn decode_with_dek(
     if len > plain.len() - 4 {
         return Err(VaultError::Corrupt);
     }
-    let data: VaultData =
-        rmp_serde::from_slice(&plain[4..4 + len]).map_err(|_| VaultError::Serialization)?;
+    let data: VaultData = rmp_serde::from_slice(&plain[4..4 + len]).map_err(|_| VaultError::Serialization)?;
     Ok((header, data))
 }
 

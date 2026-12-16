@@ -82,10 +82,7 @@ fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, m
     let Some(candidates) = acks.0.get(&at.seq) else { return false };
     let before = pos.checked_sub(1).map(|i| audit::hex(&log[i].hash));
     let anchors: Vec<String> = if pos == 0 {
-        audit::prune_anchors(log)
-            .filter(|(seq, _)| seq.checked_add(1) == Some(at.seq))
-            .map(|(_, hash)| audit::hex(&hash))
-            .collect()
+        audit::prune_anchors(log).filter(|(seq, _)| seq.checked_add(1) == Some(at.seq)).map(|(_, hash)| audit::hex(&hash)).collect()
     } else {
         Vec::new()
     };
@@ -478,7 +475,11 @@ mod tests {
         assert_eq!(warning(&f), Some(("broken".into(), 3)));
         let before = rm_vault::audit::hex(&file_log(&f)[1].hash);
         f.svc.audit_acknowledge().unwrap();
-        assert_eq!(field(file_log(&f).last().unwrap(), "before_hash"), Some(before.as_str()), "the history before the break is pinned");
+        assert_eq!(
+            field(file_log(&f).last().unwrap(), "before_hash"),
+            Some(before.as_str()),
+            "the history before the break is pinned"
+        );
         assert_eq!(warning(&f), None);
         // Then all history before the break is rewritten as a fresh, consistent chain; the
         // break itself stays where it was.
@@ -521,7 +522,12 @@ mod tests {
     }
 
     fn ack_of(seq: u64, prev: [u8; 32], found_seq: &str, before: &str) -> AuditEntry {
-        crafted(seq, prev, AuditAction::CheckAcknowledged, vec![("found", "broken"), ("found_seq", found_seq), ("before_hash", before)])
+        crafted(
+            seq,
+            prev,
+            AuditAction::CheckAcknowledged,
+            vec![("found", "broken"), ("found_seq", found_seq), ("before_hash", before)],
+        )
     }
 
     #[test]
@@ -616,7 +622,14 @@ mod tests {
     /// A log of 12 entries with a break at seq 5 that is acknowledged, then the entries 1..=`cut`
     /// removed. Returns the log (the break first when `cut` is 4), the mark and the removed entries.
     fn acknowledged_break_log(cut: usize) -> (Vec<AuditEntry>, ChainMark, Vec<AuditEntry>) {
-        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let pend = |i: usize| PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: None,
+            name: format!("s{i}"),
+            fields: vec![],
+            note: None,
+        };
         let mut log = Vec::new();
         audit::chain(&mut log, (0..12).map(pend).collect(), "alice", 1_000);
         log[4].name = "anders".into(); // seq 5 broken
@@ -645,7 +658,10 @@ mod tests {
             kind: AuditKind::Vault,
             record: None,
             name: String::new(),
-            fields: vec![audit::plain("anchor_seq", None, Some(anchor_seq.to_string())), audit::plain("anchor_hash", None, Some(anchor_hash.into()))],
+            fields: vec![
+                audit::plain("anchor_seq", None, Some(anchor_seq.to_string())),
+                audit::plain("anchor_hash", None, Some(anchor_hash.into())),
+            ],
             note: None,
         }
     }
@@ -675,7 +691,14 @@ mod tests {
     #[test]
     fn acknowledged_link_break_survives_pruning_of_its_predecessor() {
         // Entry 101 is rewritten with its hash recomputed: entry 102 no longer links to it.
-        let pend = |i: usize| PendingEntry { action: AuditAction::Changed, kind: AuditKind::Session, record: None, name: format!("s{i}"), fields: vec![], note: None };
+        let pend = |i: usize| PendingEntry {
+            action: AuditAction::Changed,
+            kind: AuditKind::Session,
+            record: None,
+            name: format!("s{i}"),
+            fields: vec![],
+            note: None,
+        };
         let mut log = Vec::new();
         audit::chain(&mut log, (0..1_100).map(pend).collect(), "alice", 1_000);
         log[100].name = "umgeschrieben".into();
@@ -711,9 +734,18 @@ mod tests {
         top.name = "broken".into();
         let ack = ack_of(u64::MAX, top.hash, &max, "");
         let wrap = crafted(0, ack.hash, AuditAction::Changed, vec![]);
-        let junk = crafted(u64::MAX, wrap.hash, AuditAction::CheckAcknowledged, vec![("found", "broken"), ("found_seq", "-1"), ("found_seq", &max)]);
+        let junk = crafted(
+            u64::MAX,
+            wrap.hash,
+            AuditAction::CheckAcknowledged,
+            vec![("found", "broken"), ("found_seq", "-1"), ("found_seq", &max)],
+        );
         let log = vec![top, ack.clone(), wrap, junk];
-        for mark in [ChainMark::of(&ack), ChainMark { seq: 0, hash: [0; 32], at_ms: i64::MIN }, ChainMark { seq: u64::MAX, hash: [9; 32], at_ms: i64::MAX }] {
+        for mark in [
+            ChainMark::of(&ack),
+            ChainMark { seq: 0, hash: [0; 32], at_ms: i64::MIN },
+            ChainMark { seq: u64::MAX, hash: [9; 32], at_ms: i64::MAX },
+        ] {
             assert!(!matches!(status_in_time(log.clone(), mark), ChainStatus::Ok));
         }
     }

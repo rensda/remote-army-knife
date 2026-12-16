@@ -63,7 +63,13 @@ pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
 /// `false`: the user said no, nothing changed; `true`: confirmed (or nothing to confirm any
 /// more). Only the local settings change.
 #[tauri::command]
-pub async fn session_confirm_target(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, token: String) -> Res<bool> {
+pub async fn session_confirm_target(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    session_id: String,
+    token: String,
+) -> Res<bool> {
     // Checked before asking; the lock is not held while the dialog is open.
     let question = state.svc().session_confirm_target_question(&session_id, &token)?;
     let Some(change) = question else { return Ok(true) };
@@ -72,11 +78,9 @@ pub async fn session_confirm_target(app: AppHandle, window: tauri::Window, state
     }
     let handle = app.clone();
     // The token again, under the lock: the session may have changed while the dialog was open.
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.state::<AppState>().svc().session_confirm_target(&session_id, &token)
-    })
-    .await
-    .map_err(|_| CommandError::new("vault.io"))??;
+    tauri::async_runtime::spawn_blocking(move || handle.state::<AppState>().svc().session_confirm_target(&session_id, &token))
+        .await
+        .map_err(|_| CommandError::new("vault.io"))??;
     Ok(true)
 }
 
@@ -109,7 +113,14 @@ pub fn known_host_delete_question(host: &str, port: u16) -> String {
 
 /// Text of the core's own question before this PC trusts a changed RDP certificate (German,
 /// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
-pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, name_mismatch: bool, changed_by: Option<&str>) -> String {
+pub fn rdp_cert_change_question(
+    host: &str,
+    port: u16,
+    old: &str,
+    new: &str,
+    name_mismatch: bool,
+    changed_by: Option<&str>,
+) -> String {
     let host = dialog_host(host);
     // Whole fingerprints: cut short, they could not be compared.
     let max = crate::hostkeys::DIALOG_FINGERPRINT_MAX;
@@ -140,7 +151,13 @@ pub fn rdp_cert_change_question(host: &str, port: u16, old: &str, new: &str, nam
 /// connects again. Refused (`input.invalid`) if anything the dialog showed is not so any
 /// more when the user answers. Only the local settings change.
 #[tauri::command]
-pub async fn session_trust_key(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, fingerprint: String) -> Res<bool> {
+pub async fn session_trust_key(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    session_id: String,
+    fingerprint: String,
+) -> Res<bool> {
     // Checked before asking (nothing to ask about otherwise); the lock is not held meanwhile.
     let shown = state.svc().session_trust_key_question(&session_id, &fingerprint)?;
     let text = trust_key_question(&shown.host, shown.port, &fingerprint, &shown.changed_by);
@@ -160,7 +177,11 @@ pub async fn session_trust_key(app: AppHandle, window: tauri::Window, state: Sta
 /// What an RDP tab logged in with last, for a reconnect to the same target as the same user
 /// (spec 6). Never after the user declined the target (M5): that tab connects with nothing
 /// stored, and the password it used before may well be the stored one.
-pub fn carried_rdp_login(carried: &TabCreds, params: &crate::rdp::RdpParams, without_stored_secret: bool) -> Option<(String, Zeroizing<String>)> {
+pub fn carried_rdp_login(
+    carried: &TabCreds,
+    params: &crate::rdp::RdpParams,
+    without_stored_secret: bool,
+) -> Option<(String, Zeroizing<String>)> {
     if without_stored_secret {
         return None;
     }
@@ -186,7 +207,11 @@ pub fn vnc_route(params: &crate::vnc::VncParams) -> String {
 
 /// The password a VNC tab used last, for a reconnect to the same target over the same route.
 /// Never after the user declined the target (M5).
-pub fn carried_vnc_password(carried: &TabCreds, params: &crate::vnc::VncParams, without_stored_secret: bool) -> Option<Zeroizing<String>> {
+pub fn carried_vnc_password(
+    carried: &TabCreds,
+    params: &crate::vnc::VncParams,
+    without_stored_secret: bool,
+) -> Option<Zeroizing<String>> {
     if without_stored_secret {
         return None;
     }
@@ -225,7 +250,10 @@ mod tests {
         let mut old = target("h", None, Protocol::Ssh, SecretKind::None, None);
         old.protocol = None;
         let q = confirm_target_question(&TargetChange { old: Some(old), ..fresh });
-        assert!(q.contains("Bisher: h:22 (?, ohne gespeichertes Passwort)") && q.contains("Before: h:22 (?, no stored password)"), "{q}");
+        assert!(
+            q.contains("Bisher: h:22 (?, ohne gespeichertes Passwort)") && q.contains("Before: h:22 (?, no stored password)"),
+            "{q}"
+        );
     }
 
     #[test]
@@ -362,16 +390,18 @@ mod carried_tests {
     #[test]
     fn declined_reconnect_never_reuses_the_carried_password() {
         let mut t = two();
-        let rdp = t.svc.session_save(session(None, "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Password, Some("Gespeichert"), None))).unwrap();
+        let rdp = t
+            .svc
+            .session_save(session(None, "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Password, Some("Gespeichert"), None)))
+            .unwrap();
         // The tab connected with the stored password and keeps it for a reconnect.
         let p = t.svc.rdp_params(&rdp, false).unwrap();
         let tab = TabCreds::with_user(&p.host, p.port, &p.username, &p.username, p.password.clone().unwrap());
         // A colleague switches it to a central entry with the same user name: host, port and
         // user are the same, the target is not confirmed any more.
         t.colleague_opens();
-        let CredentialSaveResult::Saved { id: entry } = t
-            .b
-            .credential_save(CredentialInput {
+        let CredentialSaveResult::Saved { id: entry } =
+            t.b.credential_save(CredentialInput {
                 id: None,
                 name: "Domain-Admin".into(),
                 username: "admin".into(),
@@ -385,7 +415,8 @@ mod carried_tests {
         else {
             panic!()
         };
-        t.b.session_save(session(Some(&rdp), "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.b.session_save(session(Some(&rdp), "dc", Protocol::Rdp, "dc.example", auth(AuthKind::Credential, None, Some(&entry))))
+            .unwrap();
         t.take_over();
         assert_eq!(t.svc.rdp_params(&rdp, false).err().unwrap().code, "session.target_unconfirmed");
         // "Ohne gespeichertes Passwort verbinden": the tab's copy would match this target...
@@ -396,12 +427,16 @@ mod carried_tests {
         assert!(carried_rdp_login(&tab, &declined, true).is_none());
 
         // VNC likewise.
-        let vnc = t.svc.session_save(session(None, "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None))).unwrap();
+        let vnc = t
+            .svc
+            .session_save(session(None, "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None)))
+            .unwrap();
         let p = t.svc.vnc_params(&vnc, false).unwrap();
         let tab = TabCreds::new(&p.host, p.port, &vnc_route(&p), p.password.clone().unwrap());
         t.b.vault_lock();
         t.colleague_opens();
-        t.b.session_save(session(Some(&vnc), "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Credential, None, Some(&entry)))).unwrap();
+        t.b.session_save(session(Some(&vnc), "vnc", Protocol::Vnc, "vnc.example", auth(AuthKind::Credential, None, Some(&entry))))
+            .unwrap();
         t.take_over();
         let declined = t.svc.vnc_params(&vnc, true).unwrap();
         assert!(declined.password.is_none());
@@ -412,8 +447,14 @@ mod carried_tests {
     #[test]
     fn vnc_carried_password_is_bound_to_the_tunnel() {
         let mut t = two();
-        let jump = t.svc.session_save(session(None, "jump", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
-        let other = t.svc.session_save(session(None, "jump2", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None))).unwrap();
+        let jump = t
+            .svc
+            .session_save(session(None, "jump", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None)))
+            .unwrap();
+        let other = t
+            .svc
+            .session_save(session(None, "jump2", Protocol::Ssh, "jump.example", auth(AuthKind::Password, Some("Sprung"), None)))
+            .unwrap();
         let mut v = session(None, "vnc", Protocol::Vnc, "localhost", auth(AuthKind::Password, Some("Vnc-Gespeichert"), None));
         v.options.vnc_tunnel = Some(jump.clone());
         let vnc = t.svc.session_save(v).unwrap();

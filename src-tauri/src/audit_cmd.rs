@@ -65,7 +65,15 @@ fn fields_text(e: &AuditEntryDto, changed: &str) -> String {
     let side = |v: &Option<String>| v.clone().unwrap_or_else(|| "–".to_string());
     e.fields
         .iter()
-        .map(|f| if f.secret { format!("{}: {changed}", f.field) } else { format!("{}: {} → {}", f.field, side(&f.old), side(&f.new)) })
+        .map(
+            |f| {
+                if f.secret {
+                    format!("{}: {changed}", f.field)
+                } else {
+                    format!("{}: {} → {}", f.field, side(&f.old), side(&f.new))
+                }
+            },
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -234,7 +242,12 @@ mod tests {
         let mut log = Vec::new();
         chain(&mut log, vec![pend("web", 1, vec![plain("host", Some("a".into()), Some("b".into()))])], "alice", 1);
         let mut e = log[0].clone();
-        e.fields.push(FieldChange { field: "password".into(), old: Some("OLD-SECRET".into()), new: Some("NEW-SECRET".into()), secret: true });
+        e.fields.push(FieldChange {
+            field: "password".into(),
+            old: Some("OLD-SECRET".into()),
+            new: Some("NEW-SECRET".into()),
+            secret: true,
+        });
         let json = serde_json::to_string(&AuditEntryDto::of(&e)).unwrap();
         assert!(!json.contains("SECRET"), "{json}");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();

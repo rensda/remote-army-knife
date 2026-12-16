@@ -92,7 +92,11 @@ pub enum DisconnectReason {
 pub enum SshError {
     /// `changed_by`: the vault trusts `new`, put there by this colleague in place of `old`,
     /// the key this PC trusted (M5).
-    HostKeyChanged { old: String, new: String, changed_by: Option<String> },
+    HostKeyChanged {
+        old: String,
+        new: String,
+        changed_by: Option<String>,
+    },
     HostKeyRejected,
     AuthFailed,
     NoAuthMethods,
@@ -221,7 +225,8 @@ impl client::Handler for ClientHandler {
                 Ok(true)
             }
             HostKeyStatus::Changed { old_fingerprint, changed_by } => {
-                *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp, changed_by });
+                *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(SshError::HostKeyChanged { old: old_fingerprint, new: fp, changed_by });
                 Ok(false)
             }
             HostKeyStatus::Unknown { other_algorithms_known } => {
@@ -274,11 +279,7 @@ fn proto(e: russh::Error) -> SshError {
 
 /// Run `fut` with a time budget that does not tick while `paused` is set (the user is
 /// looking at the host-key question).
-async fn with_pausable_timeout<T>(
-    budget: Duration,
-    paused: &AtomicBool,
-    fut: impl std::future::Future<Output = T>,
-) -> Option<T> {
+async fn with_pausable_timeout<T>(budget: Duration, paused: &AtomicBool, fut: impl std::future::Future<Output = T>) -> Option<T> {
     const TICK: Duration = Duration::from_millis(100);
     let mut left = budget;
     tokio::pin!(fut);
@@ -350,10 +351,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
     let Established { handle, net_error } = establish(&p, known, ui.clone()).await?;
 
     let channel = handle.channel_open_session().await.map_err(proto)?;
-    channel
-        .request_pty(false, "xterm-256color", u32::from(p.cols), u32::from(p.rows), 0, 0, &[])
-        .await
-        .map_err(proto)?;
+    channel.request_pty(false, "xterm-256color", u32::from(p.cols), u32::from(p.rows), 0, 0, &[]).await.map_err(proto)?;
     channel.request_shell(true).await.map_err(proto)?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();

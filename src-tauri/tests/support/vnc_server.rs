@@ -259,11 +259,7 @@ async fn serve(mut s: TcpStream, o: Opts, msgs: Arc<Mutex<Vec<Msg>>>) -> std::io
                     }
                 }
                 let (pw, ph) = if incremental { (1, 1) } else { (w, h) };
-                let pixel: Vec<u8> = if bpp == 4 {
-                    vec![o.colour[0], o.colour[1], o.colour[2], 0]
-                } else {
-                    vec![0; bpp]
-                };
+                let pixel: Vec<u8> = if bpp == 4 { vec![o.colour[0], o.colour[1], o.colour[2], 0] } else { vec![0; bpp] };
                 match o.enc {
                     Enc::Raw => {
                         let mut r = rect(0, 0, pw, ph, 0);

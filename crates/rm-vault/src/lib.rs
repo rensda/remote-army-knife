@@ -23,5 +23,7 @@ pub use kdf::KdfParams;
 pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Side};
 pub use model::*;
 pub use secret::Secret;
-pub use store::{file_stamp, is_old_team_file, key_fingerprint, peek, FileStamp, Floor, NewKey, Refreshed, SaveOutcome, UnlockedVault};
+pub use store::{
+    file_stamp, is_old_team_file, key_fingerprint, peek, FileStamp, Floor, NewKey, Refreshed, SaveOutcome, UnlockedVault,
+};
 pub use unlock_key::{KeyCheck, UnlockKey};

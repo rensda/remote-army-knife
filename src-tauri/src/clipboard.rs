@@ -121,8 +121,7 @@ mod macos_tests {
         copy_with_autoclear(Zeroizing::new("rak-test-secret".to_string()), Duration::from_secs(3600)).unwrap();
 
         let pb = NSPasteboard::generalPasteboard();
-        let types: Vec<String> =
-            pb.types().map(|t| t.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+        let types: Vec<String> = pb.types().map(|t| t.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
         let text = pb.stringForType(&NSString::from_str("public.utf8-plain-text")).map(|s| s.to_string());
 
         // Restore before asserting so a failure does not leave the secret behind.

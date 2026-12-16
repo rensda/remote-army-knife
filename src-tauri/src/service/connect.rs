@@ -292,13 +292,7 @@ impl VaultService {
     /// shared vault it may be a folder only a colleague has). `None` = the default folder.
     pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
         let s = self.session(session_id)?;
-        Ok(s.options
-            .log_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .filter(|d| d.is_dir()))
+        Ok(s.options.log_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| d.is_dir()))
     }
 
     /// Stored secrets of a session (its own or its central entry's): masked in recordings.

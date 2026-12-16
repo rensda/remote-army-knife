@@ -155,7 +155,11 @@ mod tests {
         let mut calls = 0;
         let r = retry(Op::Read, || {
             calls += 1;
-            if calls <= 3 { Err(transient_error()) } else { Ok(calls) }
+            if calls <= 3 {
+                Err(transient_error())
+            } else {
+                Ok(calls)
+            }
         });
         assert_eq!(r.unwrap(), 4);
 

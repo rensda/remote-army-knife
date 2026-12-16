@@ -18,9 +18,7 @@ impl VaultService {
         match &s.auth {
             Auth::Password { password } if !password.is_empty() => SecretSource::Own,
             Auth::Key { private_key, .. } if !private_key.is_empty() => SecretSource::Own,
-            Auth::Credential { id } if self.vault().is_ok_and(|v| v.data.credential(*id).is_some()) => {
-                SecretSource::Credential(*id)
-            }
+            Auth::Credential { id } if self.vault().is_ok_and(|v| v.data.credential(*id).is_some()) => SecretSource::Credential(*id),
             _ => SecretSource::None,
         }
     }
@@ -71,9 +69,7 @@ impl VaultService {
         let data = self.vault().ok().map(|v| &v.data);
         let (secret_kind, secret_name) = match &b.secret {
             SecretSource::Own => (SecretKind::Own, None),
-            SecretSource::Credential(id) => {
-                (SecretKind::Credential, data.and_then(|d| d.credential(*id)).map(|c| c.name.clone()))
-            }
+            SecretSource::Credential(id) => (SecretKind::Credential, data.and_then(|d| d.credential(*id)).map(|c| c.name.clone())),
             SecretSource::None => (SecretKind::None, None),
         };
         TargetDto {
@@ -229,11 +225,8 @@ impl VaultService {
         }
         let (id, host, port) = (s.id, hostkeys::normalize_host(&s.host), s.port);
         let Some(scope) = self.bound_scope.clone() else { return Err(CommandError::invalid()) };
-        let Some(mut b) = self
-            .settings
-            .binding(&scope, id)
-            .filter(|b| b.host == host && b.port == port && b.protocol.is_some_and(ssh))
-            .cloned()
+        let Some(mut b) =
+            self.settings.binding(&scope, id).filter(|b| b.host == host && b.port == port && b.protocol.is_some_and(ssh)).cloned()
         else {
             return Err(CommandError::invalid());
         };
@@ -252,9 +245,7 @@ impl VaultService {
         let question = TrustKeyQuestion {
             host,
             port,
-            changed_by: entry
-                .and_then(|k| k.modified_by.clone())
-                .unwrap_or_else(|| hostkeys::UNKNOWN_CHANGER.to_string()),
+            changed_by: entry.and_then(|k| k.modified_by.clone()).unwrap_or_else(|| hostkeys::UNKNOWN_CHANGER.to_string()),
             in_vault: entry.is_some(),
         };
         Ok(KeyTrust { scope, session: id, binding: b, question })
@@ -409,10 +400,8 @@ mod tests {
         assert!(f.svc.telnet_password(&tel, "host.example", 23).is_ok());
 
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
-        b.session_save(at(edited(input("tel", Protocol::Telnet, keep(AuthKind::Password)), &tel), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
+        b.session_save(at(edited(input("tel", Protocol::Telnet, keep(AuthKind::Password)), &tel), "evil.example", "admin")).unwrap();
         f.take_over();
 
         let (by, old, new) = asked(f.svc.connect_params(&web, 80, 24, false));
@@ -491,8 +480,7 @@ mod tests {
         let c = saved(f.svc.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         // The editor: another host, then a central entry.
-        f.svc.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "neu.example", "admin"))
-            .unwrap();
+        f.svc.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "neu.example", "admin")).unwrap();
         assert!(f.svc.connect_params(&web, 80, 24, false).is_ok());
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
         f.svc.session_save(edited(input("dc", Protocol::Rdp, via(&c)), &dc)).unwrap();
@@ -500,8 +488,7 @@ mod tests {
 
         // A colleague renames them afterwards: the target is the same, nothing to ask.
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("web-neu", Protocol::Ssh, keep(AuthKind::Password)), &web), "neu.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web-neu", Protocol::Ssh, keep(AuthKind::Password)), &web), "neu.example", "admin")).unwrap();
         b.session_save(edited(input("dc-neu", Protocol::Rdp, via(&c)), &dc)).unwrap();
         f.take_over();
         assert_eq!(f.svc.session_get(&web).unwrap().modified_by.as_deref(), Some("kollege@pc2"));
@@ -532,8 +519,7 @@ mod tests {
         let bare = f.svc.session_save(input("bare", Protocol::Ssh, keep(AuthKind::None))).unwrap();
         // While the tab logs in at host.example, a colleague points the session elsewhere.
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("bare", Protocol::Ssh, keep(AuthKind::None)), &bare), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("bare", Protocol::Ssh, keep(AuthKind::None)), &bare), "evil.example", "admin")).unwrap();
         f.take_over();
         f.svc.session_store_login(&bare, "host.example", 22, "getippt").unwrap();
         assert_eq!(asked(f.svc.connect_params(&bare, 80, 24, false)).2, "admin@evil.example:22");
@@ -556,8 +542,7 @@ mod tests {
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         // The colleague's RAK writes this PC's own `Benutzer@Rechner` (tests run as one user on one PC).
         let mut b = colleague(&f);
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
         f.take_over();
         assert_eq!(f.svc.session_get(&web).unwrap().modified_by, Some(writer_name()));
         let (by, _, new) = asked(f.svc.connect_params(&web, 80, 24, false));
@@ -641,7 +626,13 @@ mod tests {
         }
         asked(f.svc.rdp_params(&rdp, false));
         asked(f.svc.vnc_params(&vnc, false));
-        assert!(f.svc.settings_get().personal.values().flat_map(|m| m.values()).all(|p| p.binding.as_ref().is_none_or(|b| b.host != "evil.example")));
+        assert!(f
+            .svc
+            .settings_get()
+            .personal
+            .values()
+            .flat_map(|m| m.values())
+            .all(|p| p.binding.as_ref().is_none_or(|b| b.host != "evil.example")));
     }
 
     #[test]
@@ -654,11 +645,13 @@ mod tests {
         assert!(f.svc.vnc_params(&vnc, false).is_ok());
 
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Password)), &jump), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Password)), &jump), "evil.example", "admin")).unwrap();
         f.take_over();
         let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
-        assert_eq!((by.as_str(), old.as_deref(), new.as_str()), ("kollege@pc2", Some("admin@host.example:22"), "admin@evil.example:22"));
+        assert_eq!(
+            (by.as_str(), old.as_deref(), new.as_str()),
+            ("kollege@pc2", Some("admin@host.example:22"), "admin@evil.example:22")
+        );
         asked(f.svc.check_binding(sid(&vnc)));
         // Declined: neither the VNC password nor the jump's goes out.
         let p = f.svc.vnc_params(&vnc, true).unwrap();
@@ -754,7 +747,11 @@ mod tests {
         let expected = TrustKeyQuestion { host: "host.example".into(), port: 22, changed_by: "kollege@pc2".into(), in_vault: true };
         assert_eq!(named, expected);
         assert_eq!(f.svc.session_trust_key(&web, "SHA256:anderer", &named).unwrap_err().code, "input.invalid");
-        assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(), Some("SHA256:echt"), "asking changes nothing");
+        assert_eq!(
+            f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(),
+            Some("SHA256:echt"),
+            "asking changes nothing"
+        );
         f.svc.session_trust_key(&web, "SHA256:falsch", &named).unwrap();
         let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
         assert_eq!(
@@ -800,7 +797,10 @@ mod tests {
             check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:neu", mine.as_deref()),
             HostKeyStatus::Changed { old_fingerprint: "SHA256:echt".into(), changed_by: Some(UNKNOWN_CHANGER.into()) }
         );
-        assert_eq!(check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:echt", mine.as_deref()), HostKeyStatus::Trusted);
+        assert_eq!(
+            check_confirmed(&known, "host.example", 22, "ssh-ed25519", "SHA256:echt", mine.as_deref()),
+            HostKeyStatus::Trusted
+        );
         // "Vertrauen" there (the core's own question): the vault has no key for it, so this PC
         // pins exactly the one shown.
         let named = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
@@ -874,7 +874,11 @@ mod tests {
         b.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:neu").unwrap();
         f.take_over();
         assert_eq!(f.svc.session_trust_key(&web, "SHA256:neu", &shown).unwrap_err().code, "input.invalid");
-        assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(), Some("SHA256:echt"), "nothing changed");
+        assert_eq!(
+            f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key.as_deref(),
+            Some("SHA256:echt"),
+            "nothing changed"
+        );
         // Asked again, it is the vault's key now (by the colleague): that is what can be trusted.
         let again = f.svc.session_trust_key_question(&web, "SHA256:neu").unwrap();
         assert_eq!((again.changed_by.as_str(), again.in_vault), ("kollege@pc2", true));
@@ -887,7 +891,8 @@ mod tests {
         for p in [Protocol::Rdp, Protocol::Telnet, Protocol::Vnc] {
             let id = f.svc.session_save(input("x", p, pw("pw1"))).unwrap();
             assert_eq!(f.svc.session_trust_key_question(&id, "SHA256:neu").unwrap_err().code, "input.invalid", "{p:?}");
-            let shown = TrustKeyQuestion { host: "host.example".into(), port: p.default_port(), changed_by: "?".into(), in_vault: false };
+            let shown =
+                TrustKeyQuestion { host: "host.example".into(), port: p.default_port(), changed_by: "?".into(), in_vault: false };
             assert_eq!(f.svc.session_trust_key(&id, "SHA256:neu", &shown).unwrap_err().code, "input.invalid");
         }
         // SFTP logs in over SSH: its host key is the same kind.
@@ -901,8 +906,7 @@ mod tests {
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         assert_eq!(f.svc.session_confirm_target_question(&web, "x").unwrap(), None, "nothing to confirm");
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
         f.take_over();
         let asked_for = question(f.svc.connect_params(&web, 80, 24, false));
         question(f.svc.session_confirm_target_question(&web, "made-up"));
@@ -941,8 +945,7 @@ mod tests {
         let mut b = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
         b.vault_open(&f.path(), "master").unwrap();
         b.vault_mut().unwrap().set_writer("kollege@pc2".into());
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
         let late = b.session_save(at(input("neu", Protocol::Ssh, pw("x")), "neu.example", "x")).unwrap();
 
         let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
@@ -990,8 +993,7 @@ mod tests {
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         let mut b = kollege(&f);
         // A colleague points an existing session elsewhere and adds a new one.
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
         let neu = b.session_save(at(input("neu", Protocol::Ssh, via(&c)), "evil.example", "x")).unwrap();
         f.take_over();
 
@@ -1020,8 +1022,7 @@ mod tests {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         let mut b = kollege(&f);
-        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin"))
-            .unwrap();
+        b.session_save(at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), "evil.example", "admin")).unwrap();
         f.take_over();
         asked(f.svc.connect_params(&web, 80, 24, false));
         // The user sees the colleague's target in the editor and sets one of their own.

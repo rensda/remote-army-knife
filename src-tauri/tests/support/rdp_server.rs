@@ -36,10 +36,7 @@ pub struct TestCert {
 /// A self-signed certificate for `localhost`/127.0.0.1, different on every call.
 pub fn self_signed() -> TestCert {
     let ck = rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-    TestCert {
-        der: ck.cert.der().clone(),
-        key: Arc::new(PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der())),
-    }
+    TestCert { der: ck.cert.der().clone(), key: Arc::new(PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der())) }
 }
 
 #[derive(Default)]
@@ -155,8 +152,8 @@ async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counte
 /// SPNEGO NegTokenResp: negState accept-incomplete, supportedMech MS Kerberos
 /// (1.2.840.48018.1.2.2), no response token.
 const NEG_TOKEN_RESP_KERBEROS: [u8; 22] = [
-    0xa1, 0x14, 0x30, 0x12, 0xa0, 0x03, 0x0a, 0x01, 0x01, 0xa1, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01,
-    0x02, 0x02,
+    0xa1, 0x14, 0x30, 0x12, 0xa0, 0x03, 0x0a, 0x01, 0x01, 0xa1, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01, 0x02,
+    0x02,
 ];
 
 async fn kerberos_round(mut tls: tokio_rustls::server::TlsStream<TcpStream>, c: Arc<Counters>) {

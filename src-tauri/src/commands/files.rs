@@ -23,7 +23,11 @@ fn file_queue(state: &AppState, tab: &str) -> Res<TransferQueue> {
 }
 
 /// Every second: has the SSH connection gone away? Then tell the tab.
-fn watch_connection(handle: Arc<russh::client::Handle<ClientHandler>>, net_error: Arc<std::sync::Mutex<Option<String>>>, ui: Arc<TauriSshUi>) -> tauri::async_runtime::JoinHandle<()> {
+fn watch_connection(
+    handle: Arc<russh::client::Handle<ClientHandler>>,
+    net_error: Arc<std::sync::Mutex<Option<String>>>,
+    ui: Arc<TauriSshUi>,
+) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -133,7 +137,13 @@ pub async fn files_delete(state: State<'_, AppState>, tab_id: String, paths: Vec
 
 /// The core shows the file/folder dialog itself; the UI only learns the transfer id.
 #[tauri::command]
-pub async fn files_upload_pick(app: AppHandle, state: State<'_, AppState>, tab_id: String, remote_dir: String, folders: bool) -> Res<Option<u64>> {
+pub async fn files_upload_pick(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    remote_dir: String,
+    folders: bool,
+) -> Res<Option<u64>> {
     if !remote_dir.starts_with('/') {
         return Err(CommandError::invalid());
     }

@@ -15,9 +15,7 @@ pub struct TerminalPrompt;
 impl Prompt for TerminalPrompt {
     fn password(&mut self, label: &str) -> anyhow::Result<Zeroizing<String>> {
         use anyhow::Context as _;
-        rpassword::prompt_password(format!("{label}: "))
-            .map(Zeroizing::new)
-            .context("cannot read the password from the terminal")
+        rpassword::prompt_password(format!("{label}: ")).map(Zeroizing::new).context("cannot read the password from the terminal")
     }
 
     fn confirm(&mut self, question: &str) -> bool {
@@ -67,9 +65,7 @@ impl Prompt for Scripted {
         if self.password_error {
             anyhow::bail!("simulated terminal read error");
         }
-        Ok(Zeroizing::new(
-            self.passwords.pop_front().unwrap_or_default(),
-        ))
+        Ok(Zeroizing::new(self.passwords.pop_front().unwrap_or_default()))
     }
     fn confirm(&mut self, question: &str) -> bool {
         self.questions.push(question.to_string());

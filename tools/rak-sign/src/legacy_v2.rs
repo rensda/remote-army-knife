@@ -84,11 +84,7 @@ pub(crate) enum Platform {
 
 /// Map a UI language tag to the MSI language shipped with the release.
 pub(crate) fn msi_lang(ui_lang: &str) -> &'static str {
-    let primary = ui_lang
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let primary = ui_lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
     match primary.as_str() {
         "de" => "de-DE",
         "fr" => "fr-FR",
@@ -102,35 +98,22 @@ pub(crate) fn msi_lang(ui_lang: &str) -> &'static str {
 /// machine may fall back to x64 files (they run emulated); an x64 machine
 /// never gets an arm64 file. `None` for another format, an unknown CPU, or
 /// when nothing fits (the caller then offers the release link only).
-pub(crate) fn select_file<'a>(
-    m: &'a Manifest,
-    platform: Platform,
-    native: Arch,
-    ui_lang: &str,
-) -> Option<&'a File> {
+pub(crate) fn select_file<'a>(m: &'a Manifest, platform: Platform, native: Arch, ui_lang: &str) -> Option<&'a File> {
     if m.format != FORMAT || native == Arch::Unknown {
         return None;
     }
-    let of = |kind: AssetKind, arch: Arch| {
-        m.files
-            .iter()
-            .filter(move |f| f.kind == kind && f.arch == arch)
-    };
+    let of = |kind: AssetKind, arch: Arch| m.files.iter().filter(move |f| f.kind == kind && f.arch == arch);
     let msi = |arch: Arch| {
         let want = msi_lang(ui_lang);
         of(AssetKind::WindowsMsi, arch)
             .find(|f| f.lang.as_deref() == Some(want))
-            .or_else(|| {
-                of(AssetKind::WindowsMsi, arch).find(|f| f.lang.as_deref() == Some("en-US"))
-            })
+            .or_else(|| of(AssetKind::WindowsMsi, arch).find(|f| f.lang.as_deref() == Some("en-US")))
     };
     match platform {
         Platform::Macos => of(AssetKind::MacosDmg, native).next(),
-        Platform::WindowsPortable => of(AssetKind::WindowsPortable, native).next().or_else(|| {
-            (native == Arch::Arm64)
-                .then(|| of(AssetKind::WindowsPortable, Arch::X64).next())
-                .flatten()
-        }),
+        Platform::WindowsPortable => of(AssetKind::WindowsPortable, native)
+            .next()
+            .or_else(|| (native == Arch::Arm64).then(|| of(AssetKind::WindowsPortable, Arch::X64).next()).flatten()),
         Platform::WindowsInstalled => {
             let has_native = of(AssetKind::WindowsMsi, native).next().is_some();
             if has_native {

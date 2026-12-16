@@ -17,14 +17,12 @@ use std::time::Duration;
 
 use ironrdp_connector::credssp::CredsspProcessGenerator;
 use ironrdp_connector::sspi::credssp::{
-    ClientMode, ClientState, CredSspClient, CredSspMode, EarlyUserAuthResult, NStatusCode, TsRequest,
-    EARLY_USER_AUTH_RESULT_PDU_SIZE,
+    ClientMode, ClientState, CredSspClient, CredSspMode, EarlyUserAuthResult, NStatusCode, TsRequest, EARLY_USER_AUTH_RESULT_PDU_SIZE,
 };
 use ironrdp_connector::sspi::generator::{GeneratorState, NetworkRequest};
 use ironrdp_connector::sspi::{self, NetworkProtocol};
 use ironrdp_connector::{
-    custom_err, general_err, ClientConnector, ClientConnectorState, ConnectorError, ConnectorErrorKind, ConnectorResult,
-    Credentials,
+    custom_err, general_err, ClientConnector, ClientConnectorState, ConnectorError, ConnectorErrorKind, ConnectorResult, Credentials,
 };
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_tokio::{Framed, FramedRead, FramedWrite, NetworkClient as _};
@@ -197,9 +195,7 @@ pub(crate) fn rejection(reply: &[u8]) -> Option<ConnectorError> {
     let e: picky_krb::messages::KrbError = picky_asn1_der::from_bytes(reply).ok()?;
     let (kind, status, text) = match e.0.error_code.0 {
         KDC_ERR_PREAUTH_FAILED => (sspi::ErrorKind::LogonDenied, NStatusCode::WRONG_PASSWORD, "KDC: wrong password"),
-        KDC_ERR_CLIENT_REVOKED => {
-            (sspi::ErrorKind::LogonDenied, NStatusCode::ACCOUNT_LOCKED_OUT, "KDC: account locked or disabled")
-        }
+        KDC_ERR_CLIENT_REVOKED => (sspi::ErrorKind::LogonDenied, NStatusCode::ACCOUNT_LOCKED_OUT, "KDC: account locked or disabled"),
         KDC_ERR_KEY_EXPIRED => (sspi::ErrorKind::LogonDenied, NStatusCode::PASSWORD_EXPIRED, "KDC: password expired"),
         _ => return None,
     };
@@ -254,8 +250,8 @@ where
     let Credentials::UsernamePassword { username, password } = &connector.config.credentials else {
         return Err(general_err!("Kerberos needs a user name and a password").into());
     };
-    let username = sspi::Username::new(username, connector.config.domain.as_deref())
-        .map_err(|e| custom_err!("invalid username", e))?;
+    let username =
+        sspi::Username::new(username, connector.config.domain.as_deref()).map_err(|e| custom_err!("invalid username", e))?;
     let identity = sspi::AuthIdentity { username, password: password.clone().into() };
     let kdc_url = url::Url::parse(&format!("tcp://{kdc}")).map_err(|e| custom_err!("KDC URL", e))?;
     let computer = connector.config.client_name.clone();
@@ -264,9 +260,8 @@ where
         package_list: None,
         client_computer_name: computer,
     });
-    let mut client =
-        CredSspClient::new(server_public_key, identity.into(), CredSspMode::WithCredentials, mode, spn.to_owned())
-            .map_err(credssp_err)?;
+    let mut client = CredSspClient::new(server_public_key, identity.into(), CredSspMode::WithCredentials, mode, spn.to_owned())
+        .map_err(credssp_err)?;
 
     let mut request = TsRequest::default();
     loop {
@@ -431,11 +426,7 @@ mod tests {
         );
         assert_eq!(
             plan_auth("rene@corp.example", "host.corp", Protocol::HyperV, Some(&kdc)).await,
-            AuthPlan::Kerberos {
-                realm: "CORP.EXAMPLE".into(),
-                kdc: addr,
-                spn: "Microsoft Virtual Console Service/host.corp".into()
-            }
+            AuthPlan::Kerberos { realm: "CORP.EXAMPLE".into(), kdc: addr, spn: "Microsoft Virtual Console Service/host.corp".into() }
         );
     }
 
@@ -444,10 +435,7 @@ mod tests {
         let (kdc, _) = kdc_port().await;
         let port = kdc.rsplit(':').next().unwrap();
         let url = format!("tcp://127.0.0.1:{port}");
-        assert!(matches!(
-            plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some(&url)).await,
-            AuthPlan::Kerberos { .. }
-        ));
+        assert!(matches!(plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some(&url)).await, AuthPlan::Kerberos { .. }));
         assert!(matches!(
             plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some(&format!("  localhost:{port} "))).await,
             AuthPlan::Kerberos { .. }

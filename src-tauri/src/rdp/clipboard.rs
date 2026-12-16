@@ -391,4 +391,3 @@ mod review_tests {
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 }
-

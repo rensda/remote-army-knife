@@ -87,7 +87,8 @@ mod tests {
             base_modified_ms: None,
             overwrite: false,
         };
-        let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap() else {
+        let CredentialSaveResult::Saved { id: cred } = state.svc().credential_save(cred_input(None, "Altes-Geheimnis")).unwrap()
+        else {
             panic!()
         };
         let session = state

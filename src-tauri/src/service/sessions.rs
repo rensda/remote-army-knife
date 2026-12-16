@@ -137,9 +137,8 @@ impl VaultService {
             "session.changed_elsewhere",
         )?;
         let team = self.team_id()?;
-        let same_target = prev.as_ref().is_some_and(|p| {
-            clean_name(&p.host) == host && p.port == input.port && p.protocol == input.protocol
-        });
+        let same_target =
+            prev.as_ref().is_some_and(|p| clean_name(&p.host) == host && p.port == input.port && p.protocol == input.protocol);
         let shown_favorite = prev.as_ref().is_some_and(|p| personal_view(p, self.personal_of(p)).favorite);
         let session = Session {
             id: id.unwrap_or_else(Uuid::new_v4),
@@ -160,7 +159,12 @@ impl VaultService {
                 // Only `session_ack_insecure` sets this; the editor cannot change it. A new
                 // target (host, port, protocol) means the user is warned again.
                 insecure_ack: same_target && prev.as_ref().is_some_and(|p| p.options.insecure_ack),
-                hyperv_vm: input.options.hyperv_vm.as_deref().map(|v| v.trim().to_lowercase()).filter(|_| input.protocol == Protocol::HyperV),
+                hyperv_vm: input
+                    .options
+                    .hyperv_vm
+                    .as_deref()
+                    .map(|v| v.trim().to_lowercase())
+                    .filter(|_| input.protocol == Protocol::HyperV),
                 ..input.options.clone().into()
             },
             modified_ms: now_ms(),
@@ -174,9 +178,8 @@ impl VaultService {
         // is decided on both sides spelled the same way ([`comparable`]): the editor trims,
         // the vault holds whatever a colleague wrote.
         let submitted = self.binding_now(&session);
-        let confirm = prev
-            .as_ref()
-            .is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
+        let confirm =
+            prev.as_ref().is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
@@ -299,13 +302,7 @@ impl VaultService {
         let before = self.snapshot()?;
         let result_id = match id {
             Some(me) => {
-                let f = self
-                    .vault_mut()?
-                    .data
-                    .folders
-                    .iter_mut()
-                    .find(|f| f.id == me)
-                    .ok_or_else(CommandError::folder_not_found)?;
+                let f = self.vault_mut()?.data.folders.iter_mut().find(|f| f.id == me).ok_or_else(CommandError::folder_not_found)?;
                 f.name = name;
                 f.parent = parent;
                 f.icon = icon;
@@ -380,7 +377,8 @@ impl VaultService {
             return self.set_personal(vault_id, id, |p| p.favorite = Some(favorite));
         }
         let before = self.snapshot()?;
-        self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?.favorite = favorite;
+        self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?.favorite =
+            favorite;
         self.commit(before)
     }
 
@@ -405,7 +403,13 @@ impl VaultService {
         if let Auth::Credential { id } = current.auth {
             if self.vault()?.data.credential(id).is_some() {
                 let before = self.snapshot()?;
-                let c = self.vault_mut()?.data.credentials.iter_mut().find(|c| c.id == id).ok_or_else(|| CommandError::new("credentials.not_found"))?;
+                let c = self
+                    .vault_mut()?
+                    .data
+                    .credentials
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| CommandError::new("credentials.not_found"))?;
                 c.password = Secret::new(password.to_string());
                 c.modified_ms = now_ms();
                 return self.commit(before);
@@ -432,7 +436,14 @@ mod tests {
     #[test]
     fn hyperv_without_vm_is_invalid() {
         let mut f = unlocked();
-        for vm in [None, Some(""), Some("  "), Some("Win11"), Some("0a1b2c3d-0000-4000-8000-00000000000"), Some("{0a1b2c3d-0000-4000-8000-000000000001}x")] {
+        for vm in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("Win11"),
+            Some("0a1b2c3d-0000-4000-8000-00000000000"),
+            Some("{0a1b2c3d-0000-4000-8000-000000000001}x"),
+        ] {
             assert_eq!(f.svc.session_save(hyperv("vm", vm)).unwrap_err().code, "input.invalid", "{vm:?}");
         }
         f.svc.session_save(hyperv("ok", Some(&VM_A.to_uppercase()))).unwrap();
@@ -711,9 +722,7 @@ mod tests {
             fo.icon = Some("future-icon".into());
             fo.color = Some("future-color".into());
         }
-        f.svc
-            .folder_save(Some(id.clone()), None, "Renamed".into(), Some("future-icon".into()), Some("future-color".into()))
-            .unwrap();
+        f.svc.folder_save(Some(id.clone()), None, "Renamed".into(), Some("future-icon".into()), Some("future-color".into())).unwrap();
         let t = f.svc.tree().unwrap();
         assert_eq!((t.folders[0].icon.as_deref(), t.folders[0].color.as_deref()), (Some("future-icon"), Some("future-color")));
         // Another unknown value is still refused.

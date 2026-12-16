@@ -32,9 +32,7 @@ const USAGE: &str = "usage:
   rak-sign verify <dir> --tag <vX.Y.Z>";
 
 fn default_key_path() -> Result<PathBuf> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .filter(|h| !h.is_empty());
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).filter(|h| !h.is_empty());
     match home {
         Some(h) => Ok(PathBuf::from(h).join(".rak-release").join("update-key.enc")),
         None => bail!("no USERPROFILE/HOME; pass --key"),
@@ -49,11 +47,7 @@ struct Args {
 }
 
 fn parse(args: &[String], value_opts: &[&str], flag_opts: &[&str]) -> Result<Args> {
-    let mut a = Args {
-        positional: vec![],
-        values: vec![],
-        flags: vec![],
-    };
+    let mut a = Args { positional: vec![], values: vec![], flags: vec![] };
     let mut it = args.iter();
     while let Some(x) = it.next() {
         if value_opts.contains(&x.as_str()) {
@@ -74,10 +68,7 @@ fn parse(args: &[String], value_opts: &[&str], flag_opts: &[&str]) -> Result<Arg
 
 impl Args {
     fn value(&self, name: &str) -> Option<&str> {
-        self.values
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
+        self.values.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
     fn flag(&self, name: &str) -> bool {
         self.flags.iter().any(|f| f == name)
@@ -95,19 +86,10 @@ fn run(argv: &[String]) -> Result<()> {
             let (Some(name), Some(out)) = (a.value("--name"), a.value("--out")) else {
                 bail!("{USAGE}");
             };
-            cmd::keygen(
-                name,
-                &PathBuf::from(out),
-                &mut prompt,
-                keyfile::Kdf::DEFAULT,
-            )
+            cmd::keygen(name, &PathBuf::from(out), &mut prompt, keyfile::Kdf::DEFAULT)
         }
         "sign" => {
-            let a = parse(
-                rest,
-                &["--key", "--dist"],
-                &["--windows-only", "--allow-unembedded"],
-            )?;
+            let a = parse(rest, &["--key", "--dist"], &["--windows-only", "--allow-unembedded"])?;
             let [version] = a.positional.as_slice() else {
                 bail!("{USAGE}");
             };

@@ -56,7 +56,15 @@ fn seal(plain: &[u8]) -> Vec<u8> {
 
 fn sample() -> VaultData {
     let mut data = VaultData::default();
-    let folder = Folder { id: Uuid::from_u128(1), parent: None, name: "Kunden".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+    let folder = Folder {
+        id: Uuid::from_u128(1),
+        parent: None,
+        name: "Kunden".into(),
+        modified_ms: 1,
+        modified_by: None,
+        icon: None,
+        color: None,
+    };
     data.sessions.push(Session {
         id: Uuid::from_u128(2),
         folder: Some(folder.id),

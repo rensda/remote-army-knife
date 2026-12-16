@@ -68,7 +68,9 @@ pub struct CertAsk {
 pub fn trust_question(host: &str, port: u16, ask: &CertAsk) -> String {
     match &ask.old_fingerprint {
         None => crate::hostkeys::first_cert_question(host, port, &ask.fingerprint, ask.name_mismatch),
-        Some(old) => crate::commands::rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref()),
+        Some(old) => {
+            crate::commands::rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref())
+        }
     }
 }
 
@@ -180,7 +182,11 @@ mod tests {
     #[test]
     fn decide_changed_asks_with_old() {
         assert_eq!(
-            decide(&CertStatus::Changed { old_fingerprint: "SHA256:OLD".into(), changed_by: Some("kollege@pc2".into()) }, "SHA256:NEW", None),
+            decide(
+                &CertStatus::Changed { old_fingerprint: "SHA256:OLD".into(), changed_by: Some("kollege@pc2".into()) },
+                "SHA256:NEW",
+                None
+            ),
             CertDecision::Ask {
                 fingerprint: "SHA256:NEW".into(),
                 old_fingerprint: Some("SHA256:OLD".into()),
@@ -218,7 +224,8 @@ mod tests {
         let cb = gate.callback();
         assert!(!cb(b"der", "dc01", "invalid peer certificate: NotValidForName"));
         assert!(gate.take_question().unwrap().name_mismatch);
-        let msg = "invalid peer certificate: certificate not valid for name \"dc01\"; certificate is only valid for DnsName(\"dc02\")";
+        let msg =
+            "invalid peer certificate: certificate not valid for name \"dc01\"; certificate is only valid for DnsName(\"dc02\")";
         assert!(!cb(b"der", "dc01", msg));
         assert!(gate.take_question().unwrap().name_mismatch);
         assert!(!cb(b"der", "dc01", "invalid peer certificate: UnknownIssuer"));

@@ -137,12 +137,7 @@ impl VaultService {
     pub fn vault_files(&self) -> Vec<PathBuf> {
         let Some(v) = self.vault.as_ref() else { return Vec::new() };
         let path = v.path();
-        vec![
-            path.to_path_buf(),
-            rm_vault::store::bak_path(path),
-            lockfile::lock_path(path),
-            rm_vault::writelock::writing_path(path),
-        ]
+        vec![path.to_path_buf(), rm_vault::store::bak_path(path), lockfile::lock_path(path), rm_vault::writelock::writing_path(path)]
     }
 
     /// The open vault's path, for renewing its lock file; also with an unsaved change.
@@ -173,10 +168,7 @@ impl VaultService {
         // A repair (write-back, restore) is always above the mark. Another state at exactly
         // the mark's revision was saved onto the older file by a PC that never saw the
         // newest one: taking it over would drop this PC's newer state. It waits for the user.
-        if waiting
-            && rm_vault::peek(bytes).is_ok_and(|file| file.revision == v.floor().revision)
-            && !v.is_last_read(bytes)
-        {
+        if waiting && rm_vault::peek(bytes).is_ok_and(|file| file.revision == v.floor().revision) && !v.is_last_read(bytes) {
             return Ok(RefreshOutcome::Unchanged);
         }
         Ok(match v.refresh_from(bytes, stamp) {
@@ -234,7 +226,11 @@ impl VaultService {
     fn needs_the_user(code: &str) -> bool {
         matches!(
             code,
-            "vault.merge_conflict" | "vault.conflict" | "vault.upgrade_question" | "vault.format4_question" | "vault.format5_question"
+            "vault.merge_conflict"
+                | "vault.conflict"
+                | "vault.upgrade_question"
+                | "vault.format4_question"
+                | "vault.format5_question"
         )
     }
 
@@ -293,8 +289,8 @@ impl VaultService {
 mod tests {
     use super::*;
     use crate::service::test_support::*;
+    use rm_vault::Side;
     use std::fs;
-    use rm_vault::{Side};
 
     #[test]
     fn lock_target_follows_lock_and_unlock() {

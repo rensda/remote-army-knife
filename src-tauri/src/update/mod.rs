@@ -142,10 +142,7 @@ async fn find(
     native: Arch,
     ui_lang: &str,
 ) -> Result<Checked, CheckStatus> {
-    let body = fetch
-        .get(&format!("{}/releases/latest", api_base()), MAX_RELEASE_JSON)
-        .await
-        .map_err(|_| CheckStatus::Error)?;
+    let body = fetch.get(&format!("{}/releases/latest", api_base()), MAX_RELEASE_JSON).await.map_err(|_| CheckStatus::Error)?;
     let release: Release = serde_json::from_slice(&body).map_err(|_| CheckStatus::Error)?;
     let tag = rm_update::parse_tag(&release.tag_name).ok_or(CheckStatus::Invalid)?;
     if tag <= *running {
@@ -161,8 +158,7 @@ async fn find(
     };
     let bytes = fetch.get(&manifest_url, rm_update::MAX_MANIFEST_BYTES).await.map_err(asset_status)?;
     let sig = fetch.get(&sig_url, rm_update::MAX_SIG_BYTES).await.map_err(asset_status)?;
-    let manifest = rm_update::verify_manifest(&bytes, &sig, keys, &release.tag_name, running)
-        .map_err(|_| CheckStatus::Invalid)?;
+    let manifest = rm_update::verify_manifest(&bytes, &sig, keys, &release.tag_name, running).map_err(|_| CheckStatus::Invalid)?;
     // Install only when this build installs itself (not portable, not Linux), the manifest
     // names a file for this PC's CPU and the release has it. Anything else is a link, the
     // chosen file kept for display.
@@ -369,7 +365,10 @@ mod tests {
     }
 
     fn test_keys() -> [[u8; 32]; 2] {
-        [SigningKey::from_bytes(&[0x11; 32]).verifying_key().to_bytes(), SigningKey::from_bytes(&[0x22; 32]).verifying_key().to_bytes()]
+        [
+            SigningKey::from_bytes(&[0x11; 32]).verifying_key().to_bytes(),
+            SigningKey::from_bytes(&[0x22; 32]).verifying_key().to_bytes(),
+        ]
     }
 
     fn running() -> semver::Version {
@@ -434,10 +433,8 @@ mod tests {
 
     /// Release JSON as GitHub sends it (only the fields RAK reads, plus one it ignores).
     fn release(tag: &str, assets: &[(&str, String)]) -> Vec<u8> {
-        let assets: Vec<_> = assets
-            .iter()
-            .map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url, "size": 10 }))
-            .collect();
+        let assets: Vec<_> =
+            assets.iter().map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url, "size": 10 })).collect();
         serde_json::to_vec(&serde_json::json!({ "tag_name": tag, "html_url": PAGE, "body": "unsigned", "assets": assets })).unwrap()
     }
 
@@ -484,10 +481,9 @@ mod tests {
 
         // Linux never installs: the release page, with the signed name and SHA-256 of the
         // file it runs from (AppImage or .deb), although the release has that file.
-        for (platform, name, sha) in [
-            (Platform::LinuxAppImage, "RAK_1.4.0_x64.AppImage", "e1"),
-            (Platform::LinuxDeb, "RAK_1.4.0_x64.deb", "f1"),
-        ] {
+        for (platform, name, sha) in
+            [(Platform::LinuxAppImage, "RAK_1.4.0_x64.AppImage", "e1"), (Platform::LinuxDeb, "RAK_1.4.0_x64.deb", "f1")]
+        {
             let (c, checked) = check_with(&f, &test_keys(), &running(), platform, Arch::X64, "de").await;
             assert_eq!(c.status, CheckStatus::Available);
             assert_eq!(c.action, Some(UpdateAction::Link), "{platform:?}");
@@ -589,7 +585,15 @@ mod tests {
         assert_eq!(run_check_with(&state, &f, &test_keys(), true).await.status, CheckStatus::Error);
         assert_eq!(run_check_with(&state, &f, &test_keys(), false).await.status, CheckStatus::UpToDate);
         // Available is never hidden.
-        let ok = UpdateCheck { status: CheckStatus::Available, current: "1.3.0".into(), version: Some("1.4.0".into()), released: None, notes: None, action: Some(UpdateAction::Link), file: None };
+        let ok = UpdateCheck {
+            status: CheckStatus::Available,
+            current: "1.3.0".into(),
+            version: Some("1.4.0".into()),
+            released: None,
+            notes: None,
+            action: Some(UpdateAction::Link),
+            file: None,
+        };
         assert_eq!(for_caller(ok.clone(), false), ok);
     }
 
@@ -662,9 +666,7 @@ mod tests {
         let newer = format!("{}.0.0", running_version().major + 1);
         let m = manifest(&newer);
         let assets: Vec<_> = all_assets().into_iter().filter(|(n, _)| *n != SIG_NAME).collect();
-        let f = FakeFetch::default()
-            .with(&latest(), Ok(release(&format!("v{newer}"), &assets)))
-            .with(&dl(MANIFEST_NAME), Ok(m));
+        let f = FakeFetch::default().with(&latest(), Ok(release(&format!("v{newer}"), &assets))).with(&dl(MANIFEST_NAME), Ok(m));
         assert_eq!(run_check_with(&state, &f, &test_keys(), true).await.status, CheckStatus::Invalid);
         assert!(state.svc().settings_get().update_last_check_ms.is_some());
     }
@@ -780,7 +782,15 @@ mod tests {
 
     #[test]
     fn check_result_serializes_in_camel_case() {
-        let c = UpdateCheck { status: CheckStatus::UpToDate, current: "1.3.0".into(), version: None, released: None, notes: None, action: Some(UpdateAction::Install), file: None };
+        let c = UpdateCheck {
+            status: CheckStatus::UpToDate,
+            current: "1.3.0".into(),
+            version: None,
+            released: None,
+            notes: None,
+            action: Some(UpdateAction::Install),
+            file: None,
+        };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["status"], "upToDate");
         assert_eq!(v["action"], "install");

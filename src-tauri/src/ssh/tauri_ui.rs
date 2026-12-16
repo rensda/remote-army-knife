@@ -7,9 +7,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::client::{
-    CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
-};
+use super::client::{CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi};
 use crate::commands::{save_in_background, AppState};
 use crate::hostkeys::{ask_trust_in_core, first_key_question};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};

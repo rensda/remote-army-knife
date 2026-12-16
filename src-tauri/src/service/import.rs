@@ -83,10 +83,7 @@ impl VaultService {
         let v = self.vault()?;
         let p = self.import_pending.as_deref().filter(|p| !token.is_empty() && p.token == token).ok_or_else(stale)?;
         let file_hash = sha256(bytes);
-        if file_hash != p.file_hash
-            || import_token(&file_hash, v.floor().revision, p.mode, p.scope) != p.token
-            || v.data != p.seen
-        {
+        if file_hash != p.file_hash || import_token(&file_hash, v.floor().revision, p.mode, p.scope) != p.token || v.data != p.seen {
             return Err(stale());
         }
         let mut plan = crate::import::plan(&v.data, bytes, p.mode, p.scope, now_ms());
@@ -113,7 +110,12 @@ impl VaultService {
     /// target is confirmed (spec 10.6): a changed or new target with a stored secret asks on
     /// connect. A failed save that keeps no change undoes all of it, summary and note
     /// included; a change that waits (question, conflict, busy) keeps them for its save.
-    pub fn sessions_import_apply(&mut self, token: &str, bytes: &[u8], confirmed: &crate::import::Confirmation) -> Res<ImportResultDto> {
+    pub fn sessions_import_apply(
+        &mut self,
+        token: &str,
+        bytes: &[u8],
+        confirmed: &crate::import::Confirmation,
+    ) -> Res<ImportResultDto> {
         let plan = self.import_replan(token, bytes)?;
         let needed = plan.confirmation();
         if !needed.is_empty() && needed != *confirmed {

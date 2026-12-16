@@ -116,8 +116,7 @@ mod tests {
         f.svc.rdp_cert_trust("dc01", 3389, "SHA256:BB").unwrap();
         assert_eq!(f.svc.rdp_cert_known(None, "DC01", 3389).unwrap().shared.as_deref(), Some("SHA256:BB"));
         assert_eq!(f.svc.rdp_cert_known(None, "dc02", 3389).unwrap().shared, None);
-        let rdp: Vec<_> =
-            f.svc.known_hosts_raw().unwrap().into_iter().filter(|k| k.kind == TrustKind::RdpCert).collect();
+        let rdp: Vec<_> = f.svc.known_hosts_raw().unwrap().into_iter().filter(|k| k.kind == TrustKind::RdpCert).collect();
         assert_eq!(rdp.len(), 1);
         assert_eq!(rdp[0].fingerprint_sha256, "SHA256:BB");
         assert_eq!(rdp[0].algorithm, "x509");
@@ -133,10 +132,7 @@ mod tests {
         let mut f = unlocked();
         f.svc.known_host_trust("Web01", 22, "ssh-ed25519", "SHA256:a").unwrap();
         assert_eq!(f.svc.known_host_check("web01", 22, "ssh-ed25519", "SHA256:a").unwrap(), HostKeyStatus::Trusted);
-        assert_eq!(
-            f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:b").unwrap_err().code,
-            "input.invalid"
-        );
+        assert_eq!(f.svc.known_host_trust("web01", 22, "ssh-ed25519", "SHA256:b").unwrap_err().code, "input.invalid");
         let list = f.svc.known_hosts_list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].host, "web01");

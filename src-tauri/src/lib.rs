@@ -7,6 +7,7 @@
 #[cfg(all(feature = "update-test", not(debug_assertions)))]
 compile_error!("update-test builds must be debug builds; release builds never include the test keys");
 
+pub mod app_menu;
 pub mod audit_cmd;
 pub mod autolock;
 pub mod biometric;
@@ -20,7 +21,6 @@ pub mod files;
 pub mod fuzz;
 pub mod hostkeys;
 pub mod import;
-pub mod app_menu;
 pub mod instance;
 pub mod links;
 pub mod mac_menu;
@@ -43,11 +43,11 @@ pub mod vnc;
 use std::path::PathBuf;
 
 use commands::AppState;
+use serde::Serialize;
 use service::VaultService;
 use settings::AppPaths;
-use serde::Serialize;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,9 +111,8 @@ fn init_diagnostic_log() {
 fn scrub_environment() {
     // Called first in `run()`, before any other thread exists (edition 2021: safe).
     std::env::remove_var("SSLKEYLOGFILE");
-    let vars: Vec<(String, String)> = std::env::vars_os()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
-        .collect();
+    let vars: Vec<(String, String)> =
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
     let roots = platform::protected_roots();
     // Debug builds under the end-to-end test only: WebDriver reaches WebView2 through them.
     if !e2e::active() {
@@ -135,8 +134,7 @@ fn scrub_environment() {
 /// for another app) and `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`. Returns the names to
 /// remove; harmless elsewhere, where nothing reads them.
 pub fn webkit_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
-    const NAMES: [&str; 3] =
-        ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER", "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"];
+    const NAMES: [&str; 3] = ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER", "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"];
     vars.iter().filter(|(name, _)| NAMES.contains(&name.as_str())).map(|(name, _)| name.clone()).collect()
 }
 
@@ -146,10 +144,7 @@ pub fn webkit_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
 /// prefix) to XPC services such as WebKit's helper processes. Returns the names to remove;
 /// harmless elsewhere, where nothing reads them.
 pub fn loader_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
-    vars.iter()
-        .filter(|(name, _)| name.starts_with("DYLD_") || name.starts_with("__XPC_"))
-        .map(|(name, _)| name.clone())
-        .collect()
+    vars.iter().filter(|(name, _)| name.starts_with("DYLD_") || name.starts_with("__XPC_")).map(|(name, _)| name.clone()).collect()
 }
 
 fn path_parts(p: &str) -> Vec<String> {
@@ -161,11 +156,8 @@ fn path_parts(p: &str) -> Vec<String> {
 /// runtime (`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`) stays when its folder lies below an
 /// admin-protected root; paths are compared by components, ignoring case.
 pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[PathBuf]) -> Vec<String> {
-    let roots: Vec<Vec<String>> = protected_roots
-        .iter()
-        .map(|r| path_parts(&r.to_string_lossy()))
-        .filter(|r| !r.is_empty())
-        .collect();
+    let roots: Vec<Vec<String>> =
+        protected_roots.iter().map(|r| path_parts(&r.to_string_lossy())).filter(|r| !r.is_empty()).collect();
     vars.iter()
         .filter(|(name, value)| {
             let upper = name.to_uppercase();
@@ -177,9 +169,7 @@ pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[Pat
                 if parts.iter().any(|c| c == ".." || c == ".") {
                     return true;
                 }
-                let protected = roots
-                    .iter()
-                    .any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
+                let protected = roots.iter().any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
                 return !protected;
             }
             true
@@ -386,12 +376,7 @@ pub fn run() {
             builder.build()?;
             #[cfg(target_os = "macos")]
             {
-                let lang = app
-                    .state::<AppState>()
-                    .svc()
-                    .settings_get()
-                    .language
-                    .unwrap_or_else(|| "en".into());
+                let lang = app.state::<AppState>().svc().settings_get().language.unwrap_or_else(|| "en".into());
                 app.set_menu(mac_menu::build(app, &lang)?)?;
             }
             autolock::spawn(app.handle().clone());
@@ -517,7 +502,6 @@ mod environment_tests {
             ]
         );
     }
-
 
     #[test]
     fn parent_components_are_never_protected() {

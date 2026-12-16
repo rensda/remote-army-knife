@@ -29,8 +29,8 @@ pub struct VncParams {
 
 pub mod ard;
 pub mod auth;
-pub mod proto;
 pub mod client;
 pub mod decode;
-pub mod tunnel;
+pub mod proto;
 pub mod tauri_ui;
+pub mod tunnel;

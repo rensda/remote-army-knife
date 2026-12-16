@@ -195,10 +195,7 @@ impl VaultService {
 
     /// A free name `<stem>-<secs>[-n].rmvault` in `dir`.
     fn recovery_name(dir: &Path, stem: &str) -> PathBuf {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         (0u32..)
             .map(|n| if n == 0 { format!("{stem}-{secs}.rmvault") } else { format!("{stem}-{secs}-{n}.rmvault") })
             .map(|name| dir.join(name))
@@ -349,10 +346,7 @@ mod tests {
         f.svc.vault_lock();
         assert!(!f.svc.vault_status().unlocked);
         assert_eq!(f.svc.tree().unwrap_err().code, "vault.locked");
-        assert_eq!(
-            f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err().code,
-            "vault.locked"
-        );
+        assert_eq!(f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap_err().code, "vault.locked");
         assert!(lockfile::read(&f.vault_dir.join("main.rmvault")).is_none());
     }
 
@@ -521,7 +515,15 @@ mod tests {
         let p = f.vault_dir.join("main.rmvault");
         // someone else writes the file
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
+        other.data.folders.push(Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "x".into(),
+            modified_ms: 0,
+            modified_by: None,
+            icon: None,
+            color: None,
+        });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");
@@ -576,7 +578,15 @@ mod tests {
         let mut f = unlocked();
         let p = f.vault_dir.join("main.rmvault");
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
+        other.data.folders.push(Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "x".into(),
+            modified_ms: 0,
+            modified_by: None,
+            icon: None,
+            color: None,
+        });
         other.save().unwrap();
         let err = f.svc.session_save(input("mine", Protocol::Ssh, keep(AuthKind::None))).unwrap_err();
         assert_eq!(err.code, "vault.conflict");

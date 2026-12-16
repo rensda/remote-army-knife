@@ -60,13 +60,7 @@ pub fn zrle(data: &[u8]) {
     if data.len() < 5 {
         return;
     }
-    let r = RectHeader {
-        x: u16::from(data[0]),
-        y: u16::from(data[1]),
-        w: u16::from(data[2]),
-        h: u16::from(data[3]),
-        encoding: 16,
-    };
+    let r = RectHeader { x: u16::from(data[0]), y: u16::from(data[1]), w: u16::from(data[2]), h: u16::from(data[3]), encoding: 16 };
     let pf = if data[4] & 2 != 0 { PixelFormat::low() } else { PixelFormat::high() };
     let stream = &data[5..];
     let mut fb = Framebuffer::new(256, 256);
@@ -131,7 +125,8 @@ pub fn ard(data: &[u8]) {
     let (user, password) = creds.split_at(usize::from(*split).min(creds.len()));
     let (user, password) = (String::from_utf8_lossy(user), String::from_utf8_lossy(password));
     let seed = 0x5EED ^ used as u64;
-    if let Ok((cipher, client_pub)) = ard::ard_response(&p.generator, &p.prime, &p.server_pub, &user, &password, &mut Xorshift(seed)) {
+    if let Ok((cipher, client_pub)) = ard::ard_response(&p.generator, &p.prime, &p.server_pub, &user, &password, &mut Xorshift(seed))
+    {
         assert_eq!(cipher.len(), 128);
         assert_eq!(client_pub.len(), p.prime.len());
     }

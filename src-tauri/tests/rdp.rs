@@ -45,11 +45,7 @@ impl RdpUi for TestUi {
     }
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
         self.log.lock().unwrap().push(format!("password failed={failed}"));
-        self.password.map(|p| LoginAnswer {
-            username: username.to_string(),
-            password: Zeroizing::new(p.to_string()),
-            save: false,
-        })
+        self.password.map(|p| LoginAnswer { username: username.to_string(), password: Zeroizing::new(p.to_string()), save: false })
     }
     fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));
@@ -246,7 +242,16 @@ async fn real_host_first_frame_and_close() {
     let (c, _) = connect(&p, (1280, 720), 100, &ui, no_channels()).await.expect("login");
     let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel::<RdpEvent>();
-    let conn = run(c, Box::new(move |p| { let _ = ftx.send(p); }), Arc::new(move |e| { let _ = etx.send(e); }), remote_manager_lib::rdp::session::SessionOpts { fit: true, clip: None });
+    let conn = run(
+        c,
+        Box::new(move |p| {
+            let _ = ftx.send(p);
+        }),
+        Arc::new(move |e| {
+            let _ = etx.send(e);
+        }),
+        remote_manager_lib::rdp::session::SessionOpts { fit: true, clip: None },
+    );
     let first = tokio::time::timeout(std::time::Duration::from_secs(15), frx.recv()).await.expect("frame in time").unwrap();
     let w = u16::from_le_bytes([first[4], first[5]]);
     let h = u16::from_le_bytes([first[6], first[7]]);

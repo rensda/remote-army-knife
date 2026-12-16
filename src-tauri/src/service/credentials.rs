@@ -164,9 +164,7 @@ impl VaultService {
                 }
             }
         }
-        let entry_for = |user: &str, pw: &str| {
-            data.credentials.iter().find(|c| c.username == user && c.password.expose() == pw)
-        };
+        let entry_for = |user: &str, pw: &str| data.credentials.iter().find(|c| c.username == user && c.password.expose() == pw);
         let mut out: Vec<MergeGroupDto> = groups
             .into_iter()
             // two or more sessions with the same copy, or one copy of an existing entry
@@ -213,11 +211,8 @@ impl VaultService {
         // M5: the sessions this PC may send their passwords to now stay confirmed with the entry.
         let keep = self.sendable(ids.iter().copied());
         // An entry with exactly this login exists: link to it, never a second copy.
-        if let Some(existing) = data
-            .credentials
-            .iter()
-            .find(|c| c.username == username && c.password.expose() == password.expose())
-            .map(|c| c.id)
+        if let Some(existing) =
+            data.credentials.iter().find(|c| c.username == username && c.password.expose() == password.expose()).map(|c| c.id)
         {
             let before = self.snapshot()?;
             for s in self.vault_mut()?.data.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
@@ -241,7 +236,15 @@ impl VaultService {
         if data.credentials.iter().any(|c| c.name.to_lowercase() == name.to_lowercase()) {
             return Err(CommandError::new("input.duplicate_name"));
         }
-        let entry = Credential { id: Uuid::new_v4(), name, username, password, notes: String::new(), modified_ms: now_ms(), modified_by: None };
+        let entry = Credential {
+            id: Uuid::new_v4(),
+            name,
+            username,
+            password,
+            notes: String::new(),
+            modified_ms: now_ms(),
+            modified_by: None,
+        };
         let cid = entry.id;
         let before = self.snapshot()?;
         let data = &mut self.vault_mut()?.data;
@@ -323,7 +326,9 @@ mod tests {
         let mut edit = cred_input("A", "root", Some("neu"));
         edit.id = Some(c.clone());
         saved(f.svc.credential_save(edit).unwrap());
-        assert!(matches!(&f.svc.connect_params(&a, 80, 24, false).unwrap().auth, Auth::Password { password } if password.expose() == "neu"));
+        assert!(
+            matches!(&f.svc.connect_params(&a, 80, 24, false).unwrap().auth, Auth::Password { password } if password.expose() == "neu")
+        );
         assert_eq!(f.svc.rdp_params(&b, false).unwrap().password.as_deref().map(|s| s.as_str()), Some("neu"));
         // keeping the password (None) changes only the other fields
         let mut rename = cred_input("B", "root", None);
@@ -341,7 +346,9 @@ mod tests {
         f.svc.session_store_password(&a, "neu").unwrap();
         assert_eq!(f.svc.credential_reveal(&c).unwrap().expose(), "neu");
         assert!(matches!(f.svc.session_get(&a).unwrap().summary.auth_kind, AuthKind::Credential));
-        assert!(matches!(&f.svc.connect_params(&b, 80, 24, false).unwrap().auth, Auth::Password { password } if password.expose() == "neu"));
+        assert!(
+            matches!(&f.svc.connect_params(&b, 80, 24, false).unwrap().auth, Auth::Password { password } if password.expose() == "neu")
+        );
     }
 
     #[test]

@@ -98,9 +98,7 @@ pub async fn link_open(app: AppHandle, window: tauri::Window, kind: crate::links
         LinkKind::FeatureRequest => feature_request_mailto(env!("CARGO_PKG_VERSION")),
         LinkKind::Terminal | LinkKind::TerminalOsc8 => {
             let checked = check_terminal_url(&url.ok_or_else(CommandError::invalid)?)?;
-            if kind.asks_first()
-                && !native_confirm(&app, Some(&window), osc8_link_question(&checked), "Öffnen", "Abbrechen").await
-            {
+            if kind.asks_first() && !native_confirm(&app, Some(&window), osc8_link_question(&checked), "Öffnen", "Abbrechen").await {
                 return Ok(false);
             }
             checked.to_string()

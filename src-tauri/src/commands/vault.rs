@@ -293,7 +293,12 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
 /// because the backup replaces the vault's content for the whole team and a script in the UI
 /// alone must not be able to confirm that. `false`: the user said no, the pick stays.
 #[tauri::command]
-pub async fn vault_restore_confirm(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, expected_revision: u64) -> Res<bool> {
+pub async fn vault_restore_confirm(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    expected_revision: u64,
+) -> Res<bool> {
     let shown = state.check_restore_revision(expected_revision)?;
     if !native_confirm(&app, Some(&window), restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
         return Ok(false);

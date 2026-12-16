@@ -69,18 +69,13 @@ pub fn telnet_close(state: State<'_, AppState>, tab_id: String) {
 /// The password goes from the vault straight to the connection, never through the UI.
 #[tauri::command(async)]
 pub fn telnet_send_password(state: State<'_, AppState>, tab_id: String) -> Res<()> {
-    let (session_id, host, port) = state
-        .telnet
-        .with(&tab_id, |t| (t.session_id.clone(), t.host.clone(), t.port))
-        .ok_or_else(telnet_not_connected)?;
+    let (session_id, host, port) =
+        state.telnet.with(&tab_id, |t| (t.session_id.clone(), t.host.clone(), t.port)).ok_or_else(telnet_not_connected)?;
     let session_id = session_id.ok_or_else(|| CommandError::new("telnet.no_password"))?;
     let password = state.svc().telnet_password(&session_id, &host, port)?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() + 1));
     bytes.extend_from_slice(password.as_bytes());
     bytes.push(b'\r');
     // never echoed locally, kept in Zeroizing all the way to the socket
-    state
-        .telnet
-        .with(&tab_id, move |t| t.conn.input_secret(bytes))
-        .ok_or_else(telnet_not_connected)
+    state.telnet.with(&tab_id, move |t| t.conn.input_secret(bytes)).ok_or_else(telnet_not_connected)
 }

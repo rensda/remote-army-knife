@@ -24,22 +24,22 @@ use crate::files::open_remote_fs;
 use crate::files::tauri_ui::TauriTransferUi;
 use crate::files::transfer::{Job, TransferEvent, TransferQueue};
 use crate::prompts::{PromptAnswer, Prompts};
-use crate::service::VaultService;
-use crate::settings::Settings;
-use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
-use crate::ssh::manager::SshManager;
-use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
-use crate::serial::client::{connect as serial_connect_raw, SerialError};
-use crate::serial::SerialTab;
-use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
-use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
-use crate::ssh::manager::ConnManager;
 use crate::rdp::config as rdp_config;
 use crate::rdp::connect::connect as rdp_connect_raw;
 use crate::rdp::creds::TabCreds;
 use crate::rdp::input::RdpInput;
 use crate::rdp::session::{self as rdp_session, RdpEvent};
 use crate::rdp::tauri_ui::{forget_credentials, tab_after_failure, RdpTab, TauriRdpUi};
+use crate::serial::client::{connect as serial_connect_raw, SerialError};
+use crate::serial::SerialTab;
+use crate::service::VaultService;
+use crate::settings::Settings;
+use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
+use crate::ssh::manager::ConnManager;
+use crate::ssh::manager::SshManager;
+use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
+use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
+use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
 use crate::vnc::client::VncEvent;
 use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriVncUi, VncTab};
 
@@ -57,11 +57,11 @@ mod settings;
 mod ssh;
 mod targets;
 mod telnet;
+#[cfg(test)]
+mod test_support;
 mod update;
 mod vault;
 mod vnc;
-#[cfg(test)]
-mod test_support;
 
 pub use audit::*;
 pub use biometric::*;
@@ -518,7 +518,14 @@ mod tests {
 
     #[test]
     fn saves_while_connecting_report_the_problems_the_user_must_decide() {
-        for code in ["vault.upgrade_question", "vault.format4_question", "vault.format5_question", "vault.merge_conflict", "vault.password_changed", "vault.rolled_back"] {
+        for code in [
+            "vault.upgrade_question",
+            "vault.format4_question",
+            "vault.format5_question",
+            "vault.merge_conflict",
+            "vault.password_changed",
+            "vault.rolled_back",
+        ] {
             assert_eq!(kept_change_problem(&CommandError::new(code)), Some((code.to_string(), None)), "{code}");
         }
         let rolled_back = CommandError::from(rm_vault::VaultError::RolledBack { file: 4, mark: 7, other_key: false });

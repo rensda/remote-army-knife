@@ -1,8 +1,8 @@
 //! Fixtures shared by the service tests.
 
 use super::*;
+use rm_vault::Side;
 use std::fs;
-use rm_vault::{Side};
 
 pub(super) struct Fixture {
     pub(super) _dir: tempfile::TempDir,
@@ -158,13 +158,7 @@ pub(super) fn saved(r: CredentialSaveResult) -> String {
 }
 
 pub(super) fn via(cred: &str) -> AuthInput {
-    AuthInput {
-        kind: AuthKind::Credential,
-        password: None,
-        private_key: None,
-        passphrase: None,
-        credential_id: Some(cred.into()),
-    }
+    AuthInput { kind: AuthKind::Credential, password: None, private_key: None, passphrase: None, credential_id: Some(cred.into()) }
 }
 
 pub(super) fn session_via(f: &mut Fixture, name: &str, protocol: Protocol, cred: &str) -> String {

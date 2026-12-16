@@ -54,11 +54,7 @@ impl KdfParams {
 
 /// Derive the 256-bit KEK. The password is NFC-normalised first so the same
 /// visible password gives the same key on every platform.
-pub(crate) fn derive_kek(
-    password: &str,
-    salt: &[u8; 32],
-    p: &KdfParams,
-) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+pub(crate) fn derive_kek(password: &str, salt: &[u8; 32], p: &KdfParams) -> Result<Zeroizing<[u8; 32]>, VaultError> {
     if password.is_empty() {
         return Err(VaultError::EmptyPassword);
     }
@@ -67,13 +63,10 @@ pub(crate) fn derive_kek(
     // copy of the password that Zeroizing cannot wipe).
     let mut normalized = Zeroizing::new(String::with_capacity(password.len() * 3 + 16));
     normalized.extend(password.nfc());
-    let params = Params::new(p.m_cost_kib, p.t_cost, p.p_cost, Some(32))
-        .map_err(|_| VaultError::UnsupportedKdfParams)?;
+    let params = Params::new(p.m_cost_kib, p.t_cost, p.p_cost, Some(32)).map_err(|_| VaultError::UnsupportedKdfParams)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = Zeroizing::new([0u8; 32]);
-    argon
-        .hash_password_into(normalized.as_bytes(), salt, out.as_mut())
-        .map_err(|_| VaultError::UnsupportedKdfParams)?;
+    argon.hash_password_into(normalized.as_bytes(), salt, out.as_mut()).map_err(|_| VaultError::UnsupportedKdfParams)?;
     Ok(out)
 }
 
@@ -107,10 +100,7 @@ mod tests {
 
     #[test]
     fn empty_password_is_rejected() {
-        assert!(matches!(
-            derive_kek("", &[0u8; 32], &KdfParams::MIN),
-            Err(VaultError::EmptyPassword)
-        ));
+        assert!(matches!(derive_kek("", &[0u8; 32], &KdfParams::MIN), Err(VaultError::EmptyPassword)));
     }
 
     #[test]

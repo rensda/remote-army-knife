@@ -287,8 +287,8 @@ impl VaultService {
 mod tests {
     use super::*;
     use crate::service::test_support::*;
-    use std::fs;
     use rm_vault::{ChangeKind, Side};
+    use std::fs;
 
     #[cfg(windows)]
     fn set_readonly(p: &Path, ro: bool) {
@@ -405,7 +405,15 @@ mod tests {
         f.svc.session_save(ssh("db")).unwrap();
         assert_eq!(UnlockedVault::open(&p, "master").unwrap().data.sessions.len(), 2);
         let mut other = UnlockedVault::open(&p, "master").unwrap();
-        other.data.folders.push(Folder { id: Uuid::new_v4(), parent: None, name: "x".into(), modified_ms: 0, modified_by: None, icon: None, color: None });
+        other.data.folders.push(Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "x".into(),
+            modified_ms: 0,
+            modified_by: None,
+            icon: None,
+            color: None,
+        });
         other.save().unwrap();
         assert_eq!(f.svc.session_save(ssh("mail")).unwrap_err().code, "vault.conflict");
         f.svc.vault_reload("master").unwrap();
@@ -640,8 +648,7 @@ mod tests {
         assert!(!f.svc.vault_status().unsaved);
         let v = UnlockedVault::open(&p, "master").unwrap();
         assert_eq!((v.data.sessions.len(), v.data.folders.len()), (1, 1), "the waiting changes are written");
-        let upgraded: Vec<_> =
-            v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
+        let upgraded: Vec<_> = v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
         assert_eq!(upgraded.len(), 1);
         assert_eq!(upgraded[0].who, writer_name());
         // Asked once: the vault is at version 4 now.
@@ -664,8 +671,7 @@ mod tests {
         f.svc.vault_format4_upgrade(true).unwrap();
         assert_eq!(format_version(&p), 5);
         let v = UnlockedVault::open(&p, "master").unwrap();
-        let upgraded: Vec<_> =
-            v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
+        let upgraded: Vec<_> = v.data.audit.iter().filter(|e| e.action == rm_vault::audit::AuditAction::FormatUpgraded).collect();
         assert_eq!(upgraded.len(), 1);
         let version = upgraded[0].fields.iter().find(|x| x.field == "version").unwrap();
         assert_eq!((version.old.as_deref(), version.new.as_deref()), (Some("3"), Some("5")));
@@ -842,7 +848,15 @@ mod tests {
         let p = f.path();
         let id = UnlockedVault::open(&p, "master").unwrap().data.vault_id;
         let backup = f.vault_dir.join("backup.rmvault");
-        let folder = Folder { id: Uuid::new_v4(), parent: None, name: "alt".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+        let folder = Folder {
+            id: Uuid::new_v4(),
+            parent: None,
+            name: "alt".into(),
+            modified_ms: 1,
+            modified_by: None,
+            icon: None,
+            color: None,
+        };
         let data = VaultData { vault_id: id, folders: vec![folder], ..VaultData::default() };
         UnlockedVault::create_at_version(&backup, "master", KdfParams::MIN, data, 3).unwrap();
         f.svc.vault_restore_pick(&backup, "master").unwrap();

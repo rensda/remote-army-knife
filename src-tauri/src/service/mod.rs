@@ -9,22 +9,22 @@ use std::time::Duration;
 use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, AuditPolicy, ChainMark, ChainStatus, PendingEntry};
 use rm_vault::lockfile;
 use rm_vault::{
-    now_ms, Auth, Credential, Folder, KdfParams, MergeConflict, Picks, Protocol, RecordKind, Secret, Session,
-    FileStamp, Floor, NewKey, Refreshed, SaveOutcome, UnlockedVault, Uuid, VaultData, VaultError,
+    now_ms, Auth, Credential, FileStamp, Floor, Folder, KdfParams, MergeConflict, NewKey, Picks, Protocol, RecordKind, Refreshed,
+    SaveOutcome, Secret, Session, UnlockedVault, Uuid, VaultData, VaultError,
 };
 
 use crate::audit_cmd;
 use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
-use crate::vnc::VncParams;
+use crate::settings::{binding_scope, canonical_path, mark_key, Binding, PersonalSession, SecretSource, Settings};
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
-use crate::settings::{binding_scope, canonical_path, mark_key, Binding, PersonalSession, SecretSource, Settings};
 use crate::text::clean_name;
+use crate::vnc::VncParams;
 use rm_vault::SessionOptions;
-use zeroize::Zeroizing;
 use rm_vault::{KnownHost, TrustKind};
+use zeroize::Zeroizing;
 
 mod audit_log;
 mod biometric;
@@ -189,17 +189,24 @@ pub struct TrustKeyQuestion {
 pub enum RefreshOutcome {
     Unchanged,
     /// A colleague's save was taken over; `by` is the last writer, if known.
-    Updated { by: Option<String> },
+    Updated {
+        by: Option<String>,
+    },
     /// The file uses another master password: the user has to enter the new one.
     PasswordChanged,
     /// The file was put back below this PC's high-water mark (`file` < `mark`, or the same
     /// revision with another key). Nothing taken over; the newer state in memory counts as
     /// unsaved until it is written back or the file is back at or above the mark.
-    RolledBack { file: u64, mark: u64 },
+    RolledBack {
+        file: u64,
+        mark: u64,
+    },
     /// The file came back above the mark after a rollback, but the own change made in the
     /// meantime could not be written onto it (`code`, e.g. `vault.merge_conflict`): the
     /// user decides, as after a failed save.
-    SaveProblem { code: String },
+    SaveProblem {
+        code: String,
+    },
 }
 
 pub struct VaultService {
@@ -295,9 +302,7 @@ pub(crate) fn lock_host() -> &'static str {
 }
 
 fn lock_host_from(computer: Option<String>, hostname: Option<String>) -> String {
-    computer
-        .or_else(|| crate::platform::non_empty(hostname))
-        .unwrap_or_else(|| "unknown".into())
+    computer.or_else(|| crate::platform::non_empty(hostname)).unwrap_or_else(|| "unknown".into())
 }
 
 /// What unlocking `path` says about its lock file at `now_ms`. Nothing for no lock, for our
@@ -373,9 +378,7 @@ fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<St
         .map(|(kind, key)| {
             let name = match kind {
                 RecordKind::Folder => data.folders.iter().find(|f| f.id.to_string() == *key).map(|f| f.name.clone()),
-                RecordKind::Credential => {
-                    data.credentials.iter().find(|c| c.id.to_string() == *key).map(|c| c.name.clone())
-                }
+                RecordKind::Credential => data.credentials.iter().find(|c| c.id.to_string() == *key).map(|c| c.name.clone()),
                 RecordKind::Session | RecordKind::KnownHost | RecordKind::AuditPolicy => None,
             };
             name.unwrap_or_else(|| key.clone())
@@ -386,12 +389,7 @@ fn restored_names(data: &VaultData, restored: &[(RecordKind, String)]) -> Vec<St
 /// An edit form showed the record at `base` (`modified_ms`); saving over a newer state, or
 /// over a deletion (`current` = `None`), needs `overwrite`. `current`: `modified_ms` and
 /// `modified_by` now.
-fn form_up_to_date(
-    base: Option<i64>,
-    overwrite: bool,
-    current: Option<(i64, Option<String>)>,
-    code: &str,
-) -> Res<()> {
+fn form_up_to_date(base: Option<i64>, overwrite: bool, current: Option<(i64, Option<String>)>, code: &str) -> Res<()> {
     match (base, current) {
         (None, _) => Ok(()),
         _ if overwrite => Ok(()),
@@ -496,9 +494,9 @@ fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
         AuthKind::None => Auth::None,
         AuthKind::Agent => Auth::Agent,
         // session_save checked that the id names an existing entry
-        AuthKind::Credential => Auth::Credential {
-            id: input.credential_id.as_deref().and_then(|c| Uuid::parse_str(c).ok()).unwrap_or_default(),
-        },
+        AuthKind::Credential => {
+            Auth::Credential { id: input.credential_id.as_deref().and_then(|c| Uuid::parse_str(c).ok()).unwrap_or_default() }
+        }
         AuthKind::Password => {
             let old = match prev {
                 Some(Auth::Password { password }) => Some(password),

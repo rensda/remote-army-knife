@@ -31,7 +31,12 @@ pub fn read_import_file(state: &AppState, path: &Path) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn sessions_import_preview_from(state: &AppState, path: &Path, mode: ImportMode, scope_folder_id: Option<&str>) -> Res<ImportPreviewDto> {
+pub fn sessions_import_preview_from(
+    state: &AppState,
+    path: &Path,
+    mode: ImportMode,
+    scope_folder_id: Option<&str>,
+) -> Res<ImportPreviewDto> {
     let bytes = read_import_file(state, path)?;
     state.svc().sessions_import_preview(path, &bytes, mode, scope_folder_id)
 }
@@ -39,7 +44,12 @@ pub fn sessions_import_preview_from(state: &AppState, path: &Path, mode: ImportM
 /// What importing the session list at `path` would change (plan 13); nothing changes yet.
 /// `scope_folder_id`: the folder a folder export was made of (the file must hold exactly it).
 #[tauri::command(async)]
-pub fn sessions_import_preview(state: State<'_, AppState>, path: PathBuf, mode: ImportMode, scope_folder_id: Option<String>) -> Res<ImportPreviewDto> {
+pub fn sessions_import_preview(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    mode: ImportMode,
+    scope_folder_id: Option<String>,
+) -> Res<ImportPreviewDto> {
     sessions_import_preview_from(&state, &path, mode, scope_folder_id.as_deref())
 }
 
@@ -48,7 +58,8 @@ const IMPORT_DELETE_NAMES: usize = 5;
 
 /// The first [`IMPORT_DELETE_NAMES`] of `names` for a native dialog, "…" for more.
 fn import_names(names: &[String]) -> String {
-    let mut list: Vec<String> = names.iter().take(IMPORT_DELETE_NAMES).map(|s| format!("„{}“", dialog_text(s, DIALOG_NAME_MAX))).collect();
+    let mut list: Vec<String> =
+        names.iter().take(IMPORT_DELETE_NAMES).map(|s| format!("„{}“", dialog_text(s, DIALOG_NAME_MAX))).collect();
     if names.len() > IMPORT_DELETE_NAMES {
         list.push("…".into());
     }
@@ -78,7 +89,13 @@ pub fn import_confirm_question(c: &crate::import::Confirmation) -> String {
 
 /// The user's answer to [`import_confirm_question`] (asked only when `asked` is not
 /// empty): "Abbrechen" is `import.cancelled`, nothing changes. Otherwise the import is applied.
-pub fn import_answer(svc: &mut VaultService, token: &str, bytes: &[u8], asked: &crate::import::Confirmation, confirmed: bool) -> Res<ImportResultDto> {
+pub fn import_answer(
+    svc: &mut VaultService,
+    token: &str,
+    bytes: &[u8],
+    asked: &crate::import::Confirmation,
+    confirmed: bool,
+) -> Res<ImportResultDto> {
     if !asked.is_empty() && !confirmed {
         return Err(CommandError::new("import.cancelled"));
     }
@@ -103,7 +120,8 @@ pub async fn sessions_import_apply(app: AppHandle, window: tauri::Window, token:
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;
-    let confirmed = asked.is_empty() || native_confirm(&app, Some(&window), import_confirm_question(&asked), "Importieren", "Abbrechen").await;
+    let confirmed =
+        asked.is_empty() || native_confirm(&app, Some(&window), import_confirm_question(&asked), "Importieren", "Abbrechen").await;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();

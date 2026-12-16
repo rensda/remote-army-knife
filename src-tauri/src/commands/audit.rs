@@ -7,7 +7,10 @@ use super::*;
 pub fn audit_acknowledge_question(warning: &AuditWarningDto) -> String {
     let seq = warning.seq;
     let (de, en) = if warning.kind == "broken" {
-        (format!("Das Änderungsprotokoll ist ab Eintrag Nr. {seq} verändert."), format!("The change log was altered from entry no. {seq} on."))
+        (
+            format!("Das Änderungsprotokoll ist ab Eintrag Nr. {seq} verändert."),
+            format!("The change log was altered from entry no. {seq} on."),
+        )
     } else {
         (
             format!("Der zuletzt gesehene Eintrag Nr. {seq} fehlt im Änderungsprotokoll oder wurde verändert."),
@@ -114,13 +117,26 @@ pub fn policy_answer(svc: &mut VaultService, max_age_days: u32, max_entries: u32
 /// once more with the new plan and a new question; a second change is returned. The change is
 /// logged and saved like any other.
 #[tauri::command]
-pub async fn audit_policy_set(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, max_age_days: u32, max_entries: u32) -> Res<()> {
+pub async fn audit_policy_set(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    max_age_days: u32,
+    max_entries: u32,
+) -> Res<()> {
     let mut retried = false;
     loop {
         let plan = state.svc().audit_policy_plan(max_age_days, max_entries)?;
         let confirmed = match plan {
             Some(going) => {
-                native_confirm(&app, Some(&window), crate::audit_cmd::policy_question(going, max_age_days, max_entries), "Verkürzen", "Abbrechen").await
+                native_confirm(
+                    &app,
+                    Some(&window),
+                    crate::audit_cmd::policy_question(going, max_age_days, max_entries),
+                    "Verkürzen",
+                    "Abbrechen",
+                )
+                .await
             }
             None => true,
         };
@@ -289,7 +305,10 @@ mod audit_command_tests {
         assert_eq!(svc.audit_policy_plan(730, 50_000).unwrap(), None);
         assert_eq!(svc.audit_policy_plan(1000, 60_000).unwrap(), None);
         // Lowering names how many entries would go now (none yet).
-        assert!(crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 Einträge") && crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 entries"));
+        assert!(
+            crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 Einträge")
+                && crate::audit_cmd::policy_question(7, 365, 50_000).contains("7 entries")
+        );
         assert_eq!(svc.audit_policy_plan(365, 50_000).unwrap(), Some(0));
         let file_before = std::fs::read(&path).unwrap();
         assert_eq!(policy_answer(&mut svc, 365, 50_000, Some(0), false).unwrap_err().code, "audit.cancelled");

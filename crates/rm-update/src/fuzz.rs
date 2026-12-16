@@ -6,9 +6,7 @@ use std::hint::black_box;
 
 use ed25519_dalek::SigningKey;
 
-use crate::{
-    msi_lang, parse_tag, select_file, sign_manifest, verify_manifest, Arch, Platform, FORMAT,
-};
+use crate::{msi_lang, parse_tag, select_file, sign_manifest, verify_manifest, Arch, Platform, FORMAT};
 
 /// Seed of the fixed fuzzing key; its public half is the only key the signed path accepts.
 const SEED: [u8; 32] = [0x5a; 32];
@@ -37,22 +35,12 @@ pub fn manifest(data: &[u8]) {
         .unwrap_or_else(|| "v1.0.1".to_owned());
     let _ = black_box(parse_tag(&tag));
     // With and without the newline the signing tool writes.
-    let _ = black_box(verify_manifest(
-        data,
-        format!("{sig}\n").as_bytes(),
-        &keys,
-        &tag,
-        &RUNNING,
-    ));
+    let _ = black_box(verify_manifest(data, format!("{sig}\n").as_bytes(), &keys, &tag, &RUNNING));
     let Ok(m) = verify_manifest(data, sig.as_bytes(), &keys, &tag, &RUNNING) else {
         return;
     };
     assert!(m.format >= FORMAT, "accepted an old format");
-    for platform in [
-        Platform::WindowsInstalled,
-        Platform::WindowsPortable,
-        Platform::Macos,
-    ] {
+    for platform in [Platform::WindowsInstalled, Platform::WindowsPortable, Platform::Macos] {
         for native in [Arch::X64, Arch::Arm64, Arch::Unknown] {
             for lang in ["de-DE", "en", "", "\u{fe0f}x_Y"] {
                 let Some(f) = select_file(&m, platform, native, lang) else {
@@ -98,21 +86,13 @@ pub fn seeds_manifest() -> Vec<Vec<u8>> {
         crate::PRODUCT,
         files.join(",\n    ")
     );
-    let minimal = format!(
-        r#"{{"format":2,"product":"{}","version":"1.0.1","released":"","notes":""}}"#,
-        crate::PRODUCT
-    );
+    let minimal = format!(r#"{{"format":2,"product":"{}","version":"1.0.1","released":"","notes":""}}"#, crate::PRODUCT);
     let future = format!(
         r#"{{"format":3,"product":"{}","version":"2.0.0","released":"2027-01-01","notes":"n","files":[{{"name":"x","kind":"linux-appimage","arch":"riscv64","size":1,"sha256":"00","extra":[1,{{"a":null}}]}}],"new":true}}"#,
         crate::PRODUCT
     );
     let sig = sign_manifest(full.as_bytes(), &SigningKey::from_bytes(&SEED)) + "\n";
-    vec![
-        full.into_bytes(),
-        minimal.into_bytes(),
-        future.into_bytes(),
-        sig.into_bytes(),
-    ]
+    vec![full.into_bytes(), minimal.into_bytes(), future.into_bytes(), sig.into_bytes()]
 }
 
 #[cfg(test)]
@@ -126,8 +106,7 @@ mod tests {
         let seeds = seeds_manifest();
         for (seed, tag) in seeds.iter().zip(["v1.9.0", "v1.0.1", "v2.0.0"]) {
             let sig = sign_manifest(seed, &key);
-            let m = verify_manifest(seed, sig.as_bytes(), &keys, tag, &RUNNING)
-                .expect("seed is accepted");
+            let m = verify_manifest(seed, sig.as_bytes(), &keys, tag, &RUNNING).expect("seed is accepted");
             let _ = m;
         }
         let m = verify_manifest(&seeds[0], &seeds[3], &keys, "v1.9.0", &RUNNING).unwrap();

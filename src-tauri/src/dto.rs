@@ -3,8 +3,8 @@
 //! secrets typed by the user wipe them on drop and have no `Debug`.
 
 use rm_vault::{
-    ChangeKind, Charset, MergeConflict, Protocol, RdpResolution, RecordKind, SessionOptions, Side, TerminalTheme,
-    VaultError, VncQuality,
+    ChangeKind, Charset, MergeConflict, Protocol, RdpResolution, RecordKind, SessionOptions, Side, TerminalTheme, VaultError,
+    VncQuality,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -398,9 +398,14 @@ impl Drop for CredentialInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CredentialSaveResult {
-    Saved { id: String },
+    Saved {
+        id: String,
+    },
     /// Not saved: entry `name` already has this username and password.
-    Duplicate { id: String, name: String },
+    Duplicate {
+        id: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -653,12 +658,9 @@ impl From<&VaultError> for CommandError {
     fn from(e: &VaultError) -> Self {
         match e {
             VaultError::Busy { holder } => CommandError::with_who(e.code(), Some(holder.clone())),
-            VaultError::RolledBack { file, mark, other_key } => CommandError {
-                file: Some(*file),
-                mark: Some(*mark),
-                other_key: Some(*other_key),
-                ..CommandError::new(e.code())
-            },
+            VaultError::RolledBack { file, mark, other_key } => {
+                CommandError { file: Some(*file), mark: Some(*mark), other_key: Some(*other_key), ..CommandError::new(e.code()) }
+            }
             _ => CommandError::new(e.code()),
         }
     }

@@ -234,9 +234,15 @@ pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> boo
 
 /// Unlock step 1, under the service lock: everything that can be told without a prompt.
 enum Prepared {
-    Ready { record: Enrollment, blob: Blob },
+    Ready {
+        record: Enrollment,
+        blob: Blob,
+    },
     /// The enrolment no longer fits and was taken out of the settings: clean up, then `code`.
-    Gone { gone: Vec<Enrollment>, code: &'static str },
+    Gone {
+        gone: Vec<Enrollment>,
+        code: &'static str,
+    },
 }
 
 fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> {
@@ -263,9 +269,7 @@ fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> 
         return Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.stale" });
     }
     let blob = fs::read(blob_path(&s.biometric_dir(), &record.id)).ok().and_then(|b| Blob::parse(&b).ok());
-    let fits = |b: &Blob| {
-        Some(b.id) == unhex::<16>(&record.id) && b.key == file.key && b.method == record.method
-    };
+    let fits = |b: &Blob| Some(b.id) == unhex::<16>(&record.id) && b.key == file.key && b.method == record.method;
     match blob {
         Some(b) if fits(&b) => Ok(Prepared::Ready { record, blob: b }),
         // Missing, damaged, or another enrolment's: it cannot work.

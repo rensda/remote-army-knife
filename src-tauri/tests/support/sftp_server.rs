@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode,
-    Version,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode, Version,
 };
 
 use super::vfs::{Meta, VErr, Vfs};
@@ -170,10 +169,7 @@ impl russh_sftp::server::Handler for SftpHandler {
             return Err(StatusCode::Eof);
         }
         *sent = true;
-        let files = entries
-            .iter()
-            .map(|(n, m)| File { filename: n.clone(), longname: n.clone(), attrs: attrs(m) })
-            .collect();
+        let files = entries.iter().map(|(n, m)| File { filename: n.clone(), longname: n.clone(), attrs: attrs(m) }).collect();
         Ok(Name { id, files })
     }
 

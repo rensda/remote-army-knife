@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use remote_manager_lib::hostkeys;
 use remote_manager_lib::ssh::client::{
-    connect, establish, ConnectParams, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason,
-    HostKeyQuestion, SshError, SshUi,
+    connect, establish, ConnectParams, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion,
+    SshError, SshUi,
 };
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
 use support::*;
@@ -37,10 +37,8 @@ impl TestUi {
         Arc::new(TestUi { trust: true, ..Default::default() })
     }
     fn with_replies(replies: Vec<Option<&str>>, save: bool) -> Arc<Self> {
-        let q = replies
-            .into_iter()
-            .map(|r| r.map(|v| CredentialReply { values: vec![Zeroizing::new(v.to_string())], save }))
-            .collect();
+        let q =
+            replies.into_iter().map(|r| r.map(|v| CredentialReply { values: vec![Zeroizing::new(v.to_string())], save })).collect();
         Arc::new(TestUi { trust: true, replies: Mutex::new(q), ..Default::default() })
     }
     fn out(&self) -> Vec<u8> {
@@ -349,12 +347,9 @@ async fn closing_during_prompt_aborts_connect() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unreachable_host() {
     let port = closed_port().await;
-    let r = tokio::time::timeout(
-        Duration::from_secs(10),
-        connect(params(port, password(PASSWORD)), vec![], TestUi::trusting()),
-    )
-    .await
-    .expect("connect hung");
+    let r = tokio::time::timeout(Duration::from_secs(10), connect(params(port, password(PASSWORD)), vec![], TestUi::trusting()))
+        .await
+        .expect("connect hung");
     assert!(matches!(r, Err(SshError::Unreachable(_))), "{:?}", r.err());
 }
 

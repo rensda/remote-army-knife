@@ -80,7 +80,9 @@ pub fn vnc_connect(
         tab_id.clone(),
         async move {
             let opened = match params.tunnel.clone() {
-                None => vnc_open(crate::vnc::client::tcp_factory(params.host.clone(), params.port), &params, ui.clone(), frames).await,
+                None => {
+                    vnc_open(crate::vnc::client::tcp_factory(params.host.clone(), params.port), &params, ui.clone(), frames).await
+                }
                 Some(ssh) => {
                     let ssh_ui = Arc::new(TauriSshUi {
                         app: app.clone(),
@@ -96,8 +98,7 @@ pub fn vnc_connect(
                     let known_app = app.clone();
                     let known: crate::vnc::tunnel::KnownHosts =
                         Arc::new(move || known_app.state::<AppState>().svc().known_hosts_raw().unwrap_or_default());
-                    let factory =
-                        crate::vnc::tunnel::tunnel_factory(
+                    let factory = crate::vnc::tunnel::tunnel_factory(
                         ssh,
                         known,
                         ssh_ui,

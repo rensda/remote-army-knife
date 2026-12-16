@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
+use rm_vault::KnownHost;
 use russh::client::Msg;
 use russh::ChannelStream;
-use rm_vault::KnownHost;
 
 use super::client::{BoxFut, KeepAlive, VncError};
 use crate::ssh::client::{establish, ConnectParams, Established, SshUi};

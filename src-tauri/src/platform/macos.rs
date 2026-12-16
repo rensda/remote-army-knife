@@ -12,8 +12,8 @@ use objc2::runtime::NSObject;
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification};
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior,
-    NSOperationQueue, NSString,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior, NSOperationQueue,
+    NSString,
 };
 
 use super::PlatformEvent;
@@ -95,9 +95,8 @@ fn observe(center: &NSNotificationCenter, name: &NSString, tx: Sender<PlatformEv
     });
     // SAFETY: no sender object filter; the main queue is always valid; the block only
     // captures a `Sender`, which is `Send`, so running it on the main thread is fine.
-    let token = unsafe {
-        center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&NSOperationQueue::mainQueue()), &block)
-    };
+    let token =
+        unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&NSOperationQueue::mainQueue()), &block) };
     // The observer must live for the whole app: dropping the token would let the center
     // forget the block and the vault would no longer lock on these events.
     std::mem::forget(token);
@@ -143,11 +142,7 @@ pub fn current_input_source_id() -> Option<String> {
             return None;
         }
         let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
-        let id = if value.is_null() {
-            None
-        } else {
-            Some(CFString::wrap_under_get_rule(value as CFStringRef).to_string())
-        };
+        let id = if value.is_null() { None } else { Some(CFString::wrap_under_get_rule(value as CFStringRef).to_string()) };
         CFRelease(source);
         id
     }

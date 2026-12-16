@@ -137,10 +137,8 @@ fn match_by_path_and_name_without_id() {
     let sub = f.folder(Some(&k), "Wien");
     let s = f.session(Some(&sub), "core-sw01", "10.0.0.1", auth(AuthKind::None));
     let other = f.session(None, "core-sw01", "10.9.9.9", auth(AuthKind::None));
-    let xml = doc(
-        "  <folder name=\"Kunden\">\n    <folder name=\"Wien\">\n      \
-         <session name=\"core-sw01\" protocol=\"ssh\" host=\"10.0.0.2\" user=\"admin\"/>\n    </folder>\n  </folder>\n",
-    );
+    let xml = doc("  <folder name=\"Kunden\">\n    <folder name=\"Wien\">\n      \
+         <session name=\"core-sw01\" protocol=\"ssh\" host=\"10.0.0.2\" user=\"admin\"/>\n    </folder>\n  </folder>\n");
     let p = f.preview(&xml, ImportMode::Merge, None);
     assert_eq!((p.created, p.changed), (0, 1), "{p:?}");
     assert_eq!(p.changes[0].fields, ["host"]);
@@ -171,14 +169,17 @@ fn ambiguous_path_name_creates_new() {
 fn missing_auth_keeps_stored_password() {
     let mut f = fx();
     let s = f.session(None, "fw01", "10.1.0.254", pw("geheim"));
-    let xml = doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" notes=\"neu\"/>\n"));
+    let xml =
+        doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" notes=\"neu\"/>\n"));
     let p = f.preview(&xml, ImportMode::Merge, None);
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     assert_eq!(p.changes[0].fields, ["notes"]);
     f.import(&xml, ImportMode::Merge, None);
     assert_eq!(f.svc.reveal_secret(&s, SecretField::Password).unwrap().expose(), "geheim");
     // auth="password" on a session that has one keeps it as well
-    let xml = doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" auth=\"password\"/>\n"));
+    let xml = doc(&format!(
+        "  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" auth=\"password\"/>\n"
+    ));
     f.import(&xml, ImportMode::Merge, None);
     assert_eq!(f.svc.reveal_secret(&s, SecretField::Password).unwrap().expose(), "geheim");
     assert_eq!(f.svc.session_get(&s).unwrap().notes, "", "a missing notes attribute means empty");
@@ -188,7 +189,8 @@ fn missing_auth_keeps_stored_password() {
 fn auth_none_removes_password_with_warning() {
     let mut f = fx();
     let s = f.session(None, "fw01", "10.1.0.254", pw("geheim"));
-    let xml = doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" auth=\"none\"/>\n"));
+    let xml =
+        doc(&format!("  <session id=\"{s}\" name=\"fw01\" protocol=\"ssh\" host=\"10.1.0.254\" user=\"admin\" auth=\"none\"/>\n"));
     let p = f.preview(&xml, ImportMode::Merge, None);
     assert_eq!(keys(&p.warnings), [(3, "import.warning.password_removed")]);
     assert_eq!(p.warnings[0].detail, "fw01");
@@ -288,7 +290,9 @@ fn sync_mode_deletes_only_inside_scope() {
     }
     assert!(f.folder_named("Leer").is_none() && f.folder_named("Scope").is_some() && f.folder_named("Other").is_some());
     // The whole tree: what the file lacks goes.
-    let xml = doc(&format!("  <folder id=\"{s}\" name=\"Scope\"/>\n  <session name=\"d\" protocol=\"ssh\" host=\"d.example\" user=\"admin\"/>\n"));
+    let xml = doc(&format!(
+        "  <folder id=\"{s}\" name=\"Scope\"/>\n  <session name=\"d\" protocol=\"ssh\" host=\"d.example\" user=\"admin\"/>\n"
+    ));
     let p = f.preview(&xml, ImportMode::Sync, None);
     let mut deleted = p.deleted.clone();
     deleted.sort();
@@ -399,7 +403,9 @@ fn import_writes_entries_with_note_and_summary() {
     assert_eq!(fields, [("created", Some("2")), ("changed", Some("1")), ("deleted", Some("1"))]);
     assert_eq!(summary[0].note.as_deref(), Some("import"));
     let entry = |action: AuditAction, record: &str| {
-        log.iter().find(|e| e.action == action && e.record.as_deref() == Some(record)).unwrap_or_else(|| panic!("{action:?} {record}"))
+        log.iter()
+            .find(|e| e.action == action && e.record.as_deref() == Some(record))
+            .unwrap_or_else(|| panic!("{action:?} {record}"))
     };
     assert_eq!(entry(AuditAction::Deleted, &gone).note.as_deref(), Some("import"));
     assert_eq!(entry(AuditAction::Changed, &kept).note.as_deref(), Some("import"));
@@ -599,7 +605,10 @@ fn edit_while_import_waits_is_not_labeled_import() {
     let xml = doc("  <session name=\"imported\" protocol=\"ssh\" host=\"i.example\"/>\n");
     let p = f.preview(&xml, ImportMode::Merge, None);
     // the import's save waits for the format-4 answer
-    assert_eq!(f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code, "vault.format4_question");
+    assert_eq!(
+        f.svc.sessions_import_apply(&p.token, xml.as_bytes(), &Default::default()).unwrap_err().code,
+        "vault.format4_question"
+    );
     // meanwhile a change by hand, which waits as well
     assert_eq!(f.svc.session_save(editor_input("hand", "h.example")).unwrap_err().code, "vault.format4_question");
     f.svc.vault_format4_upgrade(true).unwrap();
