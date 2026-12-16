@@ -159,7 +159,7 @@ name = "macos_session_watcher"
 harness = false
 
 [features]
-# Fuzz entry points (src/fuzz.rs, rm_vault::fuzz) for cargo-fuzz and tests/fuzz_smoke.rs.
-fuzzing = ["rm-vault/fuzzing"]
+# Fuzz entry points (src/fuzz.rs, rm_vault::fuzz, rm_update::fuzz) for cargo-fuzz and tests/fuzz_smoke.rs.
+fuzzing = ["rm-vault/fuzzing", "rm-update/fuzzing"]
 # Test builds only: the test signing keys and a local http update server on 127.0.0.1.
 update-test = ["rm-update/update-test"]

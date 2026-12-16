@@ -29,7 +29,7 @@ use ironrdp_connector::{
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_tokio::{Framed, FramedRead, FramedWrite, NetworkClient as _};
 use rm_vault::Protocol;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long the KDC may take to accept a TCP connection before RAK uses NTLM.
@@ -176,18 +176,24 @@ async fn exchange(host: &str, port: u16, data: &[u8]) -> std::io::Result<Vec<u8>
     }
     let mut s = stream.ok_or_else(|| Error::new(ErrorKind::ConnectionRefused, "KDC not reachable"))?;
     s.write_all(data).await?;
-    let len = s.read_u32().await? as usize;
+    read_reply(&mut s).await
+}
+
+/// One KDC reply: a 4-byte big-endian length and at most [`MAX_KDC_REPLY`] bytes. Returned with
+/// its length prefix, as sspi expects.
+pub(crate) async fn read_reply<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<Vec<u8>> {
+    let len = r.read_u32().await? as usize;
     if len > MAX_KDC_REPLY {
-        return Err(Error::new(ErrorKind::InvalidData, "KDC reply too large"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "KDC reply too large"));
     }
     let mut reply = vec![0u8; 4 + len];
     reply[..4].copy_from_slice(&(len as u32).to_be_bytes());
-    s.read_exact(&mut reply[4..]).await?;
+    r.read_exact(&mut reply[4..]).await?;
     Ok(reply)
 }
 
 /// A KRB-ERROR that refuses the user, as the login error Windows reports for it.
-fn rejection(reply: &[u8]) -> Option<ConnectorError> {
+pub(crate) fn rejection(reply: &[u8]) -> Option<ConnectorError> {
     let e: picky_krb::messages::KrbError = picky_asn1_der::from_bytes(reply).ok()?;
     let (kind, status, text) = match e.0.error_code.0 {
         KDC_ERR_PREAUTH_FAILED => (sspi::ErrorKind::LogonDenied, NStatusCode::WRONG_PASSWORD, "KDC: wrong password"),
@@ -339,6 +345,29 @@ impl ironrdp_pdu::PduHint for EarlyUserAuthHint {
     }
 }
 
+/// DER of a KRB-ERROR (RFC 4120 5.9.1) with `code`, for tests and fuzz seeds.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn krb_error(code: u8) -> Vec<u8> {
+    fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        assert!(body.len() < 128);
+        let mut v = vec![tag, body.len() as u8];
+        v.extend_from_slice(body);
+        v
+    }
+    let int = |n: u8| tlv(0x02, &[n]);
+    let gs = |s: &str| tlv(0x1b, s.as_bytes());
+    let mut seq = Vec::new();
+    seq.extend(tlv(0xa0, &int(5)));
+    seq.extend(tlv(0xa1, &int(30)));
+    seq.extend(tlv(0xa4, &tlv(0x18, b"20261202120000Z")));
+    seq.extend(tlv(0xa5, &int(0)));
+    seq.extend(tlv(0xa6, &int(code)));
+    seq.extend(tlv(0xa9, &gs("CORP")));
+    let names = tlv(0x30, &[gs("krbtgt"), gs("CORP")].concat());
+    seq.extend(tlv(0xaa, &tlv(0x30, &[tlv(0xa0, &int(2)), tlv(0xa1, &names)].concat())));
+    tlv(0x7e, &tlv(0x30, &seq))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,28 +452,6 @@ mod tests {
             plan_auth("CORP\\rene", "host.corp", Protocol::Rdp, Some(&format!("  localhost:{port} "))).await,
             AuthPlan::Kerberos { .. }
         ));
-    }
-
-    /// DER of a KRB-ERROR (RFC 4120 5.9.1) with `code`.
-    fn krb_error(code: u8) -> Vec<u8> {
-        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-            assert!(body.len() < 128);
-            let mut v = vec![tag, body.len() as u8];
-            v.extend_from_slice(body);
-            v
-        }
-        let int = |n: u8| tlv(0x02, &[n]);
-        let gs = |s: &str| tlv(0x1b, s.as_bytes());
-        let mut seq = Vec::new();
-        seq.extend(tlv(0xa0, &int(5)));
-        seq.extend(tlv(0xa1, &int(30)));
-        seq.extend(tlv(0xa4, &tlv(0x18, b"20261202120000Z")));
-        seq.extend(tlv(0xa5, &int(0)));
-        seq.extend(tlv(0xa6, &int(code)));
-        seq.extend(tlv(0xa9, &gs("CORP")));
-        let names = tlv(0x30, &[gs("krbtgt"), gs("CORP")].concat());
-        seq.extend(tlv(0xaa, &tlv(0x30, &[tlv(0xa0, &int(2)), tlv(0xa1, &names)].concat())));
-        tlv(0x7e, &tlv(0x30, &seq))
     }
 
     /// A KDC that reads one length-prefixed request per connection and answers `reply`.

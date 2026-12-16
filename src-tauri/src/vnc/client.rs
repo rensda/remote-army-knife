@@ -23,7 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
 use zeroize::Zeroizing;
 
-use super::ard::{ard_response, SysRng};
+use super::ard::{ard_response, parse_params as parse_ard_params, SysRng};
 use super::auth::vnc_response;
 use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
@@ -36,8 +36,6 @@ pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Version, security and ServerInit, without the time the user needs for a password.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_AUTH_FAILURES: u32 = 3;
-/// Largest Diffie-Hellman key (bytes) accepted for the Apple sign-in; macOS uses 128.
-const MAX_ARD_KEY: usize = 1024;
 /// Largest compressed ZRLE rectangle.
 pub const MAX_ZRLE: usize = 64 << 20;
 
@@ -248,15 +246,8 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         }
         Auth::Ard(user) => {
             let Some(pw) = password else { return Ok(Attempt::NeedPassword { ard: true }) };
-            let head = rd.exact(4).await?;
-            let key_len = u16::from_be_bytes([head[2], head[3]]) as usize;
-            if key_len == 0 || key_len > MAX_ARD_KEY {
-                return Err(VncError::Protocol("ard key length".into()));
-            }
-            let generator = head[..2].to_vec();
-            let prime = rd.exact(key_len).await?;
-            let server_pub = rd.exact(key_len).await?;
-            let (cipher, client_pub) = ard_response(&generator, &prime, &server_pub, user, pw, &mut SysRng)
+            let p = rd.parse(parse_ard_params).await?;
+            let (cipher, client_pub) = ard_response(&p.generator, &p.prime, &p.server_pub, user, pw, &mut SysRng)
                 .map_err(|e| VncError::Protocol(format!("ard: {e:?}")))?;
             let cipher = Zeroizing::new(cipher);
             w.write_all(&cipher).await?;
