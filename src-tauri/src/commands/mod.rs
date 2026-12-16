@@ -44,6 +44,7 @@ use crate::vnc::client::VncEvent;
 use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriVncUi, VncTab};
 
 mod audit;
+mod biometric;
 mod credentials;
 mod files;
 mod import;
@@ -56,12 +57,14 @@ mod settings;
 mod ssh;
 mod targets;
 mod telnet;
+mod update;
 mod vault;
 mod vnc;
 #[cfg(test)]
 mod test_support;
 
 pub use audit::*;
+pub use biometric::*;
 pub use credentials::*;
 pub use files::*;
 pub use import::*;
@@ -74,6 +77,7 @@ pub use settings::*;
 pub use ssh::*;
 pub use targets::*;
 pub use telnet::*;
+pub use update::*;
 pub use vault::*;
 pub use vnc::*;
 
@@ -485,127 +489,6 @@ fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
     Ok(())
 }
 
-/// Ask GitHub for a newer, signed release and remember the verified result for the
-/// installation. `manual == false` (start check) reports failures as "up to date". Never
-/// fails: errors are a status of the result.
-#[tauri::command]
-pub async fn update_check(state: State<'_, AppState>, manual: bool) -> Res<crate::update::UpdateCheck> {
-    let result = match crate::update::net::HttpFetch::new() {
-        Ok(fetch) => crate::update::run_check(&state, &fetch, manual).await,
-        Err(_) => crate::update::for_caller(
-            crate::update::UpdateCheck {
-                status: crate::update::CheckStatus::Error,
-                current: crate::update::running_version().to_string(),
-                version: None,
-                released: None,
-                notes: None,
-                action: None,
-                file: None,
-            },
-            manual,
-        ),
-    };
-    Ok(result)
-}
-
-/// The app side of [`crate::update::install::run_install`].
-struct TauriInstallHost {
-    app: AppHandle,
-    /// Bytes at the last `update-progress` event (events at most every 256 KiB).
-    reported: std::sync::atomic::AtomicU64,
-}
-
-#[derive(Clone, Serialize)]
-struct UpdateProgress {
-    received: u64,
-    total: u64,
-}
-
-#[async_trait::async_trait]
-impl crate::update::install::InstallHost for TauriInstallHost {
-    async fn confirm(&self, text: String) -> bool {
-        use crate::update::install::{BUTTON_CANCEL, BUTTON_INSTALL};
-        native_confirm(&self.app, None, text, BUTTON_INSTALL, BUTTON_CANCEL).await
-    }
-
-    fn progress(&self, received: u64, total: u64) {
-        use std::sync::atomic::Ordering;
-        const STEP: u64 = 256 * 1024;
-        let last = self.reported.load(Ordering::Relaxed);
-        if received == total || received >= last + STEP {
-            self.reported.store(received, Ordering::Relaxed);
-            let _ = self.app.emit(crate::update::install::EVENT_PROGRESS, UpdateProgress { received, total });
-        }
-    }
-
-    fn exit(&self) {
-        // `RunEvent::Exit` closes every connection and locks the vault (again).
-        self.app.exit(0);
-    }
-}
-
-/// Install the verified release remembered by `update_check`: native question, download
-/// and check, start the installer, lock the vault, quit. No arguments: the UI names no URL
-/// and no path.
-#[tauri::command]
-pub async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
-    let fetch = crate::update::net::HttpFetch::new().map_err(|_| CommandError::new("update.download_failed"))?;
-    let host = TauriInstallHost { app, reported: Default::default() };
-    let launch = crate::update::install::SystemLaunch;
-    crate::update::install::run_install(&state, &fetch, &launch, &host, &std::env::temp_dir()).await?;
-    Ok(())
-}
-
-/// Stop a running update download; the partial file is deleted.
-#[tauri::command]
-pub fn update_cancel(state: State<'_, AppState>) -> Res<()> {
-    crate::update::install::cancel(&state);
-    Ok(())
-}
-
-/// Open the remembered release page (only on `https://github.com`).
-#[tauri::command]
-pub fn update_open_page(state: State<'_, AppState>) -> Res<()> {
-    let checked = state.update.lock().unwrap_or_else(|e| e.into_inner()).checked.clone();
-    crate::update::install::open_page(checked.as_ref(), &crate::update::install::SystemLaunch)?;
-    Ok(())
-}
-
-/// Open a link for the page, which has no opener permission of its own (plan 16). `true`: opened.
-/// An OSC 8 link from the terminal is always asked about first, natively.
-#[tauri::command]
-pub async fn link_open(app: AppHandle, window: tauri::Window, kind: crate::links::LinkKind, url: Option<String>) -> Res<bool> {
-    use crate::links::{check_terminal_url, feature_request_mailto, osc8_link_question, LinkKind, SUPPORT_URL};
-    let target = match kind {
-        LinkKind::Support => SUPPORT_URL.to_string(),
-        LinkKind::FeatureRequest => feature_request_mailto(env!("CARGO_PKG_VERSION")),
-        LinkKind::Terminal | LinkKind::TerminalOsc8 => {
-            let checked = check_terminal_url(&url.ok_or_else(CommandError::invalid)?)?;
-            if kind.asks_first()
-                && !native_confirm(&app, Some(&window), osc8_link_question(&checked), "Öffnen", "Abbrechen").await
-            {
-                return Ok(false);
-            }
-            checked.to_string()
-        }
-    };
-    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|_| CommandError::new("unknown"))?;
-    Ok(true)
-}
-
-/// Build facts for the UI.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildInfo {
-    /// A test build (`update-test`: local update server, test keys).
-    pub test_build: bool,
-}
-
-#[tauri::command]
-pub fn build_info() -> Res<BuildInfo> {
-    Ok(BuildInfo { test_build: cfg!(feature = "update-test") })
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickTargetDto {
@@ -620,74 +503,6 @@ fn not_connected() -> CommandError {
 
 fn main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("main")
-}
-
-/// Whether Windows Hello or Touch ID can be offered here, and whether the vault file at
-/// `path` (the open vault without one) is enrolled on this PC.
-#[tauri::command(async)]
-pub fn biometric_status(
-    state: State<'_, AppState>,
-    bio: State<'_, crate::biometric::Biometric>,
-    path: Option<PathBuf>,
-) -> Res<crate::biometric::flow::BiometricStatus> {
-    if let Some(p) = &path {
-        state.check_path("open", p)?;
-    }
-    Ok(crate::biometric::flow::status(&state.svc, bio.provider.as_ref(), path.as_deref()))
-}
-
-/// Turn biometric unlock on for the open vault. `password`: its master password, checked
-/// by the core. `lang`: the UI language, picks one of the core's fixed prompt texts.
-#[tauri::command]
-pub async fn biometric_enable(app: AppHandle, password: String, lang: String) -> Res<()> {
-    let password = Zeroizing::new(password);
-    // Argon2 and the system prompt: off the async workers, never under the service lock.
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let bio = app.state::<crate::biometric::Biometric>();
-        crate::biometric::flow::enroll(&state.svc, bio.provider.as_ref(), &password, &lang)
-    })
-    .await
-    .map_err(|_| CommandError::new("vault.io"))?
-}
-
-/// Turn biometric unlock off for the open vault (no password: it only removes a way in).
-#[tauri::command(async)]
-pub fn biometric_disable(state: State<'_, AppState>, bio: State<'_, crate::biometric::Biometric>) -> Res<()> {
-    crate::biometric::flow::disable(&state.svc, bio.provider.as_ref())
-}
-
-/// Unlock the vault file at `path` with Windows Hello or Touch ID: the same open path as
-/// `vault_open` after the prompt.
-#[tauri::command]
-pub async fn biometric_unlock(app: AppHandle, path: PathBuf, lang: String) -> Res<OpenResult> {
-    app.state::<AppState>().check_path("open", &path)?;
-    let handle = app.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        let bio = handle.state::<crate::biometric::Biometric>();
-        // As `open_vault`: the previous vault's secrets go, and the unlock gate is held for the open.
-        let before_open = || {
-            state.forget_vault_secrets();
-            state.gate()
-        };
-        let r = crate::biometric::flow::unlock(&state.svc, bio.provider.as_ref(), &path, &lang, before_open);
-        state.touch();
-        r
-    })
-    .await
-    .map_err(|_| CommandError::new("vault.io"))?;
-    if r.is_ok() {
-        let _ = app.emit("vault-unlocked", ());
-    }
-    r
-}
-
-/// The open vault's key changed (own password change, a colleague's taken over): an
-/// enrolment made for the earlier key goes at once (spec 21).
-fn biometric_after_key_change(app: &AppHandle, state: &AppState) {
-    let bio = app.state::<crate::biometric::Biometric>();
-    crate::biometric::flow::drop_stale(&state.svc, bio.provider.as_ref());
 }
 
 #[cfg(test)]
