@@ -22,6 +22,8 @@ pub mod flow;
 #[cfg(any(windows, test))]
 mod rsa_check;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -163,7 +165,9 @@ impl Biometric {
     pub fn platform() -> Biometric {
         #[cfg(windows)]
         let provider: Box<dyn BiometricProvider> = Box::new(windows::WindowsHello);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let provider: Box<dyn BiometricProvider> = Box::new(macos::TouchId);
+        #[cfg(not(any(windows, target_os = "macos")))]
         let provider: Box<dyn BiometricProvider> = Box::new(Unsupported);
         Biometric { provider }
     }
