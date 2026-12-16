@@ -469,12 +469,6 @@
     "paste": "Coller"
   },
   "hostkey": {
-    "title_unknown": "Serveur inconnu",
-    "text_unknown": "L’identité de {{host}}:{{port}} ne peut pas encore être vérifiée. Comparez l’empreinte avec celle fournie par l’administrateur du serveur avant de continuer.",
-    "other_known": "Une clé d’un autre type est déjà connue pour ce serveur.",
-    "algorithm": "Type de clé",
-    "fingerprint": "Empreinte",
-    "trust": "Faire confiance et se connecter",
     "title_changed": "Attention : la clé du serveur a changé",
     "text_changed": "La clé de {{host}}:{{port}} diffère de celle enregistrée. Quelqu’un intercepte peut-être la connexion. Si le serveur a été réinstallé, supprimez l’ancienne clé dans Outils → Hôtes connus et reconnectez-vous.",
     "old": "Clé enregistrée",
@@ -562,19 +556,6 @@
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
     "closed": "La session distante est terminée.",
-    "cert": {
-      "title_unknown": "Certificat inconnu",
-      "text_unknown": "{{host}}:{{port}} s'identifie avec un certificat qu'aucune autorité de confiance ne confirme. Comparez l'empreinte avec celle fournie par l'administrateur du serveur avant de continuer.",
-      "title_changed": "Le certificat a changé",
-      "text_changed": "{{host}}:{{port}} présente un autre certificat que la dernière fois. Quelqu'un intercepte peut-être la connexion.",
-      "renewal_hint": "Windows renouvelle régulièrement les certificats auto-signés de lui-même. Si vous ne vous attendiez pas à ce changement, annulez.",
-      "trust": "Faire confiance et se connecter",
-      "trust_new": "Faire confiance au nouveau certificat",
-      "old": "Certificat enregistré",
-      "new": "Certificat présenté",
-      "fingerprint": "Empreinte (SHA-256)",
-      "name_mismatch": "Ce certificat a été émis pour un autre nom que {{host}}. Cela arrive si vous vous connectez par adresse IP ou par un nom que le certificat ne contient pas – ou si quelqu'un intercepte la connexion."
-    },
     "login_title": "Connexion",
     "login_user": "Nom d'utilisateur",
     "login_password": "Mot de passe",

@@ -1,14 +1,7 @@
 import { create } from "zustand";
 
-export interface HostKeyQuestionEvent {
-  type: "hostKeyQuestion";
-  promptId: number;
-  host: string;
-  port: number;
-  algorithm: string;
-  fingerprint: string;
-  otherAlgorithmsKnown: boolean;
-}
+// A new host key or RDP certificate is never asked here: the core asks in a native dialog of
+// its own, so a script in the page cannot trust one.
 
 export interface HostKeyChangedEvent {
   type: "hostKeyChanged";
@@ -43,27 +36,7 @@ export interface TransferConflictEvent {
   isDir: boolean;
 }
 
-/** An RDP server certificate the system does not vouch for (spec 7). */
-export interface RdpCertQuestionEvent {
-  type: "rdpCertQuestion";
-  promptId: number;
-  host: string;
-  port: number;
-  fingerprint: string;
-  /** Set when the certificate changed since it was remembered. */
-  oldFingerprint: string | null;
-  /** Issued for a different host name (possibly by a trusted authority). */
-  nameMismatch: boolean;
-  /** The vault trusts this certificate, put there by this colleague (`?`: entry deleted). */
-  changedBy?: string | null;
-}
-
-export type PromptEvent =
-  | HostKeyQuestionEvent
-  | HostKeyChangedEvent
-  | CredentialsEvent
-  | TransferConflictEvent
-  | RdpCertQuestionEvent;
+export type PromptEvent = HostKeyChangedEvent | CredentialsEvent | TransferConflictEvent;
 
 interface SshPromptsStore {
   byTab: Record<string, PromptEvent[]>;

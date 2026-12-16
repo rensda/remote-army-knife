@@ -469,12 +469,6 @@
     "paste": "Paste"
   },
   "hostkey": {
-    "title_unknown": "Unknown server",
-    "text_unknown": "The identity of {{host}}:{{port}} cannot be verified yet. Compare the fingerprint with the one from the server's administrator before you continue.",
-    "other_known": "A different type of key is already known for this server.",
-    "algorithm": "Key type",
-    "fingerprint": "Fingerprint",
-    "trust": "Trust and connect",
     "title_changed": "Warning: the server key has changed",
     "text_changed": "The key of {{host}}:{{port}} differs from the stored one. Someone may be intercepting the connection. If the server was reinstalled, remove the old key under Tools → Known hosts and connect again.",
     "old": "Stored key",
@@ -562,19 +556,6 @@
     "send_cad": "Send Ctrl+Alt+Del",
     "fullscreen": "Full screen (F11)",
     "closed": "The remote session has ended.",
-    "cert": {
-      "title_unknown": "Unknown certificate",
-      "text_unknown": "{{host}}:{{port}} identifies itself with a certificate that no trusted authority confirms. Compare the fingerprint with the one from the server's administrator before you continue.",
-      "title_changed": "Certificate has changed",
-      "text_changed": "{{host}}:{{port}} presents a different certificate than last time. Someone may be intercepting the connection.",
-      "renewal_hint": "Windows renews self-signed certificates regularly by itself. If you did not expect a change, cancel.",
-      "trust": "Trust and connect",
-      "trust_new": "Trust new certificate",
-      "old": "Stored certificate",
-      "new": "Presented certificate",
-      "fingerprint": "Fingerprint (SHA-256)",
-      "name_mismatch": "This certificate was issued for a different name than {{host}}. That happens when you connect by IP address or by a name the certificate does not list – or when someone is intercepting the connection."
-    },
     "login_title": "Sign in",
     "login_user": "User name",
     "login_password": "Password",

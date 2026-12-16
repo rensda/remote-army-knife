@@ -469,12 +469,6 @@
     "paste": "Incolla"
   },
   "hostkey": {
-    "title_unknown": "Server sconosciuto",
-    "text_unknown": "L’identità di {{host}}:{{port}} non può ancora essere verificata. Confronta l’impronta con quella fornita dall’amministratore del server prima di continuare.",
-    "other_known": "Per questo server è già nota una chiave di un altro tipo.",
-    "algorithm": "Tipo di chiave",
-    "fingerprint": "Impronta",
-    "trust": "Fidati e connetti",
     "title_changed": "Attenzione: la chiave del server è cambiata",
     "text_changed": "La chiave di {{host}}:{{port}} è diversa da quella salvata. Qualcuno potrebbe intercettare la connessione. Se il server è stato reinstallato, rimuovi la vecchia chiave in Strumenti → Host noti e riconnettiti.",
     "old": "Chiave salvata",
@@ -562,19 +556,6 @@
     "send_cad": "Invia Ctrl+Alt+Canc",
     "fullscreen": "Schermo intero (F11)",
     "closed": "La sessione remota è terminata.",
-    "cert": {
-      "title_unknown": "Certificato sconosciuto",
-      "text_unknown": "{{host}}:{{port}} si identifica con un certificato che nessuna autorità attendibile conferma. Confronta l'impronta con quella fornita dall'amministratore del server prima di continuare.",
-      "title_changed": "Il certificato è cambiato",
-      "text_changed": "{{host}}:{{port}} presenta un certificato diverso dall'ultima volta. Qualcuno potrebbe intercettare la connessione.",
-      "renewal_hint": "Windows rinnova regolarmente da solo i certificati autofirmati. Se non ti aspettavi un cambiamento, annulla.",
-      "trust": "Considera attendibile e connetti",
-      "trust_new": "Considera attendibile il nuovo certificato",
-      "old": "Certificato memorizzato",
-      "new": "Certificato presentato",
-      "fingerprint": "Impronta (SHA-256)",
-      "name_mismatch": "Questo certificato è stato rilasciato per un nome diverso da {{host}}. Succede quando ci si connette tramite indirizzo IP o con un nome non presente nel certificato, oppure quando qualcuno intercetta la connessione."
-    },
     "login_title": "Accedi",
     "login_user": "Nome utente",
     "login_password": "Password",

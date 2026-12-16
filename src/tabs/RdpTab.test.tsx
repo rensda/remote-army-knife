@@ -226,15 +226,6 @@ test("resizable_catches_up_with_the_tab_size", async () => {
   expect(api.rdpResize).toHaveBeenCalledWith("t1", 800, 600, expect.any(Number));
 });
 
-test("cert_question_is_queued_as_prompt", async () => {
-  open();
-  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
-  emit({ type: "certQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true });
-  expect(useSshPrompts.getState().forTab("t1")).toEqual([
-    { type: "rdpCertQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true },
-  ]);
-});
-
 test("credentials_event_becomes_password_prompt", async () => {
   open();
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());

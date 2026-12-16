@@ -415,7 +415,6 @@ export type SshEvent =
   | { type: "error"; code: string };
 
 export type PromptAnswer =
-  | { kind: "hostKey"; trust: boolean }
   | { kind: "credentials"; values: string[]; save: boolean }
   | { kind: "conflict"; choice: ConflictChoice; all: boolean }
   | { kind: "cancelled" };
@@ -518,18 +517,6 @@ export type RdpResolution = { mode: "fit" } | { mode: "fixed"; width: number; he
 /** Events of an RDP tab (core → UI). */
 export type RdpEvent =
   | { type: "connecting" }
-  | {
-      type: "certQuestion";
-      promptId: number;
-      host: string;
-      port: number;
-      fingerprint: string;
-      oldFingerprint: string | null;
-      /** Issued for a different host name (possibly by a trusted authority). */
-      nameMismatch: boolean;
-      /** The vault trusts this certificate, put there by this colleague (`?`: entry deleted). */
-      changedBy?: string | null;
-    }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }
   | { type: "resizable" }
