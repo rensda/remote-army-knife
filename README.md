@@ -45,6 +45,7 @@ to start it the first time: [Install](docs/user/install.md).
 [Security model](docs/user/security-model.md)
 
 **Building and contributing** ([`docs/dev/`](docs/dev/README.md)):
+[Contributing](CONTRIBUTING.md) ·
 [Building](docs/dev/building.md) ·
 [Releasing](docs/dev/releasing.md) ·
 [Translations](docs/dev/translations.md) ·
@@ -67,7 +68,8 @@ RAK is free. If it helps you, you can support it voluntarily via [PayPal](https:
 (also in RAK under Help → About, with a QR code). You get nothing extra for it; RAK stays the same for everyone.
 
 Missing a feature or found a bug? For security problems, please use [SECURITY.md](SECURITY.md) instead. Otherwise write to [rene@leitner.live](mailto:rene@leitner.live?subject=RAK%20Feature%20Request)
-or use "Send a feature request" in Help → About.
+or use "Send a feature request" in Help → About. You can also
+[open an issue](https://github.com/rensda/remote-army-knife/issues/new/choose).
 
 ## Licence
 

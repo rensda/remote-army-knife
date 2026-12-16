@@ -6,6 +6,7 @@
 | [Releasing](releasing.md) | Workflows, release steps, `release:finish`, pinned tools, reserve key, emergency local build |
 | [Translations](translations.md) | The five UI languages and how to change texts |
 
+- How to contribute: [CONTRIBUTING.md](../../CONTRIBUTING.md).
 - Architecture diagram: [`docs/architecture/`](../architecture/), shown in the
   [README](../../README.md#architecture).
 - Plans and design notes: [`docs/superpowers/`](../superpowers/).
