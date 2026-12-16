@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- Unlock the vault with Windows Hello (face, fingerprint or PIN) or Touch ID. Opt-in per computer and per vault under Settings; the master password is needed to turn it on and always keeps working. Changing the master password (also by a colleague) turns it off. On macOS Touch ID confirms the user, but the key is kept in the login keychain and is not bound to Touch ID while RAK is not signed with a Developer ID.
+
 ### Vault
 
 - Unlocking, reloading and changing the master password no longer freeze the window: the slow password check now runs in the background while connections and the rest of RAK keep working.

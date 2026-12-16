@@ -12,7 +12,7 @@ encrypted vault file** protected by a master password, so you can carry it anywh
 
 - **Protocols:** SSH (host key check, keys, agent), SFTP/SCP file transfer, Telnet, serial console,
   RDP (NLA, Kerberos or NTLM), Hyper-V console and VNC, each in its own tab.
-- **One encrypted vault** (Argon2id, XChaCha20-Poly1305) that locks when idle, on screen lock and on sleep.
+- **One encrypted vault** (Argon2id, XChaCha20-Poly1305) that locks when idle, on screen lock and on sleep, and opens with the master password or optionally Windows Hello / Touch ID.
 - **Team vault** on a network share: changes are merged per record, with rollback protection.
 - **Change log** of who changed what and when, inside the vault, protected by a hash chain.
 - **XML import and export** of the session tree, never with passwords or keys.

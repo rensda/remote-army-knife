@@ -22,6 +22,7 @@
   - Encryption: Argon2id with XChaCha20-Poly1305.
   - Writes are atomic and keep a `.bak` copy.
   - Locks automatically when idle, on Win+L / screen lock (⌃⌘Q) on macOS, and on sleep.
+  - Optional unlock with Windows Hello or Touch ID, see [Platforms](platforms.md).
   - "Copy password" clears the clipboard after 30 s and stays out of clipboard history.
 - **Team vault:** several people work in the same vault on a network share at the same time. Changes are merged per record and appear on the other PCs within 3 seconds, and conflicts ask whose version to keep. Rollback protection refuses an older copy put back on the share. See [Team vault on a network drive](team-vault.md).
 - **Change log:** who changed what and when, inside the encrypted vault, protected by a hash chain that warns when entries this PC has seen are rewritten or deleted. Filters, a history per session, and CSV/JSON export. Secrets appear only as "changed". See [Change log (audit)](audit-log.md).
