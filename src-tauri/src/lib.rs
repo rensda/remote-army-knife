@@ -367,6 +367,11 @@ pub fn run() {
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
                 .data_directory(paths.webview_dir.clone());
+            #[cfg(windows)]
+            let builder = match e2e::browser_args() {
+                Some(args) => builder.additional_browser_args(&args),
+                None => builder,
+            };
             // macOS: the traffic lights sit over the UI's own 52 px toolbar.
             #[cfg(target_os = "macos")]
             let builder = builder

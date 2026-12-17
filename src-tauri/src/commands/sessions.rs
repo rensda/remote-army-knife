@@ -92,6 +92,10 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: T
     if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         builder = builder.data_directory(dir);
     }
+    #[cfg(windows)]
+    if let Some(args) = crate::e2e::browser_args() {
+        builder = builder.additional_browser_args(&args);
+    }
     // macOS: overlay title bar, the traffic lights stay at their default place.
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
