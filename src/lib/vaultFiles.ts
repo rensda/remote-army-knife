@@ -23,7 +23,11 @@ export function vaultName(path: string): string {
 
 /** Default file name of a folder export: the folder name without characters a file name cannot hold. */
 export function folderExportName(folderName: string): string {
-  const clean = folderName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/, "");
+  const clean = folderName
+    // eslint-disable-next-line no-control-regex -- control characters are exactly what is replaced
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+    .trim()
+    .replace(/[. ]+$/, "");
   return `${clean || "ordner"}.xml`;
 }
 

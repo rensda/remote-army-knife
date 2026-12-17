@@ -10,8 +10,42 @@ use num_bigint::BigUint;
 use rand_core::RngCore;
 use zeroize::Zeroizing;
 
+use super::proto::ProtoError;
+
 /// Size of one credential field in the plaintext.
 const FIELD: usize = 64;
+/// Largest Diffie-Hellman key (bytes) accepted from a server; macOS uses 128.
+pub const MAX_KEY: usize = 1024;
+
+/// The server's first message of the Apple sign-in: its Diffie-Hellman parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArdParams {
+    /// Big-endian, as sent (2 bytes).
+    pub generator: [u8; 2],
+    /// Big-endian, `key_len` bytes.
+    pub prime: Vec<u8>,
+    /// Big-endian, `key_len` bytes.
+    pub server_pub: Vec<u8>,
+}
+
+/// Incremental parser of the server's parameters (`Ok(None)` = not enough bytes yet):
+/// generator (u16), key length (u16), prime and public key of key length bytes each. A key
+/// length of 0 or above [`MAX_KEY`] fails as soon as the first four bytes are there.
+pub fn parse_params(b: &[u8]) -> Result<Option<(ArdParams, usize)>, ProtoError> {
+    let Some(head) = b.get(..4) else { return Ok(None) };
+    let key_len = usize::from(u16::from_be_bytes([head[2], head[3]]));
+    if key_len == 0 {
+        return Err(ProtoError::Unsupported("ard key length"));
+    }
+    if key_len > MAX_KEY {
+        return Err(ProtoError::TooLarge("ard key"));
+    }
+    let used = 4 + 2 * key_len;
+    let Some(keys) = b.get(4..used) else { return Ok(None) };
+    let (prime, server_pub) = keys.split_at(key_len);
+    let params = ArdParams { generator: [head[0], head[1]], prime: prime.to_vec(), server_pub: server_pub.to_vec() };
+    Ok(Some((params, used)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArdError {
@@ -159,8 +193,7 @@ mod tests {
     fn ard_roundtrip_server_decrypts_credentials() {
         let p = prime();
         let (server_pub, sp) = server_side(&p, 2, 0x1234_5678_9abc);
-        let (cipher, client_pub) =
-            ard_response(&[2], &p, &server_pub, "rene", "Geheim-ä1", &mut Seeded(7)).unwrap();
+        let (cipher, client_pub) = ard_response(&[2], &p, &server_pub, "rene", "Geheim-ä1", &mut Seeded(7)).unwrap();
         assert_eq!(cipher.len(), 128);
         assert_eq!(client_pub.len(), 16);
         let shared = BigUint::from_bytes_be(&client_pub).modpow(&sp, &BigUint::from_bytes_be(&p));
@@ -182,6 +215,21 @@ mod tests {
         assert!(ard_response(&[2], &p, &server_pub, &"u".repeat(63), &"p".repeat(63), &mut Seeded(1)).is_ok());
         // Multi-byte characters count in bytes: 32 x "ä" = 64 bytes.
         assert_eq!(ard_response(&[2], &p, &server_pub, &"ä".repeat(32), "x", &mut Seeded(1)), Err(ArdError::TooLong));
+    }
+
+    #[test]
+    fn params_parse_incrementally() {
+        let p = prime();
+        let msg = [&[0, 2, 0, 16][..], &p, &[0x11; 16], b"rest"].concat();
+        for n in 0..36 {
+            assert_eq!(parse_params(&msg[..n]), Ok(None), "{n} bytes");
+        }
+        let (params, used) = parse_params(&msg).unwrap().unwrap();
+        assert_eq!(used, 36);
+        assert_eq!(params, ArdParams { generator: [0, 2], prime: p, server_pub: vec![0x11; 16] });
+        assert_eq!(parse_params(&[0, 2, 0, 0]), Err(ProtoError::Unsupported("ard key length")));
+        assert_eq!(parse_params(&[0, 2, 0x04, 0x01]), Err(ProtoError::TooLarge("ard key")));
+        assert!(matches!(parse_params(&[0, 2, 0x04, 0x00]), Ok(None)), "1024 bytes is the limit");
     }
 
     #[test]

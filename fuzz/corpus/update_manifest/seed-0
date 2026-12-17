@@ -1,0 +1,21 @@
+{
+  "format": 2,
+  "product": "app.rak.remote-army-knife",
+  "version": "1.9.0",
+  "released": "2026-12-16",
+  "notes": "Fixes \u00e4 and more",
+  "assets": [{"name":"RAK_1.9.0_x64_en-US.msi","kind":"windows-msi","lang":"en-US","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"}],
+  "files": [{"name":"RAK_1.9.0_x64_de-DE.msi","kind":"windows-msi","arch":"x64","lang":"de-DE","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_x64_en-US.msi","kind":"windows-msi","arch":"x64","lang":"en-US","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_x64_es-ES.msi","kind":"windows-msi","arch":"x64","lang":"es-ES","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_x64_fr-FR.msi","kind":"windows-msi","arch":"x64","lang":"fr-FR","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_x64_it-IT.msi","kind":"windows-msi","arch":"x64","lang":"it-IT","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_x64_portable.zip","kind":"windows-portable","arch":"x64","size":9876543,"sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"},
+    {"name":"RAK_1.9.0_arm64_de-DE.msi","kind":"windows-msi","arch":"arm64","lang":"de-DE","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_arm64_en-US.msi","kind":"windows-msi","arch":"arm64","lang":"en-US","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_arm64_es-ES.msi","kind":"windows-msi","arch":"arm64","lang":"es-ES","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_arm64_fr-FR.msi","kind":"windows-msi","arch":"arm64","lang":"fr-FR","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_arm64_it-IT.msi","kind":"windows-msi","arch":"arm64","lang":"it-IT","size":12345678,"sha256":"abababababababababababababababababababababababababababababababab"},
+    {"name":"RAK_1.9.0_arm64_portable.zip","kind":"windows-portable","arch":"arm64","size":9876543,"sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"},
+    {"name":"RAK_1.9.0_arm64.dmg","kind":"macos-dmg","arch":"arm64","size":11111111,"sha256":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"}]
+}

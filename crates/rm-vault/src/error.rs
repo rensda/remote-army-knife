@@ -26,14 +26,20 @@ pub enum VaultError {
     /// Nothing was written; save again with a pick per record.
     MergeConflict(Vec<MergeConflict>),
     /// Another writer holds the write lock (`<vault>.writing`): `Benutzer@Rechner`.
-    Busy { holder: String },
+    Busy {
+        holder: String,
+    },
     /// The file now uses another data key: a colleague changed the master password.
     PasswordChanged,
     /// The file is older than the newest state this PC saw of it (its high-water mark):
     /// put back, by mistake or on purpose. `file` is its revision, `mark` the one seen;
     /// `other_key`: it uses another data key (an earlier master password). Nothing was read
     /// from it or written.
-    RolledBack { file: u64, mark: u64, other_key: bool },
+    RolledBack {
+        file: u64,
+        mark: u64,
+        other_key: bool,
+    },
     Io(std::io::Error),
     Serialization,
 }

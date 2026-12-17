@@ -1,5 +1,6 @@
-//! Questions the core asks the UI while connecting (host key, credentials) and the
-//! answers coming back through the `prompt_answer` command.
+//! Questions the core asks the UI while connecting (credentials, transfer conflicts) and the
+//! answers coming back through the `prompt_answer` command. Trusting a host key or certificate
+//! is never asked here: the core asks in a native dialog of its own (`hostkeys::ask_trust`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,8 +19,10 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PromptAnswer {
-    HostKey { trust: bool },
-    Credentials { values: Vec<Zeroizing<String>>, save: bool },
+    Credentials {
+        values: Vec<Zeroizing<String>>,
+        save: bool,
+    },
     /// A transfer target exists (no time limit; cancelled with the tab).
     Conflict {
         choice: ConflictChoice,
@@ -89,8 +92,8 @@ mod tests {
     async fn answer_resolves_pending_prompt() {
         let p = Prompts::default();
         let (id, rx) = p.ask("t1");
-        assert!(p.answer(id, PromptAnswer::HostKey { trust: true }));
-        assert!(matches!(rx.await.unwrap(), PromptAnswer::HostKey { trust: true }));
+        assert!(p.answer(id, PromptAnswer::Conflict { choice: ConflictChoice::Skip, all: false }));
+        assert!(matches!(rx.await.unwrap(), PromptAnswer::Conflict { choice: ConflictChoice::Skip, all: false }));
     }
 
     #[tokio::test]
@@ -115,8 +118,6 @@ mod tests {
 
     #[test]
     fn answer_json_shapes() {
-        let a: PromptAnswer = serde_json::from_str(r#"{"kind":"hostKey","trust":false}"#).unwrap();
-        assert!(matches!(a, PromptAnswer::HostKey { trust: false }));
         let a: PromptAnswer = serde_json::from_str(r#"{"kind":"credentials","values":["pw"],"save":true}"#).unwrap();
         match a {
             PromptAnswer::Credentials { values, save } => {
@@ -127,6 +128,14 @@ mod tests {
         }
         let a: PromptAnswer = serde_json::from_str(r#"{"kind":"cancelled"}"#).unwrap();
         assert!(matches!(a, PromptAnswer::Cancelled));
+    }
+
+    #[test]
+    fn the_page_cannot_answer_a_host_key_question() {
+        // Trust is asked in the core's own dialog only; the page has no answer for it.
+        for json in [r#"{"kind":"hostKey","trust":true}"#, r#"{"kind":"hostKey","trust":false}"#] {
+            assert!(serde_json::from_str::<PromptAnswer>(json).is_err(), "{json}");
+        }
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //! secrets typed by the user wipe them on drop and have no `Debug`.
 
 use rm_vault::{
-    ChangeKind, Charset, MergeConflict, Protocol, RdpResolution, RecordKind, SessionOptions, Side, TerminalTheme,
-    VaultError, VncQuality,
+    ChangeKind, Charset, MergeConflict, Protocol, RdpResolution, RecordKind, SessionOptions, Side, TerminalTheme, VaultError,
+    VncQuality,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -298,6 +298,9 @@ pub enum PingEvent {
     Resolved { ip: String },
     /// The host name did not resolve at this tick (ms since the Unix epoch); retried next tick.
     Unresolved { at_ms: i64 },
+    /// The system refuses ICMP for this user (Linux: `net.ipv4.ping_group_range`); the run
+    /// uses TCP only. Sent once, before the first attempt that used TCP because of it.
+    IcmpDenied,
     /// One counted attempt.
     Attempt {
         at_ms: i64,
@@ -395,9 +398,14 @@ impl Drop for CredentialInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CredentialSaveResult {
-    Saved { id: String },
+    Saved {
+        id: String,
+    },
     /// Not saved: entry `name` already has this username and password.
-    Duplicate { id: String, name: String },
+    Duplicate {
+        id: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -456,6 +464,11 @@ pub struct VaultStatus {
     /// since this PC last saw it. Stays until "Hinweis gesehen" (`audit_acknowledge`).
     #[serde(rename = "auditWarning", skip_serializing_if = "Option::is_none")]
     pub audit_warning: Option<AuditWarningDto>,
+    /// `settings.json` could not be read and the rollback protection and confirmed targets of
+    /// this PC were reset; no vault opens until the user acknowledged it
+    /// (`settings_reset_acknowledge`).
+    #[serde(rename = "settingsReset", skip_serializing_if = "Option::is_none")]
+    pub settings_reset: Option<crate::settings::SettingsReset>,
 }
 
 /// What the audit check found: `kind` `"broken"` (the entry `seq` does not match its hash
@@ -645,12 +658,9 @@ impl From<&VaultError> for CommandError {
     fn from(e: &VaultError) -> Self {
         match e {
             VaultError::Busy { holder } => CommandError::with_who(e.code(), Some(holder.clone())),
-            VaultError::RolledBack { file, mark, other_key } => CommandError {
-                file: Some(*file),
-                mark: Some(*mark),
-                other_key: Some(*other_key),
-                ..CommandError::new(e.code())
-            },
+            VaultError::RolledBack { file, mark, other_key } => {
+                CommandError { file: Some(*file), mark: Some(*mark), other_key: Some(*other_key), ..CommandError::new(e.code()) }
+            }
             _ => CommandError::new(e.code()),
         }
     }

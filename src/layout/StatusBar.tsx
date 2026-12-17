@@ -125,11 +125,7 @@ export default function StatusBar({
   if (conn?.protocol === "telnet") {
     const base = t("status.telnet", { target: conn.info?.target ?? conn.title });
     const state =
-      conn.state === "connected"
-        ? ""
-        : conn.state === "connecting"
-          ? ` · ${t("status.connecting")}`
-          : ` · ${t("status.disconnected")}`;
+      conn.state === "connected" ? "" : conn.state === "connecting" ? ` · ${t("status.connecting")}` : ` · ${t("status.disconnected")}`;
     left = `${base}${state}`;
     // spec 7: always visible
     warn = t("status.unencrypted");
@@ -186,9 +182,7 @@ export default function StatusBar({
   let refreshLine: string | null = null;
   if (refreshed) {
     const time = new Date(refreshed.at).toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
-    refreshLine = refreshed.by
-      ? t("status.refreshed", { who: refreshed.by, time })
-      : t("status.refreshed_unknown", { time });
+    refreshLine = refreshed.by ? t("status.refreshed", { who: refreshed.by, time }) : t("status.refreshed_unknown", { time });
   }
 
   return (
@@ -246,9 +240,7 @@ export default function StatusBar({
       <span className="spacer" />
       <span>{t("status.vault", { name: status.name ?? "" })}</span>
       <span>
-        {remaining === null
-          ? t("status.autolock_off")
-          : t("status.lock_in", { minutes: Math.max(1, Math.ceil(remaining / 60)) })}
+        {remaining === null ? t("status.autolock_off") : t("status.lock_in", { minutes: Math.max(1, Math.ceil(remaining / 60)) })}
       </span>
     </footer>
   );

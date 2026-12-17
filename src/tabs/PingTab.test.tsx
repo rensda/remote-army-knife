@@ -133,6 +133,16 @@ test("a TCP attempt names the port in the status and the table", async () => {
   expect(within(table).getByText("Antwort")).toBeInTheDocument();
 });
 
+test("ICMP denied by the system says so and shows how to allow it", async () => {
+  await open();
+  emit({ kind: "resolved", ip: "10.0.0.12" });
+  emit({ kind: "icmpDenied" });
+  emit(attempt({ method: "tcp", port: 22, mode: "tcp", ms: 5 }));
+  expect(within(status()).getByText("über TCP 22 (ICMP auf diesem Computer nicht erlaubt)")).toBeInTheDocument();
+  expect(status()).toHaveTextContent("net.ipv4.ping_group_range");
+  expect(within(status()).queryByText("über TCP 22 (ICMP antwortet nicht)")).not.toBeInTheDocument();
+});
+
 test("a lost ping shows unreachable and a red tab", async () => {
   await open();
   emit(attempt({ ms: 3 }));

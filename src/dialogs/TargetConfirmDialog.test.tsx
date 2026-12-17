@@ -19,7 +19,13 @@ const dto = (over: Partial<TargetDto> = {}): TargetDto => ({
   tunnelName: null,
   ...over,
 });
-const change = (over: Partial<TargetChange> = {}): TargetChange => ({ by: "kollege@pc2", old: dto(), new: dto({ host: "10.0.0.9" }), token: "t1", ...over });
+const change = (over: Partial<TargetChange> = {}): TargetChange => ({
+  by: "kollege@pc2",
+  old: dto(),
+  new: dto({ host: "10.0.0.9" }),
+  token: "t1",
+  ...over,
+});
 
 beforeEach(() => vi.clearAllMocks());
 

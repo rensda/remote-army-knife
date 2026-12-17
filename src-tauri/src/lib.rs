@@ -1,21 +1,26 @@
+// Production code handles errors; tests may unwrap. An `expect` carries the reason it cannot fail.
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 // A test build trusts the public, worthless test keys. Only debug builds may have them,
 // so a release build can never include them, not even through RUSTFLAGS
 // `--cfg feature="update-test"`. Test it with `cargo test` (debug), not `--release`.
 #[cfg(all(feature = "update-test", not(debug_assertions)))]
 compile_error!("update-test builds must be debug builds; release builds never include the test keys");
 
+pub mod app_menu;
 pub mod audit_cmd;
 pub mod autolock;
+pub mod biometric;
 pub mod clipboard;
 pub mod commands;
 pub mod desktop;
 pub mod dto;
+pub mod e2e;
 pub mod files;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub mod hostkeys;
 pub mod import;
-pub mod app_menu;
 pub mod instance;
 pub mod links;
 pub mod mac_menu;
@@ -38,11 +43,11 @@ pub mod vnc;
 use std::path::PathBuf;
 
 use commands::AppState;
+use serde::Serialize;
 use service::VaultService;
 use settings::AppPaths;
-use serde::Serialize;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,16 +111,31 @@ fn init_diagnostic_log() {
 fn scrub_environment() {
     // Called first in `run()`, before any other thread exists (edition 2021: safe).
     std::env::remove_var("SSLKEYLOGFILE");
-    let vars: Vec<(String, String)> = std::env::vars_os()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
-        .collect();
+    let vars: Vec<(String, String)> =
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
     let roots = platform::protected_roots();
-    for name in webview2_vars_to_remove(&vars, &roots) {
-        std::env::remove_var(name);
+    // Debug builds under the end-to-end test only: WebDriver reaches WebView2 through them.
+    if !e2e::active() {
+        for name in webview2_vars_to_remove(&vars, &roots) {
+            std::env::remove_var(name);
+        }
     }
     for name in loader_vars_to_remove(&vars) {
         std::env::remove_var(name);
     }
+    for name in webkit_vars_to_remove(&vars) {
+        std::env::remove_var(name);
+    }
+}
+
+/// WebKitGTK variables (Linux) that would open the web page holding the unlocked vault to
+/// other programs or turn its process sandbox off: the remote Web Inspector on a TCP port
+/// (`WEBKIT_INSPECTOR_SERVER`, `WEBKIT_INSPECTOR_HTTP_SERVER`; developers often set these
+/// for another app) and `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`. Returns the names to
+/// remove; harmless elsewhere, where nothing reads them.
+pub fn webkit_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
+    const NAMES: [&str; 3] = ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER", "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"];
+    vars.iter().filter(|(name, _)| NAMES.contains(&name.as_str())).map(|(name, _)| name.clone()).collect()
 }
 
 /// macOS loader variables. `DYLD_*` names libraries the dynamic loader injects; the
@@ -124,10 +144,7 @@ fn scrub_environment() {
 /// prefix) to XPC services such as WebKit's helper processes. Returns the names to remove;
 /// harmless elsewhere, where nothing reads them.
 pub fn loader_vars_to_remove(vars: &[(String, String)]) -> Vec<String> {
-    vars.iter()
-        .filter(|(name, _)| name.starts_with("DYLD_") || name.starts_with("__XPC_"))
-        .map(|(name, _)| name.clone())
-        .collect()
+    vars.iter().filter(|(name, _)| name.starts_with("DYLD_") || name.starts_with("__XPC_")).map(|(name, _)| name.clone()).collect()
 }
 
 fn path_parts(p: &str) -> Vec<String> {
@@ -139,11 +156,8 @@ fn path_parts(p: &str) -> Vec<String> {
 /// runtime (`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`) stays when its folder lies below an
 /// admin-protected root; paths are compared by components, ignoring case.
 pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[PathBuf]) -> Vec<String> {
-    let roots: Vec<Vec<String>> = protected_roots
-        .iter()
-        .map(|r| path_parts(&r.to_string_lossy()))
-        .filter(|r| !r.is_empty())
-        .collect();
+    let roots: Vec<Vec<String>> =
+        protected_roots.iter().map(|r| path_parts(&r.to_string_lossy())).filter(|r| !r.is_empty()).collect();
     vars.iter()
         .filter(|(name, value)| {
             let upper = name.to_uppercase();
@@ -155,9 +169,7 @@ pub fn webview2_vars_to_remove(vars: &[(String, String)], protected_roots: &[Pat
                 if parts.iter().any(|c| c == ".." || c == ".") {
                     return true;
                 }
-                let protected = roots
-                    .iter()
-                    .any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
+                let protected = roots.iter().any(|r| parts.len() > r.len() && parts[..r.len()] == r[..]);
                 return !protected;
             }
             true
@@ -193,12 +205,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .manage(biometric::Biometric::platform())
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
             commands::vault_create,
             commands::vault_open,
             commands::vault_lock,
             commands::vault_recovery_dismiss,
+            commands::settings_reset_acknowledge,
             commands::vault_change_password,
             commands::vault_export,
             commands::vault_save_as_copy,
@@ -315,9 +329,13 @@ pub fn run() {
             commands::update_open_page,
             commands::link_open,
             commands::build_info,
+            commands::biometric_status,
+            commands::biometric_enable,
+            commands::biometric_disable,
+            commands::biometric_unlock,
         ])
         .setup(move |app| {
-            std::fs::create_dir_all(&paths.data_dir)?;
+            platform::create_private_dir_all(&paths.data_dir)?;
             // The hard guarantee for one RAK per data folder (the plugin only covers one session).
             match instance::acquire(&paths.data_dir) {
                 instance::LockOutcome::Acquired(f) => {
@@ -326,7 +344,7 @@ pub fn run() {
                 instance::LockOutcome::Busy => {
                     let handle = app.handle().clone();
                     app.dialog()
-                        .message(instance::already_running_text(&paths.data_dir, cfg!(target_os = "macos")))
+                        .message(instance::already_running_text(&paths.data_dir, platform::Os::current()))
                         .title("RAK")
                         .kind(MessageDialogKind::Error)
                         .buttons(MessageDialogButtons::Ok)
@@ -358,12 +376,7 @@ pub fn run() {
             builder.build()?;
             #[cfg(target_os = "macos")]
             {
-                let lang = app
-                    .state::<AppState>()
-                    .svc()
-                    .settings_get()
-                    .language
-                    .unwrap_or_else(|| "en".into());
+                let lang = app.state::<AppState>().svc().settings_get().language.unwrap_or_else(|| "en".into());
                 app.set_menu(mac_menu::build(app, &lang)?)?;
             }
             autolock::spawn(app.handle().clone());
@@ -391,7 +404,7 @@ pub fn run() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("error while building RAK");
+        .expect("building the Tauri app; RAK cannot start without it");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
@@ -490,7 +503,6 @@ mod environment_tests {
         );
     }
 
-
     #[test]
     fn parent_components_are_never_protected() {
         let roots = vec![PathBuf::from("C:\\Program Files")];
@@ -535,6 +547,27 @@ mod environment_tests {
                 "DYLD_LIBRARY_PATH".to_string(),
                 "__XPC_DYLD_INSERT_LIBRARIES".to_string(),
                 "__XPC_SSLKEYLOGFILE".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn webkit_inspector_and_sandbox_variables_are_removed() {
+        let vars = vec![
+            v("WEBKIT_INSPECTOR_SERVER", "0.0.0.0:9222"),
+            v("WEBKIT_INSPECTOR_HTTP_SERVER", "127.0.0.1:9223"),
+            v("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1"),
+            v("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+            v("PATH", "/usr/bin"),
+        ];
+        let mut out = super::webkit_vars_to_remove(&vars);
+        out.sort();
+        assert_eq!(
+            out,
+            vec![
+                "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS".to_string(),
+                "WEBKIT_INSPECTOR_HTTP_SERVER".to_string(),
+                "WEBKIT_INSPECTOR_SERVER".to_string(),
             ]
         );
     }

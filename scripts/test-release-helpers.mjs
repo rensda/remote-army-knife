@@ -1,5 +1,6 @@
 // Tests for scripts/release-guard.mjs and scripts/release-notes.mjs. Plain Node asserts.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { checkVersion, cargoWorkspaceVersion } from "./release-guard.mjs";
 import { changelogSection, releaseNotes } from "./release-notes.mjs";
 
@@ -58,10 +59,7 @@ const tests = {
   },
   release_notes_extracts_one_section() {
     const s = changelogSection(CHANGELOG, "1.5.1");
-    assert.equal(
-      s,
-      "Intro line.\n\n### Updates\n\n- First point.\n- Second point.\n\n> **Coming from 1.4:** a quoted note.",
-    );
+    assert.equal(s, "Intro line.\n\n### Updates\n\n- First point.\n- Second point.\n\n> **Coming from 1.4:** a quoted note.");
     assert.ok(!s.includes("## 1.5.0"));
     assert.ok(!s.includes("Not this one"));
   },
@@ -78,6 +76,26 @@ const tests = {
     assert.ok(body.startsWith("**RAK 1.5.1**\n\n`RAK_1.5.1.msi`\n\nIntro line.\n"), body);
     assert.ok(!body.includes("{{"), body);
     assert.ok(body.endsWith("a quoted note.\n"), body);
+  },
+  release_notes_header_names_every_release_file() {
+    const header = readFileSync(new URL("./release-notes-header.md", import.meta.url), "utf8");
+    for (const name of [
+      "RAK_{{version}}_x64_de-DE.msi",
+      "RAK_{{version}}_x64_portable.zip",
+      "SHA256SUMS.txt",
+      "RAK_{{version}}_arm64_de-DE.msi",
+      "RAK_{{version}}_arm64_portable.zip",
+      "SHA256SUMS-arm64.txt",
+      "RAK_{{version}}_arm64.dmg",
+      "SHA256SUMS-macos.txt",
+      "sbom-rust-macos.cdx.json",
+      "RAK_{{version}}_x64.AppImage",
+      "RAK_{{version}}_x64.deb",
+      "SHA256SUMS-linux.txt",
+      "sbom-rust-linux.cdx.json",
+    ]) {
+      assert.ok(header.includes(`\`${name}\``), name);
+    }
   },
 };
 

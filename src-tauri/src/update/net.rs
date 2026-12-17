@@ -11,12 +11,7 @@ use async_trait::async_trait;
 /// `release-assets.githubusercontent.com` are where release downloads redirect to
 /// (checked against GitHub in December 2026: `release-assets.…`; `objects.…` is the
 /// older target).
-pub const HOSTS: &[&str] = &[
-    "api.github.com",
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-];
+pub const HOSTS: &[&str] = &["api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 pub const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Total time for one API request (release JSON, manifest, signature).
@@ -64,10 +59,7 @@ pub fn allowed(url: &reqwest::Url) -> bool {
         return true;
     }
     // `port()` is `None` for the scheme's default port, also when written out (`:443`).
-    url.scheme() == "https"
-        && url.port().is_none()
-        && no_user
-        && url.host_str().is_some_and(|h| HOSTS.contains(&h))
+    url.scheme() == "https" && url.port().is_none() && no_user && url.host_str().is_some_and(|h| HOSTS.contains(&h))
 }
 
 /// `RAK-Updater/<version>`.
@@ -148,9 +140,7 @@ impl Fetch for HttpFetch {
         let url = checked_url(url)?;
         let mut req = self.client.get(url.clone());
         if url.host_str() == Some("api.github.com") {
-            req = req
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28");
+            req = req.header(reqwest::header::ACCEPT, "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
         }
         let mut resp = req.send().await.map_err(net_error)?;
         if !resp.status().is_success() {
@@ -316,7 +306,10 @@ mod tests {
         assert_eq!(f.download(&format!("{base}/d"), 3000, &yes, &mut |_: &[u8]| true).await, Err(NetError::Stopped));
         // Same host rules as `get`.
         assert_eq!(f.download("https://evil.example/x.msi", 3000, &no, &mut |_: &[u8]| true).await, Err(NetError::Refused));
-        let base = serve(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
+        let base = serve(
+            b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )
+        .await;
         assert_eq!(f.download(&format!("{base}/r"), 3000, &no, &mut |_: &[u8]| true).await, Err(NetError::Refused));
         // A declared length above the limit is refused before reading.
         let mut reply = b"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\nConnection: close\r\n\r\n".to_vec();
@@ -328,7 +321,10 @@ mod tests {
     #[cfg(feature = "update-test")]
     #[tokio::test]
     async fn http_fetch_refuses_redirects_off_the_list_and_error_statuses() {
-        let base = serve(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
+        let base = serve(
+            b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )
+        .await;
         let f = HttpFetch::new().unwrap();
         assert_eq!(f.get(&format!("{base}/r"), 100).await, Err(NetError::Refused));
         let base = serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()).await;
@@ -358,14 +354,18 @@ mod tests {
 Content-Length: 2
 Connection: close
 
-ok".to_string()
+ok"
+                        .to_string()
                     } else {
-                        format!("HTTP/1.1 302 Found
+                        format!(
+                            "HTTP/1.1 302 Found
 Location: http://{addr}/{}
 Content-Length: 0
 Connection: close
 
-", i + 1)
+",
+                            i + 1
+                        )
                     };
                     let _ = s.write_all(reply.as_bytes()).await;
                     let _ = s.shutdown().await;

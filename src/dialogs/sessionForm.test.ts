@@ -94,7 +94,12 @@ describe("rdp options", () => {
   });
 
   test("fixed size is not checked for other protocols", () => {
-    const ssh = { ...emptyForm(null), name: "a", host: "b", options: { ...DEFAULT_OPTIONS, rdpResolution: { mode: "fixed" as const, width: 1, height: 1 } } };
+    const ssh = {
+      ...emptyForm(null),
+      name: "a",
+      host: "b",
+      options: { ...DEFAULT_OPTIONS, rdpResolution: { mode: "fixed" as const, width: 1, height: 1 } },
+    };
     expect(validate(ssh).rdpSize).toBeUndefined();
   });
 

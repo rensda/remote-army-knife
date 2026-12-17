@@ -7,15 +7,30 @@ use serde::Deserialize;
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum RdpInput {
     /// Pointer position in remote desktop pixels.
-    Move { x: u16, y: u16 },
+    Move {
+        x: u16,
+        y: u16,
+    },
     /// 0 left, 1 middle, 2 right, 3 back, 4 forward.
-    Button { button: u8, down: bool },
+    Button {
+        button: u8,
+        down: bool,
+    },
     /// Positive = away from the user / right.
-    Wheel { delta: i16, horizontal: bool },
+    Wheel {
+        delta: i16,
+        horizontal: bool,
+    },
     /// Scan code set 1; `0xE0xx` = extended key.
-    Key { scancode: u16, down: bool },
+    Key {
+        scancode: u16,
+        down: bool,
+    },
     /// A character without a scan code.
-    Unicode { ch: char, down: bool },
+    Unicode {
+        ch: char,
+        down: bool,
+    },
     /// Release every pressed key and button (focus lost).
     ReleaseAll,
     CtrlAltDel,
@@ -76,10 +91,7 @@ mod tests {
     #[test]
     fn ctrl_alt_del_sequence() {
         let ops = to_operations(&RdpInput::CtrlAltDel).unwrap();
-        assert_eq!(
-            keys(&ops),
-            vec![(true, 0x1D), (true, 0x38), (true, 0xE053), (false, 0xE053), (false, 0x38), (false, 0x1D)]
-        );
+        assert_eq!(keys(&ops), vec![(true, 0x1D), (true, 0x38), (true, 0xE053), (false, 0xE053), (false, 0x38), (false, 0x1D)]);
     }
 
     #[test]

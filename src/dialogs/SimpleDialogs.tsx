@@ -11,6 +11,8 @@ import { applyAppearance, type Appearance } from "../lib/theme";
 import { useTestBuild } from "../lib/testBuild";
 import PasswordStrength from "../components/PasswordStrength";
 import FolderStylePicker from "../components/FolderStylePicker";
+import BiometricSetting from "./BiometricSetting";
+import { biometricName } from "../lib/biometric";
 import { masterPasswordOk } from "../lib/passwordStrength";
 import { errorKey, LANGUAGE_NAMES, LANGUAGES } from "../i18n";
 import i18n, { detectLanguage } from "../i18n";
@@ -143,15 +145,7 @@ export function FolderStyleDialog({
   );
 }
 
-export function ConfirmDialog({
-  text,
-  onConfirm,
-  onClose,
-}: {
-  text: string;
-  onConfirm: () => void;
-  onClose: () => void;
-}) {
+export function ConfirmDialog({ text, onConfirm, onClose }: { text: string; onConfirm: () => void; onClose: () => void }) {
   const { t } = useTranslation();
   return (
     <Modal title={t("menu.delete")} onClose={onClose} width={380}>
@@ -241,6 +235,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <option value={0}>{t("settings.autolock_never")}</option>
           </select>
         </label>
+        <BiometricSetting />
         <Switch checked={copyOnSelect} onChange={setCopyOnSelect} label={t("settings.copy_on_select")} />
         <Switch checked={updateOnStart} onChange={setUpdateOnStart} label={t("settings.update_on_start")} />
         <label className="field">
@@ -275,7 +270,9 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   const testBuild = useTestBuild();
   const name = testBuild ? `${APP_NAME} – TEST-BUILD (Updates)` : APP_NAME;
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion("?"));
+    getVersion()
+      .then(setVersion)
+      .catch(() => setVersion("?"));
   }, []);
   return (
     <Modal title={t("about.title")} onClose={onClose} width={440}>
@@ -301,9 +298,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>{t("about.feedback_title")}</h3>
         <p>{t("about.feedback_text")}</p>
         <div className="about-feedback">
-          <button onClick={() => api.linkOpen("feature_request").catch(() => {})}>
-            {t("about.feedback_button")}
-          </button>
+          <button onClick={() => api.linkOpen("feature_request").catch(() => {})}>{t("about.feedback_button")}</button>
           <span className="selectable">{FEEDBACK_MAIL}</span>
         </div>
       </section>
@@ -324,6 +319,18 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const ok = old.length > 0 && masterPasswordOk(next) && next === repeat && !busy;
+  /** Biometric unlock is on for this vault: the change turns it off (spec 21). */
+  const [biometric, setBiometric] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    api
+      .biometricStatus(null)
+      .then((s) => current && s.method && s.enrolled && setBiometric(biometricName(s.method)))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, []);
 
   // Not a save that leaves a change waiting: every error (also a busy write lock) stays in
   // this form, and trying again means changing the password again.
@@ -358,19 +365,13 @@ export function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void;
           <PasswordStrength password={next} />
           <label className="field">
             <span>{t("changepw.repeat")}</span>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={repeat}
-              onChange={(e) => setRepeat(e.target.value)}
-            />
+            <input type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} />
           </label>
           {repeat.length > 0 && next !== repeat && <p className="error-text">{t("create.mismatch")}</p>}
+          {biometric && <p className="muted small">{t("changepw.biometric_off", { method: biometric })}</p>}
           {error && (
             <p className="error-text">
-              {error.code === "vault.busy" && error.who
-                ? t("changepw.busy", { who: error.who })
-                : t(errorKey(error.code))}
+              {error.code === "vault.busy" && error.who ? t("changepw.busy", { who: error.who }) : t(errorKey(error.code))}
             </p>
           )}
         </div>

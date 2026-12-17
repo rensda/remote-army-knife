@@ -8,11 +8,16 @@ use serde::Serialize;
 pub enum HostKeyStatus {
     Trusted,
     #[serde(rename_all = "camelCase")]
-    Unknown { other_algorithms_known: bool },
+    Unknown {
+        other_algorithms_known: bool,
+    },
     /// `changed_by`: the vault trusts the key, but a colleague (`modified_by` of the entry)
     /// put it there in place of the one this PC trusted (`old_fingerprint`).
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String, changed_by: Option<String> },
+    Changed {
+        old_fingerprint: String,
+        changed_by: Option<String>,
+    },
 }
 
 /// Lowercase, trimmed, IPv6 without brackets — one spelling per host.
@@ -93,7 +98,10 @@ pub enum CertStatus {
     Unknown,
     /// `changed_by`: as in [`HostKeyStatus::Changed`].
     #[serde(rename_all = "camelCase")]
-    Changed { old_fingerprint: String, changed_by: Option<String> },
+    Changed {
+        old_fingerprint: String,
+        changed_by: Option<String>,
+    },
 }
 
 /// What is known about the certificate of an RDP host:port: the vault's entry and this
@@ -133,11 +141,7 @@ impl KnownCert {
 pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<String>) -> KnownCert {
     let host = normalize_host(host);
     let entry = known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host);
-    KnownCert {
-        shared: entry.map(|k| k.fingerprint_sha256.clone()),
-        shared_by: entry.and_then(|k| k.modified_by.clone()),
-        confirmed,
-    }
+    KnownCert { shared: entry.map(|k| k.fingerprint_sha256.clone()), shared_by: entry.and_then(|k| k.modified_by.clone()), confirmed }
 }
 
 /// Compare a presented RDP certificate fingerprint with the one remembered for host:port.
@@ -145,13 +149,142 @@ pub fn check_cert(known: &[KnownHost], host: &str, port: u16, fingerprint: &str)
     known_cert(known, host, port, None).status(fingerprint)
 }
 
+// ----- the core's own trust question ---------------------------------------------------------
+
+/// Room for a fingerprint in a native dialog: an RDP one (`SHA256:` and 32 hex bytes with
+/// colons) is 102 characters and must be shown whole, or it cannot be compared.
+pub const DIALOG_FINGERPRINT_MAX: usize = 110;
+
+/// Where a trust question is shown: a native dialog of the core. The page has no part in it,
+/// so a script in the page can neither answer it nor trust a key on its own.
+#[async_trait::async_trait]
+pub trait TrustDialog: Send + Sync {
+    /// Is a vault open? A locked RAK trusts nothing: the answer could not be remembered, and
+    /// whoever sits at a locked PC must not let a connection through.
+    fn unlocked(&self) -> bool;
+    /// Show `text` in the core's own dialog; `true`: "Vertrauen".
+    async fn confirm(&self, text: String) -> bool;
+}
+
+/// One trust question at a time: tabs connecting to several new hosts at once do not stack
+/// dialogs; the next one opens when the previous one is answered.
+pub static TRUST_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Ask `dialog` whether to trust a host key or certificate (`text` names host, port and
+/// fingerprint). `false` without a dialog while RAK is locked or once `cancelled` resolves
+/// (the tab was closed), and `false` when RAK was locked while the dialog was open. `turn`:
+/// [`TRUST_TURN`].
+pub async fn ask_trust(
+    dialog: &dyn TrustDialog,
+    turn: &tokio::sync::Mutex<()>,
+    text: String,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> bool {
+    let asked = async {
+        let _turn = turn.lock().await;
+        dialog.unlocked() && dialog.confirm(text).await && dialog.unlocked()
+    };
+    tokio::select! {
+        biased;
+        trusted = asked => trusted,
+        () = cancelled => false,
+    }
+}
+
+/// Text of the core's question before this PC trusts an SSH host key it has never seen at
+/// `host:port` (German, English). The answer goes to the vault, for the whole team.
+pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &str, other_algorithms_known: bool) -> String {
+    use crate::commands::{dialog_host, dialog_text, DIALOG_NAME_MAX};
+    let host = dialog_host(host);
+    let algorithm = dialog_text(algorithm, DIALOG_NAME_MAX);
+    let fingerprint = dialog_text(fingerprint, DIALOG_FINGERPRINT_MAX);
+    let (other_de, other_en) = match other_algorithms_known {
+        true => (
+            "\nFür diesen Server ist bereits ein Schlüssel eines anderen Typs bekannt.",
+            "\nA key of another type is already known for this server.",
+        ),
+        false => ("", ""),
+    };
+    format!(
+        "Erste Verbindung zu {host}:{port}. Seine Identität kann noch nicht bestätigt werden.\nTyp: {algorithm}\n\
+         Fingerabdruck: {fingerprint}{other_de}\n\nVergleichen Sie den Fingerabdruck mit dem des Server-Administrators. \
+         Nach „Vertrauen“ merkt sich der Tresor den Schlüssel für das ganze Team.\n\n\
+         First connection to {host}:{port}. Its identity cannot be verified yet.\nType: {algorithm}\n\
+         Fingerprint: {fingerprint}{other_en}\n\nCompare the fingerprint with the one from the server's administrator. \
+         Once trusted, the vault remembers the key for the whole team."
+    )
+}
+
+/// Text of the core's question before this PC trusts an RDP (or Hyper-V console) certificate
+/// that no trusted authority confirms and that it has never seen at `host:port` (German,
+/// English). `name_mismatch`: the certificate is issued for another name.
+pub fn first_cert_question(host: &str, port: u16, fingerprint: &str, name_mismatch: bool) -> String {
+    use crate::commands::{dialog_host, dialog_text};
+    let host = dialog_host(host);
+    let fingerprint = dialog_text(fingerprint, DIALOG_FINGERPRINT_MAX);
+    let (name_de, name_en) = match name_mismatch {
+        true => ("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.", "\nThe certificate is not issued for this host's name."),
+        false => ("", ""),
+    };
+    format!(
+        "Das RDP-Zertifikat von {host}:{port} ist diesem PC neu, und keine vertrauenswürdige Stelle bestätigt es.\n\
+         Fingerabdruck (SHA-256): {fingerprint}{name_de}\n\nVergleichen Sie den Fingerabdruck mit dem des \
+         Server-Administrators. Nach „Vertrauen“ merkt sich der Tresor das Zertifikat für das ganze Team.\n\n\
+         The RDP certificate of {host}:{port} is new to this PC, and no trusted authority confirms it.\n\
+         Fingerprint (SHA-256): {fingerprint}{name_en}\n\nCompare the fingerprint with the one from the server's \
+         administrator. Once trusted, the vault remembers the certificate for the whole team."
+    )
+}
+
+/// [`TrustDialog`] of the running app: the core's native dialog, attached to the window the
+/// tab's connect came from.
+pub struct CoreTrustDialog<'a> {
+    pub app: &'a tauri::AppHandle,
+    /// Label of that window.
+    pub window: &'a str,
+}
+
+#[async_trait::async_trait]
+impl TrustDialog for CoreTrustDialog<'_> {
+    fn unlocked(&self) -> bool {
+        use tauri::Manager;
+        self.app.state::<crate::commands::AppState>().svc().vault_status().unlocked
+    }
+
+    async fn confirm(&self, text: String) -> bool {
+        use tauri::Manager;
+        // `get_window` is behind tauri's `unstable` feature; the webview window holds the window.
+        let window = self.app.get_webview_window(self.window).map(|w| w.as_ref().window());
+        crate::commands::native_confirm(self.app, window.as_ref(), text, "Vertrauen", "Abbrechen").await
+    }
+}
+
+/// Ask in the core's own dialog (see [`ask_trust`]) for the tab `tab`. The question is
+/// registered with `prompts` only so that closing the tab withdraws it; the page is not told
+/// about it and cannot answer it.
+pub async fn ask_trust_in_core(
+    app: &tauri::AppHandle,
+    window: &str,
+    prompts: &crate::prompts::Prompts,
+    tab: &str,
+    text: String,
+) -> bool {
+    let (id, rx) = prompts.ask(tab);
+    let dialog = CoreTrustDialog { app, window };
+    let trusted = ask_trust(&dialog, &TRUST_TURN, text, async {
+        let _ = rx.await;
+    })
+    .await;
+    prompts.forget(id);
+    trusted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rm_vault::Uuid;
 
-    const TEST_PUB: &str =
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/9QOeGVFhSWwJZ4o+0bA/hsRrUDw33xjJpl/XKkEfm remote-manager-test";
+    const TEST_PUB: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/9QOeGVFhSWwJZ4o+0bA/hsRrUDw33xjJpl/XKkEfm remote-manager-test";
 
     fn known(host: &str, port: u16, alg: &str, fp: &str) -> KnownHost {
         KnownHost {
@@ -194,7 +327,16 @@ mod tests {
     fn ssh_fingerprint_shape() {
         let key = russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap();
         assert!(is_ssh_fingerprint(&fingerprint(&key)));
-        for bad in ["", "SHA256:", "MD5:aa", "SHA256:ab cd", "SHA256:ab\ncd", "SHA256:\u{202E}ab", "sha256:ab", &format!("SHA256:{}", "a".repeat(65))] {
+        for bad in [
+            "",
+            "SHA256:",
+            "MD5:aa",
+            "SHA256:ab cd",
+            "SHA256:ab\ncd",
+            "SHA256:\u{202E}ab",
+            "sha256:ab",
+            &format!("SHA256:{}", "a".repeat(65)),
+        ] {
             assert!(!is_ssh_fingerprint(bad), "{bad:?}");
         }
     }
@@ -259,7 +401,10 @@ mod tests {
         let mut e = rdp("dc", 3389, "SHA256:BB");
         e.modified_by = Some("kollege@pc2".into());
         let mine = known_cert(&[e.clone()], "DC", 3389, Some("SHA256:AA".into()));
-        assert_eq!(mine.status("SHA256:BB"), CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) });
+        assert_eq!(
+            mine.status("SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) }
+        );
         assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
         assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
         assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
@@ -286,7 +431,10 @@ mod tests {
             HostKeyStatus::Changed { old_fingerprint: "SHA256:alt".into(), changed_by: Some("?".into()) }
         );
         // First contact (nothing confirmed here): asked as before.
-        assert_eq!(check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", None), HostKeyStatus::Unknown { other_algorithms_known: false });
+        assert_eq!(
+            check_confirmed(&[], "h", 22, "ssh-ed25519", "SHA256:neu", None),
+            HostKeyStatus::Unknown { other_algorithms_known: false }
+        );
     }
 
     #[test]
@@ -304,6 +452,146 @@ mod tests {
         let other = [known("h", 22, "rsa-sha2-512", "SHA256:rsa")];
         assert_eq!(check_confirmed(&other, "h", 22, "ssh-ed25519", "SHA256:alt", Some("SHA256:alt")), HostKeyStatus::Trusted);
         assert_eq!(known_cert(&[], "dc", 3389, Some("SHA256:AA".into())).status("SHA256:AA"), CertStatus::Trusted);
+    }
+
+    /// The core's dialog in tests: records what it showed and answers `answer`. `lock_on_answer`:
+    /// RAK locks while the dialog is open.
+    struct FakeDialog {
+        answer: bool,
+        unlocked: std::sync::atomic::AtomicBool,
+        lock_on_answer: bool,
+        texts: std::sync::Mutex<Vec<String>>,
+        open: std::sync::atomic::AtomicUsize,
+        most_open: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeDialog {
+        fn new(answer: bool) -> Self {
+            FakeDialog {
+                answer,
+                unlocked: true.into(),
+                lock_on_answer: false,
+                texts: Default::default(),
+                open: Default::default(),
+                most_open: Default::default(),
+            }
+        }
+
+        fn texts(&self) -> Vec<String> {
+            self.texts.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TrustDialog for FakeDialog {
+        fn unlocked(&self) -> bool {
+            self.unlocked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn confirm(&self, text: String) -> bool {
+            use std::sync::atomic::Ordering::SeqCst;
+            let open = self.open.fetch_add(1, SeqCst) + 1;
+            self.most_open.fetch_max(open, SeqCst);
+            self.texts.lock().unwrap().push(text);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if self.lock_on_answer {
+                self.unlocked.store(false, SeqCst);
+            }
+            self.open.fetch_sub(1, SeqCst);
+            self.answer
+        }
+    }
+
+    fn never() -> std::future::Pending<()> {
+        std::future::pending()
+    }
+
+    #[tokio::test]
+    async fn first_contact_is_trusted_only_by_the_native_answer() {
+        let turn = tokio::sync::Mutex::new(());
+        let yes = FakeDialog::new(true);
+        let text = first_key_question("web01.example", 22, "ssh-ed25519", "SHA256:abc", false);
+        assert!(ask_trust(&yes, &turn, text.clone(), never()).await);
+        assert_eq!(yes.texts(), std::slice::from_ref(&text), "asked exactly once, with the shown text");
+        let no = FakeDialog::new(false);
+        assert!(!ask_trust(&no, &turn, text, never()).await, "Abbrechen trusts nothing");
+    }
+
+    #[tokio::test]
+    async fn a_locked_rak_trusts_nothing() {
+        let turn = tokio::sync::Mutex::new(());
+        let locked = FakeDialog::new(true);
+        locked.unlocked.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!ask_trust(&locked, &turn, "q".into(), never()).await);
+        assert!(locked.texts().is_empty(), "no dialog over the lock screen");
+        // Locked while the dialog was open: "Vertrauen" counts for nothing.
+        let mut late = FakeDialog::new(true);
+        late.lock_on_answer = true;
+        assert!(!ask_trust(&late, &turn, "q".into(), never()).await);
+        assert_eq!(late.texts().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_the_tab_withdraws_the_question() {
+        let turn = tokio::sync::Mutex::new(());
+        let yes = FakeDialog::new(true);
+        // Another question holds the turn: this one waits and the tab is closed meanwhile.
+        let held = turn.lock().await;
+        let prompts = crate::prompts::Prompts::default();
+        let (_, rx) = prompts.ask("t1");
+        let asked = ask_trust(&yes, &turn, "q".into(), async {
+            let _ = rx.await;
+        });
+        let close = async {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            prompts.cancel_tab("t1");
+        };
+        let (trusted, ()) = tokio::join!(asked, close);
+        drop(held);
+        assert!(!trusted);
+        assert!(yes.texts().is_empty(), "no dialog for a closed tab");
+    }
+
+    #[tokio::test]
+    async fn one_trust_question_at_a_time() {
+        let turn = tokio::sync::Mutex::new(());
+        let dialog = FakeDialog::new(true);
+        let (a, b) = tokio::join!(ask_trust(&dialog, &turn, "a".into(), never()), ask_trust(&dialog, &turn, "b".into(), never()));
+        assert!(a && b);
+        assert_eq!(dialog.texts().len(), 2);
+        assert_eq!(dialog.most_open.load(std::sync::atomic::Ordering::SeqCst), 1, "dialogs do not stack");
+    }
+
+    #[test]
+    fn first_key_question_shows_host_type_and_whole_fingerprint() {
+        let key = russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap();
+        let fp = fingerprint(&key);
+        let q = first_key_question("web01.example\u{202E}", 2222, "ssh-ed25519", &fp, false);
+        for part in ["web01.example:2222", "ssh-ed25519", fp.as_str(), "Fingerabdruck", "Fingerprint", "ganze Team", "whole team"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains('\u{202E}'), "hidden characters are left out");
+        assert!(!q.contains("anderen Typs"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        let other = first_key_question("h", 22, "rsa-sha2-512", &fp, true);
+        assert!(other.contains("anderen Typs") && other.contains("another type"), "{other}");
+        // A look-alike name shows its ASCII form.
+        assert!(first_key_question("bänk.example", 22, "ssh-ed25519", &fp, false).contains("xn--"));
+    }
+
+    #[test]
+    fn first_cert_question_shows_host_and_whole_fingerprint() {
+        let fp = crate::rdp::cert::fingerprint(b"certificate");
+        assert_eq!(fp.len(), 102);
+        let q = first_cert_question("hv01.example", 2179, &fp, false);
+        for part in ["hv01.example:2179", fp.as_str(), "ganze Team", "whole team"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains('…'), "not cut short: {q}");
+        assert!(!q.contains("Namen dieses Hosts"), "{q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        let mismatch = first_cert_question("10.0.0.5", 3389, &fp, true);
+        assert!(mismatch.contains("Namen dieses Hosts") && mismatch.contains("this host's name"), "{mismatch}");
     }
 
     #[test]

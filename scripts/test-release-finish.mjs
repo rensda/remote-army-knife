@@ -76,14 +76,28 @@ function newDraft(serve) {
   const win = [...langs.map((l) => `RAK_${v}_x64_${l}.msi`), `RAK_${v}_x64_portable.zip`, "sbom-rust.cdx.json", "sbom-npm.cdx.json"];
   const arm = [...langs.map((l) => `RAK_${v}_arm64_${l}.msi`), `RAK_${v}_arm64_portable.zip`, "sbom-rust-arm64.cdx.json"];
   const mac = [`RAK_${v}_arm64.dmg`, "sbom-rust-macos.cdx.json"];
-  for (const n of [...win, ...arm, ...mac]) writeFileSync(join(serve, n), `content of ${n}\n`);
-  const sums = (names) => [...names].sort().map((n) => `${sha256(readFileSync(join(serve, n)))}  ${n}`).join("\n") + "\n";
+  const linux = [`RAK_${v}_x64.AppImage`, `RAK_${v}_x64.deb`, "sbom-rust-linux.cdx.json"];
+  for (const n of [...win, ...arm, ...mac, ...linux]) writeFileSync(join(serve, n), `content of ${n}\n`);
+  const sums = (names) =>
+    [...names]
+      .sort()
+      .map((n) => `${sha256(readFileSync(join(serve, n)))}  ${n}`)
+      .join("\n") + "\n";
   writeFileSync(join(serve, "SHA256SUMS.txt"), sums(win));
   writeFileSync(join(serve, "SHA256SUMS-arm64.txt"), sums(arm));
   writeFileSync(join(serve, "SHA256SUMS-macos.txt"), sums(mac));
+  writeFileSync(join(serve, "SHA256SUMS-linux.txt"), sums(linux));
 }
 
-const ENV_KEYS = ["FAKE_GH_LOG", "FAKE_GH_SERVE", "FAKE_GH_SHA", "FAKE_GH_FAIL_ATTEST", "FAKE_GH_STARTER", "FAKE_GH_TAGNAME", "FAKE_GH_FAIL_UPLOAD"];
+const ENV_KEYS = [
+  "FAKE_GH_LOG",
+  "FAKE_GH_SERVE",
+  "FAKE_GH_SHA",
+  "FAKE_GH_FAIL_ATTEST",
+  "FAKE_GH_STARTER",
+  "FAKE_GH_TAGNAME",
+  "FAKE_GH_FAIL_UPLOAD",
+];
 
 /**
  * prepare(ctx) changes the repo, the served draft or ctx.env before the runs.
@@ -92,7 +106,10 @@ const ENV_KEYS = ["FAKE_GH_LOG", "FAKE_GH_SERVE", "FAKE_GH_SHA", "FAKE_GH_FAIL_A
  */
 async function runCase(prepare, runs = [{}]) {
   const tmp = mkdtempSync(join(tmpdir(), "rak-finish-"));
-  const origin = join(tmp, "origin.git"), repo = join(tmp, "repo"), serve = join(tmp, "serve"), log = join(tmp, "gh.log");
+  const origin = join(tmp, "origin.git"),
+    repo = join(tmp, "repo"),
+    serve = join(tmp, "serve"),
+    log = join(tmp, "gh.log");
   const ghScript = join(tmp, "fake-gh.cjs");
   const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   try {
@@ -156,7 +173,11 @@ async function runCase(prepare, runs = [{}]) {
         out.push(`FEHLER: ${e.message}`);
         code = 1;
       }
-      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).slice(before).map((l) => JSON.parse(l));
+      const calls = readFileSync(log, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .slice(before)
+        .map((l) => JSON.parse(l));
       results.push({ code, log: calls, signed, out: out.join("\n"), prompts, served: readdirSync(serve) });
     }
     return results;
@@ -188,32 +209,55 @@ function check(name, r, ok) {
 
 /** A run that stopped before signing, uploading and publishing, with the expected message. */
 function stopped(r, msg) {
-  return r.code !== 0 && r.out.includes(msg) && !r.signed &&
-    findCall(r, "release upload") < 0 && findCall(r, "release edit") < 0 && findCall(r, "release delete-asset") < 0;
+  return (
+    r.code !== 0 &&
+    r.out.includes(msg) &&
+    !r.signed &&
+    findCall(r, "release upload") < 0 &&
+    findCall(r, "release edit") < 0 &&
+    findCall(r, "release delete-asset") < 0
+  );
 }
 
 const noop = () => {};
 let r, rs;
 
 [r] = await runCase(noop);
-check("finish_publishes_20_files", r, (r) => {
+check("finish_publishes_24_files", r, (r) => {
   const up = findCall(r, `release upload v${v}`);
   const ed = findCall(r, `release edit v${v} --draft=false --latest`);
   const verifies = calls(r, /^attestation verify /);
   const dl = r.log[findCall(r, `release download v${v}`)].join(" ");
-  return r.code === 0 && r.signed && up >= 0 && ed > up && verifies.length === 20 &&
-    (dl.match(/--pattern /g) ?? []).length === 20 && r.out.includes("alle 17 Dateien passen") &&
-    r.served.length === 22 && r.served.includes("update-manifest.json") && r.served.includes("update-manifest.json.sig") &&
+  return (
+    r.code === 0 &&
+    r.signed &&
+    up >= 0 &&
+    ed > up &&
+    verifies.length === 24 &&
+    (dl.match(/--pattern /g) ?? []).length === 24 &&
+    r.out.includes("alle 20 Dateien passen") &&
+    r.served.length === 26 &&
+    r.served.includes("update-manifest.json") &&
+    r.served.includes("update-manifest.json.sig") &&
     r.out.includes("Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs") &&
+    r.out.includes("„AppImage SHA-256“ und „deb SHA-256“ im Log des Jobs build-linux") &&
+    r.out.includes(`${sha256(`content of RAK_${v}_x64.AppImage\n`)}  RAK_${v}_x64.AppImage`) &&
     verifies.every((c) => {
       const s = c.join(" ");
-      return s.includes("--signer-workflow rensda/remote-army-knife/.github/workflows/release.yml") &&
-        s.includes("--source-ref refs/tags/v1.2.3") && s.includes("--repo rensda/remote-army-knife") &&
-        /--source-digest [0-9a-f]{40}/.test(s) && s.includes("--deny-self-hosted-runners");
-    });
+      return (
+        s.includes("--signer-workflow rensda/remote-army-knife/.github/workflows/release.yml") &&
+        s.includes("--source-ref refs/tags/v1.2.3") &&
+        s.includes("--repo rensda/remote-army-knife") &&
+        /--source-digest [0-9a-f]{40}/.test(s) &&
+        s.includes("--deny-self-hosted-runners")
+      );
+    })
+  );
 });
 
-[r] = await runCase((c) => { c.env.FAKE_GH_FAIL_ATTEST = "RAK_1.2.3_x64_fr-FR.msi"; });
+[r] = await runCase((c) => {
+  c.env.FAKE_GH_FAIL_ATTEST = "RAK_1.2.3_x64_fr-FR.msi";
+});
 check("finish_stops_when_attestation_fails", r, (r) => stopped(r, "Attestation von RAK_1.2.3_x64_fr-FR.msi"));
 
 [r] = await runCase((c) => flipFirstByte(join(c.serve, "RAK_1.2.3_arm64.dmg")));
@@ -223,16 +267,21 @@ check("finish_refuses_a_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.
 check("finish_refuses_an_arm64_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.2.3_arm64_it-IT.msi"));
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "RAK_1.2.3_universal.dmg"), "x"));
-check("finish_stops_on_a_universal_dmg", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_stops_on_a_universal_dmg", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "update-manifest.json"), "{}"));
 check("finish_recovers_a_half_uploaded_manifest", r, (r) => {
   const da = calls(r, new RegExp(`^release delete-asset v${v} `)).map((c) => c[3]);
-  return r.code === 0 && r.signed && da.join(",") === "update-manifest.json" &&
+  return (
+    r.code === 0 &&
+    r.signed &&
+    da.join(",") === "update-manifest.json" &&
     r.prompts.filter((p) => p === "Altes oder halbes Manifest im Entwurf löschen und neu signieren? (ja/nein)").length === 1 &&
     findCall(r, "release delete-asset") < findCall(r, `release upload v${v}`) &&
     findCall(r, "release delete-asset") < findCall(r, "release download") &&
-    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`) && r.served.length === 22;
+    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`) &&
+    r.served.length === 26
+  );
 });
 
 [r] = await runCase((c) => {
@@ -241,52 +290,94 @@ check("finish_recovers_a_half_uploaded_manifest", r, (r) => {
 });
 check("finish_recovers_a_starter_signature", r, (r) => {
   const da = calls(r, new RegExp(`^release delete-asset v${v} `)).map((c) => c[3]);
-  return r.code === 0 && r.signed && da.join(",") === "update-manifest.json.sig" &&
+  return (
+    r.code === 0 &&
+    r.signed &&
+    da.join(",") === "update-manifest.json.sig" &&
     findCall(r, "release delete-asset") < findCall(r, `release upload v${v}`) &&
-    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`);
+    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`)
+  );
 });
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "update-manifest.json"), "{}"), [{ recover: "nein" }]);
 check("finish_keeps_a_half_manifest_without_ja", r, (r) => stopped(r, "nichts getan"));
 
-[r] = await runCase((c) => { c.env.FAKE_GH_FAIL_UPLOAD = "1"; });
-check("finish_explains_a_failed_upload", r, (r) =>
-  r.code !== 0 && r.signed &&
-  r.out.includes("Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.") &&
-  r.out.includes("upload boom") && findCall(r, "release edit") < 0 && r.prompts.filter((p) => p.startsWith("Ver")).length === 0);
+[r] = await runCase((c) => {
+  c.env.FAKE_GH_FAIL_UPLOAD = "1";
+});
+check(
+  "finish_explains_a_failed_upload",
+  r,
+  (r) =>
+    r.code !== 0 &&
+    r.signed &&
+    r.out.includes(
+      "Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.",
+    ) &&
+    r.out.includes("upload boom") &&
+    findCall(r, "release edit") < 0 &&
+    r.prompts.filter((p) => p.startsWith("Ver")).length === 0,
+);
 
 [r] = await runCase(noop, [{ publish: "nein" }]);
-check("finish_does_not_publish_without_ja", r, (r) =>
-  r.code === 0 && r.signed && findCall(r, `release upload v${v}`) >= 0 && findCall(r, "release edit") < 0);
+check(
+  "finish_does_not_publish_without_ja",
+  r,
+  (r) => r.code === 0 && r.signed && findCall(r, `release upload v${v}`) >= 0 && findCall(r, "release edit") < 0,
+);
 
 rs = await runCase(noop, [{ publish: "nein" }, {}]);
 check("finish_rerun_after_nein_recovers_and_publishes", rs, (rs) => {
   const r = rs[1];
-  const da = calls(r, new RegExp(`^release delete-asset v${v} `)).map((c) => c[3]).sort();
-  return rs[0].code === 0 && r.code === 0 && r.signed && calls(r, /^attestation verify /).length === 20 &&
+  const da = calls(r, new RegExp(`^release delete-asset v${v} `))
+    .map((c) => c[3])
+    .sort();
+  return (
+    rs[0].code === 0 &&
+    r.code === 0 &&
+    r.signed &&
+    calls(r, /^attestation verify /).length === 24 &&
     da.join(",") === "update-manifest.json,update-manifest.json.sig" &&
     r.prompts.filter((p) => p.includes("dist-release")).length === 1 &&
     r.prompts.filter((p) => p.includes("Manifest im Entwurf")).length === 1 &&
     findCall(r, "release delete-asset") < findCall(r, "release download") &&
-    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`);
+    findCall(r, `release edit v${v} --draft=false --latest`) > findCall(r, `release upload v${v}`)
+  );
 });
 
 rs = await runCase(noop, [{ publish: "nein" }, { recover: "nein" }]);
 check("finish_rerun_keeps_old_signature_without_ja", rs, (rs) => stopped(rs[1], "nichts getan"));
 
 rs = await runCase(noop, [{ publish: "nein" }, { local: "nein" }]);
-check("finish_rerun_keeps_local_files_without_ja", rs, (rs) =>
-  stopped(rs[1], "dist-release") && findCall(rs[1], "release view") < 0 &&
-  rs[1].prompts.filter((p) => p.includes("dist-release")).length === 1);
+check(
+  "finish_rerun_keeps_local_files_without_ja",
+  rs,
+  (rs) =>
+    stopped(rs[1], "dist-release") &&
+    findCall(rs[1], "release view") < 0 &&
+    rs[1].prompts.filter((p) => p.includes("dist-release")).length === 1,
+);
 
 [r] = await runCase(noop, [{ tamperOnPublish: "RAK_1.2.3_x64_de-DE.msi" }]);
-check("finish_refuses_to_publish_a_changed_asset", r, (r) =>
-  r.code !== 0 && r.out.includes("RAK_1.2.3_x64_de-DE.msi im Entwurf hat eine andere SHA-256") && r.signed &&
-  r.prompts.filter((p) => p.startsWith("Ver")).length === 1 && findCall(r, "release edit") < 0);
+check(
+  "finish_refuses_to_publish_a_changed_asset",
+  r,
+  (r) =>
+    r.code !== 0 &&
+    r.out.includes("RAK_1.2.3_x64_de-DE.msi im Entwurf hat eine andere SHA-256") &&
+    r.signed &&
+    r.prompts.filter((p) => p.startsWith("Ver")).length === 1 &&
+    findCall(r, "release edit") < 0,
+);
 
-[r] = await runCase((c) => { c.env.FAKE_GH_STARTER = "sbom-npm.cdx.json"; });
-check("finish_refuses_an_incomplete_upload", r, (r) =>
-  stopped(r, "sbom-npm.cdx.json im Entwurf ist nicht vollständig") && findCall(r, "release download") < 0);
+[r] = await runCase((c) => {
+  c.env.FAKE_GH_STARTER = "sbom-npm.cdx.json";
+});
+check(
+  "finish_refuses_an_incomplete_upload",
+  r,
+  (r) => stopped(r, "sbom-npm.cdx.json im Entwurf ist nicht vollständig") && findCall(r, "release download") < 0,
+);
 
 [r] = await runCase((c) => {
   // The tag moves to a commit that is not on main (pushed to origin, HEAD at the tag).
@@ -315,16 +406,16 @@ check("finish_refuses_a_published_release", r, (r) => stopped(r, "kein Entwurf")
 check("finish_stops_when_signing_fails", r, (r) => stopped(r, "Signieren"));
 
 [r] = await runCase((c) => writeFileSync(join(c.serve, "extra.exe"), "x"));
-check("finish_refuses_a_wrong_file_set", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_wrong_file_set", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => rmSync(join(c.serve, "sbom-npm.cdx.json")));
-check("finish_refuses_a_missing_file", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_missing_file", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => {
   rmSync(join(c.serve, "sbom-rust-arm64.cdx.json"));
   writeFileSync(join(c.serve, "update-manifest.json"), "{}");
 });
-check("finish_refuses_a_manifest_with_a_missing_file", r, (r) => stopped(r, "nicht genau die 20") && findCall(r, "release download") < 0);
+check("finish_refuses_a_manifest_with_a_missing_file", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
 
 [r] = await runCase((c) => writeFileSync(join(c.repo, "dirty.txt"), "x"));
 check("finish_refuses_a_dirty_tree", r, (r) => stopped(r, "nicht sauber") && r.log.length === 0);
@@ -334,25 +425,56 @@ check("finish_refuses_a_dirty_tree", r, (r) => stopped(r, "nicht sauber") && r.l
   mkdirSync(d, { recursive: true });
   writeFileSync(join(d, "old.msi"), "old");
 });
-check("finish_refuses_unknown_local_files", r, (r) => stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0);
+check(
+  "finish_refuses_unknown_local_files",
+  r,
+  (r) => stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0,
+);
 
 [r] = await runCase((c) => {
   const d = join(c.repo, "dist-release", "1.2.3-arm64");
   mkdirSync(d, { recursive: true });
   writeFileSync(join(d, "RAK_1.2.3_universal.dmg"), "old");
 });
-check("finish_refuses_foreign_files_in_the_arm64_folder", r, (r) =>
-  stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0);
+check(
+  "finish_refuses_foreign_files_in_the_arm64_folder",
+  r,
+  (r) => stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0,
+);
 
 [r] = await runCase((c) => {
-  // An interrupted download: all 20 files (and a stray manifest) are still in the x64 folder.
+  const d = join(c.repo, "dist-release", "1.2.3-linux");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, "RAK_1.2.3_arm64.AppImage"), "old");
+});
+check(
+  "finish_refuses_foreign_files_in_the_linux_folder",
+  r,
+  (r) => stopped(r, "nicht leer") && findCall(r, "release download") < 0 && r.prompts.length === 0,
+);
+
+[r] = await runCase((c) => flipFirstByte(join(c.serve, "RAK_1.2.3_x64.deb")));
+check("finish_refuses_a_linux_hash_mismatch", r, (r) => stopped(r, "SHA-256 von RAK_1.2.3_x64.deb"));
+
+[r] = await runCase((c) => rmSync(join(c.serve, "RAK_1.2.3_x64.AppImage")));
+check("finish_refuses_a_missing_appimage", r, (r) => stopped(r, "nicht genau die 24") && findCall(r, "release download") < 0);
+
+[r] = await runCase((c) => {
+  // An interrupted download: all 24 files (and a stray manifest) are still in the x64 folder.
   const d = join(c.repo, "dist-release", "1.2.3");
   mkdirSync(d, { recursive: true });
   for (const n of readdirSync(c.serve)) copyFileSync(join(c.serve, n), join(d, n));
 });
-check("finish_cleans_an_interrupted_download", r, (r) =>
-  r.code === 0 && r.signed && r.prompts.filter((p) => p.includes("dist-release")).length === 1 &&
-  !r.out.includes("Fremdes") && findCall(r, `release edit v${v} --draft=false --latest`) >= 0);
+check(
+  "finish_cleans_an_interrupted_download",
+  r,
+  (r) =>
+    r.code === 0 &&
+    r.signed &&
+    r.prompts.filter((p) => p.includes("dist-release")).length === 1 &&
+    !r.out.includes("Fremdes") &&
+    findCall(r, `release edit v${v} --draft=false --latest`) >= 0,
+);
 
 // The command line rejects a version that is not X.Y.Z before touching anything.
 {
@@ -364,7 +486,8 @@ check("finish_cleans_an_interrupted_download", r, (r) =>
     msg = e instanceof FinishError ? e.message : `unexpected ${e}`;
   }
   check("finish_refuses_a_bad_version", { code: msg ? 1 : 0, log: [], prompts: [], out: msg }, (r) =>
-    r.out.includes("Version muss X.Y.Z sein"));
+    r.out.includes("Version muss X.Y.Z sein"),
+  );
 }
 
 if (failures > 0) {

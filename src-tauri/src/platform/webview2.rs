@@ -21,10 +21,7 @@ pub fn webview2_version(read: impl Fn(Hive, &str) -> Option<String>) -> Option<S
         (Hive::LocalMachine, format!(r"SOFTWARE\{CLIENT}")),
         (Hive::CurrentUser, format!(r"Software\{CLIENT}")),
     ];
-    keys.iter()
-        .filter_map(|(hive, key)| read(*hive, key))
-        .map(|v| v.trim().to_owned())
-        .find(|v| !v.is_empty() && v != "0.0.0.0")
+    keys.iter().filter_map(|(hive, key)| read(*hive, key)).map(|v| v.trim().to_owned()).find(|v| !v.is_empty() && v != "0.0.0.0")
 }
 
 /// Usable runtime: the registry knows it, or else the WebView2 loader finds one (Fixed

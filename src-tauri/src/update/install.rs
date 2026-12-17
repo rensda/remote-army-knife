@@ -149,6 +149,12 @@ pub fn install_text(version: &str, platform: Platform, switch_to: Option<Arch>) 
              locks the vault, closes all connections and quits; then the installer opens in Finder. Drag Remote Army Knife to \
              Applications.{en}"
         ),
+        // Never asked: Linux builds only link to the release page (`Platform::installs_itself`).
+        Platform::LinuxAppImage | Platform::LinuxDeb => format!(
+            "RAK {v} ist verfügbar. Unter Linux installiert RAK Updates nicht selbst; laden Sie die Datei von der \
+             Release-Seite.\n\nRAK {v} is available. On Linux RAK does not install updates itself; download the file from \
+             the release page."
+        ),
         Platform::WindowsInstalled | Platform::WindowsPortable => format!(
             "RAK {v} installieren? RAK sperrt den Tresor, trennt alle Verbindungen und beendet sich; danach startet der \
              Windows-Installer.{de}\n\nInstall RAK {v}? RAK locks the vault, closes all connections and quits; then the Windows \
@@ -159,8 +165,8 @@ pub fn install_text(version: &str, platform: Platform, switch_to: Option<Arch>) 
 
 /// Windows device names: `CON.msi` names a device, not a file.
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
-    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
+    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// The manifest is signed, but its file name still becomes a path here: only a plain file
@@ -169,7 +175,7 @@ fn file_name_ok(name: &str, kind: AssetKind) -> bool {
     let ext = match kind {
         AssetKind::WindowsMsi => ".msi",
         AssetKind::MacosDmg => ".dmg",
-        AssetKind::WindowsPortable | AssetKind::Unknown => return false,
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => return false,
     };
     let stem = name.split('.').next().unwrap_or("");
     name.len() <= 200
@@ -307,12 +313,12 @@ async fn fetch_to(
 }
 
 /// The text platform for a file: a DMG is the Mac's. A kind this reader does not know (and a
-/// portable ZIP) is never installed, so it has none.
+/// portable ZIP, an AppImage or a .deb) is never installed, so it has none.
 fn platform_of(kind: AssetKind) -> Option<Platform> {
     match kind {
         AssetKind::MacosDmg => Some(Platform::Macos),
         AssetKind::WindowsMsi => Some(Platform::WindowsInstalled),
-        AssetKind::WindowsPortable | AssetKind::Unknown => None,
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => None,
     }
 }
 
@@ -447,7 +453,9 @@ async fn download_and_launch(
     let started = match asset.kind {
         AssetKind::WindowsMsi => launch.run_msi(&path),
         AssetKind::MacosDmg => launch.open_dmg(&path),
-        AssetKind::WindowsPortable | AssetKind::Unknown => return Err(InstallError::NoAsset),
+        AssetKind::WindowsPortable | AssetKind::LinuxAppImage | AssetKind::LinuxDeb | AssetKind::Unknown => {
+            return Err(InstallError::NoAsset)
+        }
     };
     // Held until the installer was started.
     drop(held);
@@ -480,9 +488,9 @@ mod tests {
     use super::*;
     use crate::service::VaultService;
     use rm_update::{Arch, Manifest};
-    use std::time::{Duration, SystemTime};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -578,7 +586,14 @@ mod tests {
 
     impl<'a> FakeHost<'a> {
         fn new(log: &Log, state: &'a AppState, answer: bool) -> Self {
-            FakeHost { log: log.clone(), answer, state, texts: Mutex::default(), progress: Mutex::default(), cancel_on_progress: false }
+            FakeHost {
+                log: log.clone(),
+                answer,
+                state,
+                texts: Mutex::default(),
+                progress: Mutex::default(),
+                cancel_on_progress: false,
+            }
         }
     }
 
@@ -726,9 +741,18 @@ mod tests {
         }
         // A DMG must be named .dmg; a portable ZIP is not installable.
         assert_eq!(dl(&f, &asset("RAK.msi", AssetKind::MacosDmg, BODY), dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
-        assert_eq!(dl(&f, &asset("RAK.zip", AssetKind::WindowsPortable, BODY), dir.path()).await.unwrap_err(), InstallError::DownloadFailed);
+        assert_eq!(
+            dl(&f, &asset("RAK.zip", AssetKind::WindowsPortable, BODY), dir.path()).await.unwrap_err(),
+            InstallError::DownloadFailed
+        );
         // The hash must be 64 lowercase hex characters.
-        for sha in [hex(BODY).to_uppercase(), hex(BODY)[..63].to_string(), format!("{}g", &hex(BODY)[..63]), String::new(), format!("{}0", hex(BODY))] {
+        for sha in [
+            hex(BODY).to_uppercase(),
+            hex(BODY)[..63].to_string(),
+            format!("{}g", &hex(BODY)[..63]),
+            String::new(),
+            format!("{}0", hex(BODY)),
+        ] {
             let a = UpdateFile { sha256: sha.clone(), ..msi() };
             assert_eq!(dl(&f, &a, dir.path()).await.unwrap_err(), InstallError::DownloadFailed, "{sha:?}");
         }
@@ -761,7 +785,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = BytesFetch::new(BODY, &log);
         let cancel = AtomicBool::new(false);
-        let r = download_verified(&f, "https://github.com/x", &msi(), dir.path(), &cancel, |_, _| cancel.store(true, Ordering::SeqCst)).await;
+        let r =
+            download_verified(&f, "https://github.com/x", &msi(), dir.path(), &cancel, |_, _| cancel.store(true, Ordering::SeqCst))
+                .await;
         assert_eq!(r.unwrap_err(), InstallError::Cancelled);
         assert!(f.delivered.load(Ordering::SeqCst) < BODY.len() as u64, "stopped early");
         assert!(entries(dir.path()).is_empty());
@@ -793,7 +819,10 @@ mod tests {
         assert!(!state.update.lock().unwrap().busy);
 
         // A link-only release (no file for this PC).
-        let state = state_with(&dir.path().join("b"), Some(Checked { file: None, file_url: None, action: UpdateAction::Link, ..checked(msi()) }));
+        let state = state_with(
+            &dir.path().join("b"),
+            Some(Checked { file: None, file_url: None, action: UpdateAction::Link, ..checked(msi()) }),
+        );
         let host = FakeHost::new(&log, &state, true);
         let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, dir.path()).await;
         assert_eq!(r.unwrap_err().code(), "update.no_asset");
@@ -926,7 +955,8 @@ mod tests {
     #[test]
     fn error_codes() {
         use InstallError::*;
-        let codes: Vec<_> = [NotChecked, Busy, NoAsset, Cancelled, DownloadFailed, Checksum, LaunchFailed, PageRefused].map(|e| e.code()).into();
+        let codes: Vec<_> =
+            [NotChecked, Busy, NoAsset, Cancelled, DownloadFailed, Checksum, LaunchFailed, PageRefused].map(|e| e.code()).into();
         assert_eq!(
             codes,
             [
@@ -987,6 +1017,26 @@ mod tests {
         assert!(mac.ends_with("Applications. RAK switches to the native ARM64 version."));
         // An unknown architecture adds nothing.
         assert_eq!(install_text("1.4.1", Platform::WindowsInstalled, Some(Arch::Unknown)), base_win);
+    }
+
+    #[tokio::test]
+    async fn linux_files_are_never_installed() {
+        for (name, kind) in [("RAK_1.4.1_x64.AppImage", AssetKind::LinuxAppImage), ("RAK_1.4.1_x64.deb", AssetKind::LinuxDeb)] {
+            assert!(!file_name_ok(name, kind), "{name}");
+            assert_eq!(platform_of(kind), None);
+            let log = Log::default();
+            let dir = tempfile::tempdir().unwrap();
+            let f = BytesFetch::new(BODY, &log);
+            // Even a remembered "install" result (never made for Linux) is refused before any
+            // question or download.
+            let state = state_with(&dir.path().join("u"), Some(checked(asset(name, kind, BODY))));
+            let host = FakeHost::new(&log, &state, true);
+            let tmp = tempfile::tempdir().unwrap();
+            let r = run_install(&state, &f, &FakeLaunch::new(&log), &host, tmp.path()).await;
+            assert_eq!(r.unwrap_err(), InstallError::NoAsset);
+            assert!(log.lock().unwrap().is_empty());
+            assert_eq!(f.downloads(), 0);
+        }
     }
 
     #[tokio::test]
@@ -1056,7 +1106,13 @@ mod tests {
         let (now, min_age) = old_enough();
         assert_eq!(cleanup_downloads(t, now, min_age), 1);
         assert!(!t.join("rak-update-0123456789abcdef").exists());
-        for kept in ["rak-update-89ABCDEF01234567", "rak-update-0123456789abcde", "rak-update-0123456789abcdef0", "other", "rak-update-fedcba9876543210"] {
+        for kept in [
+            "rak-update-89ABCDEF01234567",
+            "rak-update-0123456789abcde",
+            "rak-update-0123456789abcdef0",
+            "other",
+            "rak-update-fedcba9876543210",
+        ] {
             assert!(t.join(kept).exists(), "{kept}");
         }
         // A missing temp folder is not an error.

@@ -110,7 +110,7 @@ fn run(name: &str, seeds: &[Vec<u8>], target: fn(&[u8])) {
 #[ignore]
 fn export_seeds() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/corpus");
-    let sets: [(&str, Vec<Vec<u8>>); 7] = [
+    let sets: [(&str, Vec<Vec<u8>>); 10] = [
         ("vault_header", rm_vault::fuzz::seeds_header()),
         ("vault_payload", rm_vault::fuzz::seeds_payload()),
         ("telnet", fuzz::seeds_telnet()),
@@ -118,6 +118,9 @@ fn export_seeds() {
         ("zrle", fuzz::seeds_zrle()),
         ("scp_listing", fuzz::seeds_scp_listing()),
         ("sessions_xml", fuzz::seeds_sessions_xml()),
+        ("update_manifest", rm_update::fuzz::seeds_manifest()),
+        ("ard_auth", fuzz::seeds_ard()),
+        ("kdc_reply", fuzz::seeds_kdc_reply()),
     ];
     for (name, seeds) in sets {
         let dir = root.join(name);
@@ -161,4 +164,19 @@ fn fuzz_scp_listing() {
 #[test]
 fn fuzz_sessions_xml() {
     run("sessions_xml", &fuzz::seeds_sessions_xml(), fuzz::sessions_xml);
+}
+
+#[test]
+fn fuzz_update_manifest() {
+    run("update_manifest", &rm_update::fuzz::seeds_manifest(), rm_update::fuzz::manifest);
+}
+
+#[test]
+fn fuzz_ard_auth() {
+    run("ard_auth", &fuzz::seeds_ard(), fuzz::ard);
+}
+
+#[test]
+fn fuzz_kdc_reply() {
+    run("kdc_reply", &fuzz::seeds_kdc_reply(), fuzz::kdc_reply);
 }

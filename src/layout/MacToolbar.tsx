@@ -10,7 +10,15 @@ interface Props {
   testBuild: boolean;
 }
 
-const icon = { viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": true, fill: "none", stroke: "currentColor", strokeWidth: 1.3 } as const;
+const icon = {
+  viewBox: "0 0 16 16",
+  width: 16,
+  height: 16,
+  "aria-hidden": true,
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.3,
+} as const;
 
 /**
  * Mac only: the 52 px toolbar under the overlay title bar (the traffic lights sit in its left

@@ -68,16 +68,16 @@ pub fn sanitize_local_name(name: &str) -> Option<String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
         return None;
     }
-    let replaced: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() || is_invisible_format(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
+    let replaced: String =
+        name.chars()
+            .map(|c| {
+                if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() || is_invisible_format(c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
     // Windows silently drops trailing dots and spaces.
     let trimmed = replaced.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {

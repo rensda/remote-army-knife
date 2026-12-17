@@ -19,9 +19,7 @@ impl Decoder {
             Charset::Utf8 => bytes.to_vec(),
             // ISO-8859-1 maps each byte to the same code point.
             Charset::Latin1 => bytes.iter().map(|&b| b as char).collect::<String>().into_bytes(),
-            Charset::Windows1252 => {
-                encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned().into_bytes()
-            }
+            Charset::Windows1252 => encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned().into_bytes(),
         }
     }
 }

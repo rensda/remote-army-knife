@@ -28,9 +28,7 @@ test("accept_and_decline_call_team_upgrade", async () => {
   useVault.setState({ saveProblem: "upgrade" });
   const { unmount } = render(<TeamUpgradeDialog />);
   expect(
-    screen.getByText(
-      "This vault will be converted for team use. Afterwards only RAK 1.2 and newer can open it. Convert?",
-    ),
+    screen.getByText("This vault will be converted for team use. Afterwards only RAK 1.2 and newer can open it. Convert?"),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Yes" }));
   expect(api.vaultTeamUpgrade).toHaveBeenCalledWith(true);

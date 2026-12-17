@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rm_vault::audit::ChainMark;
 use rm_vault::{Floor, Protocol, Uuid};
@@ -15,8 +15,9 @@ use serde_json::Value;
 use crate::platform::Os;
 
 const SETTINGS_FILE: &str = "settings.json";
-/// Where an unreadable `settings.json` is kept instead of being silently lost.
-pub const BROKEN_FILE: &str = "settings.broken.json";
+/// An unreadable `settings.json` is kept as `settings.json.broken-<seconds since 1970>[-n]`
+/// before anything can replace it.
+const BROKEN_PREFIX: &str = "settings.json.broken-";
 const PORTABLE_FLAG: &str = "portable.flag";
 const DATA_DIR: &str = "RAK";
 const LEGACY_DATA_DIR: &str = "RemoteManager";
@@ -34,9 +35,10 @@ pub struct AppPaths {
 impl AppPaths {
     /// Portable mode when `portable.flag` sits next to the executable: everything is
     /// then kept in `<exe_dir>/data`, nothing goes to the user profile.
-    /// On macOS the flag is ignored: settings always live in Application Support.
+    /// On macOS and Linux the flag is ignored: settings always live in Application Support
+    /// or the XDG config folder (the AppImage and the .deb install have read-only folders).
     pub fn detect(os: Os, exe_dir: &Path, appdata: &Path) -> AppPaths {
-        let portable = os != Os::MacOs && exe_dir.join(PORTABLE_FLAG).is_file();
+        let portable = !matches!(os, Os::MacOs | Os::Linux) && exe_dir.join(PORTABLE_FLAG).is_file();
         let data_dir = if portable { exe_dir.join("data") } else { appdata.join(DATA_DIR) };
         let log_dir = if portable { exe_dir.join("logs") } else { data_dir.join("logs") };
         AppPaths { portable, webview_dir: data_dir.join("webview"), data_dir, log_dir }
@@ -54,10 +56,8 @@ impl AppPaths {
 
     /// Resolve from the running executable and the OS config directory.
     pub fn from_environment() -> AppPaths {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
+        let exe_dir =
+            std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
         let os = Os::current();
         let appdata = config_base(
             os,
@@ -73,23 +73,25 @@ impl AppPaths {
 }
 
 /// Base folder that holds the `RAK` data folder. macOS: `~/Library/Application Support`;
-/// elsewhere APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
-pub fn config_base(
-    os: Os,
-    appdata: Option<PathBuf>,
-    xdg: Option<PathBuf>,
-    home: Option<PathBuf>,
-    exe_dir: &Path,
-) -> PathBuf {
+/// Linux: `XDG_CONFIG_HOME` if absolute, else `~/.config` (never `APPDATA`); elsewhere
+/// APPDATA, XDG_CONFIG_HOME, `~/.config`, finally the executable's folder.
+pub fn config_base(os: Os, appdata: Option<PathBuf>, xdg: Option<PathBuf>, home: Option<PathBuf>, exe_dir: &Path) -> PathBuf {
     if os == Os::MacOs {
         if let Some(h) = home {
             return h.join("Library").join("Application Support");
         }
     }
-    appdata
-        .or(xdg)
-        .or_else(|| home.map(|h| h.join(".config")))
-        .unwrap_or_else(|| exe_dir.to_path_buf())
+    if os == Os::Linux {
+        // A Linux path is absolute when it starts with `/`; `has_root` says exactly that and,
+        // unlike `is_absolute`, gives the same answer when this runs as a test on Windows.
+        let xdg = xdg.filter(|p| p.has_root());
+        let home = home.filter(|p| p.has_root());
+        if let Some(base) = xdg.or_else(|| home.map(|h| h.join(".config"))) {
+            return base;
+        }
+        return exe_dir.to_path_buf();
+    }
+    appdata.or(xdg).or_else(|| home.map(|h| h.join(".config"))).unwrap_or_else(|| exe_dir.to_path_buf())
 }
 
 /// Recordings: portable next to the exe (`.\logs`), installed in `Documents\RAK\Logs`,
@@ -165,11 +167,46 @@ pub struct Settings {
     /// "Kerberos-Server" for RDP and Hyper-V (`host` or `host:port`); `None` = DNS SRV
     /// `_kerberos._tcp.<domain>`. For Macs whose DNS does not know the domain.
     pub kerberos_kdc: Option<String>,
+    /// Unlock with Windows Hello or Touch ID (spec 21), by [`mark_key`] of the vault file it
+    /// was turned on for. Nothing secret: the method, the id of the platform credential and
+    /// of the wrapped key next to the settings, and the fingerprint of the vault key. Owned
+    /// by the core.
+    #[serde(deserialize_with = "lenient_map")]
+    pub biometric: HashMap<String, crate::biometric::Enrollment>,
     /// `settings.json` was there but could not be read (not even after retrying): these are
     /// defaults, and [`Settings::save`] must not replace that file and its marks with them.
     /// Never written; a copy from the UI does not carry it.
     #[serde(skip)]
     pub(crate) unreadable: bool,
+    /// `settings.json` lost what protects this PC (see [`SettingsReset`]), until the user
+    /// acknowledged it. Owned by the core.
+    pub settings_reset: Option<SettingsReset>,
+}
+
+/// How `settings.json` failed to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetKind {
+    /// Not a JSON object (damaged): everything fell back to the defaults.
+    Damaged,
+    /// Some high-water marks, audit marks or confirmed targets in it could not be read and
+    /// were dropped; the rest was kept.
+    Entries,
+    /// It could not be read at all (held by another program, no access): this run works
+    /// without it and never replaces it.
+    Unreadable,
+}
+
+/// `settings.json` could not be read, in whole or in part, and with it went (some of) the
+/// rollback protection and confirmed connection targets of this PC: a vault it no longer
+/// has a mark for opens as a first contact, its targets taken as they are. The user is told
+/// and acknowledges it before a vault opens. Nothing secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsReset {
+    pub kind: ResetKind,
+    /// The copy of the file as it was read, if one could be made.
+    pub copy: Option<PathBuf>,
 }
 
 // A broken entry in the settings (a hand edit, a value an older build wrote) is dropped on its
@@ -321,7 +358,7 @@ pub fn mark_key(vault_id: Option<Uuid>, canonical: &str) -> String {
 }
 
 /// The canonical path part of a mark key.
-fn path_of(key: &str) -> &str {
+pub(crate) fn path_of(key: &str) -> &str {
     key.split_once('|').map_or(key, |(_, p)| p)
 }
 
@@ -382,9 +419,9 @@ impl Binding {
     /// The same target and source of the secret; the fingerprint does not count. A binding
     /// without a protocol (written before it was recorded) is the same as none.
     pub fn same_target(&self, other: &Binding) -> bool {
-        self.protocol.is_some() &&
-        (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
-            == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
+        self.protocol.is_some()
+            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
+                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
     }
 }
 
@@ -429,7 +466,9 @@ impl Default for Settings {
             favorites_collapsed: false,
             tree_collapsed: HashMap::new(),
             kerberos_kdc: None,
+            biometric: HashMap::new(),
             unreadable: false,
+            settings_reset: None,
         }
     }
 }
@@ -473,10 +512,80 @@ fn read_retrying(path: &Path, pause: Duration, mut read: impl FnMut(&Path) -> io
     result
 }
 
+/// How many entries a field of the settings file holds that protect this PC: the entries
+/// of an object (marks), the distinct items of an array (baseline). Any other value but
+/// `null` counts as one: something was there.
+fn raw_entries(file: &serde_json::Map<String, Value>, key: &str) -> usize {
+    match file.get(key) {
+        None | Some(Value::Null) => 0,
+        Some(Value::Object(m)) => m.len(),
+        Some(Value::Array(a)) => a.iter().map(Value::to_string).collect::<HashSet<_>>().len(),
+        Some(_) => 1,
+    }
+}
+
+/// Confirmed targets in the settings file's `personal`: sessions with a `binding` value.
+fn raw_bindings(file: &serde_json::Map<String, Value>) -> usize {
+    let Some(Value::Object(scopes)) = file.get("personal") else { return 0 };
+    scopes
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|sessions| sessions.values())
+        .filter(|s| s.get("binding").is_some_and(|b| !b.is_null()))
+        .count()
+}
+
+/// Whether reading `file` leniently dropped anything that protects this PC: a high-water
+/// mark, an audit mark, a baseline entry or a confirmed target that did not read (`s` holds
+/// what did).
+fn protection_lost(file: &serde_json::Map<String, Value>, s: &Settings) -> bool {
+    let marks = s.marks.values().filter(|m| m.floor().is_some()).count();
+    let audit = s.audit_marks.values().filter(|m| m.chain_mark().is_some()).count();
+    let bindings = s.personal.values().flat_map(HashMap::values).filter(|p| p.binding.is_some()).count();
+    raw_entries(file, "marks") > marks
+        || raw_entries(file, "auditMarks") > audit
+        || raw_entries(file, "bindingBaseline") > s.binding_baseline.len()
+        || raw_bindings(file) > bindings
+}
+
+/// Keep `bytes`, the content of an unreadable `settings.json`, as a new
+/// `settings.json.broken-<seconds>[-n]` in `dir`; a copy with the same content kept before
+/// is used instead (a restart before anything was saved).
+fn keep_broken_copy(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    for e in fs::read_dir(dir)?.flatten() {
+        if e.file_name().to_string_lossy().starts_with(BROKEN_PREFIX) && fs::read(e.path()).is_ok_and(|b| b == bytes) {
+            return Ok(e.path());
+        }
+    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut n = 0u32;
+    loop {
+        let name = if n == 0 { format!("{BROKEN_PREFIX}{secs}") } else { format!("{BROKEN_PREFIX}{secs}-{n}") };
+        let path = dir.join(name);
+        match fs::File::create_new(&path) {
+            Ok(mut f) => {
+                let written = io::Write::write_all(&mut f, bytes).and_then(|()| f.sync_all());
+                drop(f);
+                return match written {
+                    Ok(()) => Ok(path),
+                    Err(e) => {
+                        let _ = fs::remove_file(&path);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Settings {
     /// Missing settings give the defaults. A hand-edited field with a wrong type falls back
-    /// alone; a file that is not a JSON object is kept as `settings.broken.json`. A file that
-    /// is there but cannot be read also gives the defaults, which then never replace it.
+    /// alone. A file that is no JSON object, or lost marks or confirmed targets that did not
+    /// read, is kept as `settings.json.broken-<time>` first, and [`Settings::settings_reset`]
+    /// tells the user; should that copy fail, the file is never replaced. A file that is
+    /// there but cannot be read also gives the defaults, which then never replace it.
     pub fn load(dir: &Path) -> Settings {
         let path = dir.join(SETTINGS_FILE);
         let bytes = match read_retrying(&path, READ_PAUSE, |p| fs::read(p)) {
@@ -484,22 +593,35 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
             Err(e) => {
                 tracing::warn!(kind = %e.kind(), "settings.json could not be read; defaults are used and the file is kept as it is");
-                return Settings { unreadable: true, ..Settings::default() };
+                let reset = SettingsReset { kind: ResetKind::Unreadable, copy: None };
+                return Settings { unreadable: true, settings_reset: Some(reset), ..Settings::default() };
             }
         };
         let json = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-        match serde_json::from_slice::<Value>(json) {
-            Ok(Value::Object(file)) => lenient_settings(file),
-            _ => {
-                // Never log the content: it can hold paths and personal data. The copy is
-                // what was read, not the path read again.
-                match fs::write(dir.join(BROKEN_FILE), &bytes) {
-                    Ok(()) => tracing::warn!("settings.json is unreadable; a copy was kept as {BROKEN_FILE}"),
-                    Err(e) => tracing::warn!("settings.json is unreadable and the copy to {BROKEN_FILE} failed: {e}"),
-                }
-                Settings::default()
+        let (mut settings, kind) = match serde_json::from_slice::<Value>(json) {
+            Ok(Value::Object(file)) => {
+                let settings = lenient_settings(file.clone());
+                let lost = protection_lost(&file, &settings);
+                (settings, lost.then_some(ResetKind::Entries))
             }
-        }
+            _ => (Settings::default(), Some(ResetKind::Damaged)),
+        };
+        let Some(kind) = kind else { return settings };
+        // Never log the content: it can hold paths and personal data. The copy is what was
+        // read, not the path read again.
+        let copy = match keep_broken_copy(dir, &bytes) {
+            Ok(copy) => {
+                tracing::warn!(?kind, "settings.json could not be fully read; a copy was kept as {}", copy.display());
+                Some(copy)
+            }
+            Err(e) => {
+                tracing::warn!(?kind, "settings.json could not be fully read and the copy failed ({e}); it is kept as it is");
+                settings.unreadable = true;
+                None
+            }
+        };
+        settings.settings_reset = Some(SettingsReset { kind, copy });
+        settings
     }
 
     /// Atomic: a crash or full disk mid-write never leaves a truncated `settings.json`.
@@ -547,11 +669,7 @@ impl Settings {
     /// file is decrypted, so before its `vault_id` is known: the highest one kept for that
     /// path under any `vault_id`.
     pub fn mark_for_path(&self, canonical: &str) -> Option<Floor> {
-        self.marks
-            .iter()
-            .filter(|(k, _)| path_of(k) == canonical)
-            .filter_map(|(_, m)| m.floor())
-            .max_by_key(|f| f.revision)
+        self.marks.iter().filter(|(k, _)| path_of(k) == canonical).filter_map(|(_, m)| m.floor()).max_by_key(|f| f.revision)
     }
 
     /// Raise the mark `key` ([`mark_key`]) to `floor`. A mark only rises: a lower or equal
@@ -580,11 +698,7 @@ impl Settings {
     /// another `vault_id`, which must not make this PC forget what it saw there. The highest
     /// one kept for that path under any `vault_id`; `None` without one or if none reads.
     pub fn audit_mark_for_path(&self, canonical: &str) -> Option<ChainMark> {
-        self.audit_marks
-            .iter()
-            .filter(|(k, _)| path_of(k) == canonical)
-            .filter_map(|(_, m)| m.chain_mark())
-            .max_by_key(|m| m.seq)
+        self.audit_marks.iter().filter(|(k, _)| path_of(k) == canonical).filter_map(|(_, m)| m.chain_mark()).max_by_key(|m| m.seq)
     }
 
     /// Set the audit chain mark of the file at `key` ([`mark_key`]) to `mark`; the marks of
@@ -763,8 +877,12 @@ mod tests {
             v[&key] = wrong.clone();
             fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
             let loaded = Settings::load(dir.path());
-            if key != "marks" { assert!(loaded.marks.contains_key("k"), "{key} cost the marks"); }
-            if key != "language" { assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language"); }
+            if key != "marks" {
+                assert!(loaded.marks.contains_key("k"), "{key} cost the marks");
+            }
+            if key != "language" {
+                assert_eq!(loaded.language.as_deref(), Some("de"), "{key} cost the language");
+            }
         }
     }
 
@@ -775,19 +893,50 @@ mod tests {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend(br#"{"language":"fr"}"#);
         fs::write(dir.path().join(SETTINGS_FILE), bytes).unwrap();
-        assert_eq!(Settings::load(dir.path()).language.as_deref(), Some("fr"));
-        assert!(!dir.path().join(BROKEN_FILE).exists());
+        let s = Settings::load(dir.path());
+        assert_eq!(s.language.as_deref(), Some("fr"));
+        assert_eq!(s.settings_reset, None);
+        assert!(broken_copies(dir.path()).is_empty());
+    }
+
+    /// The `settings.json.broken-*` copies in `dir`.
+    fn broken_copies(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(BROKEN_PREFIX))
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]
-    fn unparseable_settings_are_kept_as_broken_copy() {
+    fn unparseable_settings_are_kept_as_broken_copy_and_reported() {
         for raw in [&b"{not json"[..], &b"[1,2]"[..]] {
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join(SETTINGS_FILE), raw).unwrap();
             let s = Settings::load(dir.path());
             assert_eq!(s.language, Settings::default().language);
-            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+            let copies = broken_copies(dir.path());
+            assert_eq!(copies.len(), 1);
+            assert_eq!(fs::read(&copies[0]).unwrap(), raw);
+            assert_eq!(s.settings_reset, Some(SettingsReset { kind: ResetKind::Damaged, copy: Some(copies[0].clone()) }));
+            // Saved over now (with the notice, until it is acknowledged): the copy stays.
+            s.save(dir.path()).unwrap();
+            assert_eq!(fs::read(&copies[0]).unwrap(), raw);
+            assert_eq!(Settings::load(dir.path()).settings_reset, s.settings_reset, "the notice outlives a restart");
         }
+    }
+
+    #[test]
+    fn the_same_damage_after_a_restart_is_not_copied_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE), b"{kaputt").unwrap();
+        let first = Settings::load(dir.path());
+        let second = Settings::load(dir.path());
+        assert_eq!(broken_copies(dir.path()).len(), 1);
+        assert_eq!(first.settings_reset, second.settings_reset);
     }
 
     #[test]
@@ -807,17 +956,18 @@ mod tests {
             }
             fs::write(&path, raw).unwrap();
             read_only(true);
-            let _ = Settings::load(dir.path());
-            assert_eq!(fs::read(dir.path().join(BROKEN_FILE)).unwrap(), raw);
+            let copy = Settings::load(dir.path()).settings_reset.and_then(|r| r.copy).unwrap();
+            assert_eq!(fs::read(copy).unwrap(), raw);
         }
         read_only(false);
+        assert_eq!(broken_copies(dir.path()).len(), 2, "one per damage");
     }
 
     #[test]
     fn missing_settings_make_no_broken_copy() {
         let dir = tempfile::tempdir().unwrap();
-        let _ = Settings::load(dir.path());
-        assert!(!dir.path().join(BROKEN_FILE).exists());
+        assert_eq!(Settings::load(dir.path()).settings_reset, None);
+        assert!(broken_copies(dir.path()).is_empty());
     }
 
     #[test]
@@ -827,8 +977,10 @@ mod tests {
         // A folder in its place cannot be read as a file, on Windows and macOS alike.
         fs::create_dir(&path).unwrap();
         let mut s = Settings::load(dir.path());
-        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::to_value(Settings::default()).unwrap(), "defaults");
-        assert!(!dir.path().join(BROKEN_FILE).exists());
+        assert_eq!(s.settings_reset, Some(SettingsReset { kind: ResetKind::Unreadable, copy: None }), "reported");
+        let defaults = Settings { settings_reset: s.settings_reset.clone(), ..Settings::default() };
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::to_value(defaults).unwrap(), "defaults");
+        assert!(broken_copies(dir.path()).is_empty());
         s.language = Some("de".into());
         assert!(s.save(dir.path()).is_err());
         assert!(path.is_dir(), "left as it was");
@@ -848,7 +1000,11 @@ mod tests {
             let calls = &calls;
             move |_: &Path| {
                 calls.set(calls.get() + 1);
-                if calls.get() <= until { Err(io::Error::from(kind)) } else { Ok(b"{}".to_vec()) }
+                if calls.get() <= until {
+                    Err(io::Error::from(kind))
+                } else {
+                    Ok(b"{}".to_vec())
+                }
             }
         };
         // Held twice (an antivirus scanning it), then readable.
@@ -877,6 +1033,30 @@ mod tests {
     fn mac_settings_live_in_application_support() {
         let p = config_base(Os::MacOs, None, None, Some("/Users/a".into()), Path::new("/x"));
         assert_eq!(p, PathBuf::from("/Users/a/Library/Application Support"));
+    }
+
+    #[test]
+    fn linux_settings_follow_xdg_and_ignore_appdata() {
+        let x = Path::new("/x");
+        let base = |appdata: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+            config_base(Os::Linux, appdata.map(PathBuf::from), xdg.map(PathBuf::from), home.map(PathBuf::from), x)
+        };
+        assert_eq!(base(None, None, Some("/home/a")), PathBuf::from("/home/a/.config"));
+        assert_eq!(base(None, Some("/cfg"), Some("/home/a")), PathBuf::from("/cfg"));
+        assert_eq!(base(Some("/wine/appdata"), None, Some("/home/a")), PathBuf::from("/home/a/.config"));
+        assert_eq!(base(None, Some("relative"), Some("/home/a")), PathBuf::from("/home/a/.config"), "a relative XDG path is ignored");
+        assert_eq!(base(None, None, None), PathBuf::from("/x"));
+    }
+
+    #[test]
+    fn portable_flag_is_ignored_on_linux() {
+        let exe = tempfile::tempdir().unwrap();
+        let appdata = tempfile::tempdir().unwrap();
+        fs::write(exe.path().join("portable.flag"), b"").unwrap();
+        let p = AppPaths::detect(Os::Linux, exe.path(), appdata.path());
+        assert!(!p.portable);
+        assert_eq!(p.data_dir, appdata.path().join("RAK"));
+        assert_eq!(p.webview_dir, appdata.path().join("RAK").join("webview"));
     }
 
     #[test]
@@ -995,8 +1175,7 @@ mod tests {
 
     #[test]
     fn tauri_conf_names_rak() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["productName"], "Remote Army Knife");
         assert_eq!(conf["mainBinaryName"], "RAK");
         assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"), "tauri.conf.json and Cargo.toml carry the same version");
@@ -1067,7 +1246,9 @@ mod tests {
     fn corrupt_settings_fall_back_to_default() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("settings.json"), b"{ not json").unwrap();
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        let s = Settings::load(dir.path());
+        assert_eq!(s.settings_reset.as_ref().map(|r| r.kind), Some(ResetKind::Damaged));
+        assert_eq!(s, Settings { settings_reset: s.settings_reset.clone(), ..Settings::default() });
     }
 
     #[test]
@@ -1095,6 +1276,7 @@ mod tests {
                 "auditMarks",
                 "autolockMinutes",
                 "bindingBaseline",
+                "biometric",
                 "copyOnSelect",
                 "favoritesCollapsed",
                 "kerberosKdc",
@@ -1103,6 +1285,7 @@ mod tests {
                 "pendingRecovery",
                 "personal",
                 "recentVaults",
+                "settingsReset",
                 "sidebarVisible",
                 "treeCollapsed",
                 "updateCheckOnStart",
@@ -1196,6 +1379,78 @@ mod tests {
         assert_eq!(old.protocol, None);
         let now = Binding { protocol: Some(Protocol::Ssh), ..old.clone() };
         assert!(!old.same_target(&now) && !now.same_target(old) && !old.same_target(old));
+    }
+
+    #[test]
+    fn dropped_marks_or_targets_are_reported_and_the_file_kept() {
+        let key = "ab".repeat(32);
+        let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let good = serde_json::json!({
+            "marks": { r"|c:\team.rmvault": { "revision": 7, "key": key } },
+            "auditMarks": { r"|c:\team.rmvault": { "seq": 3, "hash": key, "atMs": 1 } },
+            "bindingBaseline": [r"|c:\team.rmvault", r"|c:\team.rmvault"],
+            "personal": { vault.to_string(): {
+                session.to_string(): { "favorite": true, "binding": { "host": "web01", "port": 22, "secret": "own" } },
+                Uuid::new_v4().to_string(): { "favorite": true },
+            } },
+            "language": 5,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&good).unwrap()).unwrap();
+        let s = Settings::load(dir.path());
+        assert_eq!(s.settings_reset, None, "everything that protects this PC was read");
+        assert!(broken_copies(dir.path()).is_empty());
+
+        let broken = |path: &str, value: Value| {
+            let mut v = good.clone();
+            let mut at = &mut v;
+            let parts: Vec<&str> = path.split('/').collect();
+            for p in &parts[..parts.len() - 1] {
+                at = at.get_mut(*p).unwrap();
+            }
+            at[parts[parts.len() - 1]] = value;
+            v
+        };
+        let s_id = session.to_string();
+        let v_id = vault.to_string();
+        for (what, file) in [
+            ("a mark", broken(r"marks/|c:\team.rmvault", serde_json::json!({ "revision": "sieben", "key": key }))),
+            ("a mark's key", broken(r"marks/|c:\team.rmvault", serde_json::json!({ "revision": 7, "key": "zz" }))),
+            ("an audit mark", broken(r"auditMarks/|c:\team.rmvault", serde_json::json!(4))),
+            ("a baseline entry", broken("bindingBaseline", serde_json::json!([r"|c:\team.rmvault", 42]))),
+            ("a target", broken(&format!("personal/{v_id}/{s_id}/binding"), serde_json::json!({ "host": "web01" }))),
+            ("a session's values", broken(&format!("personal/{v_id}/{s_id}/favorite"), serde_json::json!("ja"))),
+            ("the marks", broken("marks", serde_json::json!("weg"))),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bytes = serde_json::to_vec(&file).unwrap();
+            fs::write(dir.path().join(SETTINGS_FILE), &bytes).unwrap();
+            let s = Settings::load(dir.path());
+            let copies = broken_copies(dir.path());
+            assert_eq!(s.settings_reset, Some(SettingsReset { kind: ResetKind::Entries, copy: copies.first().cloned() }), "{what}");
+            assert_eq!(fs::read(&copies[0]).unwrap(), bytes, "{what}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_file_that_cannot_be_copied_is_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join(SETTINGS_FILE), b"{kaputt").unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).unwrap();
+        let enforced = fs::write(data.join("probe"), b"x").is_err();
+        let s = Settings::load(&data);
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        if !enforced {
+            eprintln!("skipping: directory permissions are not enforced (running as root?)");
+            return;
+        }
+        assert_eq!(s.settings_reset, Some(SettingsReset { kind: ResetKind::Damaged, copy: None }));
+        assert!(s.save(&data).is_err());
+        assert_eq!(fs::read(data.join(SETTINGS_FILE)).unwrap(), b"{kaputt");
     }
 
     #[test]

@@ -8,8 +8,12 @@ import { api } from "./api";
 import { listenAppMenu } from "./lib/appMenu";
 import { detectLanguage, initI18n } from "./i18n";
 import { applyAppearance, initRootMarkers, type Appearance } from "./lib/theme";
+import { installCspStyles } from "./lib/cspStyles";
 import "./styles/theme.css";
 import "./styles/app.css";
+
+// Before xterm.js or anything else writes inline styles (CSP without 'unsafe-inline').
+installCspStyles();
 
 async function start() {
   // Before any await: the first paint must already have the OS and system theme tokens.
@@ -39,11 +43,7 @@ async function start() {
   // Native Mac menu clicks reach the main window only: a listener here would also hear events
   // emitted to other windows, so detached tab windows never register one.
   if (!detached) void listenAppMenu().catch(() => {});
-  createRoot(document.getElementById("root")!).render(
-    <StrictMode>
-      {detached ? <DetachedWindow /> : <App />}
-    </StrictMode>,
-  );
+  createRoot(document.getElementById("root")!).render(<StrictMode>{detached ? <DetachedWindow /> : <App />}</StrictMode>);
 }
 
 start();

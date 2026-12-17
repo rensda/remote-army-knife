@@ -52,7 +52,10 @@ export default function App() {
   // Opening/creating another vault while one is unlocked: lock first, then show the screen.
   useEffect(() => {
     if (status.unlocked && screen.kind !== "auto") {
-      useVault.getState().lock().catch(() => {});
+      useVault
+        .getState()
+        .lock()
+        .catch(() => {});
     }
   }, [status.unlocked, screen.kind]);
 
@@ -98,6 +101,7 @@ export default function App() {
           vaultPath={target}
           recent={recent}
           recovery={status.recovery}
+          settingsReset={status.settingsReset}
           onUnlocked={(r) => afterUnlock(r.lockHolder)}
           onSelectVault={(path) => setScreen({ kind: "unlock", path })}
           onCreateNew={() => setScreen({ kind: "create" })}
@@ -105,10 +109,7 @@ export default function App() {
       );
     } else {
       content = (
-        <Welcome
-          onCreateNew={() => setScreen({ kind: "create" })}
-          onSelectVault={(path) => setScreen({ kind: "unlock", path })}
-        />
+        <Welcome onCreateNew={() => setScreen({ kind: "create" })} onSelectVault={(path) => setScreen({ kind: "unlock", path })} />
       );
     }
     lockScreen = (

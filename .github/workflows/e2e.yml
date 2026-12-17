@@ -1,0 +1,95 @@
+name: E2E smoke test
+
+# Builds RAK for Windows (debug, no installer) and runs the end-to-end smoke test in e2e/:
+# tauri-driver + Edge WebDriver start the app, create a vault in a temp folder, wait for
+# the main window, lock and unlock. The test-only hooks it needs (RAK_E2E,
+# RAK_E2E_VAULT_PATH, src-tauri/src/e2e.rs) exist in debug builds only.
+# Runner image pinned: see .github/dependabot.yml on how to bump it.
+#
+# Manual only for now: on the windows-2025 runner the first run failed at session creation
+# ("session not created: DevToolsActivePort file doesn't exist" from msedgedriver after
+# 60 s), with the preinstalled Edge WebDriver matching the WebView2 Runtime's major
+# version. The cause is not known yet. Add push/pull_request back once a manual run passes.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke-windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin
+            target
+          key: cargo-e2e-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-e2e-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - name: Install pinned tools
+        shell: bash
+        run: bash scripts/install-ci-tools.sh tauri-cli
+      # Debug build with the frontend embedded (custom protocol), no MSI.
+      - name: Build the app (debug)
+        shell: pwsh
+        run: cargo tauri build --debug --no-bundle
+      # Pinned like the tools in scripts/install-ci-tools.sh; tauri-driver has no --version
+      # to check a cached copy against, so it goes to its own folder on every run.
+      - name: Install tauri-driver
+        shell: bash
+        run: cargo install --locked tauri-driver --version =2.2.0 --root "$RUNNER_TEMP/tauri-driver"
+      # Edge WebDriver must have the WebView2 Runtime's major version. The image ships one
+      # for its Edge (EDGEWEBDRIVER); when the runtime differs, fetch the matching driver.
+      - name: Edge WebDriver for the WebView2 Runtime
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $runtime = (Get-ItemProperty -Path $key -Name pv).pv
+          if ($runtime -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "unexpected WebView2 Runtime version" }
+          $driver = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
+          $have = if (Test-Path $driver) { [regex]::Match((& $driver --version), '\d+\.\d+\.\d+\.\d+').Value } else { '' }
+          Write-Host "WebView2 Runtime $runtime, preinstalled Edge WebDriver '$have'"
+          if ($have.Split('.')[0] -ne $runtime.Split('.')[0]) {
+            $dir = Join-Path $env:RUNNER_TEMP 'edgedriver'
+            $zip = Join-Path $env:RUNNER_TEMP 'edgedriver.zip'
+            Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$runtime/edgedriver_win64.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $dir -Force
+            $driver = Join-Path $dir 'msedgedriver.exe'
+            Write-Host "using Edge WebDriver $(& $driver --version)"
+          }
+          "MSEDGEDRIVER=$driver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install the test dependencies
+        working-directory: e2e
+        run: npm ci
+      - name: Run the smoke test
+        working-directory: e2e
+        shell: pwsh
+        run: |
+          $env:RAK_E2E_APP = Join-Path $env:GITHUB_WORKSPACE 'target\debug\RAK.exe'
+          $env:TAURI_DRIVER = Join-Path $env:RUNNER_TEMP 'tauri-driver\bin\tauri-driver.exe'
+          $env:RAK_E2E_ARTIFACTS = Join-Path $env:RUNNER_TEMP 'e2e-artifacts'
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-artifacts
+          path: ${{ runner.temp }}/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 14

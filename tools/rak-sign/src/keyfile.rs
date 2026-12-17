@@ -28,11 +28,7 @@ pub struct Kdf {
 
 impl Kdf {
     /// The cost every real key is created with. The CLI never exposes anything else.
-    pub const DEFAULT: Kdf = Kdf {
-        m_kib: 65536,
-        t: 3,
-        p: 1,
-    };
+    pub const DEFAULT: Kdf = Kdf { m_kib: 65536, t: 3, p: 1 };
 
     /// Bounds for a file we are asked to open, so a hostile file cannot make us
     /// allocate gigabytes or loop for hours.
@@ -67,8 +63,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 
 fn derive(password: &str, salt: &[u8], kdf: &Kdf) -> Result<Zeroizing<[u8; 32]>> {
     kdf.validate()?;
-    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32))
-        .map_err(|e| anyhow!("bad KDF parameters: {e}"))?;
+    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).map_err(|e| anyhow!("bad KDF parameters: {e}"))?;
     let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password.as_bytes(), salt, out.as_mut())
@@ -77,20 +72,14 @@ fn derive(password: &str, salt: &[u8], kdf: &Kdf) -> Result<Zeroizing<[u8; 32]>>
 }
 
 fn decode<const N: usize>(field: &str, text: &str) -> Result<[u8; N]> {
-    let v = B64
-        .decode(text)
-        .with_context(|| format!("key file field `{field}` is not Base64"))?;
-    v.try_into()
-        .map_err(|_| anyhow!("key file field `{field}` has the wrong length"))
+    let v = B64.decode(text).with_context(|| format!("key file field `{field}` is not Base64"))?;
+    v.try_into().map_err(|_| anyhow!("key file field `{field}` has the wrong length"))
 }
 
 #[cfg(unix)]
 fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
 #[cfg(not(unix))]
@@ -101,11 +90,7 @@ fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
 #[cfg(windows)]
@@ -122,15 +107,10 @@ mod win {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
-    };
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// Closes a handle on drop.
@@ -166,9 +146,7 @@ mod win {
         // SAFETY: on success `p` points to a NUL-terminated UTF-16 string.
         let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
         // SAFETY: `len` code units starting at `p` were just read.
-        Ok(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(p, len)
-        }))
+        Ok(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) }))
     }
 
     /// SID string (`S-1-5-21-...`) of the user the process runs as.
@@ -188,9 +166,7 @@ mod win {
         // u64 elements keep the buffer aligned for TOKEN_USER.
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
         // SAFETY: `buf` holds at least `len` bytes.
-        if unsafe { GetTokenInformation(tok, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) }
-            == 0
-        {
+        if unsafe { GetTokenInformation(tok, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
         // SAFETY: the call succeeded, so `buf` starts with a valid, aligned TOKEN_USER.
@@ -202,15 +178,7 @@ mod win {
         let sddl: Vec<u16> = wide(format!("D:P(A;;FA;;;{})", current_user_sid()?).as_ref());
         let mut sd: *mut c_void = null_mut();
         // SAFETY: `sddl` is NUL-terminated; `sd` is a valid out pointer.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                null_mut(),
-            )
-        } == 0
-        {
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
         let _sd = LocalMem(sd);
@@ -221,17 +189,7 @@ mod win {
         };
         let wpath = wide(path.as_os_str());
         // SAFETY: `wpath` is NUL-terminated and `sa` (with the descriptor `sd`) outlives the call.
-        let h = unsafe {
-            CreateFileW(
-                wpath.as_ptr(),
-                FILE_GENERIC_WRITE,
-                0,
-                &sa,
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        };
+        let h = unsafe { CreateFileW(wpath.as_ptr(), FILE_GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
         if h == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::last_os_error());
         }
@@ -244,8 +202,7 @@ impl KeyFile {
     pub fn create(name: &str, password: &str, kdf: Kdf) -> Result<KeyFile> {
         // Filled in place so no unwiped copy of the seed ever exists.
         let mut seed = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *seed)
-            .map_err(|e| anyhow!("operating system RNG unavailable: {e}"))?;
+        getrandom::fill(&mut *seed).map_err(|e| anyhow!("operating system RNG unavailable: {e}"))?;
         Self::create_from_seed(name, password, kdf, &seed)
     }
 
@@ -260,13 +217,7 @@ impl KeyFile {
         let nonce = random::<24>()?;
         let key = derive(password, &salt, &kdf)?;
         let secret = XChaCha20Poly1305::new((&*key).into())
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: seed.as_ref(),
-                    aad: name.as_bytes(),
-                },
-            )
+            .encrypt(&XNonce::from(nonce), Payload { msg: seed.as_ref(), aad: name.as_bytes() })
             .map_err(|_| anyhow!("encryption failed"))?;
         Ok(KeyFile {
             format: FORMAT,
@@ -280,8 +231,7 @@ impl KeyFile {
     }
 
     pub fn load(path: &Path) -> Result<KeyFile> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read key file {}", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read key file {}", path.display()))?;
         let kf: KeyFile = serde_json::from_str(&text).context("key file is not valid JSON")?;
         if kf.format != FORMAT {
             bail!("unsupported key file format {}", kf.format);
@@ -296,9 +246,8 @@ impl KeyFile {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             create_private_dirs(dir)?;
         }
-        let mut f = create_private_file(path).with_context(|| {
-            format!("cannot create {} (does it already exist?)", path.display())
-        })?;
+        let mut f =
+            create_private_file(path).with_context(|| format!("cannot create {} (does it already exist?)", path.display()))?;
         f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         f.write_all(b"\n")?;
         Ok(())
@@ -309,24 +258,13 @@ impl KeyFile {
     pub fn unlock(&self, password: &str) -> Result<SigningKey> {
         let salt: [u8; 16] = decode("salt", &self.salt)?;
         let nonce: [u8; 24] = decode("nonce", &self.nonce)?;
-        let secret = B64
-            .decode(&self.secret)
-            .context("key file field `secret` is not Base64")?;
+        let secret = B64.decode(&self.secret).context("key file field `secret` is not Base64")?;
         let key = derive(password, &salt, &self.kdf)?;
         let seed = XChaCha20Poly1305::new((&*key).into())
-            .decrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: &secret,
-                    aad: self.name.as_bytes(),
-                },
-            )
+            .decrypt(&XNonce::from(nonce), Payload { msg: &secret, aad: self.name.as_bytes() })
             .map_err(|_| anyhow!("wrong password (or the key file was changed)"))?;
         let seed = Zeroizing::new(seed);
-        let seed: &[u8; 32] = seed
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("key file holds a seed of the wrong length"))?;
+        let seed: &[u8; 32] = seed.as_slice().try_into().map_err(|_| anyhow!("key file holds a seed of the wrong length"))?;
         let sk = SigningKey::from_bytes(seed);
         if sk.verifying_key().to_bytes() != self.public_bytes()? {
             bail!("key file: stored public key does not match the secret");
@@ -347,16 +285,10 @@ mod tests {
     const TEST_KEY_PASSWORD: &str = "test-only-not-secret";
     /// File, key name and seed of the test keys; the `update-test` build embeds their
     /// public keys (`rm_update::keys` with that feature).
-    const TEST_KEYS: [(&str, &str, [u8; 32]); 2] = [
-        ("test-release.key.json", "release", [0x11; 32]),
-        ("test-reserve.key.json", "reserve", [0x22; 32]),
-    ];
+    const TEST_KEYS: [(&str, &str, [u8; 32]); 2] =
+        [("test-release.key.json", "release", [0x11; 32]), ("test-reserve.key.json", "reserve", [0x22; 32])];
     /// A light KDF cost keeps the tests quick; these keys protect nothing.
-    const TEST_KEY_KDF: Kdf = Kdf {
-        m_kib: 1024,
-        t: 1,
-        p: 1,
-    };
+    const TEST_KEY_KDF: Kdf = Kdf { m_kib: 1024, t: 1, p: 1 };
 
     /// Writes `testdata/test-*.key.json` (refuses to overwrite). Run once by hand:
     /// `cargo test -p rak-sign -- --ignored write_test_key_files`
@@ -365,19 +297,12 @@ mod tests {
     fn write_test_key_files() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
         for (file, name, seed) in TEST_KEYS {
-            KeyFile::create_from_seed(name, TEST_KEY_PASSWORD, TEST_KEY_KDF, &seed)
-                .unwrap()
-                .save_new(&dir.join(file))
-                .unwrap();
+            KeyFile::create_from_seed(name, TEST_KEY_PASSWORD, TEST_KEY_KDF, &seed).unwrap().save_new(&dir.join(file)).unwrap();
         }
     }
 
     fn tiny_key() -> KeyFile {
-        let kdf = Kdf {
-            m_kib: 8,
-            t: 1,
-            p: 1,
-        };
+        let kdf = Kdf { m_kib: 8, t: 1, p: 1 };
         KeyFile::create("release", "twelve chars!", kdf).unwrap()
     }
 
@@ -408,8 +333,7 @@ mod tests {
         use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
         use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::{
-            GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-            DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+            GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
         };
         let wpath: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -432,10 +356,7 @@ mod tests {
         let mut control = 0u16;
         let mut rev = 0u32;
         // SAFETY: `sd` was returned by GetNamedSecurityInfoW.
-        assert_ne!(
-            unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut rev) },
-            0
-        );
+        assert_ne!(unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut rev) }, 0);
         assert_ne!(control & SE_DACL_PROTECTED, 0, "DACL must be protected");
         // SAFETY: `dacl` points into `sd`, which is alive.
         assert_eq!(unsafe { (*dacl).AceCount }, 1, "exactly one ACE");
@@ -468,31 +389,8 @@ mod tests {
     #[test]
     fn default_cost_is_valid_and_hostile_costs_are_not() {
         assert!(Kdf::DEFAULT.validate().is_ok());
-        assert_eq!(
-            Kdf::DEFAULT,
-            Kdf {
-                m_kib: 65536,
-                t: 3,
-                p: 1
-            }
-        );
-        for bad in [
-            Kdf {
-                m_kib: u32::MAX,
-                t: 3,
-                p: 1,
-            },
-            Kdf {
-                m_kib: 65536,
-                t: 1000,
-                p: 1,
-            },
-            Kdf {
-                m_kib: 65536,
-                t: 3,
-                p: 0,
-            },
-        ] {
+        assert_eq!(Kdf::DEFAULT, Kdf { m_kib: 65536, t: 3, p: 1 });
+        for bad in [Kdf { m_kib: u32::MAX, t: 3, p: 1 }, Kdf { m_kib: 65536, t: 1000, p: 1 }, Kdf { m_kib: 65536, t: 3, p: 0 }] {
             assert!(bad.validate().is_err());
         }
     }
@@ -507,11 +405,7 @@ mod tests {
             assert_eq!(kf.name, name);
             let want = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
             assert_eq!(kf.public_bytes().unwrap(), want, "{file}");
-            assert_eq!(
-                kf.unlock(TEST_KEY_PASSWORD).unwrap().to_bytes(),
-                seed,
-                "{file}"
-            );
+            assert_eq!(kf.unlock(TEST_KEY_PASSWORD).unwrap().to_bytes(), seed, "{file}");
             assert!(kf.unlock("wrong password").is_err());
         }
     }

@@ -32,10 +32,7 @@ fn vault_path(dir: &Path) -> PathBuf {
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     v.sort();
     v
 }
@@ -1086,7 +1083,15 @@ fn replace_content_keeps_the_vault_id() {
     let (p, _, _) = team_vault(dir.path());
     let mut a = opened_by(&p, "a@pc1");
     let id = a.data.vault_id;
-    let folder = Folder { id: Uuid::new_v4(), parent: None, name: "aus-sicherung".into(), modified_ms: 1, modified_by: None, icon: None, color: None };
+    let folder = Folder {
+        id: Uuid::new_v4(),
+        parent: None,
+        name: "aus-sicherung".into(),
+        modified_ms: 1,
+        modified_by: None,
+        icon: None,
+        color: None,
+    };
     let backup = VaultData {
         vault_id: Some(Uuid::new_v4()),
         folders: vec![folder],
@@ -1182,10 +1187,8 @@ fn password_change_is_logged_without_value() {
     a.data.credentials.push(c);
     a.save().unwrap();
     a.data.credentials[0].password = Secret::new("Canary-cred-0816".into());
-    find_mut(&mut a, s1).auth = Auth::Key {
-        private_key: Secret::new("Canary-key-1".into()),
-        passphrase: Some(Secret::new("Canary-pp-1".into())),
-    };
+    find_mut(&mut a, s1).auth =
+        Auth::Key { private_key: Secret::new("Canary-key-1".into()), passphrase: Some(Secret::new("Canary-pp-1".into())) };
     a.save().unwrap();
 
     let d = on_disk(&p, "pw");
@@ -1524,7 +1527,12 @@ fn audit_size_and_save_time() {
             record: Some(Uuid::new_v4()),
             name: format!("server-{:04}", i % 2_000),
             fields: vec![
-                FieldChange { field: "host".into(), old: Some(format!("old-{i}.example")), new: Some(format!("new-{i}.example")), secret: false },
+                FieldChange {
+                    field: "host".into(),
+                    old: Some(format!("old-{i}.example")),
+                    new: Some(format!("new-{i}.example")),
+                    secret: false,
+                },
                 FieldChange::secret("password"),
             ],
             note: None,
@@ -1569,7 +1577,13 @@ fn team_vault_with_log(dir: &Path, n: u64, who: &str, start: i64, step: i64, pol
         };
         al::chain(&mut log, vec![pending], who, start + i as i64 * step);
     }
-    let data = VaultData { vault_id: Some(Uuid::new_v4()), sessions: vec![s1], audit: log, audit_policy: Some(policy), ..VaultData::default() };
+    let data = VaultData {
+        vault_id: Some(Uuid::new_v4()),
+        sessions: vec![s1],
+        audit: log,
+        audit_policy: Some(policy),
+        ..VaultData::default()
+    };
     UnlockedVault::create_with(&p, "pw", kdf(), data).unwrap();
     (p, id)
 }

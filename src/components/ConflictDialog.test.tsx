@@ -21,7 +21,6 @@ vi.mock("../api", async (orig) => {
   };
 });
 
-
 beforeEach(() => {
   vi.clearAllMocks();
   useVault.setState({ saveProblem: null });

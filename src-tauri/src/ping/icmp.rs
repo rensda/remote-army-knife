@@ -31,9 +31,8 @@ mod imp {
 
     use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        Icmp6CreateFile, Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile,
-        IcmpSendEcho, ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_PENDING, IP_STATUS_BASE,
-        IP_SUCCESS,
+        Icmp6CreateFile, Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMPV6_ECHO_REPLY_LH,
+        ICMP_ECHO_REPLY, IP_PENDING, IP_STATUS_BASE, IP_SUCCESS,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET6, SOCKADDR_IN6};
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -128,10 +127,7 @@ mod imp {
         let source = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
         let mut dest = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
         dest.sin6_addr.u.Byte = addr.octets();
-        let size = size_of::<ICMPV6_ECHO_REPLY_LH>()
-            + payload.len()
-            + ICMP_ERROR_SPACE
-            + size_of::<IO_STATUS_BLOCK>();
+        let size = size_of::<ICMPV6_ECHO_REPLY_LH>() + payload.len() + ICMP_ERROR_SPACE + size_of::<IO_STATUS_BLOCK>();
         let mut buf = reply_buffer(size);
         let start = Instant::now();
         // SAFETY: the handle is open; synchronous call (no event, no APC routine); the
@@ -253,10 +249,7 @@ mod imp {
 
     /// RFC 1071 internet checksum.
     fn checksum(data: &[u8]) -> u16 {
-        let mut sum: u32 = data
-            .chunks(2)
-            .map(|c| u32::from(u16::from_be_bytes([c[0], c.get(1).copied().unwrap_or(0)])))
-            .sum();
+        let mut sum: u32 = data.chunks(2).map(|c| u32::from(u16::from_be_bytes([c[0], c.get(1).copied().unwrap_or(0)]))).sum();
         while sum > 0xffff {
             sum = (sum & 0xffff) + (sum >> 16);
         }
@@ -269,18 +262,14 @@ mod imp {
         let len = match addr {
             IpAddr::V4(a) => {
                 // SAFETY: sockaddr_storage is large and aligned enough for any sockaddr.
-                let sin = unsafe {
-                    &mut *(&mut storage as *mut libc::sockaddr_storage).cast::<libc::sockaddr_in>()
-                };
+                let sin = unsafe { &mut *(&mut storage as *mut libc::sockaddr_storage).cast::<libc::sockaddr_in>() };
                 sin.sin_family = libc::AF_INET as libc::sa_family_t;
                 sin.sin_addr = libc::in_addr { s_addr: u32::from_ne_bytes(a.octets()) };
                 size_of::<libc::sockaddr_in>()
             }
             IpAddr::V6(a) => {
                 // SAFETY: sockaddr_storage is large and aligned enough for any sockaddr.
-                let sin6 = unsafe {
-                    &mut *(&mut storage as *mut libc::sockaddr_storage).cast::<libc::sockaddr_in6>()
-                };
+                let sin6 = unsafe { &mut *(&mut storage as *mut libc::sockaddr_storage).cast::<libc::sockaddr_in6>() };
                 sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
                 sin6.sin6_addr = libc::in6_addr { s6_addr: a.octets() };
                 size_of::<libc::sockaddr_in6>()
@@ -304,10 +293,7 @@ mod imp {
     }
 
     fn set_recv_timeout(sock: &OwnedFd, wait: Duration) -> io::Result<()> {
-        let tv = libc::timeval {
-            tv_sec: wait.as_secs() as libc::time_t,
-            tv_usec: wait.subsec_micros() as libc::suseconds_t,
-        };
+        let tv = libc::timeval { tv_sec: wait.as_secs() as libc::time_t, tv_usec: wait.subsec_micros() as libc::suseconds_t };
         // SAFETY: `tv` is a valid timeval for the size passed.
         let rc = unsafe {
             libc::setsockopt(
@@ -339,9 +325,7 @@ mod tests {
             // Linux only: on other systems these errors mean a broken ICMP path and must fail.
             #[cfg(target_os = "linux")]
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                println!(
-                    "skipped: ICMP sockets not permitted here (net.ipv4.ping_group_range): {e}"
-                );
+                println!("skipped: ICMP sockets not permitted here (net.ipv4.ping_group_range): {e}");
                 None
             }
             #[cfg(target_os = "linux")]

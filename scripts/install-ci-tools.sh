@@ -10,10 +10,12 @@ pinned_version() {
     cargo-audit) echo 0.23.0 ;;
     cargo-deny) echo 0.22.2 ;;
     cargo-cyclonedx) echo 0.5.10 ;;
+    cargo-llvm-cov) echo 0.9.4 ;;
+    cargo-fuzz) echo 0.13.2 ;;
     *) echo "" ;;
   esac
 }
-KNOWN="tauri-cli cargo-audit cargo-deny cargo-cyclonedx"
+KNOWN="tauri-cli cargo-audit cargo-deny cargo-cyclonedx cargo-llvm-cov cargo-fuzz"
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 <tool...>  (known: $KNOWN)" >&2

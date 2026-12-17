@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "vault_open",
     "vault_lock",
     "vault_recovery_dismiss",
+    "settings_reset_acknowledge",
     "vault_change_password",
     "vault_export",
     "vault_save_as_copy",
@@ -122,12 +123,13 @@ const COMMANDS: &[&str] = &[
     "update_open_page",
     "link_open",
     "build_info",
+    "biometric_status",
+    "biometric_enable",
+    "biometric_disable",
+    "biometric_unlock",
 ];
 
 fn main() {
-    tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
-    )
-    .expect("failed to run tauri-build");
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)))
+        .expect("failed to run tauri-build");
 }

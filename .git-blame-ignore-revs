@@ -1,0 +1,7 @@
+# Mass reformatting commits, skipped by `git blame` (GitHub reads this file by itself; locally:
+# git config blame.ignoreRevsFile .git-blame-ignore-revs).
+
+# style: cargo fmt
+bc13c6a53138f65b4ce2a084eb1df93688a87b46
+# style: prettier
+77d3ecda021bc971486fbf0d464426171402f382

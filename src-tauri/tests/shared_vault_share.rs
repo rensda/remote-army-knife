@@ -267,7 +267,13 @@ fn acceptance_on_a_network_share() {
     let with_pw = |svc: &VaultService, id: Option<&str>, host: &str| {
         let mut i = id.map(|id| edit(svc, id, "ziel")).unwrap_or_else(|| input("ziel", host));
         i.host = host.into();
-        i.auth = AuthInput { kind: AuthKind::Password, password: id.is_none().then(|| "geheim-1".into()), private_key: None, passphrase: None, credential_id: None };
+        i.auth = AuthInput {
+            kind: AuthKind::Password,
+            password: id.is_none().then(|| "geheim-1".into()),
+            private_key: None,
+            passphrase: None,
+            credential_id: None,
+        };
         i
     };
     let first = with_pw(&a.lock().unwrap(), None, "ziel-alt.example");

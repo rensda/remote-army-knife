@@ -1,0 +1,97 @@
+name: Bug report
+description: Something in RAK does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Security problems do not belong here**: report them privately, see SECURITY.md.
+        Please leave out real host names, addresses, user names, passwords and anything from your vault.
+  - type: input
+    id: version
+    attributes:
+      label: RAK version
+      description: Help -> About shows it.
+      placeholder: "1.8.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11 x64
+        - Windows 10 x64
+        - Windows 11 ARM64
+        - macOS (Apple Silicon)
+        - Linux x86_64 (.deb)
+        - Linux x86_64 (AppImage)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: "Windows 11 24H2, macOS 15.2, Ubuntu 24.04 GNOME Wayland, ..."
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed as
+      options:
+        - MSI installer
+        - Portable ZIP
+        - DMG (macOS)
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol or area
+      multiple: true
+      options:
+        - SSH
+        - SFTP / SCP
+        - Telnet
+        - Serial console
+        - RDP
+        - Hyper-V console
+        - VNC
+        - Ping
+        - Vault / unlock
+        - Team vault on a network share
+        - Change log
+        - XML import / export
+        - Updates
+        - User interface
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server side
+      description: For connection problems, the kind of server (for example OpenSSH 9.8 on Debian, Windows Server 2022, a Cisco switch, macOS Screen Sharing).
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Error messages as shown, screenshots (with host names and addresses blurred).
+    validations:
+      required: true

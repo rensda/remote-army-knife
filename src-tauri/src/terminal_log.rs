@@ -49,13 +49,7 @@ pub struct LogTarget {
 /// `<host>_<YYYY-MM-DD_hh-mm-ss>.txt`, with the host made safe for a file name.
 pub fn log_file_name(host: &str, at: LocalTime) -> String {
     let host = crate::files::path::sanitize_local_name(host.trim()).unwrap_or_else(|| "host".to_string());
-    format!(
-        "{host}_{}_{:02}-{:02}-{:02}.txt",
-        at.date(),
-        at.hour,
-        at.minute,
-        at.second
-    )
+    format!("{host}_{}_{:02}-{:02}-{:02}.txt", at.date(), at.hour, at.minute, at.second)
 }
 
 /// `dir/name`, or `name-2`, `name-3` … before the extension if taken.
@@ -65,10 +59,7 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         return first;
     }
     let (stem, ext) = name.rsplit_once('.').map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
-    (2u32..)
-        .map(|n| dir.join(format!("{stem}-{n}{ext}")))
-        .find(|p| !p.exists())
-        .expect("an unused name exists")
+    (2u32..).map(|n| dir.join(format!("{stem}-{n}{ext}"))).find(|p| !p.exists()).expect("one of 2^32 numbered names is unused")
 }
 
 /// Every occurrence of a stored secret replaced by `********`.
@@ -126,7 +117,7 @@ impl TerminalLogs {
         version: &str,
     ) -> io::Result<PathBuf> {
         self.stop(tab, "recording restarted", at);
-        fs::create_dir_all(dir)?;
+        crate::platform::create_private_dir_all(dir)?;
         let path = unique_path(dir, &log_file_name(&target.host, at));
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };
@@ -280,9 +271,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let logs = TerminalLogs::default();
         let secret = "Kanarienvogel-Log!";
-        let path = logs
-            .start("t1", &target(), dir.path(), vec![Zeroizing::new(secret.into())], AT, "1.1.0")
-            .unwrap();
+        let path = logs.start("t1", &target(), dir.path(), vec![Zeroizing::new(secret.into())], AT, "1.1.0").unwrap();
         logs.write("t1", &[format!("Password: {secret}"), format!("{secret}{secret}")]).unwrap();
         logs.stop("t1", "disconnected", AT);
         let bytes = fs::read(&path).unwrap();

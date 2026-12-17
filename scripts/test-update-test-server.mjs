@@ -38,8 +38,7 @@ try {
   const names = rel.assets.map((a) => a.name).sort();
   check(
     "every file is an asset",
-    JSON.stringify(names) ===
-      JSON.stringify(["RAK_9.9.9_x64_de-DE.msi", "update-manifest.json", "update-manifest.json.sig"]),
+    JSON.stringify(names) === JSON.stringify(["RAK_9.9.9_x64_de-DE.msi", "update-manifest.json", "update-manifest.json.sig"]),
     JSON.stringify(names),
   );
   const m = rel.assets.find((a) => a.name === "update-manifest.json");

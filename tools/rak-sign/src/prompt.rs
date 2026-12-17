@@ -15,9 +15,7 @@ pub struct TerminalPrompt;
 impl Prompt for TerminalPrompt {
     fn password(&mut self, label: &str) -> anyhow::Result<Zeroizing<String>> {
         use anyhow::Context as _;
-        rpassword::prompt_password(format!("{label}: "))
-            .map(Zeroizing::new)
-            .context("cannot read the password from the terminal")
+        rpassword::prompt_password(format!("{label}: ")).map(Zeroizing::new).context("cannot read the password from the terminal")
     }
 
     fn confirm(&mut self, question: &str) -> bool {
@@ -41,6 +39,8 @@ pub fn is_yes(answer: &str) -> bool {
 pub struct Scripted {
     pub passwords: std::collections::VecDeque<String>,
     pub answer: bool,
+    /// Answers used one by one before `answer`.
+    pub answers: Vec<bool>,
     pub questions: Vec<String>,
     /// Makes `password` fail like a terminal read error.
     pub password_error: bool,
@@ -52,6 +52,7 @@ impl Scripted {
         Self {
             passwords: passwords.iter().map(|s| s.to_string()).collect(),
             answer,
+            answers: Vec::new(),
             questions: Vec::new(),
             password_error: false,
         }
@@ -64,13 +65,15 @@ impl Prompt for Scripted {
         if self.password_error {
             anyhow::bail!("simulated terminal read error");
         }
-        Ok(Zeroizing::new(
-            self.passwords.pop_front().unwrap_or_default(),
-        ))
+        Ok(Zeroizing::new(self.passwords.pop_front().unwrap_or_default()))
     }
     fn confirm(&mut self, question: &str) -> bool {
         self.questions.push(question.to_string());
-        self.answer
+        if self.answers.is_empty() {
+            self.answer
+        } else {
+            self.answers.remove(0)
+        }
     }
 }
 

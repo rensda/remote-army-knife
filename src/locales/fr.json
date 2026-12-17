@@ -31,7 +31,9 @@
       "rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur ce PC.",
       "backup_foreign": "Cette sauvegarde appartient à un autre coffre.",
       "format4_question": "Le coffre doit être converti au format de RAK 1.5 avant que cette modification puisse être enregistrée.",
-      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée."
+      "format5_question": "Le coffre doit être converti au format de RAK 1.6 avant que cette modification puisse être enregistrée.",
+      "changed_meanwhile": "Le coffre a été ouvert, verrouillé ou modifié pendant la vérification du mot de passe. Veuillez réessayer.",
+      "settings_reset_unconfirmed": "Veuillez d’abord confirmer l’avertissement concernant les paramètres réinitialisés."
     },
     "session": {
       "not_found": "La session n’existe plus.",
@@ -143,7 +145,18 @@
       "not_connected": "Non connecté.",
       "not_found": "Le port série est introuvable. L’appareil est-il branché ?",
       "busy": "Le port série est utilisé par un autre programme.",
+      "denied": "Pas d’autorisation pour le port série. Sous Linux, ajoutez votre compte au groupe « dialout » (sudo usermod -aG dialout $USER), puis reconnectez-vous.",
       "io": "Une erreur s’est produite sur le port série."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} n'est pas activé pour ce coffre sur cet ordinateur.",
+      "stale": "Le mot de passe maître de ce coffre a changé, le déverrouillage avec {{method}} a donc été désactivé. Déverrouillez avec le mot de passe maître, puis réactivez-le dans les paramètres.",
+      "invalid": "Le déverrouillage avec {{method}} ne fonctionne plus pour ce coffre et a été désactivé. Déverrouillez avec le mot de passe maître, puis réactivez-le dans les paramètres.",
+      "canceled": "{{method}} n'a pas été confirmé. Réessayez ou saisissez le mot de passe maître.",
+      "locked": "{{method}} est bloqué après trop de tentatives. Saisissez le mot de passe maître.",
+      "failed": "{{method}} n'a pas fonctionné. Saisissez le mot de passe maître.",
+      "unsupported": "{{method}} n'est pas disponible sur cet ordinateur pour le moment.",
+      "vault_changed": "Le coffre a changé pendant la configuration de {{method}}. Rien n'a été activé ; veuillez réessayer."
     }
   },
   "welcome": {
@@ -165,7 +178,16 @@
     "last_opened": "Dernière ouverture sur {{host}} le {{time}}.",
     "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie qui s'ouvre avec le même mot de passe : {{path}}",
     "recovery_dismiss": "Masquer",
-    "update_now": "Mettre à jour maintenant…"
+    "settings_reset_damaged": "Les paramètres de RAK sur ce PC (settings.json) étaient endommagés et ont été réinitialisés.",
+    "settings_reset_entries": "Certaines entrées des paramètres de RAK sur ce PC (settings.json) étaient illisibles et ont été supprimées.",
+    "settings_reset_unreadable": "Les paramètres de RAK sur ce PC (settings.json) n’ont pas pu être lus. Jusqu’au prochain démarrage, RAK fonctionne sans eux et n’enregistre aucun paramètre.",
+    "settings_reset_effect": "La protection contre le retour en arrière et les cibles de connexion confirmées sur ce PC sont donc réinitialisées. À la prochaine ouverture d’un coffre concerné, son état actuel et les cibles de ses sessions sont acceptés sans vérification. Si vous pensez que quelqu’un a modifié le fichier du coffre, vérifiez-le avec votre équipe avant de l’ouvrir.",
+    "settings_reset_copy": "Une copie du fichier tel qu’il a été lu est conservée ici : {{path}}",
+    "settings_reset_ack": "Compris",
+    "update_now": "Mettre à jour maintenant…",
+    "biometric_windowsHello": "Déverrouiller avec Windows Hello",
+    "biometric_touchId": "Déverrouiller avec Touch ID",
+    "biometric_rolled_back": "Le fichier du coffre est plus ancien que le dernier état vu sur cet ordinateur. Déverrouillez avec le mot de passe maître pour décider de la suite."
   },
   "create": {
     "title": "Créer un nouveau coffre",
@@ -293,7 +315,17 @@
     "copy_on_select": "Copier automatiquement le texte sélectionné du terminal",
     "update_on_start": "Rechercher des mises à jour au démarrage. RAK demande à GitHub la dernière version ; GitHub voit alors votre adresse IP.",
     "kerberos_kdc": "Serveur Kerberos",
-    "kerberos_kdc_hint": "Pour RDP et Hyper-V avec un compte de domaine. Laissez vide pour trouver le serveur via le DNS du domaine. Nom ou nom:port."
+    "kerberos_kdc_hint": "Pour RDP et Hyper-V avec un compte de domaine. Laissez vide pour trouver le serveur via le DNS du domaine. Nom ou nom:port.",
+    "biometric_windowsHello": "Déverrouiller avec Windows Hello",
+    "biometric_touchId": "Déverrouiller avec Touch ID",
+    "biometric_hint_windowsHello": "Ce coffre sur ce PC uniquement. La clé reste sur ce PC et ne s'ouvre que via Windows Hello (visage, empreinte ou code PIN). Le mot de passe maître reste valable.",
+    "biometric_hint_touchId": "Ce coffre sur ce Mac uniquement. Touch ID confirme ; la clé se trouve dans le trousseau et n'est pas liée à Touch ID tant que RAK n'est pas signé avec un Developer ID. Le mot de passe maître reste valable.",
+    "biometric_not_set_up_windowsHello": "Configurez d'abord Windows Hello (un code PIN) dans les paramètres de Windows.",
+    "biometric_not_set_up_touchId": "Ajoutez d'abord une empreinte dans Réglages Système → Touch ID et mot de passe.",
+    "biometric_unavailable": "Indisponible sur cet ordinateur pour le moment.",
+    "biometric_password": "Mot de passe maître de ce coffre",
+    "biometric_enable": "Activer",
+    "biometric_enabling": "Activation…"
   },
   "about": {
     "title": "À propos de Remote Army Knife",
@@ -447,7 +479,8 @@
     "new": "Nouveau mot de passe maître",
     "repeat": "Répéter le nouveau mot de passe maître",
     "done": "Le mot de passe maître a été changé.",
-    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant."
+    "busy": "Le coffre est en cours d’enregistrement par {{who}}. Réessayez dans un instant.",
+    "biometric_off": "Le déverrouillage avec {{method}} est désactivé pour ce coffre quand le mot de passe change. Réactivez-le ensuite dans les paramètres."
   },
   "export": {
     "done": "Copie de sauvegarde enregistrée."
@@ -469,12 +502,6 @@
     "paste": "Coller"
   },
   "hostkey": {
-    "title_unknown": "Serveur inconnu",
-    "text_unknown": "L’identité de {{host}}:{{port}} ne peut pas encore être vérifiée. Comparez l’empreinte avec celle fournie par l’administrateur du serveur avant de continuer.",
-    "other_known": "Une clé d’un autre type est déjà connue pour ce serveur.",
-    "algorithm": "Type de clé",
-    "fingerprint": "Empreinte",
-    "trust": "Faire confiance et se connecter",
     "title_changed": "Attention : la clé du serveur a changé",
     "text_changed": "La clé de {{host}}:{{port}} diffère de celle enregistrée. Quelqu’un intercepte peut-être la connexion. Si le serveur a été réinstallé, supprimez l’ancienne clé dans Outils → Hôtes connus et reconnectez-vous.",
     "old": "Clé enregistrée",
@@ -562,19 +589,6 @@
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
     "closed": "La session distante est terminée.",
-    "cert": {
-      "title_unknown": "Certificat inconnu",
-      "text_unknown": "{{host}}:{{port}} s'identifie avec un certificat qu'aucune autorité de confiance ne confirme. Comparez l'empreinte avec celle fournie par l'administrateur du serveur avant de continuer.",
-      "title_changed": "Le certificat a changé",
-      "text_changed": "{{host}}:{{port}} présente un autre certificat que la dernière fois. Quelqu'un intercepte peut-être la connexion.",
-      "renewal_hint": "Windows renouvelle régulièrement les certificats auto-signés de lui-même. Si vous ne vous attendiez pas à ce changement, annulez.",
-      "trust": "Faire confiance et se connecter",
-      "trust_new": "Faire confiance au nouveau certificat",
-      "old": "Certificat enregistré",
-      "new": "Certificat présenté",
-      "fingerprint": "Empreinte (SHA-256)",
-      "name_mismatch": "Ce certificat a été émis pour un autre nom que {{host}}. Cela arrive si vous vous connectez par adresse IP ou par un nom que le certificat ne contient pas – ou si quelqu'un intercepte la connexion."
-    },
     "login_title": "Connexion",
     "login_user": "Nom d'utilisateur",
     "login_password": "Mot de passe",
@@ -723,7 +737,8 @@
     "downloading_mb": "{{received}} sur {{total}} Mo",
     "file_for_this_pc": "Fichier pour cet ordinateur : {{name}}",
     "file_sha256": "SHA-256 : {{hash}}",
-    "file_compare": "Après le téléchargement, comparez cette valeur avec Get-FileHash dans PowerShell."
+    "file_compare": "Après le téléchargement, comparez cette valeur avec Get-FileHash dans PowerShell.",
+    "file_compare_sha256sum": "Après le téléchargement, comparez cette valeur avec la sortie de sha256sum dans un terminal."
   },
   "audit": {
     "title": "Journal des modifications",
@@ -887,6 +902,8 @@
     "since_unreachable": "inaccessible depuis {{time}} ({{duration}})",
     "via_icmp": "via ICMP",
     "via_tcp": "via TCP {{port}} (ICMP ne répond pas)",
+    "via_tcp_icmp_denied": "via TCP {{port}} (ICMP non autorisé sur cet ordinateur)",
+    "icmp_denied_hint": "Linux n’autorise l’ICMP qu’aux groupes de net.ipv4.ping_group_range. Un administrateur peut l’activer : sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pause",
     "resume": "Reprendre",
     "reset": "Réinitialiser",

@@ -18,7 +18,8 @@ import type { Settings, TreeDto, VaultStatus } from "../types";
  * - `rolledBack`: the file is older than the newest state this PC saw (`rollback`); the state
  *   in memory is kept and saving stays blocked until it is written back
  */
-export type SaveProblem = "conflict" | "missing" | "merge" | "upgrade" | "format4" | "format5" | "busy" | "password" | "rolledBack" | null;
+export type SaveProblem =
+  "conflict" | "missing" | "merge" | "upgrade" | "format4" | "format5" | "busy" | "password" | "rolledBack" | null;
 
 /** The revisions a rollback names: the file's and the newest this PC saw. */
 export interface Rollback {
@@ -156,10 +157,14 @@ export const useVault = create<VaultStore>((set, get) => {
         const rollback = rollbackOf(e as ApiError);
         set({ saveProblem: problem, problemWho: (e as ApiError).who, ...(rollback ? { rollback } : {}) });
       }
-      await get().refresh().catch(() => {});
+      await get()
+        .refresh()
+        .catch(() => {});
       throw e;
     }
-    await get().refresh().catch(() => {});
+    await get()
+      .refresh()
+      .catch(() => {});
     if (answering) set({ saveProblem: null, problemWho: null });
     // Answered, or the waiting change was saved along with this one.
     if (answering || (waited && !get().status.unsaved)) tellOtherWindows();
@@ -211,7 +216,9 @@ export const useVault = create<VaultStore>((set, get) => {
     dismissProblem: () => {
       set({ saveProblem: null, problemWho: null });
       tellOtherWindows();
-      void get().refresh().catch(() => {});
+      void get()
+        .refresh()
+        .catch(() => {});
     },
   };
 });
@@ -238,7 +245,10 @@ export function listenForVaultEvents(): Promise<() => void> {
       // One reported while refreshing (a save refused meanwhile) stays.
       const rollbackShown = useVault.getState().saveProblem === "rolledBack";
       if (rollbackShown) useVault.setState({ saveProblem: null, problemWho: null });
-      await useVault.getState().refresh().catch(() => {});
+      await useVault
+        .getState()
+        .refresh()
+        .catch(() => {});
       useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
     }),
     // A save wrote format version 4 over an older file: older RAK versions refuse it now.
@@ -249,7 +259,10 @@ export function listenForVaultEvents(): Promise<() => void> {
       const rollback = rollbackOf(e.payload);
       if (!rollback) return;
       useVault.setState({ saveProblem: "rolledBack", problemWho: null, rollback });
-      await useVault.getState().refresh().catch(() => {});
+      await useVault
+        .getState()
+        .refresh()
+        .catch(() => {});
     }),
     listen<{ code: string; who: string | null; file?: number; mark?: number } | null>("vault-save-problem", (e) => {
       const problem = saveProblemOf(e.payload?.code ?? "");
@@ -265,7 +278,10 @@ export function listenForVaultEvents(): Promise<() => void> {
     listen<{ origin: string } | null>(PROBLEM_CLEARED, (e) => {
       if (e.payload?.origin === WINDOW_ID) return;
       useVault.setState({ saveProblem: null, problemWho: null });
-      return useVault.getState().refresh().catch(() => {});
+      return useVault
+        .getState()
+        .refresh()
+        .catch(() => {});
     }),
   ];
   return Promise.all(subs).then((stops) => () => stops.forEach((stop) => stop()));

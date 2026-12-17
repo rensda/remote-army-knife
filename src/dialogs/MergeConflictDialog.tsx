@@ -53,9 +53,7 @@ export default function MergeConflictDialog() {
     setError(null);
     setResolving(true);
     try {
-      const left = await answer(() =>
-        api.vaultResolve(conflicts.map((c) => ({ kind: c.kind, key: c.key, side: all ?? picks[id(c)] }))),
-      );
+      const left = await answer(() => api.vaultResolve(conflicts.map((c) => ({ kind: c.kind, key: c.key, side: all ?? picks[id(c)] }))));
       if (left === "merge") {
         setAgain(true);
         await load();
@@ -70,8 +68,7 @@ export default function MergeConflictDialog() {
   // "Version by X" names the colleague; "All by X" only when it is one colleague.
   const theirs = (who: string | null) => (who ? t("team.theirs", { who }) : t("team.theirs_unknown"));
   const people = [...new Set((conflicts ?? []).map((c) => c.theirsBy))];
-  const allTheirs =
-    people.length === 1 && people[0] ? t("team.all_theirs", { who: people[0] }) : t("team.all_theirs_unknown");
+  const allTheirs = people.length === 1 && people[0] ? t("team.all_theirs", { who: people[0] }) : t("team.all_theirs_unknown");
   const complete = !!conflicts && conflicts.every((c) => picks[id(c)]);
 
   return (

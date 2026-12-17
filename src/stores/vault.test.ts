@@ -30,7 +30,17 @@ test("refresh_event_reloads_the_tree_and_sets_the_status_line", async () => {
   vi.mocked(api.tree).mockResolvedValue({
     folders: [],
     sessions: [
-      { id: "s1", folderId: null, name: "web01", protocol: "ssh", host: "web01", port: 22, username: null, favorite: false, authKind: "none" },
+      {
+        id: "s1",
+        folderId: null,
+        name: "web01",
+        protocol: "ssh",
+        host: "web01",
+        port: 22,
+        username: null,
+        favorite: false,
+        authKind: "none",
+      },
     ],
   });
   const stop = await listenForVaultEvents();

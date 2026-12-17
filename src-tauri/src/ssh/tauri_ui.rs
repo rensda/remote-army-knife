@@ -7,10 +7,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::client::{
-    CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
-};
+use super::client::{CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi};
 use crate::commands::{save_in_background, AppState};
+use crate::hostkeys::{ask_trust_in_core, first_key_question};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,14 +24,6 @@ pub struct PromptDto {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SshEvent {
     Connecting,
-    HostKeyQuestion {
-        prompt_id: u64,
-        host: String,
-        port: u16,
-        algorithm: String,
-        fingerprint: String,
-        other_algorithms_known: bool,
-    },
     HostKeyChanged {
         host: String,
         port: u16,
@@ -70,6 +61,8 @@ pub enum SshEvent {
 pub struct TauriSshUi {
     pub app: AppHandle,
     pub tab: String,
+    /// Label of the window the connect came from: the host-key question attaches to it.
+    pub window: String,
     pub session_id: Option<String>,
     /// Host and port this connection goes to (a password typed for it is saved only to a
     /// session still pointing there).
@@ -135,17 +128,10 @@ impl TauriSshUi {
 #[async_trait]
 impl SshUi for TauriSshUi {
     async fn host_key(&self, q: HostKeyQuestion) -> bool {
-        let a = self
-            .ask(|prompt_id| SshEvent::HostKeyQuestion {
-                prompt_id,
-                host: q.host.clone(),
-                port: q.port,
-                algorithm: q.algorithm.clone(),
-                fingerprint: q.fingerprint.clone(),
-                other_algorithms_known: q.other_algorithms_known,
-            })
-            .await;
-        matches!(a, Some(PromptAnswer::HostKey { trust: true }))
+        // First contact: only the core asks, in a native dialog of its own, so a script in
+        // the page cannot trust a key for the whole team.
+        let text = first_key_question(&q.host, q.port, &q.algorithm, &q.fingerprint, q.other_algorithms_known);
+        ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, text).await
     }
 
     async fn credentials(&self, r: CredentialRequest) -> Option<CredentialReply> {

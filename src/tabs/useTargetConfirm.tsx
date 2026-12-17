@@ -25,11 +25,14 @@ export function useTargetConfirm(sessionId: string | null, reconnect: () => void
   const reconnectRef = useRef(reconnect);
   reconnectRef.current = reconnect;
 
-  const handle = useCallback((err: unknown, retry?: () => void): boolean => {
-    if (!(err instanceof ApiError) || !err.targetChange || !sessionId) return false;
-    setPending({ change: err.targetChange, retry });
-    return true;
-  }, [sessionId]);
+  const handle = useCallback(
+    (err: unknown, retry?: () => void): boolean => {
+      if (!(err instanceof ApiError) || !err.targetChange || !sessionId) return false;
+      setPending({ change: err.targetChange, retry });
+      return true;
+    },
+    [sessionId],
+  );
 
   let dialog: ReactNode = null;
   if (pending && sessionId && unlocked) {

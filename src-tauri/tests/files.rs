@@ -10,8 +10,7 @@ use remote_manager_lib::files::fs::{remove_recursive, EntryKind, FsError, FsMode
 use remote_manager_lib::files::open_remote_fs;
 use remote_manager_lib::files::sftp::SftpFs;
 use remote_manager_lib::ssh::client::{
-    establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion,
-    SshUi,
+    establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion, SshUi,
 };
 use rm_vault::{Auth, Charset, Secret};
 use support::*;
@@ -299,10 +298,7 @@ async fn scp_mkdir_rename_remove_recursive() {
     let (_s, _est, fs) = scp(&vfs).await;
     fs.mkdir("/home/u/new").await.unwrap();
     fs.rename("/home/u/a.txt", "/home/u/new/a2.txt").await.unwrap();
-    let n = tokio::time::timeout(Duration::from_secs(10), remove_recursive(fs.as_ref(), "/home/u/sub"))
-        .await
-        .unwrap()
-        .unwrap();
+    let n = tokio::time::timeout(Duration::from_secs(10), remove_recursive(fs.as_ref(), "/home/u/sub")).await.unwrap().unwrap();
     assert_eq!(n, 3);
     fs.remove_file("/home/u/new/a2.txt").await.unwrap();
     fs.remove_dir("/home/u/new").await.unwrap();

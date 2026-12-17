@@ -21,8 +21,8 @@ use ironrdp_cliprdr::CliprdrClient;
 use super::cert::CertState;
 use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
 use super::connect::{Connected, RdpError};
-use crate::desktop::frames::{FrameSink, Rect};
 use super::input::{to_operations, RdpInput};
+use crate::desktop::frames::{FrameSink, Rect};
 use crate::ssh::manager::Closeable;
 
 /// Events for the UI (camelCase, tag `type`).
@@ -30,25 +30,28 @@ use crate::ssh::manager::Closeable;
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpEvent {
     Connecting,
-    CertQuestion {
+    Credentials {
         prompt_id: u64,
-        host: String,
-        port: u16,
-        fingerprint: String,
-        old_fingerprint: Option<String>,
-        /// Issued for a different host name (possibly by a trusted authority).
-        name_mismatch: bool,
-        /// The vault trusts this certificate: this colleague put it there in place of the one
-        /// this PC trusted (M5, `modified_by` of the entry).
-        changed_by: Option<String>,
+        username: String,
+        failed: u32,
     },
-    Credentials { prompt_id: u64, username: String, failed: u32 },
-    Connected { width: u16, height: u16, cert: CertState },
+    Connected {
+        width: u16,
+        height: u16,
+        cert: CertState,
+    },
     /// The server can follow the tab size (DisplayControl channel is ready).
     Resizable,
-    Resized { width: u16, height: u16 },
-    Pointer { visible: bool },
-    Error { code: String },
+    Resized {
+        width: u16,
+        height: u16,
+    },
+    Pointer {
+        visible: bool,
+    },
+    Error {
+        code: String,
+    },
     Closed,
 }
 
@@ -462,21 +465,9 @@ mod tests {
 
     #[test]
     fn event_json_shape() {
-        let j = serde_json::to_value(RdpEvent::CertQuestion {
-            prompt_id: 3,
-            host: "dc".into(),
-            port: 3389,
-            fingerprint: "SHA256:AA".into(),
-            old_fingerprint: None,
-            name_mismatch: true,
-            changed_by: Some("kollege@pc2".into()),
-        })
-        .unwrap();
-        assert_eq!(j["changedBy"], "kollege@pc2");
-        assert_eq!(j["type"], "certQuestion");
-        assert_eq!(j["nameMismatch"], true);
+        let j = serde_json::to_value(RdpEvent::Credentials { prompt_id: 3, username: "alice".into(), failed: 1 }).unwrap();
+        assert_eq!(j["type"], "credentials");
         assert_eq!(j["promptId"], 3);
-        assert_eq!(j["oldFingerprint"], serde_json::Value::Null);
         let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned }).unwrap();
         assert_eq!(j["cert"], "pinned");
     }

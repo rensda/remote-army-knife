@@ -31,7 +31,9 @@
       "rolled_back": "The vault file is older than the last state seen on this PC.",
       "backup_foreign": "This backup belongs to a different vault.",
       "format4_question": "The vault has to be converted to the RAK 1.5 format before this change can be saved.",
-      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved."
+      "format5_question": "The vault has to be converted to the RAK 1.6 format before this change can be saved.",
+      "changed_meanwhile": "The vault was opened, locked or changed while the password was being checked. Please try again.",
+      "settings_reset_unconfirmed": "Please confirm the notice about the reset settings first."
     },
     "session": {
       "not_found": "The session no longer exists.",
@@ -143,7 +145,18 @@
       "not_connected": "Not connected.",
       "not_found": "The serial port was not found. Is the device plugged in?",
       "busy": "The serial port is in use by another program.",
+      "denied": "No permission for the serial port. On Linux, add your account to the group “dialout” (sudo usermod -aG dialout $USER), then log out and back in.",
       "io": "An error occurred on the serial port."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} is not turned on for this vault on this computer.",
+      "stale": "The master password of this vault has changed, so {{method}} unlock was turned off. Unlock with the master password, then turn it on again in Settings.",
+      "invalid": "{{method}} unlock no longer works for this vault and was turned off. Unlock with the master password, then turn it on again in Settings.",
+      "canceled": "{{method}} was not confirmed. Try again or enter the master password.",
+      "locked": "{{method}} is locked after too many attempts. Enter the master password.",
+      "failed": "{{method}} did not work. Enter the master password.",
+      "unsupported": "{{method}} is not available on this computer right now.",
+      "vault_changed": "The vault changed while {{method}} was being set up. Nothing was turned on; please try again."
     }
   },
   "welcome": {
@@ -165,7 +178,16 @@
     "last_opened": "Last opened on {{host}} at {{time}}.",
     "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}",
     "recovery_dismiss": "Dismiss",
-    "update_now": "Update now…"
+    "settings_reset_damaged": "The RAK settings on this PC (settings.json) were damaged and have been reset.",
+    "settings_reset_entries": "Some entries in the RAK settings on this PC (settings.json) could not be read and were removed.",
+    "settings_reset_unreadable": "The RAK settings on this PC (settings.json) could not be read. Until RAK is restarted, it works without them and saves no settings.",
+    "settings_reset_effect": "This resets the rollback protection and the connection targets confirmed on this PC. The next time you open an affected vault, its current state and the targets of its sessions are accepted without checking. If you suspect that someone has changed the vault file, check with your team before opening it.",
+    "settings_reset_copy": "A copy of the file as it was read is kept at: {{path}}",
+    "settings_reset_ack": "Understood",
+    "update_now": "Update now…",
+    "biometric_windowsHello": "Unlock with Windows Hello",
+    "biometric_touchId": "Unlock with Touch ID",
+    "biometric_rolled_back": "The vault file is older than the newest state this computer saw. Unlock with the master password to decide what to do."
   },
   "create": {
     "title": "Create new vault",
@@ -293,7 +315,17 @@
     "copy_on_select": "Copy selected terminal text automatically",
     "update_on_start": "Check for updates on start. RAK asks GitHub for the latest version; GitHub sees your IP address.",
     "kerberos_kdc": "Kerberos server",
-    "kerberos_kdc_hint": "For RDP and Hyper-V with a domain account. Leave empty to find the server through the domain's DNS. Name or name:port."
+    "kerberos_kdc_hint": "For RDP and Hyper-V with a domain account. Leave empty to find the server through the domain's DNS. Name or name:port.",
+    "biometric_windowsHello": "Unlock with Windows Hello",
+    "biometric_touchId": "Unlock with Touch ID",
+    "biometric_hint_windowsHello": "This vault on this PC only. The key stays on this PC and opens only through Windows Hello (face, fingerprint or PIN). The master password keeps working.",
+    "biometric_hint_touchId": "This vault on this Mac only. Touch ID confirms; the key is in the keychain and is not bound to Touch ID as long as RAK is not signed with a Developer ID. The master password keeps working.",
+    "biometric_not_set_up_windowsHello": "Set up Windows Hello (a PIN) in the Windows settings first.",
+    "biometric_not_set_up_touchId": "Add a fingerprint under System Settings → Touch ID & Password first.",
+    "biometric_unavailable": "Not available on this computer right now.",
+    "biometric_password": "Master password of this vault",
+    "biometric_enable": "Turn on",
+    "biometric_enabling": "Turning on…"
   },
   "about": {
     "title": "About Remote Army Knife",
@@ -447,7 +479,8 @@
     "new": "New master password",
     "repeat": "Repeat new master password",
     "done": "The master password has been changed.",
-    "busy": "The vault is being saved by {{who}} right now. Try again in a moment."
+    "busy": "The vault is being saved by {{who}} right now. Try again in a moment.",
+    "biometric_off": "{{method}} unlock is turned off for this vault when the password changes. Turn it on again in Settings afterwards."
   },
   "export": {
     "done": "Backup copy saved."
@@ -469,12 +502,6 @@
     "paste": "Paste"
   },
   "hostkey": {
-    "title_unknown": "Unknown server",
-    "text_unknown": "The identity of {{host}}:{{port}} cannot be verified yet. Compare the fingerprint with the one from the server's administrator before you continue.",
-    "other_known": "A different type of key is already known for this server.",
-    "algorithm": "Key type",
-    "fingerprint": "Fingerprint",
-    "trust": "Trust and connect",
     "title_changed": "Warning: the server key has changed",
     "text_changed": "The key of {{host}}:{{port}} differs from the stored one. Someone may be intercepting the connection. If the server was reinstalled, remove the old key under Tools → Known hosts and connect again.",
     "old": "Stored key",
@@ -562,19 +589,6 @@
     "send_cad": "Send Ctrl+Alt+Del",
     "fullscreen": "Full screen (F11)",
     "closed": "The remote session has ended.",
-    "cert": {
-      "title_unknown": "Unknown certificate",
-      "text_unknown": "{{host}}:{{port}} identifies itself with a certificate that no trusted authority confirms. Compare the fingerprint with the one from the server's administrator before you continue.",
-      "title_changed": "Certificate has changed",
-      "text_changed": "{{host}}:{{port}} presents a different certificate than last time. Someone may be intercepting the connection.",
-      "renewal_hint": "Windows renews self-signed certificates regularly by itself. If you did not expect a change, cancel.",
-      "trust": "Trust and connect",
-      "trust_new": "Trust new certificate",
-      "old": "Stored certificate",
-      "new": "Presented certificate",
-      "fingerprint": "Fingerprint (SHA-256)",
-      "name_mismatch": "This certificate was issued for a different name than {{host}}. That happens when you connect by IP address or by a name the certificate does not list – or when someone is intercepting the connection."
-    },
     "login_title": "Sign in",
     "login_user": "User name",
     "login_password": "Password",
@@ -723,7 +737,8 @@
     "downloading_mb": "{{received}} of {{total}} MB",
     "file_for_this_pc": "File for this computer: {{name}}",
     "file_sha256": "SHA-256: {{hash}}",
-    "file_compare": "After the download, compare this value with Get-FileHash in PowerShell."
+    "file_compare": "After the download, compare this value with Get-FileHash in PowerShell.",
+    "file_compare_sha256sum": "After the download, compare this value with the output of sha256sum in a terminal."
   },
   "audit": {
     "title": "Change log",
@@ -887,6 +902,8 @@
     "since_unreachable": "unreachable since {{time}} ({{duration}})",
     "via_icmp": "via ICMP",
     "via_tcp": "via TCP {{port}} (ICMP not answering)",
+    "via_tcp_icmp_denied": "via TCP {{port}} (ICMP not permitted on this computer)",
+    "icmp_denied_hint": "Linux permits ICMP only for the groups in net.ipv4.ping_group_range. An administrator can allow it: sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pause",
     "resume": "Resume",
     "reset": "Reset",

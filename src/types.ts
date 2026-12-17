@@ -120,6 +120,8 @@ export interface SessionOptions {
 export type PingEvent =
   | { kind: "resolved"; ip: string }
   | { kind: "unresolved"; atMs: number }
+  /** The system refuses ICMP for this user (Linux `net.ipv4.ping_group_range`): TCP only. */
+  | { kind: "icmpDenied" }
   | {
       kind: "attempt";
       atMs: number;
@@ -297,6 +299,15 @@ export interface VaultStatus {
   unsaved?: boolean;
   /** The audit log failed its integrity check (plan 13); stays until "Hinweis gesehen". */
   auditWarning?: AuditWarning | null;
+  /** settings.json could not be read: this PC's rollback protection and confirmed targets
+   *  were reset. No vault opens until it is acknowledged; missing = none. */
+  settingsReset?: SettingsReset | null;
+}
+
+/** How settings.json failed to read, and where the file as read was kept (or null). */
+export interface SettingsReset {
+  kind: "damaged" | "entries" | "unreadable";
+  copy: string | null;
 }
 
 /** `broken`: an entry does not match its hash or predecessor; `markMissing`: the entry this PC last saw is gone or changed. */
@@ -385,6 +396,18 @@ export interface OpenResult {
   lockHolder: LockHolder | null;
 }
 
+/** Unlock with Windows Hello or Touch ID (spec 21). */
+export type BiometricMethod = "windowsHello" | "touchId";
+
+/** `biometric_status`: `method` null = not on this system (the option is hidden). */
+export interface BiometricStatus {
+  method: BiometricMethod | null;
+  /** `notSetUp`: no Windows Hello PIN / no fingerprint yet. */
+  availability: "available" | "notSetUp" | "unsupported";
+  /** The vault in question unlocks biometrically on this PC. */
+  enrolled: boolean;
+}
+
 import type { PromptEvent } from "./stores/sshPrompts";
 
 /** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
@@ -415,7 +438,6 @@ export type SshEvent =
   | { type: "error"; code: string };
 
 export type PromptAnswer =
-  | { kind: "hostKey"; trust: boolean }
   | { kind: "credentials"; values: string[]; save: boolean }
   | { kind: "conflict"; choice: ConflictChoice; all: boolean }
   | { kind: "cancelled" };
@@ -518,18 +540,6 @@ export type RdpResolution = { mode: "fit" } | { mode: "fixed"; width: number; he
 /** Events of an RDP tab (core → UI). */
 export type RdpEvent =
   | { type: "connecting" }
-  | {
-      type: "certQuestion";
-      promptId: number;
-      host: string;
-      port: number;
-      fingerprint: string;
-      oldFingerprint: string | null;
-      /** Issued for a different host name (possibly by a trusted authority). */
-      nameMismatch: boolean;
-      /** The vault trusts this certificate, put there by this colleague (`?`: entry deleted). */
-      changedBy?: string | null;
-    }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }
   | { type: "resizable" }
@@ -607,8 +617,7 @@ export interface ImportResult {
 // Native Mac menu bar sent to `app_menu_set` (mirrors `app_menu.rs`). `checked`/`shortcut`
 // may be omitted.
 export type MenuEntry =
-  | { kind: "item"; id: string; label: string; enabled: boolean; checked?: boolean; shortcut?: string }
-  | { kind: "separator" };
+  { kind: "item"; id: string; label: string; enabled: boolean; checked?: boolean; shortcut?: string } | { kind: "separator" };
 export interface MenuDto {
   title: string;
   entries: MenuEntry[];

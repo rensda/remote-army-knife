@@ -1,0 +1,670 @@
+//! Turning biometric unlock on and off, and unlocking with it (spec 21). Prompts never run
+//! while the service is locked: each step takes the lock only for its own short part.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use rm_vault::{Floor, VaultError};
+use serde::Serialize;
+
+use super::blob::{self, Blob, MAX_DATA};
+use super::{credential_name, reason, Availability, BioError, BiometricProvider, Enrollment, Method};
+use crate::dto::{CommandError, OpenResult};
+use crate::service::VaultService;
+use crate::settings::{canonical_path, path_of, Settings};
+
+type Res<T> = Result<T, CommandError>;
+
+/// What the UI shows: the method (none: the option is hidden), whether it can be used now,
+/// and whether the vault in question is enrolled on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiometricStatus {
+    pub method: Option<Method>,
+    pub availability: Availability,
+    pub enrolled: bool,
+}
+
+fn lock(svc: &Mutex<VaultService>) -> MutexGuard<'_, VaultService> {
+    svc.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != 2 * N {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, pair) in s.as_bytes().chunks(2).enumerate() {
+        out[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The enrolment of the vault file at `canonical`, with its settings key.
+fn enrollment_for<'a>(s: &'a Settings, canonical: &str) -> Option<(&'a String, &'a Enrollment)> {
+    s.biometric.iter().find(|(k, _)| path_of(k) == canonical)
+}
+
+/// Take every enrolment of the file at `canonical` out of the settings.
+fn take_for_path(s: &mut Settings, canonical: &str) -> Vec<Enrollment> {
+    let keys: Vec<String> = s.biometric.keys().filter(|k| path_of(k) == canonical).cloned().collect();
+    keys.into_iter().filter_map(|k| s.biometric.remove(&k)).collect()
+}
+
+fn blob_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.bin"))
+}
+
+/// Delete the blobs and platform credentials of enrolments already taken out of the
+/// settings. Errors are logged only: what is left can no longer unlock anything the
+/// settings point to.
+fn cleanup(bio: &dyn BiometricProvider, dir: &Path, gone: &[Enrollment]) {
+    for e in gone {
+        // Only names we made ourselves: never a path from a hand-edited file.
+        if unhex::<16>(&e.id).is_none() {
+            continue;
+        }
+        match fs::remove_file(blob_path(dir, &e.id)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!(kind = %err.kind(), "biometric blob not removed"),
+        }
+        if let Err(err) = bio.remove(&credential_name(&e.id)) {
+            tracing::warn!(?err, "biometric credential not removed");
+        }
+    }
+}
+
+/// Remove the enrolments of the file at `canonical` from the settings (and write them).
+fn forget(svc: &mut VaultService, canonical: &str) -> Vec<Enrollment> {
+    let (gone, saved) = svc.biometric_update(|s| take_for_path(s, canonical));
+    if let Err(e) = saved {
+        tracing::warn!(kind = %e.kind(), "settings not written after removing a biometric enrolment");
+    }
+    gone
+}
+
+fn bio_error(e: BioError) -> CommandError {
+    CommandError::new(match e {
+        BioError::Canceled => "biometric.canceled",
+        BioError::Locked => "biometric.locked",
+        BioError::Gone => "biometric.invalid",
+        BioError::Unsupported => "biometric.unsupported",
+        BioError::Failed(why) => {
+            tracing::warn!(%why, "biometric prompt failed");
+            "biometric.failed"
+        }
+    })
+}
+
+/// Write `bytes` to `path` through a temp file, readable by this user only.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let result = (|| {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn vault_name(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The status for the vault file at `path`, or for the open vault without one.
+pub fn status(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, path: Option<&Path>) -> BiometricStatus {
+    let Some(method) = bio.method() else {
+        return BiometricStatus { method: None, availability: Availability::Unsupported, enrolled: false };
+    };
+    let enrolled = {
+        let s = lock(svc);
+        let target = match path {
+            Some(p) => Some(canonical_path(p)),
+            None => s.biometric_target().ok().map(|(_, key, _)| path_of(&key).to_string()),
+        };
+        target.is_some_and(|c| enrollment_for(&s.settings_get(), &c).is_some())
+    };
+    BiometricStatus { method: Some(method), availability: bio.availability(), enrolled }
+}
+
+/// Turn biometric unlock on for the open vault: `password` must be its master password
+/// (checked here, against the vault's key). One prompt. Replaces an earlier enrolment of the
+/// same file.
+pub fn enroll(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, password: &str, lang: &str) -> Res<()> {
+    let method = bio.method().ok_or_else(|| CommandError::new("biometric.unsupported"))?;
+    let (path, mark_key, check, dir) = {
+        let s = lock(svc);
+        let (path, key, check) = s.biometric_target()?;
+        (path, key, check, s.biometric_dir())
+    };
+    // Argon2id: as slow as an unlock, so without the service lock.
+    let unlock_key = check.unlock_key(password).map_err(CommandError::from)?;
+    let print = check.fingerprint();
+    let mut id = [0u8; 16];
+    getrandom::fill(&mut id).map_err(|_| CommandError::new("biometric.failed"))?;
+    let id_hex = hex(&id);
+    let name = credential_name(&id_hex);
+    let enrolled = bio.enroll(&name, &reason(lang, true, &vault_name(&path))).map_err(bio_error)?;
+    let undo = |e: &str| {
+        let _ = bio.remove(&name);
+        let _ = fs::remove_file(blob_path(&dir, &id_hex));
+        CommandError::new(e)
+    };
+    if enrolled.data.len() > MAX_DATA {
+        return Err(undo("biometric.failed"));
+    }
+    let bytes = blob::seal(method, &id, &print, &enrolled.data, &enrolled.secret, &unlock_key);
+    if fs::create_dir_all(&dir).and_then(|()| write_private(&blob_path(&dir, &id_hex), &bytes)).is_err() {
+        return Err(undo("vault.io"));
+    }
+    let replaced = {
+        let mut s = lock(svc);
+        // Still the vault, and the key, the password was checked against?
+        let same = s.biometric_target().is_ok_and(|(_, key, c)| key == mark_key && c.fingerprint() == print);
+        if !same {
+            drop(s);
+            return Err(undo("biometric.vault_changed"));
+        }
+        let entry = Enrollment { id: id_hex.clone(), method, key: hex(&print), created_ms: rm_vault::now_ms() };
+        let canonical = path_of(&mark_key).to_string();
+        let before = s.settings_get().biometric;
+        let (replaced, saved) = s.biometric_update(|st| {
+            let old = take_for_path(st, &canonical);
+            st.biometric.insert(mark_key.clone(), entry);
+            old
+        });
+        if saved.is_err() {
+            // Not kept: the settings in memory as they were, so nothing points to the new blob.
+            let _ = s.biometric_update(|st| st.biometric = before);
+            drop(s);
+            return Err(undo("vault.io"));
+        }
+        replaced
+    };
+    cleanup(bio, &dir, &replaced);
+    Ok(())
+}
+
+/// Turn biometric unlock off for the open vault: the enrolment, its blob and its platform
+/// credential go. Needs no password (it only takes a way in away).
+pub fn disable(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> Res<()> {
+    let (gone, dir) = {
+        let mut s = lock(svc);
+        let (_, key, _) = s.biometric_target()?;
+        let gone = forget(&mut s, path_of(&key));
+        (gone, s.biometric_dir())
+    };
+    cleanup(bio, &dir, &gone);
+    Ok(())
+}
+
+/// After the open vault's key changed (own password change, or a colleague's taken over):
+/// an enrolment made for the earlier key goes. Returns whether one went.
+pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> bool {
+    let (gone, dir) = {
+        let mut s = lock(svc);
+        let Ok((_, key, check)) = s.biometric_target() else { return false };
+        let canonical = path_of(&key).to_string();
+        let stale = enrollment_for(&s.settings_get(), &canonical).is_some_and(|(_, e)| e.key != hex(&check.fingerprint()));
+        if !stale {
+            return false;
+        }
+        (forget(&mut s, &canonical), s.biometric_dir())
+    };
+    cleanup(bio, &dir, &gone);
+    !gone.is_empty()
+}
+
+/// Unlock step 1, under the service lock: everything that can be told without a prompt.
+enum Prepared {
+    Ready {
+        record: Enrollment,
+        blob: Blob,
+    },
+    /// The enrolment no longer fits and was taken out of the settings: clean up, then `code`.
+    Gone {
+        gone: Vec<Enrollment>,
+        code: &'static str,
+    },
+}
+
+fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> {
+    let settings = s.settings_get();
+    // The open would refuse it anyway: no prompt for nothing.
+    if settings.settings_reset.is_some() {
+        return Err(CommandError::new("vault.settings_reset_unconfirmed"));
+    }
+    let Some((_, record)) = enrollment_for(&settings, canonical) else {
+        return Err(CommandError::new("biometric.not_enrolled"));
+    };
+    let record = record.clone();
+    let bytes = fs::read(path).map_err(|e| CommandError::from(VaultError::from(e)))?;
+    let file = rm_vault::peek(&bytes)?;
+    // Rollback protection first, as with the password: told from the header alone.
+    if let Some(mark) = settings.mark_for_path(canonical) {
+        if mark.refuses(&file) {
+            return Err(rolled_back(&mark, &file));
+        }
+    }
+    let enrolled_key = unhex::<32>(&record.key);
+    if enrolled_key != Some(file.key) {
+        // The master password changed since (here or by a colleague).
+        return Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.stale" });
+    }
+    let blob = fs::read(blob_path(&s.biometric_dir(), &record.id)).ok().and_then(|b| Blob::parse(&b).ok());
+    let fits = |b: &Blob| Some(b.id) == unhex::<16>(&record.id) && b.key == file.key && b.method == record.method;
+    match blob {
+        Some(b) if fits(&b) => Ok(Prepared::Ready { record, blob: b }),
+        // Missing, damaged, or another enrolment's: it cannot work.
+        _ => Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.invalid" }),
+    }
+}
+
+fn rolled_back(mark: &Floor, file: &Floor) -> CommandError {
+    CommandError::from(VaultError::RolledBack { file: file.revision, mark: mark.revision, other_key: file.key != mark.key })
+}
+
+/// Unlock the vault file at `path` with the user's presence. `before_open` runs right before
+/// the vault is opened (the app forgets the secrets of the previous one there and takes its
+/// unlock gate, held until the open is done). Errors:
+/// `biometric.not_enrolled`, `.stale` (the master password changed: enrolment removed),
+/// `.invalid` (blob or credential broken: removed), `.canceled`, `.locked`, `.failed`
+/// (enrolment kept), or the vault errors of the password path (`vault.rolled_back`, ...).
+pub fn unlock<G>(
+    svc: &Mutex<VaultService>,
+    bio: &dyn BiometricProvider,
+    path: &Path,
+    lang: &str,
+    before_open: impl FnOnce() -> G,
+) -> Res<OpenResult> {
+    let canonical = canonical_path(path);
+    let (prepared, dir) = {
+        let mut s = lock(svc);
+        (prepare(&mut s, path, &canonical)?, s.biometric_dir())
+    };
+    let (record, blob) = match prepared {
+        Prepared::Ready { record, blob } => (record, blob),
+        Prepared::Gone { gone, code } => {
+            cleanup(bio, &dir, &gone);
+            return Err(CommandError::new(code));
+        }
+    };
+    let gone = |code: &'static str| {
+        let removed = forget(&mut lock(svc), &canonical);
+        cleanup(bio, &dir, &removed);
+        CommandError::new(code)
+    };
+    let secret = match bio.unlock(&credential_name(&record.id), &blob.data, &reason(lang, false, &vault_name(path))) {
+        Ok(s) => s,
+        Err(BioError::Gone) => return Err(gone("biometric.invalid")),
+        Err(e) => return Err(bio_error(e)),
+    };
+    // Windows: another signature (the Hello key was replaced) gives another wrapping key.
+    let Ok(key) = blob.open(&secret) else { return Err(gone("biometric.invalid")) };
+    drop(secret);
+    let _gate = before_open();
+    // Turned off (or turned on again) while the prompt was open: not this enrolment any more.
+    if enrollment_for(&lock(svc).settings_get(), &canonical).is_none_or(|(_, e)| e.id != record.id) {
+        return Err(CommandError::new("biometric.not_enrolled"));
+    }
+    // The password's open path: settings reset, back-off, mark, epoch, lock file, audit.
+    match VaultService::open_with_key_outside(|| lock(svc), path, &key) {
+        Ok(r) => Ok(r),
+        // The file got another key between the check and now.
+        Err(e) if e.code == "vault.wrong_password" => Err(gone("biometric.stale")),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rm_vault::{KdfParams, UnlockedVault};
+
+    use super::*;
+    use crate::biometric::fake::Fake;
+
+    struct T {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+        svc: Mutex<VaultService>,
+        fake: Arc<Fake>,
+    }
+
+    impl T {
+        fn new() -> T {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("team.rmvault");
+            let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+            svc.vault_create(&path, "master").unwrap();
+            T { _dir: dir, path, svc: Mutex::new(svc), fake: Arc::new(Fake::default()) }
+        }
+
+        fn bio(&self) -> &dyn BiometricProvider {
+            &self.fake
+        }
+
+        fn enroll(&self) {
+            enroll(&self.svc, self.bio(), "master", "de").unwrap();
+        }
+
+        fn lock_vault(&self) {
+            lock(&self.svc).vault_lock();
+        }
+
+        fn unlock(&self) -> Res<OpenResult> {
+            unlock(&self.svc, self.bio(), &self.path, "en", || ())
+        }
+
+        fn enrolled(&self) -> bool {
+            status(&self.svc, self.bio(), Some(&self.path)).enrolled
+        }
+
+        fn blobs(&self) -> usize {
+            fs::read_dir(lock(&self.svc).biometric_dir()).map(|d| d.count()).unwrap_or(0)
+        }
+
+        fn blob_file(&self) -> PathBuf {
+            let s = lock(&self.svc);
+            let (_, e) = enrollment_for(&s.settings_get(), &canonical_path(&self.path)).map(|(k, e)| (k.clone(), e.clone())).unwrap();
+            blob_path(&s.biometric_dir(), &e.id)
+        }
+    }
+
+    #[test]
+    fn enrol_then_unlock_without_the_password() {
+        let t = T::new();
+        assert!(!t.enrolled());
+        t.enroll();
+        assert!(t.enrolled());
+        assert_eq!(t.fake.names().len(), 1);
+        assert_eq!(t.blobs(), 1);
+        assert!(t.fake.prompts.lock().unwrap()[0].contains("das Entsperren des Tresors „team“ einrichten"));
+        t.lock_vault();
+        let mut forgot = false;
+        let r = unlock(&t.svc, t.bio(), &t.path, "en", || forgot = true).unwrap();
+        assert!(forgot, "the previous vault's secrets are forgotten first");
+        assert!(r.status.unlocked);
+        assert!(t.fake.prompts.lock().unwrap()[1].contains("unlock the vault “team”"));
+        // Survives a restart: a new service reading the same settings.
+        t.lock_vault();
+        let data = lock(&t.svc).biometric_dir().parent().unwrap().to_path_buf();
+        let fresh = Mutex::new(VaultService::new(data, Some(KdfParams::MIN)));
+        assert!(unlock(&fresh, t.bio(), &t.path, "en", || {}).unwrap().status.unlocked);
+    }
+
+    #[test]
+    fn enrolment_needs_the_right_password_and_an_open_vault() {
+        let t = T::new();
+        let e = enroll(&t.svc, t.bio(), "wrong", "en").unwrap_err();
+        assert_eq!(e.code, "vault.wrong_password");
+        assert!(t.fake.prompts.lock().unwrap().is_empty(), "no prompt before the password is checked");
+        t.lock_vault();
+        assert_eq!(enroll(&t.svc, t.bio(), "master", "en").unwrap_err().code, "vault.locked");
+        assert!(!t.enrolled());
+        assert_eq!(t.blobs(), 0);
+    }
+
+    #[test]
+    fn nothing_secret_in_the_settings() {
+        let t = T::new();
+        t.enroll();
+        let data = lock(&t.svc).biometric_dir().parent().unwrap().to_path_buf();
+        let json = fs::read_to_string(data.join("settings.json")).unwrap();
+        assert!(json.contains("\"biometric\""));
+        assert!(!json.contains("master"));
+        let key = t.svc.lock().unwrap().biometric_target().unwrap().2.unlock_key("master").unwrap();
+        assert!(!json.contains(&hex(key.expose())));
+        let blob = fs::read(t.blob_file()).unwrap();
+        assert!(!blob.windows(32).any(|w| w == key.expose()), "the key is never on disk in the clear");
+    }
+
+    #[test]
+    fn a_cancelled_prompt_keeps_the_enrolment() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        t.fake.fail_next(BioError::Canceled);
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.canceled");
+        t.fake.fail_next(BioError::Locked);
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.locked");
+        t.fake.fail_next(BioError::Failed("x".into()));
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.failed");
+        assert!(t.enrolled());
+        assert!(t.unlock().is_ok());
+    }
+
+    #[test]
+    fn a_cancelled_enrolment_leaves_nothing() {
+        let t = T::new();
+        t.fake.fail_next(BioError::Canceled);
+        assert_eq!(enroll(&t.svc, t.bio(), "master", "en").unwrap_err().code, "biometric.canceled");
+        assert!(!t.enrolled());
+        assert_eq!(t.blobs(), 0);
+    }
+
+    #[test]
+    fn a_password_change_here_drops_the_enrolment() {
+        let t = T::new();
+        t.enroll();
+        lock(&t.svc).vault_change_password("master", "new master").unwrap();
+        assert!(drop_stale(&t.svc, t.bio()));
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty(), "the platform credential is deleted");
+        assert_eq!(t.blobs(), 0);
+        assert!(!drop_stale(&t.svc, t.bio()));
+    }
+
+    #[test]
+    fn a_colleagues_password_change_is_detected_before_any_prompt() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        // A colleague (another PC) changes the master password.
+        let mut theirs = UnlockedVault::open(&t.path, "master").unwrap();
+        theirs.change_password("their new password", KdfParams::MIN).unwrap();
+        let prompts = t.fake.prompts.lock().unwrap().len();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.stale");
+        assert_eq!(t.fake.prompts.lock().unwrap().len(), prompts, "no prompt for a key that cannot fit");
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty());
+        assert_eq!(t.blobs(), 0);
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.not_enrolled");
+        // The password still works as always.
+        assert!(lock(&t.svc).vault_open(&t.path, "their new password").is_ok());
+    }
+
+    #[test]
+    fn disabling_removes_credential_blob_and_entry() {
+        let t = T::new();
+        t.enroll();
+        disable(&t.svc, t.bio()).unwrap();
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty());
+        assert_eq!(t.blobs(), 0);
+        t.lock_vault();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.not_enrolled");
+    }
+
+    #[test]
+    fn enrolling_again_replaces_the_earlier_one() {
+        let t = T::new();
+        t.enroll();
+        t.enroll();
+        assert_eq!(t.fake.names().len(), 1);
+        assert_eq!(t.blobs(), 1);
+        t.lock_vault();
+        assert!(t.unlock().is_ok());
+    }
+
+    #[test]
+    fn a_tampered_blob_is_removed_and_the_password_still_works() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        let p = t.blob_file();
+        let mut b = fs::read(&p).unwrap();
+        let last = b.len() - 1;
+        b[last] ^= 1;
+        fs::write(&p, b).unwrap();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.invalid");
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty());
+        assert!(lock(&t.svc).vault_open(&t.path, "master").is_ok());
+    }
+
+    #[test]
+    fn a_blob_of_another_vault_does_not_open_this_one() {
+        let a = T::new();
+        a.enroll();
+        // A second vault on the same PC (same data folder), enrolled too.
+        let other = a.path.with_file_name("other.rmvault");
+        lock(&a.svc).vault_create(&other, "other").unwrap();
+        enroll(&a.svc, a.bio(), "other", "en").unwrap();
+        a.lock_vault();
+        // Put the other vault's blob where this vault's is expected.
+        let s = lock(&a.svc);
+        let settings = s.settings_get();
+        let (_, mine) = enrollment_for(&settings, &canonical_path(&a.path)).unwrap();
+        let (_, theirs) = enrollment_for(&settings, &canonical_path(&other)).unwrap();
+        let dir = s.biometric_dir();
+        drop(s);
+        fs::copy(blob_path(&dir, &theirs.id), blob_path(&dir, &mine.id)).unwrap();
+        assert_eq!(a.unlock().unwrap_err().code, "biometric.invalid");
+        assert!(!a.enrolled());
+        // The other vault keeps its own.
+        assert!(unlock(&a.svc, a.bio(), &other, "en", || {}).is_ok());
+    }
+
+    #[test]
+    fn a_replaced_platform_credential_is_invalid() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        // Windows Hello reset and the key made again: another secret under the same name.
+        for v in t.fake.credentials.lock().unwrap().values_mut() {
+            v[0] ^= 1;
+        }
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.invalid");
+        assert!(!t.enrolled());
+        // A deleted one likewise.
+        t.enroll_after_unlock();
+        t.lock_vault();
+        t.fake.credentials.lock().unwrap().clear();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.invalid");
+        assert!(!t.enrolled());
+    }
+
+    impl T {
+        fn enroll_after_unlock(&self) {
+            lock(&self.svc).vault_open(&self.path, "master").unwrap();
+            self.enroll();
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_file_is_refused_before_any_prompt() {
+        let t = T::new();
+        let old = fs::read(&t.path).unwrap();
+        lock(&t.svc).folder_save(None, None, "x".into(), None, None).unwrap();
+        t.enroll();
+        t.lock_vault();
+        fs::write(&t.path, &old).unwrap();
+        let e = t.unlock().unwrap_err();
+        assert_eq!(e.code, "vault.rolled_back");
+        assert_eq!(e.other_key, Some(false));
+        assert!(t.fake.prompts.lock().unwrap().len() == 1, "only the enrolment prompted");
+        assert!(t.enrolled(), "a rollback does not touch the enrolment");
+    }
+
+    #[test]
+    fn a_settings_reset_is_acknowledged_first_and_refused_before_any_prompt() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        // A mark entry that does not read: the protection was lost, the enrolment was not.
+        let data = lock(&t.svc).biometric_dir().parent().unwrap().to_path_buf();
+        let file = data.join("settings.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["marks"]["broken"] = serde_json::json!(5);
+        fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+        let fresh = Mutex::new(VaultService::new(data, Some(KdfParams::MIN)));
+        assert!(lock(&fresh).settings_get().settings_reset.is_some());
+        let e = unlock(&fresh, t.bio(), &t.path, "en", || ()).unwrap_err();
+        assert_eq!(e.code, "vault.settings_reset_unconfirmed");
+        assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted");
+        lock(&fresh).settings_reset_acknowledge();
+        assert!(unlock(&fresh, t.bio(), &t.path, "en", || ()).unwrap().status.unlocked);
+    }
+
+    #[test]
+    fn failed_key_opens_count_like_wrong_passwords() {
+        // The back-off is the password path's: a biometric unlock passes through it.
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        assert!(lock(&t.svc).vault_open(&t.path, "nope").is_err());
+        assert_eq!(lock(&t.svc).failed_attempts(), 1);
+        assert!(t.unlock().is_ok());
+        assert_eq!(lock(&t.svc).failed_attempts(), 0);
+    }
+
+    #[test]
+    fn unsupported_platform_hides_everything() {
+        let t = T::new();
+        let none = super::super::Unsupported;
+        assert_eq!(
+            status(&t.svc, &none, None),
+            BiometricStatus { method: None, availability: Availability::Unsupported, enrolled: false }
+        );
+        assert_eq!(enroll(&t.svc, &none, "master", "en").unwrap_err().code, "biometric.unsupported");
+    }
+
+    #[test]
+    fn status_of_the_open_vault() {
+        let t = T::new();
+        assert!(!status(&t.svc, t.bio(), None).enrolled);
+        t.enroll();
+        let s = status(&t.svc, t.bio(), None);
+        assert_eq!((s.method, s.availability, s.enrolled), (Some(Method::WindowsHello), Availability::Available, true));
+    }
+
+    #[test]
+    fn settings_from_the_ui_cannot_add_or_drop_enrolments() {
+        let t = T::new();
+        t.enroll();
+        let mut from_ui = lock(&t.svc).settings_get();
+        from_ui.biometric.clear();
+        lock(&t.svc).settings_set(from_ui).unwrap();
+        assert!(t.enrolled());
+    }
+
+    #[test]
+    fn a_new_vault_at_the_same_path_is_stale() {
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        fs::remove_file(&t.path).unwrap();
+        lock(&t.svc).vault_create(&t.path, "another").unwrap();
+        t.lock_vault();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.stale");
+    }
+}

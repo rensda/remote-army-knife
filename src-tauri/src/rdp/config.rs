@@ -25,9 +25,7 @@ pub struct Account {
 pub fn split_account(user: &str) -> Account {
     let user = user.trim();
     match user.split_once('\\') {
-        Some((d, u)) if !d.is_empty() && !u.is_empty() => {
-            Account { username: u.to_string(), domain: Some(d.to_string()) }
-        }
+        Some((d, u)) if !d.is_empty() && !u.is_empty() => Account { username: u.to_string(), domain: Some(d.to_string()) },
         _ => Account { username: user.to_string(), domain: None },
     }
 }
@@ -58,11 +56,7 @@ pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
         return 100;
     }
     let want = device_pixel_ratio * 100.0;
-    SCALES
-        .iter()
-        .copied()
-        .min_by(|a, b| (f64::from(*a) - want).abs().total_cmp(&(f64::from(*b) - want).abs()))
-        .unwrap_or(100)
+    SCALES.iter().copied().min_by(|a, b| (f64::from(*a) - want).abs().total_cmp(&(f64::from(*b) - want).abs())).unwrap_or(100)
 }
 
 /// Static channels for a new connector: DRDYNVC with DisplayControl (dynamic resolution),
@@ -73,9 +67,10 @@ pub fn channel_setup(clip: Option<crate::rdp::clipboard::ClipQueue>) -> crate::r
         let display = ironrdp_displaycontrol::client::DisplayControlClient::new(|_caps| Ok(Vec::new()));
         let c = c.with_static_channel(ironrdp_dvc::DrdynvcClient::new().with_dynamic_channel(display));
         match &clip {
-            Some(q) => c.with_static_channel(ironrdp_cliprdr::CliprdrClient::new(Box::new(
-                crate::rdp::clipboard::ClipBridge::new(crate::rdp::clipboard::SystemClipboard, q.clone()),
-            ))),
+            Some(q) => c.with_static_channel(ironrdp_cliprdr::CliprdrClient::new(Box::new(crate::rdp::clipboard::ClipBridge::new(
+                crate::rdp::clipboard::SystemClipboard,
+                q.clone(),
+            )))),
             None => c,
         }
     })
@@ -95,10 +90,7 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
         enable_tls: false,
         enable_credssp: true,
         enable_standard_rdp_security: false,
-        credentials: Credentials::UsernamePassword {
-            username: account.username.clone(),
-            password: password.to_string(),
-        },
+        credentials: Credentials::UsernamePassword { username: account.username.clone(), password: password.to_string() },
         domain: account.domain.clone(),
         client_build: 0,
         client_name: "RAK".to_owned(),

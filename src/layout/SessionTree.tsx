@@ -118,8 +118,7 @@ export default function SessionTree(props: Props) {
     },
   });
 
-  const isSelected = (kind: "session" | "folder", id: string) =>
-    props.selection?.kind === kind && props.selection.id === id;
+  const isSelected = (kind: "session" | "folder", id: string) => props.selection?.kind === kind && props.selection.id === id;
 
   const renderLevel = (parentId: string | null, depth: number): React.ReactNode[] => {
     const out: React.ReactNode[] = [];
@@ -202,7 +201,6 @@ export default function SessionTree(props: Props) {
             role="treeitem"
             aria-expanded={favOpen}
             className={`tree-row folder${dropTarget === FAVORITES ? " drop" : ""}`}
-            style={{ paddingLeft: 6 }}
             data-drop="favorites"
             onDoubleClick={toggleFavorites}
             onContextMenu={(e) => e.preventDefault()}

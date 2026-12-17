@@ -16,6 +16,8 @@ export interface PingRow {
 export interface PingHistory {
   ip: string | null;
   unresolved: boolean;
+  /** ICMP is not permitted on this computer; the run pings by TCP only. */
+  icmpDenied: boolean;
   /** Newest first, at most 500. */
   rows: PingRow[];
   /** Oldest first, at most 60. */
@@ -34,6 +36,7 @@ export function emptyHistory(): PingHistory {
   return {
     ip: null,
     unresolved: false,
+    icmpDenied: false,
     rows: [],
     bars: [],
     sent: 0,
@@ -47,14 +50,15 @@ export function emptyHistory(): PingHistory {
   };
 }
 
-/** Clears counters and history; keeps the resolved address and the current mode. */
+/** Clears counters and history; keeps the resolved address, the current mode and whether ICMP is denied. */
 export function resetHistory(h: PingHistory): PingHistory {
-  return { ...emptyHistory(), ip: h.ip, mode: h.mode };
+  return { ...emptyHistory(), ip: h.ip, mode: h.mode, icmpDenied: h.icmpDenied };
 }
 
 export function applyEvent(h: PingHistory, e: PingEvent): PingHistory {
   if (e.kind === "resolved") return { ...h, ip: e.ip, unresolved: false };
   if (e.kind === "unresolved") return { ...h, unresolved: true };
+  if (e.kind === "icmpDenied") return { ...h, icmpDenied: true };
 
   const replied = e.outcome !== "lost";
   const row: PingRow = {

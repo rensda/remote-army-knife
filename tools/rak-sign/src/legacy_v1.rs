@@ -46,11 +46,7 @@ pub(crate) enum Platform {
 
 /// Map a UI language tag to the MSI language shipped with the release.
 pub(crate) fn msi_lang(ui_lang: &str) -> &'static str {
-    let primary = ui_lang
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let primary = ui_lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
     match primary.as_str() {
         "de" => "de-DE",
         "fr" => "fr-FR",
@@ -61,20 +57,14 @@ pub(crate) fn msi_lang(ui_lang: &str) -> &'static str {
 }
 
 /// Pick the asset to install. `None` for the portable build (link only).
-pub(crate) fn select_asset<'a>(
-    m: &'a Manifest,
-    platform: Platform,
-    ui_lang: &str,
-) -> Option<&'a Asset> {
+pub(crate) fn select_asset<'a>(m: &'a Manifest, platform: Platform, ui_lang: &str) -> Option<&'a Asset> {
     match platform {
         Platform::WindowsPortable => None,
         Platform::Macos => m.assets.iter().find(|a| a.kind == AssetKind::MacosDmg),
         Platform::WindowsInstalled => {
             let want = msi_lang(ui_lang);
             let msis = || m.assets.iter().filter(|a| a.kind == AssetKind::WindowsMsi);
-            msis()
-                .find(|a| a.lang.as_deref() == Some(want))
-                .or_else(|| msis().find(|a| a.lang.as_deref() == Some("en-US")))
+            msis().find(|a| a.lang.as_deref() == Some(want)).or_else(|| msis().find(|a| a.lang.as_deref() == Some("en-US")))
         }
     }
 }

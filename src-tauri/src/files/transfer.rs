@@ -53,13 +53,37 @@ pub struct ConflictAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TransferEvent {
-    Queued { id: u64, direction: &'static str, label: String },
-    Progress { id: u64, done_bytes: u64, total_bytes: u64, file: String },
-    Finished { id: u64, files: u32, skipped: u32 },
-    Failed { id: u64, code: String, file: Option<String> },
-    Cancelled { id: u64 },
+    Queued {
+        id: u64,
+        direction: &'static str,
+        label: String,
+    },
+    Progress {
+        id: u64,
+        done_bytes: u64,
+        total_bytes: u64,
+        file: String,
+    },
+    Finished {
+        id: u64,
+        files: u32,
+        skipped: u32,
+    },
+    Failed {
+        id: u64,
+        code: String,
+        file: Option<String>,
+    },
+    Cancelled {
+        id: u64,
+    },
     /// Sent by the app's `TransferUi` (not by the queue) when it asks about a conflict.
-    Conflict { prompt_id: u64, id: u64, name: String, is_dir: bool },
+    Conflict {
+        prompt_id: u64,
+        id: u64,
+        name: String,
+        is_dir: bool,
+    },
 }
 
 /// Where the queue reports to and asks its questions.
@@ -733,7 +757,9 @@ mod tests {
         }
         fn end_of(&self, id: u64) -> Option<TransferEvent> {
             self.events().into_iter().find(|e| match e {
-                TransferEvent::Finished { id: i, .. } | TransferEvent::Failed { id: i, .. } | TransferEvent::Cancelled { id: i } => *i == id,
+                TransferEvent::Finished { id: i, .. } | TransferEvent::Failed { id: i, .. } | TransferEvent::Cancelled { id: i } => {
+                    *i == id
+                }
                 _ => false,
             })
         }
@@ -749,7 +775,11 @@ mod tests {
         }
         async fn wait_progress(&self, id: u64) {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-            while !self.events().iter().any(|e| matches!(e, TransferEvent::Progress { id: i, done_bytes, .. } if *i == id && *done_bytes > 0)) {
+            while !self
+                .events()
+                .iter()
+                .any(|e| matches!(e, TransferEvent::Progress { id: i, done_bytes, .. } if *i == id && *done_bytes > 0))
+            {
                 assert!(tokio::time::Instant::now() < deadline, "no progress");
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -852,7 +882,14 @@ mod tests {
         let fs = MemFs::new();
         fs.v().put("/d/CON", b"c", 0o644);
         fs.v().put("/d/x:y", b"x", 0o644);
-        let fake = |name: &str| Entry { name: name.into(), kind: EntryKind::File, size: 1, modified: None, mode: Some(0o100644), link_target_kind: None };
+        let fake = |name: &str| Entry {
+            name: name.into(),
+            kind: EntryKind::File,
+            size: 1,
+            modified: None,
+            mode: Some(0o100644),
+            link_target_kind: None,
+        };
         fs.knobs.lock().unwrap().extra.insert("/d".into(), vec![fake("../evil"), fake("a/b"), fake("..\\evil2")]);
         let ui = Arc::new(TestUi::default());
         let root = tempfile::tempdir().unwrap();
@@ -1028,7 +1065,8 @@ mod tests {
         std::fs::write(local.path().join("b.txt"), b"local").unwrap();
         let ui = TestUi::with_answers(vec![answer(ConflictChoice::KeepBoth, false), answer(ConflictChoice::Cancel, false)]);
         let q = queue(&fs, &ui);
-        let id = q.enqueue(Job::Download { sources: vec!["/r/a.txt".into(), "/r/b.txt".into()], local_dir: local.path().to_path_buf() });
+        let id =
+            q.enqueue(Job::Download { sources: vec!["/r/a.txt".into(), "/r/b.txt".into()], local_dir: local.path().to_path_buf() });
         assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
         assert_eq!(std::fs::read(local.path().join("a (1).txt")).unwrap(), b"remote");
         assert_eq!(std::fs::read(local.path().join("b.txt")).unwrap(), b"local");
@@ -1171,7 +1209,9 @@ mod tests {
         let ms = start.elapsed().as_millis() as usize;
         let progress: Vec<_> = ui.events().into_iter().filter(|e| matches!(e, TransferEvent::Progress { .. })).collect();
         assert!(progress.len() <= ms / 200 + 2, "{} progress events in {ms} ms", progress.len());
-        assert!(matches!(progress.last(), Some(TransferEvent::Progress { done_bytes, total_bytes, .. }) if done_bytes == total_bytes && *total_bytes == 20 * 1024 * 1024));
+        assert!(
+            matches!(progress.last(), Some(TransferEvent::Progress { done_bytes, total_bytes, .. }) if done_bytes == total_bytes && *total_bytes == 20 * 1024 * 1024)
+        );
     }
 
     #[test]

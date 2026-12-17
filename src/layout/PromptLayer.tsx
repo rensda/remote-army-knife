@@ -1,6 +1,5 @@
 import CredentialDialog from "../dialogs/CredentialDialog";
 import HostKeyDialog from "../dialogs/HostKeyDialog";
-import RdpCertDialog from "../dialogs/RdpCertDialog";
 import TransferConflictDialog from "../dialogs/TransferConflictDialog";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { tabCommands } from "../stores/tabCommands";
@@ -15,28 +14,24 @@ interface Props {
   onOpenKnownHosts?: () => void;
 }
 
-/** The oldest open question (host key, login, certificate, transfer conflict) of a tab. */
+/**
+ * The oldest open question (login, changed host key, transfer conflict) of a tab. A new host key
+ * or RDP certificate is asked by the core in a native dialog, not here.
+ */
 export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts }: Props) {
   const prompt = useSshPrompts((s) => (tab ? s.byTab[tab.id]?.[0] : undefined));
   if (locked || !prompt || !tab) return null;
   switch (prompt.type) {
     case "credentials":
-      return (
-        <CredentialDialog key={prompt.promptId} event={prompt} title={tab.title} sharedEntry={sharedEntry} onDone={() => {}} />
-      );
-    case "rdpCertQuestion":
-      return <RdpCertDialog key={prompt.promptId} event={prompt} />;
+      return <CredentialDialog key={prompt.promptId} event={prompt} title={tab.title} sharedEntry={sharedEntry} onDone={() => {}} />;
     case "transferConflict":
       return <TransferConflictDialog key={prompt.promptId} event={prompt} />;
-    case "hostKeyQuestion":
     case "hostKeyChanged":
       return (
         <HostKeyDialog
-          key={prompt.type === "hostKeyQuestion" ? prompt.promptId : "changed"}
+          key="changed"
           event={prompt}
-          onDone={() => {
-            if (prompt.type === "hostKeyChanged") useSshPrompts.getState().dismissChanged(tab.id);
-          }}
+          onDone={() => useSshPrompts.getState().dismissChanged(tab.id)}
           onOpenKnownHosts={onOpenKnownHosts ?? (() => {})}
           // A key a colleague put in the vault can be trusted here for SSH and SFTP only.
           trustSessionId={tab.protocol === "ssh" || tab.protocol === "sftp" ? tab.sessionId : null}

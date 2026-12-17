@@ -49,9 +49,7 @@ impl Node {
                 Meta { kind: VKind::File, size: data.len() as u64, mode: 0o100000 | mode, mtime: *mtime }
             }
             Node::Dir { mode, mtime, .. } => Meta { kind: VKind::Dir, size: 4096, mode: 0o40000 | mode, mtime: *mtime },
-            Node::Link { target, mtime } => {
-                Meta { kind: VKind::Link, size: target.len() as u64, mode: 0o120777, mtime: *mtime }
-            }
+            Node::Link { target, mtime } => Meta { kind: VKind::Link, size: target.len() as u64, mode: 0o120777, mtime: *mtime },
         }
     }
 }

@@ -11,7 +11,17 @@ updates:
     # excluded and updated by hand together with the patches (see third_party/patched/README.md).
     # windows-core has to stay on the version webview2-com (and so Tauri) uses; a newer 0.x
     # line does not compile with it (0.100 and 0.101 were tried, PR #28). Patch updates stay.
+    # picky-krb and ironrdp-displaycontrol stay on the versions sspi and ironrdp-session use
+    # (deny.toml refuses a second version): bump them together with those by hand.
     ignore:
+      - dependency-name: "picky-krb"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "ironrdp-displaycontrol"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
       - dependency-name: "sspi"
       - dependency-name: "picky"
       - dependency-name: "winscard"
@@ -35,6 +45,19 @@ updates:
           - minor
           - patch
 
+  # The end-to-end test's own dependencies (selenium-webdriver, pinned exactly).
+  - package-ecosystem: npm
+    directory: "/e2e"
+    schedule:
+      interval: weekly
+
+  # Dependabot bumps the pinned action SHAs, not the runner images. Every `runs-on:` names a
+  # fixed image (ubuntu-26.04, windows-2025, macos-26, windows-11-arm), never `-latest`
+  # (scripts/check-workflows.mjs refuses it), so a new OS arrives through a pull request, not
+  # unannounced. To bump: take the current labels from the table "Available Images" in
+  # https://github.com/actions/runner-images (and its announcements for removals), replace the
+  # old label in every file under .github/workflows/, and let the pull request run ci.yml;
+  # release.yml runs on the same images (try it with a dry run).
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

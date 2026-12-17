@@ -34,4 +34,3 @@ impl LocalClipboard for SystemClipboard {
         }
     }
 }
-

@@ -201,8 +201,23 @@ const ROOT: &str = "rak-sessions";
 const ROOT_ATTRS: &[&str] = &["version"];
 const FOLDER_ATTRS: &[&str] = &["id", "name", "icon", "color"];
 const SESSION_ATTRS: &[&str] = &[
-    "id", "name", "protocol", "host", "port", "user", "credential", "auth", "notes", "baud", "data_bits", "parity", "stop_bits", "flow",
-    "line_end", "local_echo", "hyperv_vm",
+    "id",
+    "name",
+    "protocol",
+    "host",
+    "port",
+    "user",
+    "credential",
+    "auth",
+    "notes",
+    "baud",
+    "data_bits",
+    "parity",
+    "stop_bits",
+    "flow",
+    "line_end",
+    "local_echo",
+    "hyperv_vm",
 ];
 /// The attributes that only a serial session may have.
 const SERIAL_ATTRS: &[&str] = &["baud", "data_bits", "parity", "stop_bits", "flow", "line_end", "local_echo"];
@@ -301,7 +316,13 @@ impl<'s> Parser<'s> {
 
     /// The attributes of `e` that `allowed` lists, decoded, with their lines. Unknown,
     /// duplicate and malformed attributes are reported.
-    fn attributes(&mut self, e: &BytesStart<'_>, allowed: &[&'static str], line: u32, pos: usize) -> Result<HashMap<&'static str, (String, u32)>, Stop> {
+    fn attributes(
+        &mut self,
+        e: &BytesStart<'_>,
+        allowed: &[&'static str],
+        line: u32,
+        pos: usize,
+    ) -> Result<HashMap<&'static str, (String, u32)>, Stop> {
         let mut out = HashMap::new();
         for a in e.attributes().with_checks(false) {
             let a = match a {
@@ -497,7 +518,9 @@ impl<'s> Parser<'s> {
         let mut line = SerialLine::default();
         for key in SERIAL_ATTRS {
             let Some((v, at)) = attrs.get(key) else { continue };
-            let number = |min: u32, max: u32| v.parse::<u32>().ok().filter(|n| (min..=max).contains(n) && v.bytes().all(|b| b.is_ascii_digit()));
+            let number = |min: u32, max: u32| {
+                v.parse::<u32>().ok().filter(|n| (min..=max).contains(n) && v.bytes().all(|b| b.is_ascii_digit()))
+            };
             fn word<T: Copy>(v: &str, words: &[(&str, T)]) -> Option<T> {
                 words.iter().find(|(w, _)| *w == v).map(|(_, t)| *t)
             }
@@ -505,7 +528,9 @@ impl<'s> Parser<'s> {
                 "baud" => number(50, 4_000_000).inspect(|&n| line.baud = n).is_some(),
                 "data_bits" => number(5, 8).inspect(|&n| line.data_bits = n as u8).is_some(),
                 "stop_bits" => number(1, 2).inspect(|&n| line.stop_bits = n as u8).is_some(),
-                "parity" => word(v, &[("none", Parity::None), ("even", Parity::Even), ("odd", Parity::Odd)]).inspect(|&p| line.parity = p).is_some(),
+                "parity" => word(v, &[("none", Parity::None), ("even", Parity::Even), ("odd", Parity::Odd)])
+                    .inspect(|&p| line.parity = p)
+                    .is_some(),
                 "flow" => word(v, &[("none", FlowControl::None), ("rtscts", FlowControl::RtsCts), ("xonxoff", FlowControl::XonXoff)])
                     .inspect(|&f| line.flow = f)
                     .is_some(),
@@ -678,7 +703,9 @@ impl<'s> Parser<'s> {
 /// Reads a session list. All or nothing: any error (up to [`MAX_ERRORS`] are collected)
 /// means no document.
 pub fn parse(bytes: &[u8]) -> Result<ImportDoc, Vec<ParseError>> {
-    let one = |line: u32, key: &str, detail: &str| vec![ParseError { line, message_key: format!("import.error.{key}"), detail: detail.into() }];
+    let one = |line: u32, key: &str, detail: &str| {
+        vec![ParseError { line, message_key: format!("import.error.{key}"), detail: detail.into() }]
+    };
     if bytes.len() > MAX_BYTES {
         return Err(one(1, "too_large", &MAX_BYTES.to_string()));
     }
@@ -814,11 +841,9 @@ mod tests {
         let e = errors(&doc("<session name=\"a\" protocol=\"ssh\" host=\"h\" credential=\"Admin\" auth=\"none\"/>\n"));
         assert!(has(&e, 3, "credential_and_auth"), "{e:?}");
         // each alone, or neither, is fine
-        let d = ok(&doc(
-            "<session name=\"a\" protocol=\"ssh\" host=\"h\" credential=\"Admin\"/>\n\
+        let d = ok(&doc("<session name=\"a\" protocol=\"ssh\" host=\"h\" credential=\"Admin\"/>\n\
              <session name=\"b\" protocol=\"ssh\" host=\"h\" auth=\"key\"/>\n\
-             <session name=\"c\" protocol=\"ssh\" host=\"h\"/>\n",
-        ));
+             <session name=\"c\" protocol=\"ssh\" host=\"h\"/>\n"));
         let s = &d.folders[0].sessions;
         assert_eq!((s[0].credential.as_deref(), s[0].auth), (Some("Admin"), None));
         assert_eq!((s[1].credential.as_deref(), s[1].auth), (None, Some(XAuth::Key)));
@@ -831,7 +856,9 @@ mod tests {
             let e = errors(&doc(&format!("<session name=\"a\" protocol=\"ssh\" host=\"h\" port=\"{port}\"/>\n")));
             assert!(has(&e, 3, "bad_value"), "{port}: {e:?}");
         }
-        let d = ok(&doc("<session name=\"a\" protocol=\"ssh\" host=\"h\" port=\"65535\"/>\n<session name=\"b\" protocol=\"ssh\" host=\"h\"/>\n"));
+        let d = ok(&doc(
+            "<session name=\"a\" protocol=\"ssh\" host=\"h\" port=\"65535\"/>\n<session name=\"b\" protocol=\"ssh\" host=\"h\"/>\n",
+        ));
         assert_eq!(d.folders[0].sessions[0].port, Some(65535));
         assert_eq!(d.folders[0].sessions[1].port, None, "absent = protocol default");
     }
@@ -878,7 +905,11 @@ mod tests {
         // unknown elements, text, comments, CDATA and processing instructions
         assert!(has(&errors(&doc("<sesion name=\"a\"/>\n")), 3, "unknown_element"));
         assert!(has(&errors(&doc("<folder name=\"f\"><x><session/></x></folder>\n")), 3, "unknown_element"));
-        assert!(has(&errors(&doc("<session name=\"a\" protocol=\"ssh\" host=\"h\"><folder name=\"x\"/></session>\n")), 3, "unknown_element"));
+        assert!(has(
+            &errors(&doc("<session name=\"a\" protocol=\"ssh\" host=\"h\"><folder name=\"x\"/></session>\n")),
+            3,
+            "unknown_element"
+        ));
         assert!(has(&errors(&doc("<rak-sessions version=\"1\"/>\n")), 3, "unknown_element"));
         assert!(has(&errors("<sessions version=\"1\"/>"), 1, "unknown_element"));
         assert!(has(&errors(&doc("hello\n")), 3, "syntax"));
@@ -889,7 +920,11 @@ mod tests {
         // duplicate attribute and duplicate id
         assert!(has(&errors(&doc("<session name=\"a\" name=\"b\" protocol=\"ssh\" host=\"h\"/>\n")), 3, "duplicate_attribute"));
         let id = "id=\"00000000-0000-0000-0000-000000000001\"";
-        assert!(has(&errors(&doc(&format!("<folder {id} name=\"f\"/>\n<session {id} name=\"a\" protocol=\"ssh\" host=\"h\"/>\n"))), 4, "duplicate_id"));
+        assert!(has(
+            &errors(&doc(&format!("<folder {id} name=\"f\"/>\n<session {id} name=\"a\" protocol=\"ssh\" host=\"h\"/>\n"))),
+            4,
+            "duplicate_id"
+        ));
         // not well-formed
         assert!(has(&errors(&doc("<folder name=\"f\">\n")), 4, "syntax"));
         assert!(has(&errors(&format!("{}<folder name=\"f\"/>", doc(""))), 4, "syntax"));

@@ -10,6 +10,8 @@ function flatten(o: unknown, prefix = ""): [string, string][] {
 
 test("german_texts_use_the_formal_sie", () => {
   const words = /\b(du|dein|deine|deinen|deinem|deiner|dich|dir)\b/i;
-  const offenders = flatten(de).filter(([, v]) => words.test(v)).map(([k]) => k);
+  const offenders = flatten(de)
+    .filter(([, v]) => words.test(v))
+    .map(([k]) => k);
   expect(offenders).toEqual([]);
 });

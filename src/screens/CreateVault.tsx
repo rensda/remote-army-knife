@@ -63,24 +63,13 @@ export default function CreateVault({ initialPath = "", onCreated, onCancel }: P
 
       <label className="field">
         <span>{t("create.password")}</span>
-        <input
-          type="password"
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          autoFocus
-        />
+        <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
       </label>
       <PasswordStrength password={password} />
 
       <label className="field">
         <span>{t("create.repeat")}</span>
-        <input
-          type="password"
-          autoComplete="new-password"
-          value={repeat}
-          onChange={(e) => setRepeat(e.target.value)}
-        />
+        <input type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} />
       </label>
       {mismatch && <p className="error-text">{t("create.mismatch")}</p>}
 

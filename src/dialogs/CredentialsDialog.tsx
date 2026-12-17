@@ -37,9 +37,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   /** Changed elsewhere since the form showed it: who, and the save to repeat. */
-  const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null; allowDuplicate: boolean } | null>(
-    null,
-  );
+  const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null; allowDuplicate: boolean } | null>(null);
   /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
   const [saving, setSaving] = useState(false);
 
@@ -47,7 +45,11 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
   const fail = (e: unknown) => (keepsChange(e) ? void load() : setError(e instanceof ApiError ? e.code : "unknown"));
   const load = () => api.credentialsList().then(setList).catch(fail);
   // Sessions changed (merge, delete): the session tree must show the new auth kinds.
-  const refreshTree = () => useVault.getState().refresh().catch(() => {});
+  const refreshTree = () =>
+    useVault
+      .getState()
+      .refresh()
+      .catch(() => {});
 
   // Again after a colleague's save was taken over; an open form keeps its input.
   const lastRefresh = useVault((s) => s.lastRefresh);
@@ -296,9 +298,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
             />
           </label>
           {draft.id && (list?.find((c) => c.id === draft.id)?.usedBy.length ?? 0) > 0 && (
-            <p className="muted small">
-              {t("credmgr.applies_to", { count: list?.find((c) => c.id === draft.id)?.usedBy.length ?? 0 })}
-            </p>
+            <p className="muted small">{t("credmgr.applies_to", { count: list?.find((c) => c.id === draft.id)?.usedBy.length ?? 0 })}</p>
           )}
           {confirmPassword && (
             <div className="notice warn confirm-list" role="alertdialog">
@@ -319,16 +319,10 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
           {changedElsewhere && (
             <div className="notice warn" role="alertdialog">
               <span>
-                {changedElsewhere.who
-                  ? t("team.changed_elsewhere", { who: changedElsewhere.who })
-                  : t("team.changed_elsewhere_unknown")}
+                {changedElsewhere.who ? t("team.changed_elsewhere", { who: changedElsewhere.who }) : t("team.changed_elsewhere_unknown")}
               </span>
               <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
-              <button
-                className="primary"
-                onClick={() => save(changedElsewhere.allowDuplicate, true)}
-                disabled={saving}
-              >
+              <button className="primary" onClick={() => save(changedElsewhere.allowDuplicate, true)} disabled={saving}>
                 {t("common.yes")}
               </button>
             </div>
@@ -391,11 +385,7 @@ export default function CredentialsDialog({ onClose }: { onClose: () => void }) 
                             value={groupNames[k] ?? ""}
                             onChange={(e) => setGroupNames({ ...groupNames, [k]: e.target.value })}
                           />
-                          <button
-                            className="primary"
-                            disabled={!(groupNames[k] ?? "").trim()}
-                            onClick={() => merge(g)}
-                          >
+                          <button className="primary" disabled={!(groupNames[k] ?? "").trim()} onClick={() => merge(g)}>
                             {t("credmgr.merge")}
                           </button>
                         </>

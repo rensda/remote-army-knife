@@ -17,7 +17,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@${SHA} # v7.0.1
         with:
@@ -44,23 +44,45 @@ const tests = {
     assert.ok(rules(COMPLIANT.replace("contents: read", "contents: write")).includes("missing-top-permissions"));
   },
   workflow_policy_limits_write_permissions() {
-    const t = COMPLIANT.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n");
+    const t = COMPLIANT.replace("    runs-on: ubuntu-26.04\n", "    runs-on: ubuntu-26.04\n    permissions:\n      contents: write\n");
     assert.ok(rules(t, "release.yml").includes("write-outside-allowed-job"));
     const draft = t.replace("  build:", "  draft:");
-    assert.deepEqual(rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"), []);
+    assert.deepEqual(
+      rules(draft, "release.yml").filter((r) => r === "write-outside-allowed-job"),
+      [],
+    );
     // a different write in the allowed job, or the same job in another file, is still refused
     assert.ok(rules(draft.replace("contents: write", "issues: write"), "release.yml").includes("write-outside-allowed-job"));
     assert.ok(rules(draft, "ci.yml").includes("write-outside-allowed-job"));
   },
   workflow_policy_allows_attest_windows_arm64_writes() {
     const attest = COMPLIANT.replace(
-      "    runs-on: ubuntu-latest\n",
-      "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
     ).replace("  build:", "  attest-windows-arm64:");
     assert.deepEqual(rules(attest, "release.yml"), []);
     // same job name in another file, or a different write, stays refused
     assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
     assert.ok(rules(attest.replace("attestations: write", "contents: write"), "release.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_allows_attest_linux_writes() {
+    const attest = COMPLIANT.replace(
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n",
+    ).replace("  build:", "  attest-linux:");
+    assert.deepEqual(rules(attest, "release.yml"), []);
+    assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
+    // the build job itself never gets an OIDC token
+    assert.ok(rules(attest.replace("attest-linux:", "build-linux:"), "release.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_rejects_latest_runner_images() {
+    for (const label of ["ubuntu-latest", "windows-latest", "macos-latest", "macos-latest-large"]) {
+      assert.ok(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label}`)).includes("unpinned-runner"), label);
+      assert.ok(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label} # comment`)).includes("unpinned-runner"), label);
+    }
+    for (const label of ["ubuntu-26.04", "windows-2025", "macos-26", "windows-11-arm"]) {
+      assert.deepEqual(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label}`)), [], label);
+    }
   },
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
@@ -75,7 +97,7 @@ const tests = {
   },
   workflow_policy_fails_closed_on_job_permission_variants() {
     const withPerm = (perm, id = "build") =>
-      COMPLIANT.replace("    runs-on: ubuntu-latest\n", `    runs-on: ubuntu-latest\n${perm}\n`).replace("  build:", `  ${id}:`);
+      COMPLIANT.replace("    runs-on: ubuntu-26.04\n", `    runs-on: ubuntu-26.04\n${perm}\n`).replace("  build:", `  ${id}:`);
     const bad = (perm, rule, file = "ci.yml") => assert.ok(rules(withPerm(perm), file).includes(rule), perm);
     bad('    permissions: "write-all"', "write-outside-allowed-job");
     bad("    permissions: write-all", "write-outside-allowed-job");
@@ -107,7 +129,10 @@ const tests = {
     assert.ok(rules(COMPLIANT.replace(" # v7.0.1", " # pinned")).includes("missing-version-comment"));
   },
   workflow_policy_requires_persist_credentials_under_with() {
-    const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "        env:\n          persist-credentials: false\n");
+    const t = COMPLIANT.replace(
+      "        with:\n          persist-credentials: false\n",
+      "        env:\n          persist-credentials: false\n",
+    );
     assert.ok(rules(t).includes("checkout-persists-credentials"));
   },
   workflow_policy_global_grammar_rejects_odd_keys_and_values() {
@@ -132,12 +157,24 @@ const tests = {
     bad(COMPLIANT.replace("permissions:\n  contents: read", "permissions: read-all"), "inline top-level permissions");
   },
   workflow_policy_global_grammar_allows_block_scalars_and_quoted_values() {
-    const t = COMPLIANT.replace("      - run: echo hi", '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"');
+    const t = COMPLIANT.replace(
+      "      - run: echo hi",
+      '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"',
+    );
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
   workflow_policy_allows_only_printable_ascii_and_lf() {
     const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
-    for (const [label, ch] of [["lone CR", "\r"], ["NEL", "\u0085"], ["LS", "\u2028"], ["PS", "\u2029"], ["NUL", "\0"], ["non-ASCII letter", "\u00e4"], ["ESC", "\u001b"], ["VT", "\u000b"]]) {
+    for (const [label, ch] of [
+      ["lone CR", "\r"],
+      ["NEL", "\u0085"],
+      ["LS", "\u2028"],
+      ["PS", "\u2029"],
+      ["NUL", "\0"],
+      ["non-ASCII letter", "\u00e4"],
+      ["ESC", "\u001b"],
+      ["VT", "\u000b"],
+    ]) {
       const v = checkWorkflow(hidden(ch), "ci.yml");
       assert.ok(v.length > 0 && v.every((x) => /: unsupported-format$/.test(x)), label);
       assert.match(v[0], /^ci\.yml:1: /, label);

@@ -6,7 +6,16 @@ import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { errorKey } from "../i18n";
 import { keepsChange, useVault } from "../stores/vault";
-import { PROTOCOLS, type CredentialDto, type FolderDto, type PortInfo, type Protocol, type SecretField, type SerialLine, type SessionOptions } from "../types";
+import {
+  PROTOCOLS,
+  type CredentialDto,
+  type FolderDto,
+  type PortInfo,
+  type Protocol,
+  type SecretField,
+  type SerialLine,
+  type SessionOptions,
+} from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
 /** Protocols that open a terminal and therefore have terminal options. */
@@ -39,7 +48,15 @@ const TABS: EditorTab[] = ["general", "auth", "advanced", "notes"];
 /** Common baud rates; a stored rate outside the list is kept. */
 const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
-const PROTOCOL_LABEL = { ssh: "SSH", sftp: "SCP / SFTP", telnet: "Telnet", rdp: "RDP", vnc: "VNC", serial: "Serial", hyperv: "Hyper-V" } as const;
+const PROTOCOL_LABEL = {
+  ssh: "SSH",
+  sftp: "SCP / SFTP",
+  telnet: "Telnet",
+  rdp: "RDP",
+  vnc: "VNC",
+  serial: "Serial",
+  hyperv: "Hyper-V",
+} as const;
 
 /** Folder paths like "Kunde Müller / Server" for the folder picker. */
 function folderOptions(folders: FolderDto[]): { id: string; label: string }[] {
@@ -166,8 +183,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       // After a failed port write the session is already saved: saving it again would
       // look like a change from elsewhere (its modifiedMs moved on).
       const id =
-        savedId ??
-        (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite })));
+        savedId ?? (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite })));
       // This PC's port goes to its settings, never into the vault, once the session exists.
       if (serial && port !== storedPort) {
         try {
@@ -247,11 +263,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               onChange={(e) => set(field, e.target.value)}
             />
           ) : (
-            <input
-              {...common}
-              type={revealed[field] ? "text" : "password"}
-              onChange={(e) => set(field, e.target.value)}
-            />
+            <input {...common} type={revealed[field] ? "text" : "password"} onChange={(e) => set(field, e.target.value)} />
           )}
           {original && stored[field] && (
             <>
@@ -277,20 +289,13 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     );
   };
 
-  const fieldError = (k: keyof FormErrors) =>
-    errors[k] && <span className="error-text small">{t(`editor.${errors[k]}`)}</span>;
+  const fieldError = (k: keyof FormErrors) => errors[k] && <span className="error-text small">{t(`editor.${errors[k]}`)}</span>;
 
   return (
     <Modal title={original ? t("editor.title_edit") : t("editor.title_new")} onClose={onClose} width={560}>
       <div className="editor-tabs" role="tablist">
         {TABS.map((k) => (
-          <button
-            key={k}
-            role="tab"
-            aria-selected={tab === k}
-            className={tab === k ? "active" : undefined}
-            onClick={() => setTab(k)}
-          >
+          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "active" : undefined} onClick={() => setTab(k)}>
             {t(`editor.tab_${k}`)}
           </button>
         ))}
@@ -320,40 +325,30 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </label>
             {form.protocol === "telnet" && <p className="warn-text">{t("editor.telnet_insecure")}</p>}
             {!serial && (
-            <div className="row">
-              <label className="field grow">
-                <span>{t("editor.host")}</span>
-                <input
-                  value={form.host}
-                  onChange={(e) => set("host", e.target.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                {fieldError("host")}
-              </label>
-              <label className="field port">
-                <span>{t("editor.port")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={Number.isNaN(form.port) ? "" : form.port}
-                  onChange={(e) => set("port", e.target.valueAsNumber)}
-                />
-                {fieldError("port")}
-              </label>
-            </div>
+              <div className="row">
+                <label className="field grow">
+                  <span>{t("editor.host")}</span>
+                  <input value={form.host} onChange={(e) => set("host", e.target.value)} autoComplete="off" spellCheck={false} />
+                  {fieldError("host")}
+                </label>
+                <label className="field port">
+                  <span>{t("editor.port")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={Number.isNaN(form.port) ? "" : form.port}
+                    onChange={(e) => set("port", e.target.valueAsNumber)}
+                  />
+                  {fieldError("port")}
+                </label>
+              </div>
             )}
             {serial && (
               <label className="field">
                 <span>{t("editor.serial_port")}</span>
                 <div className="row">
-                  <select
-                    className="grow"
-                    aria-label={t("editor.serial_port")}
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                  >
+                  <select className="grow" aria-label={t("editor.serial_port")} value={port} onChange={(e) => setPort(e.target.value)}>
                     <option value="">{t("editor.serial_port_ask")}</option>
                     {port && !(ports ?? []).some((p) => p.name === port) && (
                       <option value={port}>{ports === null ? port : t("editor.serial_port_missing", { port })}</option>
@@ -388,10 +383,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                   <span>{t("editor.hyperv_hint")}</span>
                   <div className="row">
                     <code>{VM_LIST_COMMAND}</code>
-                    <button
-                      type="button"
-                      onClick={() => navigator.clipboard.writeText(VM_LIST_COMMAND).catch(() => {})}
-                    >
+                    <button type="button" onClick={() => navigator.clipboard.writeText(VM_LIST_COMMAND).catch(() => {})}>
                       {t("editor.copy")}
                     </button>
                   </div>
@@ -466,45 +458,47 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               </>
             ) : (
               <>
-            {!serial && (
-            <label className="field">
-              <span>{t("editor.username")}</span>
-              <input
-                value={form.username}
-                onChange={(e) => set("username", e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              {(form.protocol === "rdp" || form.protocol === "hyperv") && <span className="muted small">{t("editor.rdp_user_hint")}</span>}
-              {form.protocol === "vnc" && <span className="muted small">{t("editor.vnc_user_hint")}</span>}
-            </label>
-            )}
-            <label className="field">
-              <span>{t("editor.auth_kind")}</span>
-              <select
-                aria-label={t("editor.auth_kind")}
-                value={form.authKind}
-                onChange={(e) => set("authKind", e.target.value as FormState["authKind"])}
-              >
-                <option value="none">{t("editor.auth_none")}</option>
-                <option value="password">{t("editor.auth_password")}</option>
-                {keyCapable && <option value="key">{t("editor.auth_key")}</option>}
-                {keyCapable && <option value="agent">{t("editor.auth_agent")}</option>}
-              </select>
-            </label>
-            {form.authKind === "password" && secretInput("password", t("editor.password"))}
-            {serial && <p className="muted small">{t("editor.serial_password_hint")}</p>}
-            {form.protocol === "vnc" && <p className="muted small">{t("editor.vnc_password_hint")}</p>}
-            {form.authKind === "key" && (
-              <>
-                {secretInput("privateKey", t("editor.private_key"), true)}
-                <label className="file-button">
-                  <input type="file" onChange={loadKeyFile} hidden />
-                  <span className="button-like">{t("editor.load_key_file")}</span>
+                {!serial && (
+                  <label className="field">
+                    <span>{t("editor.username")}</span>
+                    <input
+                      value={form.username}
+                      onChange={(e) => set("username", e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {(form.protocol === "rdp" || form.protocol === "hyperv") && (
+                      <span className="muted small">{t("editor.rdp_user_hint")}</span>
+                    )}
+                    {form.protocol === "vnc" && <span className="muted small">{t("editor.vnc_user_hint")}</span>}
+                  </label>
+                )}
+                <label className="field">
+                  <span>{t("editor.auth_kind")}</span>
+                  <select
+                    aria-label={t("editor.auth_kind")}
+                    value={form.authKind}
+                    onChange={(e) => set("authKind", e.target.value as FormState["authKind"])}
+                  >
+                    <option value="none">{t("editor.auth_none")}</option>
+                    <option value="password">{t("editor.auth_password")}</option>
+                    {keyCapable && <option value="key">{t("editor.auth_key")}</option>}
+                    {keyCapable && <option value="agent">{t("editor.auth_agent")}</option>}
+                  </select>
                 </label>
-                {secretInput("passphrase", t("editor.passphrase"))}
-              </>
-            )}
+                {form.authKind === "password" && secretInput("password", t("editor.password"))}
+                {serial && <p className="muted small">{t("editor.serial_password_hint")}</p>}
+                {form.protocol === "vnc" && <p className="muted small">{t("editor.vnc_password_hint")}</p>}
+                {form.authKind === "key" && (
+                  <>
+                    {secretInput("privateKey", t("editor.private_key"), true)}
+                    <label className="file-button">
+                      <input type="file" onChange={loadKeyFile} hidden />
+                      <span className="button-like">{t("editor.load_key_file")}</span>
+                    </label>
+                    {secretInput("passphrase", t("editor.passphrase"))}
+                  </>
+                )}
               </>
             )}
           </>
@@ -519,10 +513,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                   aria-label={t("editor.rdp_resolution")}
                   value={rdp.resolution.mode}
                   onChange={(e) =>
-                    setOpt(
-                      "rdpResolution",
-                      e.target.value === "fixed" ? { mode: "fixed", width: 1920, height: 1080 } : { mode: "fit" },
-                    )
+                    setOpt("rdpResolution", e.target.value === "fixed" ? { mode: "fixed", width: 1920, height: 1080 } : { mode: "fit" })
                   }
                 >
                   <option value="fit">{t("editor.rdp_fit")}</option>
@@ -541,8 +532,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                       step={2}
                       value={Number.isNaN(rdp.resolution.width) ? "" : rdp.resolution.width}
                       onChange={(e) =>
-                        rdp.resolution.mode === "fixed" &&
-                        setOpt("rdpResolution", { ...rdp.resolution, width: e.target.valueAsNumber })
+                        rdp.resolution.mode === "fixed" && setOpt("rdpResolution", { ...rdp.resolution, width: e.target.valueAsNumber })
                       }
                     />
                   </label>
@@ -555,8 +545,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                       max={8192}
                       value={Number.isNaN(rdp.resolution.height) ? "" : rdp.resolution.height}
                       onChange={(e) =>
-                        rdp.resolution.mode === "fixed" &&
-                        setOpt("rdpResolution", { ...rdp.resolution, height: e.target.valueAsNumber })
+                        rdp.resolution.mode === "fixed" && setOpt("rdpResolution", { ...rdp.resolution, height: e.target.valueAsNumber })
                       }
                     />
                   </label>
@@ -571,9 +560,9 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 onChange={(v) => setOpt("rdpColorDepth", Number(v) as 16 | 24 | 32)}
                 label={t("editor.rdp_color_depth")}
                 options={[
-                { value: "32", label: t("editor.rdp_depth_32") },
-                { value: "24", label: t("editor.rdp_depth_24") },
-                { value: "16", label: t("editor.rdp_depth_16") },
+                  { value: "32", label: t("editor.rdp_depth_32") },
+                  { value: "24", label: t("editor.rdp_depth_24") },
+                  { value: "16", label: t("editor.rdp_depth_16") },
                 ]}
               />
             </div>
@@ -609,8 +598,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 onChange={(v) => setOpt("vncQuality", v)}
                 label={t("editor.vnc_quality")}
                 options={[
-                { value: "high", label: t("editor.vnc_quality_high") },
-                { value: "low", label: t("editor.vnc_quality_low") },
+                  { value: "high", label: t("editor.vnc_quality_high") },
+                  { value: "low", label: t("editor.vnc_quality_low") },
                 ]}
               />
             </div>
@@ -684,9 +673,9 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 onChange={(v) => setLine("flow", v)}
                 label={t("editor.serial_flow")}
                 options={[
-                { value: "none", label: t("editor.serial_flow_none") },
-                { value: "rtscts", label: t("editor.serial_flow_rtscts") },
-                { value: "xonxoff", label: t("editor.serial_flow_xonxoff") },
+                  { value: "none", label: t("editor.serial_flow_none") },
+                  { value: "rtscts", label: t("editor.serial_flow_rtscts") },
+                  { value: "xonxoff", label: t("editor.serial_flow_xonxoff") },
                 ]}
               />
             </div>
@@ -697,8 +686,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 onChange={(v) => setLine("lineEnd", v)}
                 label={t("editor.serial_line_end")}
                 options={[
-                { value: "cr", label: t("editor.serial_line_end_cr") },
-                { value: "crlf", label: t("editor.serial_line_end_crlf") },
+                  { value: "cr", label: t("editor.serial_line_end_cr") },
+                  { value: "crlf", label: t("editor.serial_line_end_crlf") },
                 ]}
               />
             </div>
@@ -734,10 +723,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             <div className="row">
               <label className="field grow">
                 <span>{t("editor.theme")}</span>
-                <select
-                  value={form.options.theme}
-                  onChange={(e) => setOpt("theme", e.target.value as SessionOptions["theme"])}
-                >
+                <select value={form.options.theme} onChange={(e) => setOpt("theme", e.target.value as SessionOptions["theme"])}>
                   <option value="dark">{t("editor.theme_dark")}</option>
                   <option value="light">{t("editor.theme_light")}</option>
                   <option value="solarized">{t("editor.theme_solarized")}</option>
@@ -756,10 +742,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
             </div>
             <label className="field">
               <span>{t("editor.charset")}</span>
-              <select
-                value={form.options.charset}
-                onChange={(e) => setOpt("charset", e.target.value as SessionOptions["charset"])}
-              >
+              <select value={form.options.charset} onChange={(e) => setOpt("charset", e.target.value as SessionOptions["charset"])}>
                 <option value="utf-8">UTF-8</option>
                 <option value="iso-8859-1">ISO-8859-1 (Latin-1)</option>
                 <option value="windows-1252">Windows-1252</option>
@@ -795,9 +778,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       {changedElsewhere && (
         <div className="notice warn" role="alertdialog">
           <span>
-            {changedElsewhere.who
-              ? t("team.changed_elsewhere", { who: changedElsewhere.who })
-              : t("team.changed_elsewhere_unknown")}
+            {changedElsewhere.who ? t("team.changed_elsewhere", { who: changedElsewhere.who }) : t("team.changed_elsewhere_unknown")}
           </span>
           <button onClick={() => setChangedElsewhere(null)}>{t("common.no")}</button>
           <button className="primary" onClick={() => save(true)} disabled={saving}>

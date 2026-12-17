@@ -68,7 +68,10 @@ impl std::error::Error for TelnetError {}
 enum Cmd {
     /// Keyboard input; `echo`: may be shown locally when the server does not echo.
     /// Kept in `Zeroizing`: typed or sent passwords pass through here.
-    Input { bytes: Zeroizing<Vec<u8>>, echo: bool },
+    Input {
+        bytes: Zeroizing<Vec<u8>>,
+        echo: bool,
+    },
     Resize(u16, u16),
     Ack(usize),
     Close,

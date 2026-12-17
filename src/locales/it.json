@@ -31,7 +31,9 @@
       "rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo PC.",
       "backup_foreign": "Questo backup appartiene a un'altra cassaforte.",
       "format4_question": "La cassaforte deve essere convertita al formato di RAK 1.5 prima di poter salvare questa modifica.",
-      "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica."
+      "format5_question": "La cassaforte deve essere convertita al formato di RAK 1.6 prima di poter salvare questa modifica.",
+      "changed_meanwhile": "La cassaforte è stata aperta, bloccata o modificata mentre veniva verificata la password. Riprova.",
+      "settings_reset_unconfirmed": "Conferma prima l'avviso sulle impostazioni reimpostate."
     },
     "session": {
       "not_found": "La sessione non esiste più.",
@@ -143,7 +145,18 @@
       "not_connected": "Non connesso.",
       "not_found": "La porta seriale non è stata trovata. Il dispositivo è collegato?",
       "busy": "La porta seriale è utilizzata da un altro programma.",
+      "denied": "Nessuna autorizzazione per la porta seriale. Su Linux, aggiunga il suo account al gruppo «dialout» (sudo usermod -aG dialout $USER) e acceda di nuovo.",
       "io": "Si è verificato un errore sulla porta seriale."
+    },
+    "biometric": {
+      "not_enrolled": "{{method}} non è attivo per questa cassaforte su questo computer.",
+      "stale": "La password principale di questa cassaforte è cambiata, quindi lo sblocco con {{method}} è stato disattivato. Sblocca con la password principale, poi riattivalo nelle impostazioni.",
+      "invalid": "Lo sblocco con {{method}} non funziona più per questa cassaforte ed è stato disattivato. Sblocca con la password principale, poi riattivalo nelle impostazioni.",
+      "canceled": "{{method}} non è stato confermato. Riprova o inserisci la password principale.",
+      "locked": "{{method}} è bloccato dopo troppi tentativi. Inserisci la password principale.",
+      "failed": "{{method}} non ha funzionato. Inserisci la password principale.",
+      "unsupported": "{{method}} non è disponibile su questo computer al momento.",
+      "vault_changed": "La cassaforte è cambiata durante la configurazione di {{method}}. Non è stato attivato nulla; riprova."
     }
   },
   "welcome": {
@@ -165,7 +178,16 @@
     "last_opened": "Ultima apertura su {{host}} il {{time}}.",
     "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia che si apre con la stessa password: {{path}}",
     "recovery_dismiss": "Nascondi",
-    "update_now": "Aggiorna ora…"
+    "settings_reset_damaged": "Le impostazioni di RAK su questo PC (settings.json) erano danneggiate e sono state reimpostate.",
+    "settings_reset_entries": "Alcune voci delle impostazioni di RAK su questo PC (settings.json) non erano leggibili e sono state rimosse.",
+    "settings_reset_unreadable": "Non è stato possibile leggere le impostazioni di RAK su questo PC (settings.json). Fino al prossimo avvio RAK funziona senza di esse e non salva alcuna impostazione.",
+    "settings_reset_effect": "In questo modo la protezione dal ripristino di versioni precedenti e le destinazioni di connessione confermate su questo PC sono reimpostate. Alla prossima apertura di una cassaforte interessata, il suo stato attuale e le destinazioni delle sue sessioni vengono accettati senza verifica. Se sospetti che qualcuno abbia modificato il file della cassaforte, verificalo con il tuo team prima di aprirla.",
+    "settings_reset_copy": "Una copia del file così come è stato letto si trova qui: {{path}}",
+    "settings_reset_ack": "Ho capito",
+    "update_now": "Aggiorna ora…",
+    "biometric_windowsHello": "Sblocca con Windows Hello",
+    "biometric_touchId": "Sblocca con Touch ID",
+    "biometric_rolled_back": "Il file della cassaforte è più vecchio dell'ultimo stato visto su questo computer. Sblocca con la password principale per decidere come procedere."
   },
   "create": {
     "title": "Crea nuova cassaforte",
@@ -293,7 +315,17 @@
     "copy_on_select": "Copia automaticamente il testo selezionato nel terminale",
     "update_on_start": "Cerca aggiornamenti all'avvio. RAK chiede a GitHub l'ultima versione; GitHub vede il suo indirizzo IP.",
     "kerberos_kdc": "Server Kerberos",
-    "kerberos_kdc_hint": "Per RDP e Hyper-V con un account di dominio. Lasciare vuoto per trovare il server tramite il DNS del dominio. Nome o nome:porta."
+    "kerberos_kdc_hint": "Per RDP e Hyper-V con un account di dominio. Lasciare vuoto per trovare il server tramite il DNS del dominio. Nome o nome:porta.",
+    "biometric_windowsHello": "Sblocca con Windows Hello",
+    "biometric_touchId": "Sblocca con Touch ID",
+    "biometric_hint_windowsHello": "Solo questa cassaforte su questo PC. La chiave resta su questo PC e si apre solo tramite Windows Hello (volto, impronta o PIN). La password principale continua a funzionare.",
+    "biometric_hint_touchId": "Solo questa cassaforte su questo Mac. Touch ID conferma; la chiave si trova nel portachiavi e non è legata a Touch ID finché RAK non è firmato con un Developer ID. La password principale continua a funzionare.",
+    "biometric_not_set_up_windowsHello": "Configura prima Windows Hello (un PIN) nelle impostazioni di Windows.",
+    "biometric_not_set_up_touchId": "Aggiungi prima un'impronta in Impostazioni di Sistema → Touch ID e password.",
+    "biometric_unavailable": "Non disponibile su questo computer al momento.",
+    "biometric_password": "Password principale di questa cassaforte",
+    "biometric_enable": "Attiva",
+    "biometric_enabling": "Attivazione…"
   },
   "about": {
     "title": "Informazioni su Remote Army Knife",
@@ -447,7 +479,8 @@
     "new": "Nuova password principale",
     "repeat": "Ripeti nuova password principale",
     "done": "La password principale è stata cambiata.",
-    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo."
+    "busy": "{{who}} sta salvando la cassaforte in questo momento. Riprova tra un attimo.",
+    "biometric_off": "Lo sblocco con {{method}} viene disattivato per questa cassaforte quando la password cambia. Riattivalo poi nelle impostazioni."
   },
   "export": {
     "done": "Copia di backup salvata."
@@ -469,12 +502,6 @@
     "paste": "Incolla"
   },
   "hostkey": {
-    "title_unknown": "Server sconosciuto",
-    "text_unknown": "L’identità di {{host}}:{{port}} non può ancora essere verificata. Confronta l’impronta con quella fornita dall’amministratore del server prima di continuare.",
-    "other_known": "Per questo server è già nota una chiave di un altro tipo.",
-    "algorithm": "Tipo di chiave",
-    "fingerprint": "Impronta",
-    "trust": "Fidati e connetti",
     "title_changed": "Attenzione: la chiave del server è cambiata",
     "text_changed": "La chiave di {{host}}:{{port}} è diversa da quella salvata. Qualcuno potrebbe intercettare la connessione. Se il server è stato reinstallato, rimuovi la vecchia chiave in Strumenti → Host noti e riconnettiti.",
     "old": "Chiave salvata",
@@ -562,19 +589,6 @@
     "send_cad": "Invia Ctrl+Alt+Canc",
     "fullscreen": "Schermo intero (F11)",
     "closed": "La sessione remota è terminata.",
-    "cert": {
-      "title_unknown": "Certificato sconosciuto",
-      "text_unknown": "{{host}}:{{port}} si identifica con un certificato che nessuna autorità attendibile conferma. Confronta l'impronta con quella fornita dall'amministratore del server prima di continuare.",
-      "title_changed": "Il certificato è cambiato",
-      "text_changed": "{{host}}:{{port}} presenta un certificato diverso dall'ultima volta. Qualcuno potrebbe intercettare la connessione.",
-      "renewal_hint": "Windows rinnova regolarmente da solo i certificati autofirmati. Se non ti aspettavi un cambiamento, annulla.",
-      "trust": "Considera attendibile e connetti",
-      "trust_new": "Considera attendibile il nuovo certificato",
-      "old": "Certificato memorizzato",
-      "new": "Certificato presentato",
-      "fingerprint": "Impronta (SHA-256)",
-      "name_mismatch": "Questo certificato è stato rilasciato per un nome diverso da {{host}}. Succede quando ci si connette tramite indirizzo IP o con un nome non presente nel certificato, oppure quando qualcuno intercetta la connessione."
-    },
     "login_title": "Accedi",
     "login_user": "Nome utente",
     "login_password": "Password",
@@ -723,7 +737,8 @@
     "downloading_mb": "{{received}} di {{total}} MB",
     "file_for_this_pc": "File per questo computer: {{name}}",
     "file_sha256": "SHA-256: {{hash}}",
-    "file_compare": "Dopo il download, confronti questo valore con Get-FileHash in PowerShell."
+    "file_compare": "Dopo il download, confronti questo valore con Get-FileHash in PowerShell.",
+    "file_compare_sha256sum": "Dopo il download, confronti questo valore con l’output di sha256sum in un terminale."
   },
   "audit": {
     "title": "Registro delle modifiche",
@@ -887,6 +902,8 @@
     "since_unreachable": "non raggiungibile dalle {{time}} ({{duration}})",
     "via_icmp": "tramite ICMP",
     "via_tcp": "tramite TCP {{port}} (ICMP non risponde)",
+    "via_tcp_icmp_denied": "tramite TCP {{port}} (ICMP non consentito su questo computer)",
+    "icmp_denied_hint": "Linux consente l’ICMP solo ai gruppi in net.ipv4.ping_group_range. Un amministratore può abilitarlo: sudo sysctl net.ipv4.ping_group_range=\"0 2147483647\"",
     "pause": "Pausa",
     "resume": "Riprendi",
     "reset": "Azzera",

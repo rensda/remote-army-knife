@@ -1,0 +1,106 @@
+name: Fuzzing
+
+# Weekly deep run of every cargo-fuzz target in fuzz/ (libFuzzer + AddressSanitizer, nightly
+# Rust), 10 minutes each, starting from the seeds in fuzz/corpus/. A crash, leak, timeout or
+# out-of-memory fails the job after all targets ran; the inputs that caused it are uploaded
+# as the fuzz-artifacts artifact. Reproduce one locally with
+#   cargo +<nightly below> fuzz run <target> <file>
+# (fuzz/README.md). The quick stable variant runs on every push: tests/fuzz_smoke.rs.
+#
+# The nightly toolchain is pinned so a run does not break on a new nightly. To bump it, pick a
+# recent date from https://rust-lang.github.io/rustup-components-history/ and change
+# NIGHTLY below. The runner image is pinned too, see .github/dependabot.yml.
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        type: number
+        default: 600
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  NIGHTLY: nightly-2026-12-16
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # webkit2gtk and GTK: the fuzz crate links the app library, which builds Tauri for Linux.
+      - name: Install the Tauri Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      - name: Install the pinned nightly toolchain
+        run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin
+            fuzz/target
+          key: cargo-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ env.NIGHTLY }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: |
+            cargo-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ env.NIGHTLY }}-
+      - name: Install pinned tools
+        run: bash scripts/install-ci-tools.sh cargo-fuzz
+      - name: Build every target
+        run: cargo "+$NIGHTLY" fuzz build
+      # Each target runs on its own; a finding does not stop the others. libFuzzer exits
+      # non-zero on a crash, a leak, an input slower than -timeout or above -rss_limit_mb.
+      - name: Run every target
+        id: run
+        env:
+          SECONDS_INPUT: ${{ inputs.seconds }}
+        run: |
+          set -uo pipefail
+          seconds="${SECONDS_INPUT:-600}"
+          if ! [[ "$seconds" =~ ^[0-9]+$ ]] || [ "$seconds" -lt 1 ] || [ "$seconds" -gt 1800 ]; then
+            echo "seconds must be 1..1800" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/fuzz-logs"
+          failed=""
+          {
+            echo "### Fuzzing, $seconds s per target ($NIGHTLY)"
+            echo
+            echo "| Target | Result |"
+            echo "|--------|--------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for target in $(cargo "+$NIGHTLY" fuzz list); do
+            echo "::group::$target"
+            if cargo "+$NIGHTLY" fuzz run "$target" -- -max_total_time="$seconds" -timeout=60 -rss_limit_mb=4096 -print_final_stats=1 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/$target.log" | tail -n 40; then
+              echo "| \`$target\` | ok |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              failed="$failed $target"
+              echo "| \`$target\` | **failed** |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "findings in:$failed" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: |
+            fuzz/artifacts/
+            ${{ runner.temp }}/fuzz-logs/
+          if-no-files-found: warn
+          retention-days: 30

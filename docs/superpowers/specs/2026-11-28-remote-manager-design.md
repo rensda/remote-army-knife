@@ -169,7 +169,7 @@ Frontend-Framework: **React + TypeScript + Vite**, mit react-i18next für die Sp
 
 ## 9. Oberfläche (Layout A, „klassisch“ – vom Auftraggeber gewählt)
 
-Mockup: `remote-manager/mockups/layout.html`, Variante A.
+Mockup: `remote-manager/mockups/layout.html`, Variante A (removed from the repository in December 2026; in the git history up to commit 30f8f39).
 
 - **Menüleiste:** Datei · Sitzung · Ansicht · Extras · Hilfe
 - **Linke Seitenleiste (Sitzungsbaum), immer sichtbar, Breite verstellbar:**

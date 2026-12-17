@@ -1,8 +1,8 @@
 // Runs the release-script tests.
-// - verify-release: win32 PowerShell test, darwin bash test.
+// - verify-release: win32 PowerShell test, darwin and Linux bash tests.
 // - release-finish: on every platform (Node only).
-// - release guards: release.ps1 (win32) and release-macos.sh (darwin, Linux, Git Bash on
-//   Windows) must refuse an update-test build before doing anything.
+// - release guards: release.ps1 (win32), release-macos.sh and release-linux.sh (darwin,
+//   Linux, Git Bash on Windows) must refuse an update-test build before doing anything.
 // - update-test-server: on every platform (Node only).
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -38,6 +38,8 @@ if (process.platform === "win32") {
   run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/test-verify-release.ps1"]);
 } else if (process.platform === "darwin") {
   run("bash", ["scripts/test-verify-release-macos.sh"]);
+} else if (process.platform === "linux") {
+  run("bash", ["scripts/test-verify-release-linux.sh"]);
 } else {
   console.log("no verify-release tests on this platform");
 }
@@ -111,15 +113,23 @@ function posixBash() {
 
 if (posixBash()) {
   guardCases("release-macos.sh", "release-macos.sh", (p) => ["bash", [], p.replaceAll("\\", "/")]);
+  guardCases("release-linux.sh", "release-linux.sh", (p) => ["bash", [], p.replaceAll("\\", "/")]);
 } else {
-  console.log("skip release-macos.sh guard tests (no POSIX bash)");
+  console.log("skip release-macos.sh and release-linux.sh guard tests (no POSIX bash)");
 }
 
 // --- SBOM cleanup ------------------------------------------------------------
 // The per-member sbom-rust.json must be removed under crates/ AND tools/ (rak-sign),
 // else the next release fails with "working tree not clean".
-for (const [file, cmd] of [["release.ps1", "Get-ChildItem"], ["release-macos.sh", "find"]]) {
-  const line = readFileSync(join("scripts", file), "utf8").split("\n").find((l) => l.includes(cmd) && l.includes("sbom-rust.json")) ?? "";
+for (const [file, cmd] of [
+  ["release.ps1", "Get-ChildItem"],
+  ["release-macos.sh", "find"],
+  ["release-linux.sh", "find"],
+]) {
+  const line =
+    readFileSync(join("scripts", file), "utf8")
+      .split("\n")
+      .find((l) => l.includes(cmd) && l.includes("sbom-rust.json")) ?? "";
   const ok = /\bcrates\b/.test(line) && /\btools\b/.test(line);
   console.log(`${ok ? "ok  " : "FAIL"} ${file} SBOM cleanup covers crates and tools`);
   if (!ok) failed++;

@@ -194,13 +194,7 @@ fn change_kind<T>(r: Option<&T>) -> ChangeKind {
 }
 
 /// Merge one kind of record. Order: theirs first, then my new records.
-fn merge_kind<T: Record>(
-    base: &[T],
-    mine: &[T],
-    theirs: &[T],
-    picks: &Picks,
-    conflicts: &mut Vec<MergeConflict>,
-) -> Vec<T> {
+fn merge_kind<T: Record>(base: &[T], mine: &[T], theirs: &[T], picks: &Picks, conflicts: &mut Vec<MergeConflict>) -> Vec<T> {
     let (b_map, m_map, t_map) = (index(base), index(mine), index(theirs));
     let mut keys: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
@@ -245,11 +239,7 @@ fn merge_kind<T: Record>(
 }
 
 /// Bring back deleted folders and credentials that a session or folder still refers to.
-fn restore_references(
-    data: &mut VaultData,
-    sources: [&VaultData; 3],
-    restored: &mut Vec<(RecordKind, String)>,
-) {
+fn restore_references(data: &mut VaultData, sources: [&VaultData; 3], restored: &mut Vec<(RecordKind, String)>) {
     loop {
         let folders: HashSet<Uuid> = data.folders.iter().map(|f| f.id).collect();
         let creds: HashSet<Uuid> = data.credentials.iter().map(|c| c.id).collect();
@@ -380,12 +370,7 @@ pub(crate) fn stamp_changes(base: &VaultData, mine: &mut VaultData, who: &str) {
 ///
 /// `Err` lists the records both sides changed differently; call again with `picks` for
 /// them. Deleted records that something still refers to are restored (`restored`).
-pub fn merge(
-    base: &VaultData,
-    mine: &VaultData,
-    theirs: &VaultData,
-    picks: &Picks,
-) -> Result<Merged, Vec<MergeConflict>> {
+pub fn merge(base: &VaultData, mine: &VaultData, theirs: &VaultData, picks: &Picks) -> Result<Merged, Vec<MergeConflict>> {
     let mut conflicts = Vec::new();
     let folders = merge_kind(&base.folders, &mine.folders, &theirs.folders, picks, &mut conflicts);
     let sessions = merge_kind(&base.sessions, &mine.sessions, &theirs.sessions, picks, &mut conflicts);

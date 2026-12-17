@@ -11,9 +11,17 @@ Fuzz targets for the parsers that read untrusted data (spec 8):
 | `zrle` | ZRLE rectangles incl. the zlib stream kept across rectangles |
 | `scp_listing` | the `ls -lan` parser used for SCP listings |
 | `sessions_xml` | the strict session list XML reader (`sessions_xml::parse`) |
+| `update_manifest` | update manifest and signature file: size and signature checks, then (signed with a fixed key) the JSON reader, the format/product/version rules and the file choice (`rm_update::fuzz`) |
+| `ard_auth` | Apple Screen Sharing sign-in (RFB security type 30): the server's DH parameters and the client's answer |
+| `kdc_reply` | a KDC's TCP answer (length prefix, size cap), the KRB-ERROR rejection check, AS-REP/TGS-REP decoding |
 
 The entry points live behind the `fuzzing` feature (`src-tauri/src/fuzz.rs`,
-`crates/rm-vault/src/fuzz.rs`) and are never part of a release build.
+`crates/rm-vault/src/fuzz.rs`, `crates/rm-update/src/fuzz.rs`) and are never part of a
+release build.
+
+`fuzz/Cargo.lock` is a copy of the workspace `Cargo.lock` plus the fuzzing crates; after a
+dependency update, refresh it the same way: copy `Cargo.lock` here and run
+`cargo metadata --manifest-path fuzz/Cargo.toml > /dev/null`.
 
 ## Every test run: stable smoke fuzzer
 
@@ -21,7 +29,13 @@ The entry points live behind the `fuzzing` feature (`src-tauri/src/fuzz.rs`,
 cargo test --release -p remote-manager --features fuzzing --test fuzz_smoke
 ```
 
-200 000 seeded mutations per target, part of `npm run check`.
+200 000 seeded mutations per target (or 20 s), part of `npm run check`.
+
+## Every week: `.github/workflows/fuzz.yml`
+
+Runs every target 10 minutes with AddressSanitizer on Linux (nightly pinned in the
+workflow); a finding fails the run and its inputs are uploaded as the `fuzz-artifacts`
+artifact. Start it by hand (Actions, "Fuzzing", Run workflow) with another duration.
 
 ## Deep runs: cargo-fuzz (nightly)
 

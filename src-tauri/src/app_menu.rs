@@ -139,10 +139,7 @@ pub fn menu_caller_allowed(label: &str) -> bool {
 }
 
 /// Validates `model`, then hands it to `install`; a refused model never reaches `install`.
-pub fn apply(
-    model: &AppMenuModel,
-    install: impl FnOnce(&AppMenuModel) -> Result<(), CommandError>,
-) -> Result<(), CommandError> {
+pub fn apply(model: &AppMenuModel, install: impl FnOnce(&AppMenuModel) -> Result<(), CommandError>) -> Result<(), CommandError> {
     validate(model).map_err(|_| CommandError::invalid())?;
     install(model)
 }
@@ -413,7 +410,9 @@ mod tests {
             with_first_entry(&mut m, shortcut_item(bad));
             assert!(validate(&m).is_err(), "{bad:?}");
         }
-        for good in ["CmdOrCtrl+L", "CmdOrCtrl+Shift+B", "CmdOrCtrl+,", "CmdOrCtrl+Shift+Alt+Backspace", "CmdOrCtrl+Enter", "CmdOrCtrl+Alt+5"] {
+        for good in
+            ["CmdOrCtrl+L", "CmdOrCtrl+Shift+B", "CmdOrCtrl+,", "CmdOrCtrl+Shift+Alt+Backspace", "CmdOrCtrl+Enter", "CmdOrCtrl+Alt+5"]
+        {
             let mut m = ok_model();
             with_first_entry(&mut m, shortcut_item(good));
             assert!(validate(&m).is_ok(), "{good:?}");
@@ -455,7 +454,13 @@ mod tests {
         let e: MenuEntry = serde_json::from_str(full).unwrap();
         assert_eq!(
             e,
-            MenuEntry::Item { id: "a".into(), label: "A".into(), enabled: false, checked: Some(true), shortcut: Some("CmdOrCtrl+L".into()) }
+            MenuEntry::Item {
+                id: "a".into(),
+                label: "A".into(),
+                enabled: false,
+                checked: Some(true),
+                shortcut: Some("CmdOrCtrl+L".into())
+            }
         );
     }
 }

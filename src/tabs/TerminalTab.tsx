@@ -108,33 +108,40 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     api.terminalLogStop(tab.id, "stopped").catch(() => {});
   }, [tab.id, t, update]);
 
-  const startRecording = useCallback(async (chooseFolder: boolean) => {
-    const tm = term.current;
-    if (!tm || recorder.current) return;
-    recordFailed.current = false;
-    const d = detailRef.current;
-    try {
-      const path = await api.terminalLogStart(tab.id, {
-        sessionId: tab.sessionId,
-        sessionName: d?.name ?? null,
-        protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
-        host: d?.host ?? tab.target?.host ?? "",
-        port: d?.port ?? tab.target?.port ?? 0,
-        user: d?.username ?? tab.target?.user ?? null,
-      }, chooseFolder);
-      if (recorder.current) return;
-      recorder.current = new LineRecorder(tm, (lines) => {
-        if (recordFailed.current) return;
-        queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
-      });
-      setNotice(null);
-      update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
-    } catch (e) {
-      const code = e instanceof ApiError ? e.code : "unknown";
-      // the user closed the folder dialog: nothing to report
-      if (code !== "log.cancelled") setNotice(t(errorKey(code)));
-    }
-  }, [tab.id, tab.sessionId, tab.target, isTelnet, isSerial, queueLog, writeFailed, update, t]);
+  const startRecording = useCallback(
+    async (chooseFolder: boolean) => {
+      const tm = term.current;
+      if (!tm || recorder.current) return;
+      recordFailed.current = false;
+      const d = detailRef.current;
+      try {
+        const path = await api.terminalLogStart(
+          tab.id,
+          {
+            sessionId: tab.sessionId,
+            sessionName: d?.name ?? null,
+            protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
+            host: d?.host ?? tab.target?.host ?? "",
+            port: d?.port ?? tab.target?.port ?? 0,
+            user: d?.username ?? tab.target?.user ?? null,
+          },
+          chooseFolder,
+        );
+        if (recorder.current) return;
+        recorder.current = new LineRecorder(tm, (lines) => {
+          if (recordFailed.current) return;
+          queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
+        });
+        setNotice(null);
+        update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
+      } catch (e) {
+        const code = e instanceof ApiError ? e.code : "unknown";
+        // the user closed the folder dialog: nothing to report
+        if (code !== "log.cancelled") setNotice(t(errorKey(code)));
+      }
+    },
+    [tab.id, tab.sessionId, tab.target, isTelnet, isSerial, queueLog, writeFailed, update, t],
+  );
 
   const stopRecording = useCallback(
     (reason: "disconnected" | "closed" | "stopped") => {
@@ -208,7 +215,6 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connecting":
           update(tab.id, { state: "connecting", info: { message: undefined } });
           break;
-        case "hostKeyQuestion":
         case "credentials":
           prompts.push(tab.id, e);
           break;
@@ -272,6 +278,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, t, backend, confirm.handle, confirm.withoutStored]);
 
   /** Connect, but for Telnet first ask (spec 7): once per stored session, always for quick connect. */
@@ -487,9 +495,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           <span>⚠ {t("telnet.banner")}</span>
           {bannerError && <span className="error-text">{t(errorKey(bannerError))}</span>}
           {tab.state === "connected" && userName && <button onClick={sendUser}>{t("telnet.send_user")}</button>}
-          {tab.state === "connected" && detail?.hasPassword && (
-            <button onClick={sendPassword}>{t("telnet.send_password")}</button>
-          )}
+          {tab.state === "connected" && detail?.hasPassword && <button onClick={sendPassword}>{t("telnet.send_password")}</button>}
         </div>
       )}
       {searchOpen && (
@@ -540,9 +546,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       )}
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">
-          <p>
-            {failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}
-          </p>
+          <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>
           {unlocked ? (
             <button className="primary" onClick={start}>
               {t("terminal.reconnect")}

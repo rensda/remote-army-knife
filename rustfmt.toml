@@ -1,0 +1,4 @@
+# Measured against the code as it was written by hand: of the settings tried (max_width 100 to
+# 150, default or "Max" small heuristics, and the width knobs), this pair changes the fewest lines.
+max_width = 134
+use_small_heuristics = "Max"

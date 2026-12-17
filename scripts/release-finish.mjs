@@ -2,14 +2,16 @@
 // Runs on the maintainer's Mac or Windows PC; the signing key never leaves it.
 //   1. origin is the GitHub repo, clean tree, HEAD at tag v<v>, the tag on origin is the
 //      same commit, and that commit is on origin/main
-//   2. the draft holds exactly the 20 expected files, all fully uploaded. A manifest (or
+//   2. the draft holds exactly the 24 expected files, all fully uploaded. A manifest (or
 //      half of it, in any upload state) left by an earlier run is deleted after a question.
-//   3. download to dist-release/<v>/ (Windows x64), dist-release/<v>-arm64/ (Windows ARM64)
-//      and dist-release/<v>-macos/ (macOS arm64). A previous download of this version is
-//      deleted after a question.
+//   3. download to dist-release/<v>/ (Windows x64), dist-release/<v>-arm64/ (Windows ARM64),
+//      dist-release/<v>-macos/ (macOS arm64) and dist-release/<v>-linux/ (Linux x64). A
+//      previous download of this version is deleted after a question.
 //   4. gh attestation verify for every file: repo, release.yml, refs/tags/v<v>, tag commit
 //   5. re-hash every file against SHA256SUMS.txt / SHA256SUMS-arm64.txt / SHA256SUMS-macos.txt
-//   6. show the release run and the DMG SHA-256, then run rak-sign (password typed here)
+//      / SHA256SUMS-linux.txt
+//   6. show the release run and the DMG, AppImage and .deb SHA-256, then run rak-sign
+//      (password typed here)
 //   7. upload update-manifest.json(.sig); publish only after "ja", and only if every asset
 //      in the draft still has the SHA-256 checked here
 // Stops at the first problem. Never publish a draft by hand: re-run this script instead.
@@ -95,10 +97,22 @@ export async function finish(options) {
 
   const tag = `v${version}`;
   // The exact draft contents. Names are compared case-sensitively.
-  const winFiles = [...LANGS.map((l) => `RAK_${version}_x64_${l}.msi`), `RAK_${version}_x64_portable.zip`, "sbom-rust.cdx.json", "sbom-npm.cdx.json", "SHA256SUMS.txt"];
-  const armFiles = [...LANGS.map((l) => `RAK_${version}_arm64_${l}.msi`), `RAK_${version}_arm64_portable.zip`, "sbom-rust-arm64.cdx.json", "SHA256SUMS-arm64.txt"];
+  const winFiles = [
+    ...LANGS.map((l) => `RAK_${version}_x64_${l}.msi`),
+    `RAK_${version}_x64_portable.zip`,
+    "sbom-rust.cdx.json",
+    "sbom-npm.cdx.json",
+    "SHA256SUMS.txt",
+  ];
+  const armFiles = [
+    ...LANGS.map((l) => `RAK_${version}_arm64_${l}.msi`),
+    `RAK_${version}_arm64_portable.zip`,
+    "sbom-rust-arm64.cdx.json",
+    "SHA256SUMS-arm64.txt",
+  ];
   const macFiles = [`RAK_${version}_arm64.dmg`, "sbom-rust-macos.cdx.json", "SHA256SUMS-macos.txt"];
-  const allFiles = [...winFiles, ...armFiles, ...macFiles];
+  const linuxFiles = [`RAK_${version}_x64.AppImage`, `RAK_${version}_x64.deb`, "sbom-rust-linux.cdx.json", "SHA256SUMS-linux.txt"];
+  const allFiles = [...winFiles, ...armFiles, ...macFiles, ...linuxFiles];
 
   // --- 1. provenance of the local checkout -----------------------------------------
   log(`==> Arbeitskopie und Tag ${tag}`);
@@ -141,11 +155,13 @@ export async function finish(options) {
   const winDir = join(root, "dist-release", version);
   const armDir = join(root, "dist-release", `${version}-arm64`);
   const macDir = join(root, "dist-release", `${version}-macos`);
+  const linuxDir = join(root, "dist-release", `${version}-linux`);
   const folders = [
-    // all 20 land here first, then the ARM64 and macOS files move out
+    // all 24 land here first, then the ARM64, macOS and Linux files move out
     { dir: winDir, label: `dist-release/${version}`, allowed: [...allFiles, ...MANIFEST_FILES] },
     { dir: armDir, label: `dist-release/${version}-arm64`, allowed: armFiles },
     { dir: macDir, label: `dist-release/${version}-macos`, allowed: macFiles },
+    { dir: linuxDir, label: `dist-release/${version}-linux`, allowed: linuxFiles },
   ];
   let known = true;
   const list = [];
@@ -158,13 +174,15 @@ export async function finish(options) {
   }
   if (list.length > 0) {
     if (!known) {
-      stop(`dist-release/${version}(-arm64, -macos) ist nicht leer und enthält Fremdes:\n  ${list.join("\n  ")}\nOrdner prüfen, löschen und neu starten.`);
+      stop(
+        `dist-release/${version}(-arm64, -macos, -linux) ist nicht leer und enthält Fremdes:\n  ${list.join("\n  ")}\nOrdner prüfen, löschen und neu starten.`,
+      );
     }
     log(`Ein früherer Download von ${tag} liegt noch da:\n  ${list.join("\n  ")}`);
     if (!(await yes("Diese Dateien in dist-release löschen und neu herunterladen? (ja/nein)"))) {
       stop(`dist-release/${version} nicht gelöscht; nichts getan`);
     }
-    for (const d of [winDir, armDir, macDir]) rmSync(d, { recursive: true, force: true });
+    for (const d of [winDir, armDir, macDir, linuxDir]) rmSync(d, { recursive: true, force: true });
   }
 
   // --- 3. the draft ------------------------------------------------------------------
@@ -192,7 +210,13 @@ export async function finish(options) {
   let draft = getDraft(true);
   let draftNames = names(draft);
   const oldManifest = draftNames.filter((n) => MANIFEST_FILES.includes(n));
-  if (oldManifest.length > 0 && sameSet(draftNames.filter((n) => !MANIFEST_FILES.includes(n)), allFiles)) {
+  if (
+    oldManifest.length > 0 &&
+    sameSet(
+      draftNames.filter((n) => !MANIFEST_FILES.includes(n)),
+      allFiles,
+    )
+  ) {
     // An earlier run uploaded the manifest (or part of it) and stopped: answer "nein", an
     // error, or a failed upload. Whatever state it is in, it is deleted and signed again.
     log(`Der Entwurf enthält schon ${oldManifest.join(" und ")} von einem früheren Lauf.`);
@@ -206,21 +230,32 @@ export async function finish(options) {
     draftNames = names(draft);
   }
   if (!sameSet(draftNames, allFiles)) {
-    stop(`Der Entwurf hat nicht genau die 20 erwarteten Dateien:\n  ${[...draftNames].sort().join("\n  ")}`);
+    stop(`Der Entwurf hat nicht genau die 24 erwarteten Dateien:\n  ${[...draftNames].sort().join("\n  ")}`);
   }
 
   // --- 4. download ------------------------------------------------------------------
   log(`==> Herunterladen nach ${winDir}`);
-  for (const d of [winDir, armDir, macDir]) mkdirSync(d, { recursive: true });
-  checked("gh release download", gh, ["release", "download", tag, "--repo", REPO, "--dir", winDir, ...allFiles.flatMap((n) => ["--pattern", n])]);
+  for (const d of [winDir, armDir, macDir, linuxDir]) mkdirSync(d, { recursive: true });
+  checked("gh release download", gh, [
+    "release",
+    "download",
+    tag,
+    "--repo",
+    REPO,
+    "--dir",
+    winDir,
+    ...allFiles.flatMap((n) => ["--pattern", n]),
+  ]);
   const got = readdirSync(winDir);
   if (got.some((n) => statSync(join(winDir, n)).isDirectory()) || !sameSet(got, allFiles)) {
-    stop(`Heruntergeladen wurde nicht genau die 20 erwarteten Dateien:\n  ${[...got].sort().join("\n  ")}`);
+    stop(`Heruntergeladen wurde nicht genau die 24 erwarteten Dateien:\n  ${[...got].sort().join("\n  ")}`);
   }
   for (const n of armFiles) renameSync(join(winDir, n), join(armDir, n));
   for (const n of macFiles) renameSync(join(winDir, n), join(macDir, n));
+  for (const n of linuxFiles) renameSync(join(winDir, n), join(linuxDir, n));
 
   const filePath = (name) => {
+    if (linuxFiles.includes(name)) return join(linuxDir, name);
     if (macFiles.includes(name)) return join(macDir, name);
     if (armFiles.includes(name)) return join(armDir, name);
     return join(winDir, name);
@@ -231,8 +266,20 @@ export async function finish(options) {
   const verified = new Map();
   for (const n of allFiles) {
     const p = filePath(n);
-    const r = tool(gh, ["attestation", "verify", p, "--repo", REPO, "--signer-workflow", SIGNER_WORKFLOW,
-      "--source-ref", `refs/tags/${tag}`, "--source-digest", commit, "--deny-self-hosted-runners"]);
+    const r = tool(gh, [
+      "attestation",
+      "verify",
+      p,
+      "--repo",
+      REPO,
+      "--signer-workflow",
+      SIGNER_WORKFLOW,
+      "--source-ref",
+      `refs/tags/${tag}`,
+      "--source-digest",
+      commit,
+      "--deny-self-hosted-runners",
+    ]);
     if (r.code !== 0) stop(`Attestation von ${n} ungültig, nichts signiert:\n${r.text}`);
     verified.set(n, sha256File(p));
     log(`    ok  ${n}`);
@@ -240,10 +287,17 @@ export async function finish(options) {
 
   // --- 6. hashes --------------------------------------------------------------------
   log("==> SHA-256 gegen SHA256SUMS");
-  for (const [file, group] of [["SHA256SUMS.txt", winFiles], ["SHA256SUMS-arm64.txt", armFiles], ["SHA256SUMS-macos.txt", macFiles]]) {
+  for (const [file, group] of [
+    ["SHA256SUMS.txt", winFiles],
+    ["SHA256SUMS-arm64.txt", armFiles],
+    ["SHA256SUMS-macos.txt", macFiles],
+    ["SHA256SUMS-linux.txt", linuxFiles],
+  ]) {
     const expected = group.filter((n) => n !== file);
     const listed = new Map();
-    for (const line of readFileSync(filePath(file), "utf8").split("\n").filter((l) => l !== "")) {
+    for (const line of readFileSync(filePath(file), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")) {
       const m = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
       if (!m) stop(`${file}: ungültige Zeile '${line}'`);
       if (listed.has(m[2])) stop(`${file}: ${m[2]} doppelt`);
@@ -256,11 +310,23 @@ export async function finish(options) {
       }
     }
   }
-  log("    alle 17 Dateien passen");
+  log("    alle 20 Dateien passen");
 
   // --- 7. sign ----------------------------------------------------------------------
-  const runs = tool(gh, ["run", "list", "--repo", REPO, "--workflow", "release.yml", "--branch", tag,
-    "--json", "url,databaseId,conclusion,headSha", "--limit", "20"]);
+  const runs = tool(gh, [
+    "run",
+    "list",
+    "--repo",
+    REPO,
+    "--workflow",
+    "release.yml",
+    "--branch",
+    tag,
+    "--json",
+    "url,databaseId,conclusion,headSha",
+    "--limit",
+    "20",
+  ]);
   let shown = false;
   if (runs.code === 0) {
     try {
@@ -274,11 +340,21 @@ export async function finish(options) {
       // only informational
     }
   }
-  if (!shown) log(`WARNUNG: kein release.yml-Lauf für ${tag} gefunden; die Zeile „DMG SHA-256“ im Log des Jobs build-macos selbst nachsehen.`);
+  if (!shown)
+    log(
+      `WARNUNG: kein release.yml-Lauf für ${tag} gefunden; die Zeilen „DMG SHA-256“ (Job build-macos) und „AppImage SHA-256“, „deb SHA-256“ (Job build-linux) im Log selbst nachsehen.`,
+    );
   log("");
   log("DMG SHA-256 (attestiert, SHA256SUMS-macos.txt):");
   log(`    ${verified.get(`RAK_${version}_arm64.dmg`)}`);
-  log("rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen.");
+  log(
+    "rak-sign fragt gleich nach demselben Wert; mit der Zeile „DMG SHA-256“ im Log des Jobs build-macos des Release-Laufs vergleichen.",
+  );
+  log("");
+  log("Linux SHA-256 (attestiert, SHA256SUMS-linux.txt):");
+  log(`    ${verified.get(`RAK_${version}_x64.AppImage`)}  RAK_${version}_x64.AppImage`);
+  log(`    ${verified.get(`RAK_${version}_x64.deb`)}  RAK_${version}_x64.deb`);
+  log("rak-sign fragt danach; mit den Zeilen „AppImage SHA-256“ und „deb SHA-256“ im Log des Jobs build-linux vergleichen.");
   log("");
 
   const signCode = await sign(version);
@@ -292,10 +368,12 @@ export async function finish(options) {
   log("==> Manifest in den Entwurf hochladen");
   const up = tool(gh, ["release", "upload", tag, manifest, sig, "--repo", REPO]);
   if (up.code !== 0) {
-    stop(`Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.\n${up.text}`);
+    stop(
+      `Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.\n${up.text}`,
+    );
   }
 
-  // The draft must hold exactly the 22 files checked here: same names, sizes and SHA-256.
+  // The draft must hold exactly the 26 files checked here: same names, sizes and SHA-256.
   const assertDraftAsChecked = () => {
     const d = getDraft();
     const n = names(d);
@@ -313,7 +391,9 @@ export async function finish(options) {
   assertDraftAsChecked();
 
   if (!(await yes("Veröffentlichen? (ja/nein)"))) {
-    log(`Nicht veröffentlicht. Der Entwurf ${tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`);
+    log(
+      `Nicht veröffentlicht. Der Entwurf ${tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`,
+    );
     return;
   }
   // Checked again right before publishing: the time since the first check includes signing.

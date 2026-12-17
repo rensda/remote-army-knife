@@ -127,7 +127,13 @@ test("reveal_and_copy_use_the_credential_commands", async () => {
 test("merge_section_shows_groups_and_merges_with_a_name", async () => {
   const user = userEvent.setup();
   vi.mocked(api.credentialMergeCandidates).mockResolvedValue([
-    { username: "root", sessions: [ { id: "s1", name: "nas" }, { id: "s2", name: "unraid" } ] },
+    {
+      username: "root",
+      sessions: [
+        { id: "s1", name: "nas" },
+        { id: "s2", name: "unraid" },
+      ],
+    },
   ]);
   render(<CredentialsDialog onClose={() => {}} />);
   await screen.findByText("Domain-Admin");

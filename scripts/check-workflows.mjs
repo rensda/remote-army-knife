@@ -14,6 +14,7 @@ const ALLOWED_WRITES = {
     "attest-windows": ["id-token: write", "attestations: write"],
     "attest-windows-arm64": ["id-token: write", "attestations: write"],
     "attest-macos": ["id-token: write", "attestations: write"],
+    "attest-linux": ["id-token: write", "attestations: write"],
   },
   "audit.yml": {
     audit: ["issues: write"],
@@ -116,6 +117,11 @@ export function checkWorkflow(text, file) {
 
     if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
 
+    // Runner images are pinned to a fixed label; `-latest` moves to a new OS without notice
+    // in the workflow (how to bump: the comment in .github/dependabot.yml).
+    const runner = /^runs-on:\s*(.*)$/.exec(body);
+    if (runner && /-latest\b/.test(runner[1])) add(i, "unpinned-runner");
+
     // `uses:` anywhere on the line (block, after `- `, or flow style)
     const u = /\buses:\s*(["']?)([^\s"',}]*)/.exec(body);
     if (u) {
@@ -213,7 +219,9 @@ function main() {
   const dir = process.argv[2] ?? ".github/workflows";
   let files = [];
   try {
-    files = readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).sort();
+    files = readdirSync(dir)
+      .filter((n) => /\.ya?ml$/.test(n))
+      .sort();
   } catch (e) {
     console.log(`${dir}: cannot read directory (${e.code ?? e.message})`);
     process.exit(1);

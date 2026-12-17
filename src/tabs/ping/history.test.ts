@@ -3,10 +3,22 @@ import { applyEvent, emptyHistory, resetHistory } from "./history";
 import type { PingEvent } from "../../types";
 
 const reply = (atMs: number, ms: number): PingEvent => ({
-  kind: "attempt", atMs, method: "icmp", port: null, outcome: "reply", ms, mode: "icmp",
+  kind: "attempt",
+  atMs,
+  method: "icmp",
+  port: null,
+  outcome: "reply",
+  ms,
+  mode: "icmp",
 });
 const lost = (atMs: number): PingEvent => ({
-  kind: "attempt", atMs, method: "icmp", port: null, outcome: "lost", ms: null, mode: "icmp",
+  kind: "attempt",
+  atMs,
+  method: "icmp",
+  port: null,
+  outcome: "lost",
+  ms: null,
+  mode: "icmp",
 });
 const run = (events: PingEvent[]) => events.reduce(applyEvent, emptyHistory());
 
@@ -24,9 +36,7 @@ describe("ping history", () => {
   });
 
   it("counts refused as a reply", () => {
-    const h = run([
-      { kind: "attempt", atMs: 1000, method: "tcp", port: 22, outcome: "refused", ms: 3, mode: "tcp" },
-    ]);
+    const h = run([{ kind: "attempt", atMs: 1000, method: "tcp", port: 22, outcome: "refused", ms: 3, mode: "tcp" }]);
     expect(h).toMatchObject({ reachable: true, min: 3, avg: 3, max: 3, mode: "tcp" });
     expect(h.rows[0].port).toBe(22);
   });
@@ -53,6 +63,14 @@ describe("ping history", () => {
     expect(h.sent).toBe(1);
     h = applyEvent(h, { kind: "resolved", ip: "10.0.0.1" });
     expect(h).toMatchObject({ unresolved: false, ip: "10.0.0.1" });
+  });
+
+  it("remembers that ICMP is denied, also across a reset", () => {
+    let h = applyEvent(emptyHistory(), { kind: "icmpDenied" });
+    expect(h).toMatchObject({ icmpDenied: true, sent: 0 });
+    h = resetHistory(applyEvent(h, reply(1, 1)));
+    expect(h).toMatchObject({ icmpDenied: true, sent: 0 });
+    expect(emptyHistory().icmpDenied).toBe(false);
   });
 
   it("reset keeps ip and mode, then counts on", () => {

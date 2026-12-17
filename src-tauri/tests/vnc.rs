@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use remote_manager_lib::desktop::clipboard::LocalClipboard;
-use remote_manager_lib::vnc::client::{connect, PasswordAnswer, run, tcp_factory, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi};
+use remote_manager_lib::vnc::client::{
+    connect, run, tcp_factory, PasswordAnswer, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi,
+};
 use remote_manager_lib::vnc::VncParams;
 use rm_vault::VncQuality;
 use support::vnc_server::{start, Enc, Msg, Opts, Security, Server};
@@ -303,9 +305,12 @@ async fn wheel_up_presses_and_releases_button_4() {
 #[tokio::test]
 async fn server_clipboard_reaches_local_clipboard_latin1() {
     let clip = FakeClip::default();
-    let (_s, mut v) =
-        open(Opts { cut_text: Some(b"Gr\xfc\xdfe".to_vec()), ..Default::default() }, None, Run { clip: Some(clip.clone()), ..Default::default() })
-            .await;
+    let (_s, mut v) = open(
+        Opts { cut_text: Some(b"Gr\xfc\xdfe".to_vec()), ..Default::default() },
+        None,
+        Run { clip: Some(clip.clone()), ..Default::default() },
+    )
+    .await;
     let _ = v.frame().await;
     for _ in 0..100 {
         if !clip.sets.lock().unwrap().is_empty() {
@@ -410,10 +415,21 @@ mod tunnel {
         }
     }
 
-    fn factory(ssh_port: u16, pw: &str, vnc_port: u16) -> impl FnMut() -> remote_manager_lib::vnc::client::BoxFut<
+    fn factory(
+        ssh_port: u16,
+        pw: &str,
+        vnc_port: u16,
+    ) -> impl FnMut() -> remote_manager_lib::vnc::client::BoxFut<
         Result<(russh::ChannelStream<russh::client::Msg>, remote_manager_lib::vnc::client::KeepAlive), VncError>,
     > {
-        tunnel_factory(ssh(ssh_port, pw), Arc::new(Vec::new), Arc::new(TrustingUi), "127.0.0.1".into(), vnc_port, Duration::from_secs(15))
+        tunnel_factory(
+            ssh(ssh_port, pw),
+            Arc::new(Vec::new),
+            Arc::new(TrustingUi),
+            "127.0.0.1".into(),
+            vnc_port,
+            Duration::from_secs(15),
+        )
     }
 
     #[tokio::test]
@@ -442,18 +458,46 @@ mod tunnel {
         assert!(r.err().map(|e| e.code()).is_some_and(|c| c.starts_with("ssh.")));
     }
 
-#[tokio::test]    async fn wrong_vnc_password_reuses_one_ssh_login() {        let sshd = support::start(support::ServerOptions::default()).await;        let vnc = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;        let ui = Ui { answers: Mutex::new(vec![Some(("Geheim12", false))]), ..Default::default() };        let r = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, Some("falsch")), &ui).await;        assert!(r.is_ok());        assert_eq!(vnc.connections.load(std::sync::atomic::Ordering::SeqCst), 2, "two VNC attempts");        assert_eq!(sshd.shared.clients.load(std::sync::atomic::Ordering::SeqCst), 1, "one SSH login");    }    #[tokio::test]    async fn unanswered_tunnel_channel_times_out() {        let sshd = support::start(support::ServerOptions::default()).await;        let f = tunnel_factory(ssh(sshd.port, support::PASSWORD), Arc::new(Vec::new), Arc::new(TrustingUi), "blackhole".into(), 5900, Duration::from_millis(300));        let started = std::time::Instant::now();        let r = connect(f, &params(5900, None), &Ui::default()).await;        assert_eq!(r.err().map(|e| e.code()), Some("vnc.timeout"));        assert!(started.elapsed() < Duration::from_secs(5));    }
+    #[tokio::test]
+    async fn wrong_vnc_password_reuses_one_ssh_login() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let vnc = start(Opts { security: Security::Password("Geheim12"), ..Default::default() }).await;
+        let ui = Ui { answers: Mutex::new(vec![Some(("Geheim12", false))]), ..Default::default() };
+        let r = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, Some("falsch")), &ui).await;
+        assert!(r.is_ok());
+        assert_eq!(vnc.connections.load(std::sync::atomic::Ordering::SeqCst), 2, "two VNC attempts");
+        assert_eq!(sshd.shared.clients.load(std::sync::atomic::Ordering::SeqCst), 1, "one SSH login");
+    }
+    #[tokio::test]
+    async fn unanswered_tunnel_channel_times_out() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let f = tunnel_factory(
+            ssh(sshd.port, support::PASSWORD),
+            Arc::new(Vec::new),
+            Arc::new(TrustingUi),
+            "blackhole".into(),
+            5900,
+            Duration::from_millis(300),
+        );
+        let started = std::time::Instant::now();
+        let r = connect(f, &params(5900, None), &Ui::default()).await;
+        assert_eq!(r.err().map(|e| e.code()), Some("vnc.timeout"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
     #[tokio::test]
     async fn closing_vnc_closes_tunnel() {
         let sshd = support::start(support::ServerOptions::default()).await;
         let vnc = start(Opts::default()).await;
-        let (h, _) = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, None), &Ui::default())
-            .await
-            .unwrap();
+        let (h, _) = connect(factory(sshd.port, support::PASSWORD, vnc.port), &params(vnc.port, None), &Ui::default()).await.unwrap();
         let (etx, mut events) = unbounded_channel();
-        let conn = run(h, Box::new(|_| {}), Arc::new(move |e| {
-            let _ = etx.send(e);
-        }), VncOpts { view_only: false, clipboard: None, frame_high_water: 32 << 20 });
+        let conn = run(
+            h,
+            Box::new(|_| {}),
+            Arc::new(move |e| {
+                let _ = etx.send(e);
+            }),
+            VncOpts { view_only: false, clipboard: None, frame_high_water: 32 << 20 },
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
         remote_manager_lib::ssh::manager::Closeable::close(&conn);
         let e = tokio::time::timeout(Duration::from_secs(3), async {
@@ -522,10 +566,8 @@ async fn qemu_extended_keys_use_0x80_for_e0_prefixed_keys() {
     let want = [0x1d, 0x38, 0xd3, 0xd3, 0x38, 0x1d];
     assert!(
         s.wait_for(|m| {
-            let codes: Vec<u32> = m
-                .iter()
-                .filter_map(|x| if let Msg::QemuKey { scancode, .. } = x { Some(*scancode) } else { None })
-                .collect();
+            let codes: Vec<u32> =
+                m.iter().filter_map(|x| if let Msg::QemuKey { scancode, .. } = x { Some(*scancode) } else { None }).collect();
             codes.ends_with(&want)
         })
         .await

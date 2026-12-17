@@ -43,8 +43,13 @@ pub(crate) async fn run_with<P>(
     send(PingEvent::Resolved { ip: addr.ip().to_string() });
     let probes = probes(addr);
     let mut monitor = Monitor::new();
+    let mut told_denied = false;
     loop {
         let attempt = monitor.tick(&probes).await;
+        if !told_denied && probes.icmp_unavailable() {
+            told_denied = true;
+            send(PingEvent::IcmpDenied);
+        }
         send(attempt_event(attempt, port, now_ms()));
         next_tick(&mut ticks, &paused).await;
     }
@@ -120,7 +125,7 @@ impl PingRuns {
     /// Start pinging `host`/`port` for `tab` of window `window`, replacing a run the tab
     /// already has.
     pub fn start(&self, window: &str, tab: String, host: String, port: u16, send: impl Fn(PingEvent) + Send + 'static) {
-        self.start_with(window, tab, host, port, send, |a| NetProbes { addr: a.ip(), port: a.port() });
+        self.start_with(window, tab, host, port, send, |a| NetProbes::new(a.ip(), a.port()));
     }
 
     /// [`Self::start`] with injected probes.
@@ -233,6 +238,22 @@ mod tests {
         assert_eq!(attempt(&ev[3]), ("icmp", None, "lost", None, "icmp"));
         assert_eq!(attempt(&ev[4]), ("icmp", None, "lost", None, "tcp"));
         assert_eq!(attempt(&ev[5]), ("tcp", Some(22), "refused", Some(3.5), "tcp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_icmp_is_reported_once_and_tcp_answers() {
+        let (events, send) = sink();
+        let probes = FakeProbes { icmp_denied: true, ..FakeProbes::default() };
+        probes.tcp_answers.lock().unwrap().extend([TcpResult::Open(MS(3)), TcpResult::Open(MS(4))]);
+        let task = tokio::spawn(run_with("127.0.0.1".into(), 22, Arc::default(), send, move |_| probes));
+        tokio::time::sleep(MS(1500)).await;
+        task.abort();
+        let ev = taken(&events);
+        assert_eq!(ev.len(), 4, "{ev:?}");
+        assert_eq!(ev[0], PingEvent::Resolved { ip: "127.0.0.1".into() });
+        assert_eq!(ev[1], PingEvent::IcmpDenied);
+        assert_eq!(attempt(&ev[2]), ("tcp", Some(22), "reply", Some(3.0), "tcp"));
+        assert_eq!(attempt(&ev[3]), ("tcp", Some(22), "reply", Some(4.0), "tcp"));
     }
 
     #[tokio::test(start_paused = true)]

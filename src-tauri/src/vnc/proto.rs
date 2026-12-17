@@ -300,7 +300,9 @@ pub fn parse_security_result(b: &[u8], v: Version) -> Parsed<Result<(), String>>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
     /// A framebuffer update with this many rectangles follows.
-    Update { rects: u16 },
+    Update {
+        rects: u16,
+    },
     /// Colour map entries (ignored: we always ask for true colour).
     ColourMap,
     Bell,

@@ -8,9 +8,7 @@ import { detectLanguage } from "./index";
 type Tree = { [k: string]: string | Tree };
 
 function flatKeys(o: Tree, prefix = ""): string[] {
-  return Object.entries(o).flatMap(([k, v]) =>
-    typeof v === "string" ? [prefix + k] : flatKeys(v, `${prefix}${k}.`),
-  );
+  return Object.entries(o).flatMap(([k, v]) => (typeof v === "string" ? [prefix + k] : flatKeys(v, `${prefix}${k}.`)));
 }
 
 function lookup(o: Tree, path: string): unknown {

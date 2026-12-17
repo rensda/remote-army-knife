@@ -103,7 +103,13 @@ export default function VncTab({ tab }: { tab: Tab }) {
             promptId: e.promptId,
             kind: "password",
             // Mac sign-in: a user field (pre-filled, editable) before the password.
-            prompts: e.username != null ? [{ text: "", echo: true }, { text: "", echo: false }] : [{ text: "", echo: false }],
+            prompts:
+              e.username != null
+                ? [
+                    { text: "", echo: true },
+                    { text: "", echo: false },
+                  ]
+                : [{ text: "", echo: false }],
             defaults: e.username != null ? [e.username, ""] : undefined,
             attempt: e.failed + 1,
             canSave: tab.sessionId != null,
@@ -145,10 +151,11 @@ export default function VncTab({ tab }: { tab: Tab }) {
           break;
       }
     };
-    // The SSH login of the tunnel asks through the usual host-key and password dialogs.
+    // The SSH login of the tunnel asks through the usual password and changed-key dialogs (a new
+    // host key is asked by the core itself).
     const tunnelEvents = new Channel<SshEvent>();
     tunnelEvents.onmessage = (e) => {
-      if (e.type === "hostKeyQuestion" || e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
+      if (e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
     };
     api
       .vncConnect({
@@ -165,6 +172,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
+    // `confirm` is a new object on every render; the two members it uses are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.sessionId, tab.target, update, t, painter, draw, confirm.handle, confirm.withoutStored]);
 
   /**

@@ -203,8 +203,28 @@ test("hyperv shows the domain account hint and the rdp options, which the core a
 });
 
 const sessions = [
-  { id: "ssh-1", folderId: null, name: "unraid-ssh", protocol: "ssh", host: "192.168.1.17", port: 22, username: "root", favorite: false, authKind: "password" },
-  { id: "rdp-1", folderId: null, name: "dc01", protocol: "rdp", host: "dc01", port: 3389, username: null, favorite: false, authKind: "password" },
+  {
+    id: "ssh-1",
+    folderId: null,
+    name: "unraid-ssh",
+    protocol: "ssh",
+    host: "192.168.1.17",
+    port: 22,
+    username: "root",
+    favorite: false,
+    authKind: "password",
+  },
+  {
+    id: "rdp-1",
+    folderId: null,
+    name: "dc01",
+    protocol: "rdp",
+    host: "dc01",
+    port: 3389,
+    username: null,
+    favorite: false,
+    authKind: "password",
+  },
 ];
 
 async function vncAdvanced() {
@@ -290,9 +310,7 @@ test("deleted_tunnel_is_shown_and_must_be_replaced_before_saving", async () => {
   expect(await screen.findByText(/no longer exists/)).toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(api.sessionSave).toHaveBeenCalledWith(
-    expect.objectContaining({ options: expect.objectContaining({ vncTunnel: "ssh-1" }) }),
-  );
+  expect(api.sessionSave).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ vncTunnel: "ssh-1" }) }));
 });
 
 async function loginTab() {
@@ -382,9 +400,7 @@ test("open_in_window_option_is_saved", async () => {
   await user.type(screen.getByLabelText("Host"), "dc01.example");
   await user.click(screen.getByLabelText("Always open in its own window"));
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(api.sessionSave).toHaveBeenCalledWith(
-    expect.objectContaining({ options: expect.objectContaining({ openInWindow: true }) }),
-  );
+  expect(api.sessionSave).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ openInWindow: true }) }));
 });
 
 test("save_is_disabled_while_saving", async () => {
@@ -407,7 +423,16 @@ test("save_is_disabled_while_saving", async () => {
 
 test("editor_shows_username_for_credential_without_username", async () => {
   vi.mocked(api.credentialsList).mockResolvedValueOnce([
-    { id: "c1", name: "Domain-Admin", username: "CORP\admin", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
+    {
+      id: "c1",
+      name: "Domain-Admin",
+      username: "CORP\\admin",
+      notes: "",
+      hasPassword: true,
+      usedBy: [],
+      modifiedMs: 1,
+      modifiedBy: null,
+    },
     { id: "c2", name: "Nur-Passwort", username: "", notes: "", hasPassword: true, usedBy: [], modifiedMs: 1, modifiedBy: null },
   ]);
   const user = await loginTab();
@@ -473,7 +498,15 @@ test("serial parity is a segmented choice that saves without submitting early", 
   );
 });
 
-const serialDetail: SessionDetail = { ...detail, name: "console", protocol: "serial", host: "", port: 0, authKind: "none", hasPassword: false };
+const serialDetail: SessionDetail = {
+  ...detail,
+  name: "console",
+  protocol: "serial",
+  host: "",
+  port: 0,
+  authKind: "none",
+  hasPassword: false,
+};
 
 test("serial editor picks this PC's port and writes it after the session", async () => {
   vi.mocked(api.serialListPorts).mockResolvedValue([

@@ -226,15 +226,6 @@ test("resizable_catches_up_with_the_tab_size", async () => {
   expect(api.rdpResize).toHaveBeenCalledWith("t1", 800, 600, expect.any(Number));
 });
 
-test("cert_question_is_queued_as_prompt", async () => {
-  open();
-  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
-  emit({ type: "certQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true });
-  expect(useSshPrompts.getState().forTab("t1")).toEqual([
-    { type: "rdpCertQuestion", promptId: 4, host: "dc01", port: 3389, fingerprint: "SHA256:AA", oldFingerprint: null, nameMismatch: true },
-  ]);
-});
-
 test("credentials_event_becomes_password_prompt", async () => {
   open();
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
@@ -380,13 +371,23 @@ test("rdp: an unconfirmed target asks, and declining reconnects without the stor
   const target = {
     by: "kollege@pc2",
     old: null,
-    new: { host: "dc01", port: 3389, username: "admin", protocol: "rdp" as const, secretKind: "own" as const, secretName: null, tunnelName: null },
+    new: {
+      host: "dc01",
+      port: 3389,
+      username: "admin",
+      protocol: "rdp" as const,
+      secretKind: "own" as const,
+      secretName: null,
+      tunnelName: null,
+    },
     token: "tok-r",
   };
   vi.mocked(api.rdpConnect).mockRejectedValueOnce(new ApiError("session.target_unconfirmed", null, null, null, null, target));
   open();
   const dialog = await screen.findByRole("dialog");
-  expect(dialog).toHaveTextContent("created or changed by kollege@pc2: never connected from this PC → admin@dc01:3389 (RDP, own credentials)");
+  expect(dialog).toHaveTextContent(
+    "created or changed by kollege@pc2: never connected from this PC → admin@dc01:3389 (RDP, own credentials)",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.rdpConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);

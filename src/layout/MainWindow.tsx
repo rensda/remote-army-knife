@@ -101,7 +101,10 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
     if (!mac) return;
     const check = () => {
       try {
-        getCurrentWindow().isFullscreen().then(setFullscreen).catch(() => {});
+        getCurrentWindow()
+          .isFullscreen()
+          .then(setFullscreen)
+          .catch(() => {});
       } catch {
         // no window API (tests without a mock)
       }
@@ -441,13 +444,11 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
       const s = session(sel.id);
       items = [
         { label: t("menu.connect"), onSelect: () => connect(sel.id) },
-      s?.openInWindow
-        ? { label: t("menu.connect_here"), onSelect: () => connect(sel.id, false, "here") }
-        : { label: t("menu.connect_new_window"), onSelect: () => connect(sel.id, false, "window") },
+        s?.openInWindow
+          ? { label: t("menu.connect_here"), onSelect: () => connect(sel.id, false, "here") }
+          : { label: t("menu.connect_new_window"), onSelect: () => connect(sel.id, false, "window") },
         ...(s?.protocol === "ssh" ? [{ label: t("files.open_files"), onSelect: () => connect(sel.id, true) }] : []),
-        ...(s && s.protocol !== "serial" && !s.vncTunnel
-          ? [{ label: t("ping.menu"), onSelect: () => openPing(sel.id) }]
-          : []),
+        ...(s && s.protocol !== "serial" && !s.vncTunnel ? [{ label: t("ping.menu"), onSelect: () => openPing(sel.id) }] : []),
         { label: t("menu.edit"), onSelect: () => setEditing({ sessionId: sel.id, folderId: null }) },
         { label: t("menu.duplicate"), onSelect: () => run(() => api.sessionDuplicate(sel.id)) },
         { label: `${s?.favorite ? "★ " : "☆ "}${t("menu.favorite")}`, onSelect: () => toggleFavorite(sel.id) },
@@ -465,12 +466,12 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
         { label: t("menu.folder_style"), onSelect: () => setDialog({ kind: "folderStyle", id: sel.id }) },
         {
           label: t("menu.export_folder"),
-          onSelect: () => setDialog({ kind: "exportSessions", folder: { id: sel.id, name: (folder(sel.id)?.name ?? "") } }),
+          onSelect: () => setDialog({ kind: "exportSessions", folder: { id: sel.id, name: folder(sel.id)?.name ?? "" } }),
           separatorBefore: true,
         },
         {
           label: t("menu.import_into_folder"),
-          onSelect: () => void importSessions({ id: sel.id, name: (folder(sel.id)?.name ?? "") }),
+          onSelect: () => void importSessions({ id: sel.id, name: folder(sel.id)?.name ?? "" }),
         },
         { label: t("menu.delete"), onSelect: () => deleteItem(sel), danger: true },
       ];
@@ -535,8 +536,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
     e.preventDefault();
     const startX = e.clientX;
     const startW = width;
-    const onMove = (m: MouseEvent) =>
-      setWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW + m.clientX - startX)));
+    const onMove = (m: MouseEvent) => setWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW + m.clientX - startX)));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -699,9 +699,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
           title={dialog.id ? t("folder.rename_title") : t("folder.new_title")}
           initial={dialog.name}
           initialStyle={{ icon: folder(dialog.id ?? "")?.icon ?? null, color: folder(dialog.id ?? "")?.color ?? null }}
-          onSubmit={(name, icon, color) =>
-            mutate(() => api.folderSave(dialog.id, dialog.parentId, name, icon, color)).then(() => {})
-          }
+          onSubmit={(name, icon, color) => mutate(() => api.folderSave(dialog.id, dialog.parentId, name, icon, color)).then(() => {})}
           onClose={() => setDialog(null)}
         />
       )}
@@ -716,18 +714,11 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "confirm" && (
-        <ConfirmDialog text={dialog.text} onConfirm={dialog.onConfirm} onClose={() => setDialog(null)} />
-      )}
+      {dialog?.kind === "confirm" && <ConfirmDialog text={dialog.text} onConfirm={dialog.onConfirm} onClose={() => setDialog(null)} />}
       {dialog?.kind === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "about" && <AboutDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "update" && <UpdateDialog initial={dialog.initial} onClose={() => setDialog(null)} />}
-      <PromptLayer
-        tab={active}
-        locked={locked}
-        sharedEntry={sharedEntry}
-        onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })}
-      />
+      <PromptLayer tab={active} locked={locked} sharedEntry={sharedEntry} onOpenKnownHosts={() => setDialog({ kind: "knownhosts" })} />
       {dialog?.kind === "knownhosts" && <KnownHostsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "credentials" && <CredentialsDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "audit" && (
@@ -735,12 +726,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
       )}
       {dialog?.kind === "exportSessions" && <ExportSessionsDialog folder={dialog.folder} onClose={() => setDialog(null)} />}
       {dialog?.kind === "importSessions" && (
-        <ImportDialog
-          path={dialog.path}
-          scopeFolderId={dialog.folderId}
-          scopeName={dialog.folderName}
-          onClose={() => setDialog(null)}
-        />
+        <ImportDialog path={dialog.path} scopeFolderId={dialog.folderId} scopeName={dialog.folderName} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "restore" && <RestoreBackupDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === "changepw" && (

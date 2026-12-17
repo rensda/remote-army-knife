@@ -1167,6 +1167,10 @@ body.dragging * {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.update-hash {
+  font-family: monospace;
+  word-break: break-all;
+}
 .modal progress {
   width: 100%;
 }
@@ -1196,14 +1200,30 @@ table.audit-table td {
   margin-right: 4px;
 }
 
-.folder-color-red { color: var(--folder-red); }
-.folder-color-orange { color: var(--folder-orange); }
-.folder-color-yellow { color: var(--folder-yellow); }
-.folder-color-green { color: var(--folder-green); }
-.folder-color-teal { color: var(--folder-teal); }
-.folder-color-blue { color: var(--folder-blue); }
-.folder-color-purple { color: var(--folder-purple); }
-.folder-color-gray { color: var(--folder-gray); }
+.folder-color-red {
+  color: var(--folder-red);
+}
+.folder-color-orange {
+  color: var(--folder-orange);
+}
+.folder-color-yellow {
+  color: var(--folder-yellow);
+}
+.folder-color-green {
+  color: var(--folder-green);
+}
+.folder-color-teal {
+  color: var(--folder-teal);
+}
+.folder-color-blue {
+  color: var(--folder-blue);
+}
+.folder-color-purple {
+  color: var(--folder-purple);
+}
+.folder-color-gray {
+  color: var(--folder-gray);
+}
 
 .folder-style {
   display: grid;
@@ -1287,7 +1307,10 @@ table.audit-table td {
   gap: 8px;
   cursor: pointer;
 }
-.switch.is-disabled { opacity: 0.5; cursor: default; }
+.switch.is-disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .switch input {
   position: absolute;
   width: 1px;
@@ -1308,7 +1331,9 @@ table.audit-table td {
   border-radius: 10px;
   background: var(--input);
   border: 1px solid var(--muted);
-  transition: background 0.12s, border-color 0.12s;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
 }
 .switch-track::after {
   content: "";
@@ -1320,13 +1345,32 @@ table.audit-table td {
   border-radius: 50%;
   background: var(--muted);
   transform: translateY(-50%);
-  transition: left 0.12s, width 0.12s, height 0.12s, background 0.12s;
+  transition:
+    left 0.12s,
+    width 0.12s,
+    height 0.12s,
+    background 0.12s;
 }
-:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) .switch-track::after { width: 14px; height: 14px; left: 3px; }
-.switch input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
-.switch input:checked + .switch-track::after { background: var(--accent-fg); left: 22px; }
-:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) input:checked + .switch-track::after { left: 21px; }
-.switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) .switch-track::after {
+  width: 14px;
+  height: 14px;
+  left: 3px;
+}
+.switch input:checked + .switch-track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch input:checked + .switch-track::after {
+  background: var(--accent-fg);
+  left: 22px;
+}
+:root:not([data-os="mac"]) .switch:hover:not(.is-disabled) input:checked + .switch-track::after {
+  left: 21px;
+}
+.switch input:focus-visible + .switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 [data-os="mac"] .switch-track {
   width: 32px;
@@ -1342,8 +1386,13 @@ table.audit-table td {
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
-[data-os="mac"] .switch input:checked + .switch-track { background: var(--accent); }
-[data-os="mac"] .switch input:checked + .switch-track::after { background: #fff; left: 14px; }
+[data-os="mac"] .switch input:checked + .switch-track {
+  background: var(--accent);
+}
+[data-os="mac"] .switch input:checked + .switch-track::after {
+  background: #fff;
+  left: 14px;
+}
 
 .segmented {
   align-self: flex-start;
@@ -1363,22 +1412,48 @@ table.audit-table td {
   font: inherit;
   cursor: pointer;
 }
-.segmented-option:hover:not(:disabled):not(.is-selected) { background: var(--selected); }
-.segmented-option.is-selected { background: var(--accent); color: var(--accent-fg); }
-.segmented-option:disabled { opacity: 0.5; cursor: default; }
-.segmented-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.segmented-option:hover:not(:disabled):not(.is-selected) {
+  background: var(--selected);
+}
+.segmented-option.is-selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.segmented-option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.segmented-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 
-[data-os="mac"] .segmented { background: var(--border); border-color: transparent; border-radius: 8px; }
-[data-os="mac"][data-theme="dark"] .segmented { background: var(--input); }
-[data-os="mac"] .segmented-option { border-radius: 6px; }
-[data-os="mac"] .segmented-option { background: transparent; }
-[data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) { background: transparent; }
+[data-os="mac"] .segmented {
+  background: var(--border);
+  border-color: transparent;
+  border-radius: 8px;
+}
+[data-os="mac"][data-theme="dark"] .segmented {
+  background: var(--input);
+}
+[data-os="mac"] .segmented-option {
+  border-radius: 6px;
+}
+[data-os="mac"] .segmented-option {
+  background: transparent;
+}
+[data-os="mac"] .segmented-option:hover:not(:disabled):not(.is-selected) {
+  background: transparent;
+}
 [data-os="mac"] .segmented-option.is-selected {
   background: #fff;
   color: #000;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
-[data-os="mac"][data-theme="dark"] .segmented-option.is-selected { background: #636366; color: #fff; }
+[data-os="mac"][data-theme="dark"] .segmented-option.is-selected {
+  background: #636366;
+  color: #fff;
+}
 
 /* ---------- Mac overlay title bar: toolbar and drag strips ---------- */
 .mac-toolbar,
@@ -1789,8 +1864,12 @@ table.audit-table td {
   :root .switch input:checked + .switch-track::after {
     background: HighlightText;
   }
-  :root .switch.is-disabled { color: GrayText; }
-  :root .switch.is-disabled .switch-track { border-color: GrayText; }
+  :root .switch.is-disabled {
+    color: GrayText;
+  }
+  :root .switch.is-disabled .switch-track {
+    border-color: GrayText;
+  }
 
   :root .segmented {
     forced-color-adjust: none;
@@ -1807,5 +1886,15 @@ table.audit-table td {
     color: HighlightText;
     box-shadow: none;
   }
-  :root .segmented-option:disabled { color: GrayText; }
+  :root .segmented-option:disabled {
+    color: GrayText;
+  }
+}
+
+/* ---------- biometric unlock (Settings, spec 21) ---------- */
+.biometric-setting,
+.biometric-enable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
