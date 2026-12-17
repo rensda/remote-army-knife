@@ -24,8 +24,8 @@ The workflows (in `.github/workflows/`):
   crash (inputs in the `fuzz-artifacts` artifact). A manual run can set the seconds per target. To
   bump the nightly, change `NIGHTLY` in `fuzz.yml`. To refresh `fuzz/Cargo.lock`, copy `Cargo.lock`
   into `fuzz/` and run `cargo metadata --manifest-path fuzz/Cargo.toml`.
-- `e2e.yml` (manual start for now, see the comment in it) builds a Windows debug build and
-  drives it with tauri-driver (create a vault, lock, unlock). The debug-only variables `RAK_E2E=1` and `RAK_E2E_VAULT_PATH` are documented in
+- `e2e.yml` builds a Windows debug build and drives it with Edge WebDriver (create a vault,
+  lock, unlock). The debug-only variables `RAK_E2E=1` and `RAK_E2E_VAULT_PATH` are documented in
   `e2e/README.md`; release builds ignore them.
 - Runner images are pinned (`ubuntu-26.04`, `ubuntu-22.04` for Linux builds, `windows-2025`,
   `macos-26`, `windows-11-arm`); `check:workflows` rejects `-latest`. Bump them by hand following

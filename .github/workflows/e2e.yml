@@ -1,17 +1,23 @@
 name: E2E smoke test
 
 # Builds RAK for Windows (debug, no installer) and runs the end-to-end smoke test in e2e/:
-# tauri-driver + Edge WebDriver start the app, create a vault in a temp folder, wait for
-# the main window, lock and unlock. The test-only hooks it needs (RAK_E2E,
-# RAK_E2E_VAULT_PATH, src-tauri/src/e2e.rs) exist in debug builds only.
+# the test starts the app with WebView2's remote debugging port open, attaches Edge
+# WebDriver to it, creates a vault in a temp folder, waits for the main window, locks and
+# unlocks. The test-only hooks it needs (RAK_E2E, RAK_E2E_VAULT_PATH, src-tauri/src/e2e.rs)
+# exist in debug builds only.
 # Runner image pinned: see .github/dependabot.yml on how to bump it.
 #
-# Manual only for now: on the windows-2025 runner the first run failed at session creation
-# ("session not created: DevToolsActivePort file doesn't exist" from msedgedriver after
-# 60 s), with the preinstalled Edge WebDriver matching the WebView2 Runtime's major
-# version. The cause is not known yet. Add push/pull_request back once a manual run passes.
+# The first version let tauri-driver have msedgedriver start the app; on windows-2025 that
+# failed with "DevToolsActivePort file doesn't exist" although driver and runtime matched.
+# Attaching to the running app (debuggerAddress) does not need that file.
 
 on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -49,11 +55,6 @@ jobs:
       - name: Build the app (debug)
         shell: pwsh
         run: cargo tauri build --debug --no-bundle
-      # Pinned like the tools in scripts/install-ci-tools.sh; tauri-driver has no --version
-      # to check a cached copy against, so it goes to its own folder on every run.
-      - name: Install tauri-driver
-        shell: bash
-        run: cargo install --locked tauri-driver --version =2.2.0 --root "$RUNNER_TEMP/tauri-driver"
       # Edge WebDriver must have the WebView2 Runtime's major version. The image ships one
       # for its Edge (EDGEWEBDRIVER); when the runtime differs, fetch the matching driver.
       - name: Edge WebDriver for the WebView2 Runtime
@@ -82,7 +83,6 @@ jobs:
         shell: pwsh
         run: |
           $env:RAK_E2E_APP = Join-Path $env:GITHUB_WORKSPACE 'target\debug\RAK.exe'
-          $env:TAURI_DRIVER = Join-Path $env:RUNNER_TEMP 'tauri-driver\bin\tauri-driver.exe'
           $env:RAK_E2E_ARTIFACTS = Join-Path $env:RUNNER_TEMP 'e2e-artifacts'
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

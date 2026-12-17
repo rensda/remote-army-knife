@@ -3,8 +3,8 @@
 //! variables below whatever the environment says.
 //!
 //! - `RAK_E2E=1` switches the hooks on. It keeps the `WEBVIEW2_*` variables that
-//!   `scrub_environment` removes otherwise: Edge WebDriver (msedgedriver, started by
-//!   tauri-driver) passes `--remote-debugging-port` to the WebView2 runtime through them.
+//!   `scrub_environment` removes otherwise: the test opens WebView2's remote debugging port
+//!   for Edge WebDriver through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
 //! - `RAK_E2E_VAULT_PATH=<absolute path>` (with `RAK_E2E=1`) answers the save dialog for a new
 //!   vault with that path: WebDriver cannot drive native file dialogs.
 

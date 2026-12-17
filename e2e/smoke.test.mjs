@@ -1,85 +1,140 @@
-// End-to-end smoke test of the built app (Windows, debug build), through tauri-driver and
-// Edge WebDriver: start RAK, create a vault in a temp folder, see the main window, lock,
-// unlock. See README.md in this folder.
+// End-to-end smoke test of the built app (Windows, debug build), through Edge WebDriver:
+// start RAK, create a vault in a temp folder, see the main window, lock, unlock. See
+// README.md in this folder.
+//
+// Windows: the test starts RAK itself with WebView2's remote debugging port open and
+// attaches msedgedriver to it (`debuggerAddress`, Microsoft's documented way for WebView2
+// apps). Elsewhere (Linux, development only) tauri-driver starts the app.
 //
 // Environment:
-//   RAK_E2E_APP       path of the built RAK.exe (required)
-//   TAURI_DRIVER      path of tauri-driver (default: tauri-driver on PATH)
+//   RAK_E2E_APP       path of the built app (required)
 //   MSEDGEDRIVER      path of msedgedriver.exe (default: msedgedriver on PATH)
-//   RAK_E2E_ARTIFACTS folder for screenshots on failure (default: ./artifacts)
+//   TAURI_DRIVER      path of tauri-driver, not on Windows (default: tauri-driver on PATH)
+//   RAK_E2E_ARTIFACTS folder for screenshots and logs on failure (default: ./artifacts)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { Builder, By, Capabilities, Key, until } from "selenium-webdriver";
 
-const PORT = 4444;
 const PASSWORD = "Ochre-Lantern-Quartz-Meadow-47!";
 const WAIT = 60_000;
+const WINDOWS = process.platform === "win32";
 
 const app = process.env.RAK_E2E_APP;
 const artifacts = resolve(process.env.RAK_E2E_ARTIFACTS ?? "artifacts");
 const temp = mkdtempSync(join(tmpdir(), "rak-e2e-"));
 const vaultPath = join(temp, "e2e.rmvault");
 
-let tauriDriver;
+/** Child processes this test started, ended in `after`. */
+const children = [];
 let driver;
 
-async function serverReady(deadline) {
+/** A free TCP port on 127.0.0.1. */
+function freePort() {
+  return new Promise((ok, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => ok(port));
+    });
+  });
+}
+
+/** Starts a child whose output goes to the artifacts folder (and stderr), not to inherited handles. */
+function start(name, command, args, env) {
+  mkdirSync(artifacts, { recursive: true });
+  const log = createWriteStream(join(artifacts, `${name}.log`));
+  // Pipes, not inherited handles: a handle of this process held by a leftover grandchild
+  // would keep the test runner waiting after the test.
+  const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (d) => {
+      log.write(d);
+      process.stderr.write(d);
+    });
+  }
+  child.on("error", (e) => console.error(`${name}:`, e));
+  children.push({ child, log });
+  return child;
+}
+
+/** Waits until `url` answers with 2xx; fails early when `child` exits. */
+async function answers(url, child, what) {
+  const deadline = Date.now() + WAIT;
   while (Date.now() < deadline) {
-    // It exits at once when the port is taken, e.g. by a tauri-driver left from another run.
-    if (tauriDriver.exitCode !== null) throw new Error(`tauri-driver exited with ${tauriDriver.exitCode}`);
+    if (child.exitCode !== null) throw new Error(`${what} exited with ${child.exitCode}`);
     try {
-      // tauri-driver forwards /status to the native driver, which may still be starting.
-      if ((await fetch(`http://127.0.0.1:${PORT}/status`)).ok) return;
+      if ((await fetch(url)).ok) return;
     } catch {
       // not listening yet
     }
     await new Promise((ok) => setTimeout(ok, 250));
   }
-  throw new Error(`tauri-driver and the native driver not ready on port ${PORT}`);
+  throw new Error(`${what} not ready at ${url}`);
 }
 
 before(async () => {
-  assert.ok(app && existsSync(app), "RAK_E2E_APP must name the built RAK.exe");
-  const args = process.env.MSEDGEDRIVER ? ["--native-driver", process.env.MSEDGEDRIVER] : [];
-  // The app inherits this environment through tauri-driver and msedgedriver. Both hooks
-  // work in debug builds only (src-tauri/src/e2e.rs).
+  assert.ok(app && existsSync(app), "RAK_E2E_APP must name the built app");
+  // Both hooks work in debug builds only (src-tauri/src/e2e.rs).
   const env = { ...process.env, RAK_E2E: "1", RAK_E2E_VAULT_PATH: vaultPath };
-  // Pipes, not inherited handles: the native driver and the app inherit them from
-  // tauri-driver, and a handle of this process held by a leftover child would keep the test
-  // runner waiting after the test.
-  tauriDriver = spawn(process.env.TAURI_DRIVER ?? "tauri-driver", args, { env, stdio: ["ignore", "pipe", "pipe"] });
-  tauriDriver.stdout.on("data", (d) => process.stderr.write(d));
-  tauriDriver.stderr.on("data", (d) => process.stderr.write(d));
-  tauriDriver.on("error", (e) => console.error("tauri-driver:", e));
-  await serverReady(Date.now() + 30_000);
-
+  const driverPort = await freePort();
   const capabilities = new Capabilities();
-  capabilities.set("tauri:options", { application: app });
-  capabilities.setBrowserName("wry");
-  driver = await new Builder().withCapabilities(capabilities).usingServer(`http://127.0.0.1:${PORT}/`).build();
+
+  if (WINDOWS) {
+    const debugPort = await freePort();
+    const rak = start("rak", app, [], { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}` });
+    // The port opens once the window's WebView2 runs.
+    await answers(`http://127.0.0.1:${debugPort}/json/version`, rak, "RAK (WebView2 remote debugging)");
+    const msedgedriver = start(
+      "msedgedriver",
+      process.env.MSEDGEDRIVER ?? "msedgedriver",
+      [`--port=${driverPort}`, "--verbose"],
+      process.env,
+    );
+    await answers(`http://127.0.0.1:${driverPort}/status`, msedgedriver, "msedgedriver");
+    capabilities.setBrowserName("webview2");
+    capabilities.set("ms:edgeOptions", { debuggerAddress: `127.0.0.1:${debugPort}` });
+  } else {
+    // tauri-driver listens on --port and starts the native driver on --native-port.
+    const nativePort = await freePort();
+    const tauriDriver = start(
+      "tauri-driver",
+      process.env.TAURI_DRIVER ?? "tauri-driver",
+      ["--port", `${driverPort}`, "--native-port", `${nativePort}`],
+      env,
+    );
+    await answers(`http://127.0.0.1:${driverPort}/status`, tauriDriver, "tauri-driver");
+    capabilities.setBrowserName("wry");
+    capabilities.set("tauri:options", { application: app });
+  }
+  driver = await new Builder().withCapabilities(capabilities).usingServer(`http://127.0.0.1:${driverPort}/`).build();
 });
 
-/** Ends tauri-driver (and with it the native driver); SIGKILL if it ignores the request. */
-async function stopTauriDriver() {
-  if (!tauriDriver || tauriDriver.exitCode !== null || tauriDriver.signalCode !== null) return;
-  const exited = new Promise((ok) => tauriDriver.once("exit", ok));
-  tauriDriver.kill();
-  const timer = setTimeout(() => tauriDriver.kill("SIGKILL"), 5_000);
-  await exited;
-  clearTimeout(timer);
-  tauriDriver.stdout.destroy();
-  tauriDriver.stderr.destroy();
+/** Ends a child; SIGKILL if it ignores the request. */
+async function stop({ child, log }) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((ok) => child.once("exit", ok));
+    child.kill();
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+    await exited;
+    clearTimeout(timer);
+  }
+  child.stdout.destroy();
+  child.stderr.destroy();
+  log.end();
 }
 
 after(async () => {
   try {
     await driver?.quit();
   } finally {
-    await stopTauriDriver();
+    // The app last: the driver first lets go of it.
+    for (const c of children.reverse()) await stop(c);
     rmSync(temp, { recursive: true, force: true });
   }
 });
