@@ -2,9 +2,9 @@
 // start RAK, create a vault in a temp folder, see the main window, lock, unlock. See
 // README.md in this folder.
 //
-// Windows: the test starts RAK itself with WebView2's remote debugging port open and
-// attaches msedgedriver to it (`debuggerAddress`, Microsoft's documented way for WebView2
-// apps). Elsewhere (Linux, development only) tauri-driver starts the app.
+// Windows: the test starts RAK itself with WebView2's remote debugging port open
+// (RAK_E2E_DEBUG_PORT) and attaches msedgedriver to it (`debuggerAddress`, Microsoft's
+// documented way for WebView2 apps). Elsewhere (Linux, development only) tauri-driver starts the app.
 //
 // Environment:
 //   RAK_E2E_APP       path of the built app (required)
@@ -87,7 +87,7 @@ before(async () => {
 
   if (WINDOWS) {
     const debugPort = await freePort();
-    const rak = start("rak", app, [], { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}` });
+    const rak = start("rak", app, [], { ...env, RAK_E2E_DEBUG_PORT: `${debugPort}` });
     // The port opens once the window's WebView2 runs.
     await answers(`http://127.0.0.1:${debugPort}/json/version`, rak, "RAK (WebView2 remote debugging)");
     const msedgedriver = start(

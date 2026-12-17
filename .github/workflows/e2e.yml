@@ -7,9 +7,10 @@ name: E2E smoke test
 # exist in debug builds only.
 # Runner image pinned: see .github/dependabot.yml on how to bump it.
 #
-# The first version let tauri-driver have msedgedriver start the app; on windows-2025 that
-# failed with "DevToolsActivePort file doesn't exist" although driver and runtime matched.
-# Attaching to the running app (debuggerAddress) does not need that file.
+# The first version let tauri-driver have msedgedriver start the app, which opens the debug
+# port through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. WebView2 ignores that variable in an
+# elevated process ("DevToolsActivePort file doesn't exist"), so RAK opens the port itself
+# through the WebView2 API when RAK_E2E_DEBUG_PORT is set (debug builds only).
 
 on:
   push:
@@ -78,6 +79,10 @@ jobs:
       - name: Install the test dependencies
         working-directory: e2e
         run: npm ci
+      # WebView2 ignores WEBVIEW2_* variables in an elevated process (see the top comment).
+      - name: Integrity level of this job
+        shell: pwsh
+        run: whoami /groups | Select-String 'Mandatory Label'
       - name: Run the smoke test
         working-directory: e2e
         shell: pwsh

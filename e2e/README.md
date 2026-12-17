@@ -3,7 +3,7 @@
 `smoke.test.mjs` drives the built app through Edge WebDriver (msedgedriver): start RAK,
 create a vault in a temp folder with a test password, wait for the main window, lock
 (Ctrl+L), unlock. On Windows the test starts RAK itself with
-`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<free port>` and attaches
+`RAK_E2E_DEBUG_PORT=<free port>` (RAK opens WebView2's remote debugging port there) and attaches
 msedgedriver to it (`ms:edgeOptions.debuggerAddress`, see Microsoft's
 [WebView2 WebDriver guide](https://learn.microsoft.com/microsoft-edge/webview2/how-to/webdriver)).
 On Linux [tauri-driver](https://crates.io/crates/tauri-driver) starts it. CI:
@@ -13,15 +13,16 @@ On Linux [tauri-driver](https://crates.io/crates/tauri-driver) starts it. CI:
 
 WebDriver cannot click native file dialogs, and RAK removes `WEBVIEW2_*` variables at start
 (they could redirect the WebView2 runtime), which is how msedgedriver reaches the WebView2
-runtime. `src-tauri/src/e2e.rs` has two hooks that exist only in debug builds; a release
+runtime. `src-tauri/src/e2e.rs` has hooks that exist only in debug builds; a release
 build ignores the variables:
 
 | Variable | Effect |
 |----------|--------|
 | `RAK_E2E=1` | switches the hooks on; the `WEBVIEW2_*` variables stay |
+| `RAK_E2E_DEBUG_PORT=<port>` | with `RAK_E2E=1`, Windows: every RAK window opens WebView2's remote debugging port there, set through the WebView2 API, because WebView2 ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in an elevated process |
 | `RAK_E2E_VAULT_PATH=<absolute path>` | with `RAK_E2E=1`: the "new vault" save dialog is not shown, this path is the answer |
 
-The test sets both for the app it starts.
+The test sets them for the app it starts.
 
 ## Run it on Windows
 
