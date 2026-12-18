@@ -31,6 +31,9 @@
 - Trusting a new SSH host key (terminal, SFTP/SCP, VNC tunnel) or a new or changed RDP/Hyper-V certificate is now asked only in a window of RAK itself, showing host, port, key type and the whole fingerprint. The question in the page is gone, so a compromised page can no longer accept an unknown host key or certificate. Only one such window is open at a time, and while RAK is locked nothing is trusted. Like RAK's other own confirmations, the window is in German and English.
 
 - The content security policy no longer allows inline styles (`style-src 'self'`); terminal colours and fonts keep working.
+- Terminal: every paste now goes through the same cleaning and the question before a multi-line paste. Before, Ctrl+Shift+V on Windows and Linux also let the web view paste the text once more unchecked, and Shift+Insert and the middle mouse button (Linux) skipped both.
+- A session's own recording folder must be on a local drive. A network path (`\\server\share`) is refused, also when a colleague wrote it into a team vault: on Windows merely checking such a folder signed in to that server with your Windows account. A refused folder falls back to the default recording folder.
+- The vault now also locks when the screen locks or the computer sleeps while an unlock is still checking the password; before, the unlock finished afterwards and left the vault open.
 
 ### Fixed
 
