@@ -2618,6 +2618,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-displaycontrol"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f8a64e2260754509baf37a45c952839283ee1c0aa49250a31b28fb535a43f12"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+]
+
+[[package]]
 name = "ironrdp-dvc"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2632,9 +2645,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-egfx"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc4c4b1897e3008a2744fa5e780e939e7e8bd4c516b2a10b32d592ea41480df1"
+checksum = "e37c1bdd5558a43bd9dfe989b548dba66f15c533251ffbaf0e6ade44b238fd2a"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2706,9 +2719,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpei"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09efc2b197da253f420c5b4cff77f828e6c6773261503b36c137b6fff63b50b0"
+checksum = "e5a0084c226dc52ffde722ee4c6de804c9df6f8c87568e288e26180f55fddf94"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -2720,13 +2733,13 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-session"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "962ae82b680b3e60ad2f847f74a2b94af3330aa7a146cdb1c2be13420afa8493"
+checksum = "c6071ac211dbbd0f3f163ebdfbee8efd5e68590a54c8213d6b2c69868bd60d21"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
- "ironrdp-displaycontrol",
+ "ironrdp-displaycontrol 0.11.0",
  "ironrdp-dvc",
  "ironrdp-egfx",
  "ironrdp-error",
@@ -3781,7 +3794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4569,7 +4582,7 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
- "ironrdp-displaycontrol",
+ "ironrdp-displaycontrol 0.10.0",
  "ironrdp-dvc",
  "ironrdp-graphics",
  "ironrdp-input",
