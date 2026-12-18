@@ -39,3 +39,7 @@
 - In the rare case that two PCs reach the same revision with different content after a backup
   was restored, the waiting PC loses its newest entries at its next own save.
 - The installed and the portable RAK cannot run at the same time on one PC.
+- A session's own recording folder is stored in the vault, so in a team vault a colleague can
+  set it. Network paths (`\\server\share`) are refused, but a drive letter that points to a
+  network share on your PC (for example `Z:\Team\logs`) is accepted: your recordings of that
+  session then land where whoever can read that share can read them.
