@@ -40,6 +40,7 @@ if (process.platform === "win32") {
   run("bash", ["scripts/test-verify-release-macos.sh"]);
 } else if (process.platform === "linux") {
   run("bash", ["scripts/test-verify-release-linux.sh"]);
+  run("bash", ["scripts/test-appimage-tools.sh"]);
 } else {
   console.log("no verify-release tests on this platform");
 }
