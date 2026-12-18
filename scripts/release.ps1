@@ -94,8 +94,11 @@ Move-Item -Force "src-tauri\sbom-rust.json" (Join-Path $out "sbom-rust$suffix.cd
 Get-ChildItem crates, tools -Recurse -Filter "sbom-rust.json" | Remove-Item
 if ($Arch -eq "x64") {
     # The npm dependencies are the same for every arch: only the x64 release carries the SBOM.
+    # cyclonedx-npm is an exact devDependency, so npm ci above installed it and all of its own
+    # dependencies from package-lock.json (integrity-checked); --no-install never fetches a
+    # version from the registry at release time.
     Invoke-Step "npm SBOM" {
-        npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file (Join-Path $out "sbom-npm.cdx.json")
+        npx --no-install cyclonedx-npm --omit dev --output-format JSON --output-file (Join-Path $out "sbom-npm.cdx.json")
     }
 }
 
