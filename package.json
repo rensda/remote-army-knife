@@ -43,6 +43,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
     "@eslint/js": "10.0.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",

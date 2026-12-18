@@ -5,7 +5,9 @@
 # `cargo tree -p remote-manager -e normal -i <crate> --target <target>` for
 # x86_64-pc-windows-msvc, aarch64-pc-windows-msvc and aarch64-apple-darwin. Every crate is
 # reachable on exactly the same targets as before: the Windows ARM64 build has the same
-# graph as Windows x64, so each reason below holds for all three targets.
+# graph as Windows x64. Rechecked on 2026-12-18 after the Linux release target was added
+# (x86_64-unknown-linux-gnu as the fourth target); entries that no longer match anything in
+# Cargo.lock (glib 0.22 is patched; proc-macro-error and chrono are gone) were removed.
 
 [advisories]
 ignore = [
@@ -22,20 +24,19 @@ ignore = [
   "RUSTSEC-2026-0581",
   "RUSTSEC-2026-0582",
   # atomic-polyfill (unmaintained): heapless 0.7 pulls it in only for targets without native
-  # atomics; built neither for Windows nor for macOS (arm64 and x86_64).
+  # atomics; built for none of the release targets (Windows, macOS, Linux).
   "RUSTSEC-2023-0089",
-  # Linux-only Tauri dependencies (GTK, D-Bus); part of neither the Windows nor the macOS build.
-  "RUSTSEC-2024-0429", # glib
+  # zvariant, zbus_names, zvariant_derive (unmaintained, no known vulnerability): D-Bus crates
+  # under zbus 5, which RAK uses directly on Linux and which tauri-plugin-opener uses there
+  # too. They ARE in the Linux build (.deb and AppImage), not in the Windows or macOS build.
+  # Accepted; recheck when zbus is updated.
   "RUSTSEC-2026-0370", # zvariant
   "RUSTSEC-2026-0371", # zbus_names
   "RUSTSEC-2026-0372", # zvariant_derive
-  # Unmaintained, in neither the Windows nor the macOS build.
-  "RUSTSEC-2024-0370", # proc-macro-error (glib-macros, Linux)
-  "RUSTSEC-2026-0543", # chrono (russh-util, wasm only)
   # pin-utils (unmaintained): IS in the macOS build, via async-dnssd <- sspi, which sspi uses
   # on macOS only to look up a Kerberos KDC over DNS (detect_kdc_url). That lookup runs only
   # on sspi's Kerberos/Negotiate path; RAK passes no Kerberos config to connect_finalize, so
   # ironrdp-connector uses ClientMode::Ntlm and the code is linked but not reached. Not in
-  # the Windows build.
+  # the Windows or the Linux build.
   "RUSTSEC-2026-0441",
 ]
