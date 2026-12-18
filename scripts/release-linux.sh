@@ -5,7 +5,8 @@
 #   sbom-rust-linux.cdx.json (CycloneDX)
 #   SHA256SUMS-linux.txt (sha256sum format)
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli and
-# the packages from scripts/install-linux-deps.sh. Build on the oldest supported system
+# the packages from scripts/install-linux-deps.sh. The AppImage helper programs come from
+# scripts/appimage-tools.txt, checked by SHA-256. Build on the oldest supported system
 # (Ubuntu 22.04): the AppImage needs at least the glibc it was built with.
 # Run: npm run release:linux   (or: bash scripts/release-linux.sh) [--allow-dirty]
 set -euo pipefail
@@ -56,6 +57,13 @@ echo "==> npm ci"
 npm ci
 echo "==> checks (tests, audits, licences, clippy)"
 npm run check
+echo "==> AppImage tools (pinned SHA-256, scripts/appimage-tools.txt)"
+# tauri-bundler would download these itself, unchecked, partly from changing upstream
+# releases; it uses a file that is already in its tools cache.
+tools_cache="${XDG_CACHE_HOME:-$HOME/.cache}/tauri"
+bash scripts/appimage-tools.sh "$tools_cache"
+export LDAI_RUNTIME_FILE="$tools_cache/rak-type2-runtime-x86_64"
+export APPIMAGETOOL_RUNTIME_FILE="$LDAI_RUNTIME_FILE"
 echo "==> tauri build (Linux x86_64: AppImage and .deb)"
 cargo tauri build --bundles deb,appimage
 
