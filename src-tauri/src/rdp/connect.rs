@@ -426,6 +426,10 @@ async fn attempt_inner(
     .await;
     match outcome {
         Ok(ConnectionOutcome::Connected(mut result)) => {
+            let d = result.desktop_size;
+            if !super::config::server_size_ok(d.width, d.height) {
+                return Err(RdpError::Protocol(format!("desktop size {}x{} out of range", d.width, d.height)));
+            }
             // The activation factory keeps a copy of the config for later reactivations;
             // it must not keep the password for the whole session.
             result.activation_factory = scrubbed_activation(&result.activation_factory, p, &account, size, scale);

@@ -342,6 +342,9 @@ impl Session {
                     ) {
                         return Flow::End(protocol_end("invalid static channel chunk size"));
                     }
+                    if !super::config::server_size_ok(desktop_size.width, desktop_size.height) {
+                        return Flow::End(protocol_end("desktop size out of range"));
+                    }
                     self.image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
                     let frames = &mut self.frames;
                     self.sink.resize_marker(desktop_size.width, desktop_size.height, frames);

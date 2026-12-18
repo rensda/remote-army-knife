@@ -34,6 +34,7 @@
 - Terminal: every paste now goes through the same cleaning and the question before a multi-line paste. Before, Ctrl+Shift+V on Windows and Linux also let the web view paste the text once more unchecked, and Shift+Insert and the middle mouse button (Linux) skipped both.
 - A session's own recording folder must be on a local drive. A network path (`\\server\share`) is refused, also when a colleague wrote it into a team vault: on Windows merely checking such a folder signed in to that server with your Windows account. A refused folder falls back to the default recording folder.
 - The vault now also locks when the screen locks or the computer sleeps while an unlock is still checking the password; before, the unlock finished afterwards and left the vault open.
+- RDP: a desktop size above 8192 pixels per side (or 0) sent by the server, also later in the session, now ends the connection. Before, a hostile server could make RAK reserve up to 16 GiB, and when that failed every tab closed without locking the vault.
 
 ### Fixed
 
