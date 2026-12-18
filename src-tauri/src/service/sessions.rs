@@ -96,8 +96,9 @@ impl VaultService {
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
             && valid_rdp_options(&input.options)
-            // a recording folder must be absolute: never relative to wherever RAK runs
-            && input.options.log_dir.as_deref().is_none_or(|d| d.trim().is_empty() || Path::new(d.trim()).is_absolute());
+            // a recording folder must be absolute (never relative to wherever RAK runs) and on a
+            // local drive: no network or device path
+            && input.options.log_dir.as_deref().is_none_or(|d| d.trim().is_empty() || local_log_dir(d).is_some());
         if !valid {
             return Err(CommandError::invalid());
         }
