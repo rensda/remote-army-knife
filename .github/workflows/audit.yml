@@ -2,7 +2,7 @@ name: Dependency audit
 
 on:
   schedule:
-    - cron: "0 5 * * 1"
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -75,7 +75,7 @@ jobs:
           out="$RUNNER_TEMP/audit-out"
           body="$RUNNER_TEMP/issue-body.md"
           {
-            echo "The weekly dependency audit found problems."
+            echo "The daily dependency audit found problems."
             echo
             echo "Run: $RUN_URL"
             echo
@@ -102,12 +102,12 @@ jobs:
             done
             echo "The issue stays open until a person closes it."
           } > "$body"
-          gh label create security-audit --force --color B60205 --description "Findings of the weekly dependency audit"
+          gh label create security-audit --force --color B60205 --description "Findings of the daily dependency audit"
           number="$(gh issue list --label security-audit --state open --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body-file "$body"
           else
-            gh issue create --label security-audit --title "Weekly dependency audit found problems" --body-file "$body"
+            gh issue create --label security-audit --title "Daily dependency audit found problems" --body-file "$body"
           fi
       - name: Fail the job when an audit failed
         if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
