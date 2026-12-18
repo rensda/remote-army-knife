@@ -124,7 +124,8 @@ impl VaultService {
         let v = match opened {
             // Told from the header: no password was tried.
             Err(VaultError::RolledBack { .. }) | Ok(_) if self.epoch != plan.epoch => {
-                // Another vault was opened or created meanwhile: it stays.
+                // Locked meanwhile (nothing is installed), or another vault was opened or created
+                // meanwhile (it stays).
                 return Unlocked::Done(Err(CommandError::new("vault.changed_meanwhile")));
             }
             // The mark was raised or forgotten meanwhile: the file is checked against it again.
@@ -225,8 +226,9 @@ impl VaultService {
         self.picked_backup = None;
         self.bound_scope = None;
         self.import_pending = None;
+        // Also without a vault: an open deriving its key right now must not install it afterwards.
+        self.epoch = self.epoch.wrapping_add(1);
         if let Some(v) = self.vault.take() {
-            self.epoch = self.epoch.wrapping_add(1);
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 // The data folder first; if that fails, next to the vault itself.
@@ -455,6 +457,28 @@ mod tests {
         let svc = svc.lock().unwrap();
         assert_eq!(svc.vault_status().path.map(PathBuf::from), Some(other));
         assert_eq!(svc.failed_attempts(), 0);
+    }
+
+    #[test]
+    fn a_lock_while_an_open_derives_its_key_leaves_the_vault_locked() {
+        for with_key in [false, true] {
+            let (svc, path, _dir) = shared(team());
+            let key = svc.lock().unwrap().biometric_target().unwrap().2.unlock_key("master").unwrap();
+            svc.lock().unwrap().vault_lock();
+            // The OS session is locked (or the PC suspends) while the key is derived.
+            let s = svc.clone();
+            while_next_derivation(move || s.lock().unwrap().vault_lock());
+            let lock = || svc.lock().unwrap();
+            let r = if with_key {
+                VaultService::open_with_key_outside(lock, &path, &key)
+            } else {
+                VaultService::open_outside(lock, &path, "master", None)
+            };
+            assert_eq!(r.unwrap_err().code, "vault.changed_meanwhile", "with_key: {with_key}");
+            let svc = svc.lock().unwrap();
+            assert!(!svc.vault_status().unlocked, "with_key: {with_key}");
+            assert_eq!(svc.failed_attempts(), 0, "with_key: {with_key}");
+        }
     }
 
     #[test]

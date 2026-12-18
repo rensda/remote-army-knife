@@ -25,19 +25,25 @@ pub fn remaining_secs(last_activity: Instant, now: Instant, minutes: Option<u32>
     Some(left.as_secs() as u32)
 }
 
+/// Lock even when no vault is open: an unlock deriving its key right now must not install
+/// it afterwards (the lock bumps the service's epoch).
 fn lock_now(app: &AppHandle) {
     let state = app.state::<AppState>();
     let unlocked = state.svc().vault_status().unlocked;
+    state.lock_vault();
     if unlocked {
-        state.lock_vault();
         let _ = app.emit("vault-locked", ());
     }
 }
 
 fn check_idle(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let minutes = state.svc().settings_get().autolock_minutes;
-    if should_lock(state.last_activity(), Instant::now(), minutes) {
+    // Only an open vault times out: the tick does not lock again and again while locked.
+    let (unlocked, minutes) = {
+        let svc = state.svc();
+        (svc.vault_status().unlocked, svc.settings_get().autolock_minutes)
+    };
+    if unlocked && should_lock(state.last_activity(), Instant::now(), minutes) {
         lock_now(app);
     }
 }

@@ -402,6 +402,39 @@ fn parse_id(s: &str) -> Res<Uuid> {
     Uuid::parse_str(s).map_err(|_| CommandError::invalid())
 }
 
+/// A session's own recording folder, if it is a folder on a local drive of this PC: trimmed,
+/// not empty, absolute and, on Windows, on a drive letter (`C:\Logs`). A network path
+/// (`\\host\share`, `//host/share`, `\\?\UNC\..`) or a device path (`\\.\..`, `\\?\..`) is
+/// refused: on Windows merely asking whether it exists connects to that host and logs in with
+/// the user's NTLM credentials, and the transcript would then be written there. In a shared
+/// vault a colleague (or whoever can write the file) sets this value, also past
+/// `session_save`, so it is checked before any file system call.
+fn local_log_dir(d: &str) -> Option<PathBuf> {
+    let d = d.trim();
+    if d.is_empty() {
+        return None;
+    }
+    let p = Path::new(d);
+    if !p.is_absolute() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(p.components().next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_))) {
+            return None;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // `//host/share` is a network path to Windows and to some Unix mounts.
+        if d.starts_with("//") {
+            return None;
+        }
+    }
+    Some(p.to_path_buf())
+}
+
 /// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).
 fn valid_vm_id(v: &str) -> bool {
     let v = v.trim();

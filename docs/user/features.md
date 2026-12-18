@@ -32,7 +32,7 @@
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
 - **Ping:** right-click a session and choose "Ping" to watch in a tab of its own whether its host answers, once a second, by ICMP or, when ICMP is blocked, by TCP to the session's port. Shows a live chart, min/avg/max and lost pings; no admin rights needed. Not for serial sessions or VNC through an SSH tunnel.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
-- **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked.
+- **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked. A session's own recording folder must be on a local drive; network paths are refused.
 - **Windows 11 and Mac look:** RAK follows the system: Windows 11 surfaces and switches on Windows, and on macOS the real menu bar, a title bar with a toolbar and Mac shortcuts. Settings has an Appearance choice (System, Light or Dark) that is saved on this PC.
 - **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs (⌘ on macOS).
 - **macOS:** Mac shortcuts with ⌘ (⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab switch tab; in the terminal ⌘C/⌘V/⌘F, while Ctrl+C still goes to the server), Mac-style ⌘ in RDP/VNC (⌘C/V/X/A/Z/F act as Ctrl+…, ⌘ alone opens the Start menu), and a native app menu.

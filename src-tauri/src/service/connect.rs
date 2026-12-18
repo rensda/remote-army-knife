@@ -290,9 +290,10 @@ impl VaultService {
 
     /// The session's own recording folder, if it has one that exists on this PC (in a
     /// shared vault it may be a folder only a colleague has). `None` = the default folder.
+    /// A network or device path is never looked at ([`local_log_dir`]).
     pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
         let s = self.session(session_id)?;
-        Ok(s.options.log_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| d.is_dir()))
+        Ok(s.options.log_dir.as_deref().and_then(local_log_dir).filter(|d| d.is_dir()))
     }
 
     /// Stored secrets of a session (its own or its central entry's): masked in recordings.
@@ -701,6 +702,37 @@ mod tests {
         let s = |id: &str| f.svc.session_log_secrets(id).unwrap().iter().map(|z| z.to_string()).collect::<Vec<_>>();
         assert_eq!(s(&via_entry), ["zentral"]);
         assert_eq!(s(&own), ["eigen"]);
+    }
+
+    #[test]
+    fn log_dir_on_a_network_or_device_path_is_refused() {
+        let mut f = team();
+        for d in [
+            r"\\attacker.example\drop",
+            "//attacker.example/drop",
+            r"\\?\UNC\attacker.example\drop",
+            r"\\.\UNC\attacker.example\drop",
+        ] {
+            let mut i = input("tel", Protocol::Telnet, pw("x"));
+            i.options.log_enabled = true;
+            i.options.log_dir = Some(d.into());
+            assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid", "{d}");
+        }
+        // A local folder still works.
+        let mut i = input("tel", Protocol::Telnet, pw("x"));
+        i.options.log_enabled = true;
+        i.options.log_dir = Some(f.vault_dir.to_string_lossy().into_owned());
+        let id = f.svc.session_save(i).unwrap();
+        assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(f.vault_dir.clone()));
+        // A colleague writes the vault file past `session_save`: the path is not even looked at.
+        // `//<existing folder>` is a folder Linux would find.
+        let existing = format!("/{}", f.vault_dir.to_string_lossy());
+        assert!(cfg!(windows) || Path::new(&existing).is_dir());
+        for d in [r"\\attacker.example\drop", "//attacker.example/drop", r"\\?\UNC\attacker.example\drop", existing.as_str()] {
+            let s = f.svc.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == sid(&id)).unwrap();
+            s.options.log_dir = Some(d.into());
+            assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "{d}");
+        }
     }
 
     #[test]

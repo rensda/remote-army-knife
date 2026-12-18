@@ -30,6 +30,13 @@ pub fn split_account(user: &str) -> Account {
     }
 }
 
+/// A desktop size the server chose (Demand Active, on connect and on every reactivation):
+/// both sides 1..=[`MAX_SIZE`]. The image is `width * height * 4` bytes, so a hostile server
+/// could otherwise make RAK allocate up to 16 GiB, and a failed allocation aborts the process.
+pub fn server_size_ok(width: u16, height: u16) -> bool {
+    (1..=MAX_SIZE).contains(&u32::from(width)) && (1..=MAX_SIZE).contains(&u32::from(height))
+}
+
 /// Even width, both sides within the DisplayControl limits.
 pub fn clamp_size(width: u32, height: u32) -> (u16, u16) {
     let w = width.clamp(MIN_SIZE, MAX_SIZE) & !1;
@@ -158,6 +165,18 @@ mod tests {
     fn split_account_trailing_backslash() {
         assert_eq!(split_account("CORP\\"), acc("CORP\\", None));
         assert_eq!(split_account("\\alice"), acc("\\alice", None));
+    }
+
+    #[test]
+    fn server_size_is_bounded() {
+        assert!(server_size_ok(1, 1));
+        assert!(server_size_ok(1920, 1080));
+        assert!(server_size_ok(8192, 8192));
+        assert!(!server_size_ok(0, 1080));
+        assert!(!server_size_ok(1920, 0));
+        assert!(!server_size_ok(8193, 1080));
+        assert!(!server_size_ok(1920, 8193));
+        assert!(!server_size_ok(u16::MAX, u16::MAX));
     }
 
     #[test]

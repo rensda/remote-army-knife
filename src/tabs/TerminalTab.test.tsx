@@ -23,6 +23,8 @@ const screenState = vi.hoisted(() => ({
   term: null as { options: Record<string, unknown> } | null,
   selection: "",
   pasted: [] as string[],
+  raw: [] as string[],
+  textarea: null as HTMLTextAreaElement | null,
   /** The handler the web-links addon got (plain URLs found in the text). */
   webLinks: null as ((e: MouseEvent, uri: string) => void) | null,
   lineFeed() {
@@ -63,7 +65,13 @@ vi.mock("@xterm/xterm", () => ({
       return { dispose: () => (screenState.feeds = screenState.feeds.filter((f) => f !== cb)) };
     }
     loadAddon() {}
-    open() {}
+    open(el: HTMLElement) {
+      // Like xterm: a textarea whose paste listener sends clipboard text as-is.
+      const ta = document.createElement("textarea");
+      ta.addEventListener("paste", (e) => screenState.raw.push((e as ClipboardEvent).clipboardData!.getData("text/plain")));
+      el.appendChild(ta);
+      screenState.textarea = ta;
+    }
     onData() {}
     onResize() {}
     onSelectionChange() {
@@ -572,11 +580,12 @@ describe("clipboard keys", () => {
     expect(r.prevented).toBe(false);
   });
 
-  test("windows_ctrl_shift_v_pastes_without_touching_the_default", async () => {
+  test("windows_ctrl_shift_v_is_taken_from_the_web_view_and_pastes_once", async () => {
     await clipboardTab(WIN_UA, "ls");
     const r = keyDown({ ctrlKey: true, shiftKey: true, key: "V", code: "KeyV" });
     expect(r.handled).toBe(false);
-    expect(r.prevented).toBe(false);
+    // Not prevented, WebView2 would also run PasteAndMatchStyle: a second, unguarded paste.
+    expect(r.prevented).toBe(true);
     await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
   });
 });
@@ -883,4 +892,48 @@ test("an OSC 8 link always opens through the native question, a plain link at on
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
   screenState.webLinks!(click, target);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal", target);
+});
+
+function nativePaste(text: string): Event {
+  const ev = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "clipboardData", { value: { getData: (t: string) => (t === "text/plain" ? text : "") } });
+  return ev;
+}
+
+test("zz_native_multiline_paste_is_sanitized_and_confirmed", async () => {
+  screenState.raw = [];
+  screenState.pasted = [];
+  screenState.textarea = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.textarea).not.toBeNull());
+  act(() => {
+    screenState.textarea!.dispatchEvent(nativePaste("echo hi\x1b[201~\nrm -rf x\n"));
+  });
+  expect(screenState.raw).toEqual([]);
+  expect(screenState.pasted).toEqual([]);
+  await screen.findByRole("dialog");
+});
+
+test("zz_native_single_line_paste_is_sanitized", async () => {
+  screenState.raw = [];
+  screenState.pasted = [];
+  screenState.textarea = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.textarea).not.toBeNull());
+  act(() => {
+    screenState.textarea!.dispatchEvent(nativePaste("ls\x1b[201~"));
+  });
+  expect(screenState.raw).toEqual([]);
+  expect(screenState.pasted).toEqual(["ls[201~"]);
+});
+
+test("zz_ctrl_shift_v_prevents_the_web_view_paste", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.key).not.toBeNull());
+  const e = new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true, cancelable: true });
+  screenState.key!(e);
+  expect(e.defaultPrevented).toBe(true);
 });
