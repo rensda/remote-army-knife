@@ -17,7 +17,7 @@ const ALLOWED_WRITES = {
     "attest-linux": ["id-token: write", "attestations: write"],
   },
   "audit.yml": {
-    audit: ["issues: write"],
+    report: ["issues: write"],
   },
 };
 

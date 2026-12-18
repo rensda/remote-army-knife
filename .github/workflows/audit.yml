@@ -13,12 +13,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The audit runs third-party code (cargo install builds the tools, then runs them), so it
+  # gets no write permission. Only the report job, which runs nothing but gh, may write issues.
   audit:
     runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
     timeout-minutes: 60
     permissions:
       contents: read
-      issues: write
+    outputs:
+      install: ${{ steps.install.outcome }}
+      cargo_audit: ${{ steps.cargo_audit.outcome }}
+      cargo_deny: ${{ steps.cargo_deny.outcome }}
+      npm_audit: ${{ steps.npm_audit.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,18 +64,44 @@ jobs:
         run: |
           set -o pipefail
           npm audit --omit=dev --audit-level=moderate 2>&1 | tee "$RUNNER_TEMP/audit-out/npm-audit.txt"
+      - name: Keep the audit output for the report job
+        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-out
+          path: ${{ runner.temp }}/audit-out
+          retention-days: 7
+          if-no-files-found: error
+      - name: Fail the job when an audit failed
+        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
+        run: |
+          echo "At least one step failed, see the steps above and the security-audit issue." >&2
+          exit 1
+
+  report:
+    needs: audit
+    if: always() && (needs.audit.outputs.install == 'failure' || needs.audit.outputs.cargo_audit == 'failure' || needs.audit.outputs.cargo_deny == 'failure' || needs.audit.outputs.npm_audit == 'failure')
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: audit-out
+          path: ${{ runner.temp }}/audit-out
       # The audit output is untrusted text. It only ever travels through files (--body-file),
       # never through a ${{ }} expression inside a script.
       - name: Open or update the security-audit issue
-        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          INSTALL_OUTCOME: ${{ steps.install.outcome }}
-          CARGO_AUDIT_OUTCOME: ${{ steps.cargo_audit.outcome }}
-          CARGO_DENY_OUTCOME: ${{ steps.cargo_deny.outcome }}
-          NPM_AUDIT_OUTCOME: ${{ steps.npm_audit.outcome }}
+          INSTALL_OUTCOME: ${{ needs.audit.outputs.install }}
+          CARGO_AUDIT_OUTCOME: ${{ needs.audit.outputs.cargo_audit }}
+          CARGO_DENY_OUTCOME: ${{ needs.audit.outputs.cargo_deny }}
+          NPM_AUDIT_OUTCOME: ${{ needs.audit.outputs.npm_audit }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/audit-out"
@@ -109,8 +141,3 @@ jobs:
           else
             gh issue create --label security-audit --title "Weekly dependency audit found problems" --body-file "$body"
           fi
-      - name: Fail the job when an audit failed
-        if: steps.install.outcome == 'failure' || steps.cargo_audit.outcome == 'failure' || steps.cargo_deny.outcome == 'failure' || steps.npm_audit.outcome == 'failure'
-        run: |
-          echo "At least one step failed, see the steps above and the security-audit issue." >&2
-          exit 1
