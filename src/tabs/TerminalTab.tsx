@@ -336,13 +336,18 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       .finally(() => term.current?.focus());
   };
 
-  const doPaste = useCallback(async () => {
-    // From the core: WKWebView's readText() needs a click on a "Paste" bubble every time.
-    const text = sanitizePaste(await api.clipboardReadText().catch(() => ""));
+  /** Every paste ends here: control characters removed, several lines asked first. */
+  const pasteSafely = useCallback((raw: string) => {
+    const text = sanitizePaste(raw);
     if (!text) return;
     if (needsPasteConfirm(text)) setPasteText(text);
     else term.current?.paste(text);
   }, []);
+
+  const doPaste = useCallback(async () => {
+    // From the core: WKWebView's readText() needs a click on a "Paste" bubble every time.
+    pasteSafely(await api.clipboardReadText().catch(() => ""));
+  }, [pasteSafely]);
 
   // Create the terminal once options are known; connect right away.
   useEffect(() => {
@@ -368,6 +373,15 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
     tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal", u).catch(() => {}))));
     tm.open(host.current);
+    // The web view's own paste (Shift+Insert, middle click on Linux, Edit menu) fires a paste
+    // event that xterm would send raw. Catch it first (capture phase) and take the safe path.
+    const hostEl = host.current;
+    const onNativePaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pasteSafely(e.clipboardData?.getData("text/plain") ?? "");
+    };
+    hostEl.addEventListener("paste", onNativePaste, true);
     fa.fit();
     term.current = tm;
     fit.current = fa;
@@ -398,9 +412,10 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       // On macOS no ⌘ combo ever reaches the server. Other ⌘ combos keep their default so the
       // native menu still gets ⌘Q/⌘H/⌘M.
       if (isMac() && e.metaKey && s === null) return false;
-      // macOS: xterm does not prevent the default, so WKWebView would also run the native
-      // Edit > Copy/Paste; its paste event goes to the server raw (no sanitizing, no confirm).
-      if (s !== null && isMac()) e.preventDefault();
+      // xterm does not prevent the default, so the web view would also run its own Copy/Paste
+      // (WKWebView: Edit menu; WebView2: Ctrl+Shift+V = PasteAndMatchStyle; WebKitGTK:
+      // PasteAsPlainText) and paste a second time.
+      if (s !== null) e.preventDefault();
       if (s === "copy") {
         if (tm.hasSelection()) navigator.clipboard.writeText(tm.getSelection()).catch(() => {});
         return false;
@@ -429,6 +444,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     start();
 
     return () => {
+      hostEl.removeEventListener("paste", onNativePaste, true);
       ro.disconnect();
       window.clearTimeout(timer);
       stopRecordingRef.current("closed");
