@@ -50,6 +50,8 @@ jobs:
         run: |
           set -o pipefail
           cargo audit --deny warnings 2>&1 | tee "$RUNNER_TEMP/audit-out/cargo-audit.txt"
+          # fuzz/ is its own workspace with its own lock file (not in the root workspace).
+          cargo audit --deny warnings -f fuzz/Cargo.lock 2>&1 | tee -a "$RUNNER_TEMP/audit-out/cargo-audit.txt"
       - name: cargo deny
         id: cargo_deny
         if: steps.install.outcome == 'success'

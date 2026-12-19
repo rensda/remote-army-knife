@@ -52,6 +52,7 @@ export function checkWorkflow(text, file) {
   let section = ""; // current top-level key
   let job = null; // current job id under `jobs:`
   let firstJobLine = true;
+  let jobKeyIndent = -1; // indent of the keys directly under the current job id
   let permIndent = -1; // indent of the `permissions:` key being read (-1: not in one)
   let permTop = false; // the block being read is the top-level one
   let topPermsSeen = false;
@@ -85,6 +86,9 @@ export function checkWorkflow(text, file) {
         }
         firstJobLine = false;
         permIndent = -1;
+        jobKeyIndent = -1;
+      } else if (jobKeyIndent < 0) {
+        jobKeyIndent = ind;
       }
     }
 
@@ -116,6 +120,16 @@ export function checkWorkflow(text, file) {
     }
 
     if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
+    // Other triggers that run with the base repository's token and secrets on input that
+    // anyone who can comment, review or open a pull request controls.
+    if (section === "on" && UNTRUSTED_TRIGGER.test(body)) add(i, "untrusted-trigger");
+
+    // A job container or service image is pulled by tag at run time, outside the pinned
+    // runner image and the SHA-pinned actions.
+    if (section === "jobs" && ind === jobKeyIndent && /^(container|services):/.test(body)) add(i, "job-container");
+
+    // A called workflow gets every secret of the caller; pass the ones it needs by name.
+    if (/^(- )?secrets:\s*inherit$/.test(body)) add(i, "secrets-inherit");
 
     // Runner images are pinned to a fixed label; `-latest` moves to a new OS without notice
     // in the workflow (how to bump: the comment in .github/dependabot.yml).
@@ -140,10 +154,51 @@ export function checkWorkflow(text, file) {
     }
   }
 
+  for (const i of expressionsInScripts(lines)) add(i, "expression-in-script");
+
   if (!topPermsSeen || topPermEntries.length !== 1 || topPermEntries[0] !== "contents: read") {
     add(topPermsSeen ? topPermsLine : 0, "missing-top-permissions");
   }
   return [...new Set(out)];
+}
+
+const UNTRUSTED_TRIGGER = /^(workflow_run|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment):/;
+
+/**
+ * Lines where a `${{ }}` expression is part of a `run:` or `script:` value (inline or in a
+ * block scalar, shell comments included: the runner expands it before the shell sees it).
+ * An expression there is pasted into the script text, so a branch name or PR title could
+ * inject commands; pass the value through `env:` instead.
+ * @returns {number[]} indexes of offending lines
+ */
+function expressionsInScripts(lines) {
+  const bad = [];
+  let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
+  let scalarIsScript = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (raw.trim() === "") continue;
+    if (scalarCol >= 0) {
+      if (indentOf(raw) > scalarCol) {
+        if (scalarIsScript && raw.includes("${{")) bad.push(i);
+        continue;
+      }
+      scalarCol = -1;
+    }
+    if (raw.trim().startsWith("#")) continue;
+    const m = KEY_LINE.exec(stripComment(raw));
+    if (!m) continue;
+    const value = (m[4] ?? "").trim();
+    const script = m[3] === "run" || m[3] === "script";
+    if (BLOCK_SCALAR.test(value)) {
+      scalarCol = m[1].length + (m[2] ? 2 : 0);
+      scalarIsScript = script;
+    } else if (script && raw.slice(raw.indexOf(`${m[3]}:`)).includes("${{")) {
+      // the raw line, not the comment-stripped one: ` #` inside a quoted value is no comment
+      bad.push(i);
+    }
+  }
+  return bad;
 }
 
 const TOP_LEVEL_KEYS = new Set(["name", "on", "permissions", "env", "concurrency", "jobs"]);
