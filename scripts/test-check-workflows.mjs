@@ -87,6 +87,74 @@ const tests = {
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
   },
+  workflow_policy_rejects_untrusted_triggers() {
+    for (const trigger of [
+      "workflow_run",
+      "issue_comment",
+      "pull_request_review",
+      "pull_request_review_comment",
+      "discussion",
+      "discussion_comment",
+    ]) {
+      assert.ok(rules(COMPLIANT.replace("  push:", `  ${trigger}:\n  push:`)).includes("untrusted-trigger"), trigger);
+    }
+    // a job or step that merely has such a name is fine
+    assert.deepEqual(rules(COMPLIANT.replace("  build:", "  issue_comment:")), []);
+  },
+  workflow_policy_rejects_expressions_in_scripts() {
+    const inline = COMPLIANT.replace("- run: echo hi", '- run: echo "${{ github.head_ref }}"');
+    assert.deepEqual(rules(inline), ["expression-in-script"]);
+    // ` #` inside the quoted value is not a comment
+    assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", '- run: echo "a #${{ github.head_ref }}"')), ["expression-in-script"]);
+    const block = COMPLIANT.replace(
+      "- run: echo hi",
+      "- run: |\n          echo hi\n          # ${{ github.event.pull_request.title }}\n          echo bye",
+    );
+    assert.deepEqual(rules(block), ["expression-in-script"]);
+    const script = COMPLIANT.replace(
+      "- run: echo hi",
+      "- uses: actions/github-script@" +
+        SHA +
+        " # v8.0.0\n        with:\n          script: |\n            core.info('${{ github.event.issue.title }}')",
+    );
+    assert.deepEqual(rules(script), ["expression-in-script"]);
+    // through env: is the safe form; an expression in a YAML comment or another key is fine
+    const viaEnv = COMPLIANT.replace(
+      "- run: echo hi",
+      '- run: echo "$REF"\n        env:\n          REF: ${{ github.head_ref }}\n        # not ${{ in }} a script',
+    );
+    assert.deepEqual(rules(viaEnv), []);
+    // the block scalar ends where the indentation drops back
+    const after = COMPLIANT.replace("- run: echo hi", "- run: |\n          echo hi\n        env:\n          X: ${{ github.sha }}");
+    assert.deepEqual(rules(after), []);
+  },
+  workflow_policy_rejects_job_containers_and_services() {
+    const container = COMPLIANT.replace(
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    container:\n      image: node:26\n",
+    );
+    assert.ok(rules(container).includes("job-container"));
+    const services = COMPLIANT.replace(
+      "    runs-on: ubuntu-26.04\n",
+      "    runs-on: ubuntu-26.04\n    services:\n      db:\n        image: postgres:18\n",
+    );
+    assert.ok(rules(services).includes("job-container"));
+    // a step input called `container` is no job container
+    const input = COMPLIANT.replace(
+      "          persist-credentials: false\n",
+      "          persist-credentials: false\n          container: x\n",
+    );
+    assert.deepEqual(rules(input), []);
+  },
+  workflow_policy_rejects_secrets_inherit() {
+    const t = COMPLIANT.replace(
+      "    runs-on: ubuntu-26.04\n    steps:\n      - uses: actions/checkout@" +
+        SHA +
+        " # v7.0.1\n        with:\n          persist-credentials: false\n      - run: echo hi\n",
+      "    uses: actions/reusable/.github/workflows/x.yml@" + SHA + " # v1\n    secrets: inherit\n",
+    );
+    assert.ok(rules(t).includes("secrets-inherit"));
+  },
   workflow_policy_requires_checkout_without_credentials() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");
     assert.ok(rules(t).includes("checkout-persists-credentials"));
