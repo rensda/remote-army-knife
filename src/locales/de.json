@@ -74,7 +74,8 @@
       "unsupported": "Der Server unterstützt das nicht.",
       "not_connected": "Nicht verbunden.",
       "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
-      "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen)."
+      "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen).",
+      "too_many": "Der Ordner hat zu viele Einträge zum Anzeigen (mehr als 100.000), oder der Server beendet die Auflistung nicht."
     },
     "telnet": {
       "unreachable": "Der Server ist nicht erreichbar.",
@@ -134,7 +135,8 @@
     "import": {
       "cancelled": "Import abgebrochen.",
       "stale": "Die Datei oder der Tresor hat sich seit der Vorschau geändert. Bitte die Vorschau erneuern.",
-      "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren."
+      "unsaved": "Eine Änderung wartet noch auf das Speichern. Bitte zuerst speichern oder klären, dann importieren.",
+      "too_deep": "Die Ordner sind zum Exportieren zu tief verschachtelt (mehr als 32 Ebenen)."
     },
     "audit": {
       "policy_changed": "Die Aufbewahrungsregel hat sich inzwischen geändert. Bitte prüfen Sie sie erneut."

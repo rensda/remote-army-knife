@@ -74,7 +74,8 @@
       "unsupported": "El servidor no lo admite.",
       "not_connected": "No conectado.",
       "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo.",
-      "too_deep": "Las carpetas están anidadas demasiado profundamente (más de 100 niveles)."
+      "too_deep": "Las carpetas están anidadas demasiado profundamente (más de 100 niveles).",
+      "too_many": "La carpeta tiene demasiadas entradas para mostrarla (más de 100.000), o el servidor no termina el listado."
     },
     "telnet": {
       "unreachable": "No se puede acceder al servidor.",
@@ -134,7 +135,8 @@
     "import": {
       "cancelled": "Importación cancelada.",
       "stale": "El archivo o la bóveda han cambiado desde la vista previa. Actualice la vista previa.",
-      "unsaved": "Hay un cambio pendiente de guardar. Guárdelo o resuélvalo primero y luego importe."
+      "unsaved": "Hay un cambio pendiente de guardar. Guárdelo o resuélvalo primero y luego importe.",
+      "too_deep": "Las carpetas están anidadas demasiado profundamente para exportarlas (más de 32 niveles)."
     },
     "audit": {
       "policy_changed": "La regla de conservación ha cambiado entretanto. Compruébela de nuevo."

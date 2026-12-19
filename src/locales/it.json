@@ -74,7 +74,8 @@
       "unsupported": "Il server non lo supporta.",
       "not_connected": "Non connesso.",
       "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
-      "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli)."
+      "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli).",
+      "too_many": "La cartella ha troppe voci da mostrare (oltre 100.000), oppure il server non termina l’elenco."
     },
     "telnet": {
       "unreachable": "Il server non è raggiungibile.",
@@ -134,7 +135,8 @@
     "import": {
       "cancelled": "Importazione annullata.",
       "stale": "Il file o il vault sono cambiati dopo l’anteprima. Aggiornare l’anteprima.",
-      "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare."
+      "unsaved": "Una modifica è ancora in attesa di salvataggio. Salvarla o risolverla prima, poi importare.",
+      "too_deep": "Le cartelle sono annidate troppo in profondità per l’esportazione (oltre 32 livelli)."
     },
     "audit": {
       "policy_changed": "La regola di conservazione è cambiata nel frattempo. La controlli di nuovo."

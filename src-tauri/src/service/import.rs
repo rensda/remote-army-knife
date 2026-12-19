@@ -22,14 +22,16 @@ fn import_token(file_hash: &[u8; 32], revision: u64, mode: ImportMode, scope: Op
 }
 
 impl VaultService {
-    /// The session tree as XML, or the subtree of folder `folder_id` (no secrets; plan 13).
+    /// The session tree as XML, or the subtree of folder `folder_id` (no secrets; plan 13);
+    /// `import.too_deep` for folders nested deeper than the import takes.
     pub fn sessions_export_xml(&self, folder_id: Option<&str>) -> Res<String> {
         let root = folder_id.map(parse_id).transpose()?;
         let data = &self.vault()?.data;
         if root.is_some_and(|r| !data.folders.iter().any(|f| f.id == r)) {
             return Err(CommandError::invalid());
         }
-        Ok(crate::sessions_xml::emit(data, root))
+        // Deeper than the import takes: such a file could not be read back.
+        crate::sessions_xml::emit(data, root).map_err(|_| CommandError::new("import.too_deep"))
     }
 
     /// Plans importing the file `bytes` (read from `path`, a path the core's own dialog
