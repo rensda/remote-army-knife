@@ -101,11 +101,13 @@ pub fn master_password_ok(pw: &str) -> bool {
 #[tauri::command(async)]
 pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<VaultStatus> {
     let password = Zeroizing::new(password);
+    // Before anything else: a lock from here on keeps the vault locked (see `locks_so_far`).
+    let since = state.locks_so_far();
     state.check_path("create", &path)?;
     if !master_password_ok(&password) {
         return Err(CommandError::new("vault.password_too_short"));
     }
-    let r = state.create_vault(&path, &password);
+    let r = state.create_vault(&path, &password, since);
     state.touch();
     if r.is_ok() {
         let _ = app.emit("vault-unlocked", ());
@@ -116,8 +118,10 @@ pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, p
 #[tauri::command(async)]
 pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, password: String) -> Res<OpenResult> {
     let password = Zeroizing::new(password);
+    // Before anything else: a lock from here on keeps the vault locked (see `locks_so_far`).
+    let since = state.locks_so_far();
     state.check_path("open", &path)?;
-    let r = state.open_vault(&path, &password);
+    let r = state.open_vault(&path, &password, since);
     state.touch();
     if r.is_ok() {
         let _ = app.emit("vault-unlocked", ());
@@ -141,6 +145,9 @@ pub async fn vault_open_accept_older(
     expected_revision: u64,
 ) -> Res<Option<OpenResult>> {
     let password = Zeroizing::new(password);
+    // Before anything else, the native question included: a lock from here on keeps the
+    // vault locked (see `locks_so_far`).
+    let since = state.locks_so_far();
     state.check_path("open", &path)?;
     // No mark: there is nothing to take over.
     let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
@@ -153,7 +160,7 @@ pub async fn vault_open_accept_older(
     // Argon2 and the back-off sleep: off the async workers.
     let r = tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        let r = state.open_vault_accept_older(&path, &password, expected_revision);
+        let r = state.open_vault_accept_older(&path, &password, expected_revision, since);
         state.touch();
         r
     })
@@ -463,15 +470,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
         let p = dir.path().join("v.rmvault");
-        state.create_vault(&p, "richtig").unwrap();
+        state.create_vault(&p, "richtig", state.locks_so_far()).unwrap();
         // Three failures before: the next attempt waits 1 s, the one after it 2 s.
         for _ in 0..3 {
-            assert_eq!(state.open_vault(&p, "falsch").unwrap_err().code, "vault.wrong_password");
+            assert_eq!(state.open_vault(&p, "falsch", state.locks_so_far()).unwrap_err().code, "vault.wrong_password");
         }
         let start = Instant::now();
         std::thread::scope(|s| {
             for _ in 0..2 {
-                s.spawn(|| assert_eq!(state.open_vault(&p, "falsch").unwrap_err().code, "vault.wrong_password"));
+                s.spawn(|| {
+                    assert_eq!(state.open_vault(&p, "falsch", state.locks_so_far()).unwrap_err().code, "vault.wrong_password")
+                });
             }
             // Meanwhile the service answers at once.
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -481,7 +490,7 @@ mod tests {
         });
         assert!(start.elapsed() >= std::time::Duration::from_millis(3000), "not in parallel: {:?}", start.elapsed());
         assert_eq!(state.svc().failed_attempts(), 5);
-        state.open_vault(&p, "richtig").unwrap();
+        state.open_vault(&p, "richtig", state.locks_so_far()).unwrap();
         assert_eq!(state.svc().failed_attempts(), 0);
     }
 

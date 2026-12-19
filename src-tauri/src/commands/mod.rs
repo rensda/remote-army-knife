@@ -121,6 +121,9 @@ pub struct AppState {
     pub instance_lock: Mutex<Option<std::fs::File>>,
     /// The last verified update check; the installation uses exactly this.
     pub update: Mutex<crate::update::UpdateState>,
+    /// Counts [`AppState::lock_vault`], the locks from outside an unlock: OS session lock,
+    /// suspend, the idle timer, the lock button, an update. See [`AppState::locks_so_far`].
+    pub vault_locks: std::sync::atomic::AtomicU64,
 }
 
 /// A backup picked for "Aus Sicherung wiederherstellen": what `vault_restore_pick` returned,
@@ -318,32 +321,88 @@ impl AppState {
     }
 
     pub fn lock_vault(&self) {
+        // Counted before the service lock is taken: an unlock that holds it and still sees the
+        // old count is locked by this call afterwards.
+        self.vault_locks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.svc().vault_lock();
         self.forget_vault_secrets();
         // Recordings belong to the connection, which keeps running: just mark the moment.
         self.logs.note_all(&format!("[vault locked {}]", crate::platform::local_time().time()));
     }
 
+    /// How many times [`Self::lock_vault`] ran so far. An unlock command reads it when it
+    /// begins, before the path check, and hands it to [`Self::open_vault`] and the like: the
+    /// service's epoch is read only once the open has the service lock, after the path check,
+    /// the wait for the unlock gate, resolving the path (slow on a share) and, for biometric
+    /// unlock, the whole system prompt. A lock in that time must keep the vault locked too.
+    pub fn locks_so_far(&self) -> u64 {
+        self.vault_locks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether [`Self::lock_vault`] ran since the unlock began at `since`
+    /// ([`Self::locks_so_far`]); if so, the service is locked (again). Called with the
+    /// service lock held, so a lock after this check comes after it and locks too.
+    fn locked_since(&self, svc: &mut VaultService, since: u64) -> bool {
+        let locked = self.locks_so_far() != since;
+        if locked {
+            svc.vault_lock();
+        }
+        locked
+    }
+
+    /// An open that ended with `r`: the vault it installed stays only if no lock came since
+    /// `since` (one during the key derivation the service already tells by its epoch).
+    fn opened_since<T>(&self, since: u64, r: Res<T>) -> Res<T> {
+        let v = r?;
+        if self.locked_since(&mut self.svc(), since) {
+            self.forget_vault_secrets();
+            return Err(CommandError::new("vault.changed_meanwhile"));
+        }
+        Ok(v)
+    }
+
     /// Opening or creating a vault locks the current one first: same clean-up as a lock.
     /// The back-off and Argon2 run without the service lock, so the window and connections
-    /// finishing meanwhile do not wait for them.
-    pub fn open_vault(&self, path: &Path, password: &str) -> Res<OpenResult> {
+    /// finishing meanwhile do not wait for them. `since`: [`Self::locks_so_far`] when the
+    /// command began.
+    pub fn open_vault(&self, path: &Path, password: &str, since: u64) -> Res<OpenResult> {
         self.forget_vault_secrets();
         let _gate = self.gate();
-        VaultService::open_outside(|| self.svc(), path, password, None)
+        self.opened_since(since, VaultService::open_outside(|| self.svc(), path, password, None))
     }
 
     /// [`Self::open_vault`] for a file below the high-water mark the user chose to take over.
-    pub fn open_vault_accept_older(&self, path: &Path, password: &str, expected_revision: u64) -> Res<OpenResult> {
+    pub fn open_vault_accept_older(&self, path: &Path, password: &str, expected_revision: u64, since: u64) -> Res<OpenResult> {
         self.forget_vault_secrets();
         let _gate = self.gate();
-        VaultService::open_outside(|| self.svc(), path, password, Some(expected_revision))
+        self.opened_since(since, VaultService::open_outside(|| self.svc(), path, password, Some(expected_revision)))
     }
 
-    pub fn create_vault(&self, path: &Path, password: &str) -> Res<VaultStatus> {
+    /// Runs under the service lock: a lock since `since` creates no file at all.
+    pub fn create_vault(&self, path: &Path, password: &str, since: u64) -> Res<VaultStatus> {
         self.forget_vault_secrets();
         let _gate = self.gate();
-        self.svc().vault_create(path, password)
+        let mut svc = self.svc();
+        if self.locked_since(&mut svc, since) {
+            return Err(CommandError::new("vault.changed_meanwhile"));
+        }
+        svc.vault_create(path, password)
+    }
+
+    /// Unlock the vault file at `path` with Windows Hello or Touch ID, as [`Self::open_vault`]:
+    /// the previous vault's secrets go, and the unlock gate is held for the open.
+    pub fn biometric_unlock(
+        &self,
+        bio: &dyn crate::biometric::BiometricProvider,
+        path: &Path,
+        lang: &str,
+        since: u64,
+    ) -> Res<OpenResult> {
+        let before_open = || {
+            self.forget_vault_secrets();
+            self.gate()
+        };
+        self.opened_since(since, crate::biometric::flow::unlock(&self.svc, bio, path, lang, before_open))
     }
 
     /// See [`AppState::unlock_gate`]. Always taken before the service lock, never while holding it.
@@ -377,6 +436,7 @@ impl AppState {
             portable: std::sync::atomic::AtomicBool::new(false),
             instance_lock: Mutex::new(None),
             update: Mutex::new(Default::default()),
+            vault_locks: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -582,17 +642,56 @@ mod tests {
         assert!(std::fs::read_to_string(path).unwrap().contains("[vault locked "));
     }
 
+    #[test]
+    fn a_lock_before_the_unlock_reads_the_epoch_keeps_the_vault_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let path = dir.path().join("team.rmvault");
+        state.create_vault(&path, "master", state.locks_so_far()).unwrap();
+        let fake = crate::biometric::fake::Fake::default();
+        crate::biometric::flow::enroll(&state.svc, &fake, "master", "en").unwrap();
+        state.lock_vault();
+        let unlocked = || state.svc().vault_status().unlocked;
+        let changed = |r: Res<OpenResult>| r.unwrap_err().code;
+
+        // The OS session is locked (or the PC suspends) while the path is checked, the unlock
+        // waits for the gate, the path is resolved on a share or the biometric prompt shows:
+        // before the open has read the service's epoch.
+        let since = state.locks_so_far();
+        state.lock_vault();
+        assert_eq!(changed(state.open_vault(&path, "master", since)), "vault.changed_meanwhile");
+        assert!(!unlocked());
+        assert_eq!(state.svc().failed_attempts(), 0);
+        let since = state.locks_so_far();
+        state.lock_vault();
+        assert_eq!(changed(state.biometric_unlock(&fake, &path, "en", since)), "vault.changed_meanwhile");
+        assert!(!unlocked());
+        assert!(crate::biometric::flow::status(&state.svc, &fake, Some(&path)).enrolled, "the enrolment stays");
+        let new = dir.path().join("new.rmvault");
+        let since = state.locks_so_far();
+        state.lock_vault();
+        assert_eq!(state.create_vault(&new, "master", since).unwrap_err().code, "vault.changed_meanwhile");
+        assert!(!unlocked());
+        assert!(!new.exists(), "no file is created");
+
+        // Without a lock since the command began, each one unlocks.
+        assert!(state.open_vault(&path, "master", state.locks_so_far()).unwrap().status.unlocked);
+        state.lock_vault();
+        assert!(state.biometric_unlock(&fake, &path, "en", state.locks_so_far()).unwrap().status.unlocked);
+        assert!(state.create_vault(&new, "master", state.locks_so_far()).unwrap().unlocked);
+    }
+
     #[tokio::test]
     async fn opening_another_vault_forgets_tab_passwords_of_the_previous_one() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
         let (a, b) = (dir.path().join("a.rmvault"), dir.path().join("b.rmvault"));
-        state.create_vault(&b, "zwei").unwrap();
-        state.create_vault(&a, "eins").unwrap();
+        state.create_vault(&b, "zwei", state.locks_so_far()).unwrap();
+        state.create_vault(&a, "eins", state.locks_so_far()).unwrap();
         state.rdp.start("r".into(), async { Ok::<_, ()>(RdpTab { conn: None, session_id: None, creds: creds() }) }, |_| {});
         state.vnc.start("v".into(), async { Ok::<_, ()>(VncTab { conn: None, session_id: None, creds: creds() }) }, |_| {});
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        state.open_vault(&b, "zwei").unwrap();
+        state.open_vault(&b, "zwei", state.locks_so_far()).unwrap();
         let mut empty = Vec::new();
         state.rdp.each(|t| empty.push(t.creds.is_empty()));
         state.vnc.each(|t| empty.push(t.creds.is_empty()));
