@@ -58,9 +58,18 @@ jobs:
         run: cargo tauri build --debug --no-bundle
       # Edge WebDriver must have the WebView2 Runtime's major version. The image ships one
       # for its Edge (EDGEWEBDRIVER); when the runtime differs, fetch the matching driver.
+      # Its version follows the runner's WebView2, so no hash can be pinned: the driver must
+      # carry a valid Authenticode signature by Microsoft before it runs.
       - name: Edge WebDriver for the WebView2 Runtime
         shell: pwsh
         run: |
+          function Assert-MicrosoftSigned($path) {
+            $sig = Get-AuthenticodeSignature -FilePath $path
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+            if ($sig.Status -ne 'Valid' -or $subject -notmatch '^CN=Microsoft Corporation,') {
+              throw "Edge WebDriver ${path}: signature $($sig.Status), signer '$subject'"
+            }
+          }
           $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $runtime = (Get-ItemProperty -Path $key -Name pv).pv
           if ($runtime -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "unexpected WebView2 Runtime version" }
@@ -73,8 +82,10 @@ jobs:
             Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$runtime/edgedriver_win64.zip" -OutFile $zip
             Expand-Archive -Path $zip -DestinationPath $dir -Force
             $driver = Join-Path $dir 'msedgedriver.exe'
+            Assert-MicrosoftSigned $driver
             Write-Host "using Edge WebDriver $(& $driver --version)"
           }
+          Assert-MicrosoftSigned $driver
           "MSEDGEDRIVER=$driver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install the test dependencies
         working-directory: e2e
