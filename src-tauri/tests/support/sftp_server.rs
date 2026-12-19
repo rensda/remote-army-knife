@@ -165,6 +165,13 @@ impl russh_sftp::server::Handler for SftpHandler {
         let Some(Open::Dir { entries, sent }) = self.handles.get_mut(&key(&handle)) else {
             return Err(StatusCode::Failure);
         };
+        if self.vfs.lock().unwrap().endless_listing {
+            let m = entries[0].1.clone();
+            self.next += 1;
+            let n = self.next;
+            let files = (0..1000).map(|i| File { filename: format!("f{n}-{i}"), longname: String::new(), attrs: attrs(&m) });
+            return Ok(Name { id, files: files.collect() });
+        }
         if *sent {
             return Err(StatusCode::Eof);
         }

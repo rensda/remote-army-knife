@@ -659,7 +659,7 @@ mod tests {
     fn state_with(dir: &Path, c: Option<Checked>) -> AppState {
         std::fs::create_dir_all(dir).unwrap();
         let state = AppState::new(VaultService::new(dir.join("data"), Some(rm_vault::KdfParams::MIN)));
-        state.create_vault(&dir.join("v.rmvault"), "pw").unwrap();
+        state.create_vault(&dir.join("v.rmvault"), "pw", state.locks_so_far()).unwrap();
         state.svc().mark_unsaved_for_test();
         state.update.lock().unwrap().checked = c;
         state

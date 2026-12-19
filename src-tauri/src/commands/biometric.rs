@@ -41,17 +41,15 @@ pub fn biometric_disable(state: State<'_, AppState>, bio: State<'_, crate::biome
 /// `vault_open` after the prompt.
 #[tauri::command]
 pub async fn biometric_unlock(app: AppHandle, path: PathBuf, lang: String) -> Res<OpenResult> {
+    // Before anything else, the prompt included: a lock from here on keeps the vault locked
+    // (see `locks_so_far`).
+    let since = app.state::<AppState>().locks_so_far();
     app.state::<AppState>().check_path("open", &path)?;
     let handle = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
         let bio = handle.state::<crate::biometric::Biometric>();
-        // As `open_vault`: the previous vault's secrets go, and the unlock gate is held for the open.
-        let before_open = || {
-            state.forget_vault_secrets();
-            state.gate()
-        };
-        let r = crate::biometric::flow::unlock(&state.svc, bio.provider.as_ref(), &path, &lang, before_open);
+        let r = state.biometric_unlock(bio.provider.as_ref(), &path, &lang, since);
         state.touch();
         r
     })

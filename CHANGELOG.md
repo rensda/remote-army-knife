@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- File tab: a directory listing now stops after 100,000 entries or 16 MiB with a message. Before, an SSH server that never ended a listing (SFTP or the SCP fallback) made RAK use more and more memory until every tab closed without locking the vault. For SFTP listings RAK opens a second channel on the same SSH connection; a server that allows only one channel per connection can no longer list folders over SFTP.
+- Exporting sessions (XML) stops with a message when folders are nested more than 32 levels deep, the limit the import already had. Before, a team vault with thousands of nested folders made the export crash RAK.
+- The vault also stays locked when the screen locks or the computer sleeps before an unlock starts checking the password, for example while a vault on a slow network share is looked up or while Windows Hello or Touch ID asks. Before, such a lock was lost and the unlock opened the vault behind the lock screen.
+- macOS and Linux: a session's own recording folder under `/net` or `/Network` (automounted network shares) or with `..` in it is refused, like network paths on Windows. Folders on mounted drives such as `/Volumes/...` keep working.
+- Windows: a serial port name must be a device name such as `COM3`; a network path is refused.
+
 ## 1.9.0 – 2026-12-18
 
 ### Development

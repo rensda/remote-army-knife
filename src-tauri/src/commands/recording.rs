@@ -76,7 +76,7 @@ mod tests {
         use crate::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
-        state.create_vault(&dir.path().join("v.rmvault"), "pw").unwrap();
+        state.create_vault(&dir.path().join("v.rmvault"), "pw", state.locks_so_far()).unwrap();
         let cred_input = |id: Option<String>, pw: &str| CredentialInput {
             id,
             name: "A".into(),

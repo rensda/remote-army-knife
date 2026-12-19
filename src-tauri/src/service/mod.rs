@@ -404,7 +404,8 @@ fn parse_id(s: &str) -> Res<Uuid> {
 
 /// A session's own recording folder, if it is a folder on a local drive of this PC: trimmed,
 /// not empty, absolute and, on Windows, on a drive letter (`C:\Logs`). A network path
-/// (`\\host\share`, `//host/share`, `\\?\UNC\..`) or a device path (`\\.\..`, `\\?\..`) is
+/// (`\\host\share`, `//host/share`, `\\?\UNC\..`, on macOS and Linux also the automounter's
+/// `/net/<host>/..`, see `on_automount`) or a device path (`\\.\..`, `\\?\..`) is
 /// refused: on Windows merely asking whether it exists connects to that host and logs in with
 /// the user's NTLM credentials, and the transcript would then be written there. In a shared
 /// vault a colleague (or whoever can write the file) sets this value, also past
@@ -431,8 +432,33 @@ fn local_log_dir(d: &str) -> Option<PathBuf> {
         if d.starts_with("//") {
             return None;
         }
+        // `..` may lead anywhere, also into the automounter's folders below.
+        if p.components().any(|c| c == std::path::Component::ParentDir) || on_automount(p) {
+            return None;
+        }
     }
     Some(p.to_path_buf())
+}
+
+/// Whether `p` lies below a folder where the automounter connects to the host the path
+/// names: `/net/<host>/..` (macOS by default, Linux with autofs) and `/Network/..` (macOS),
+/// also through macOS's data volume (`/System/Volumes/Data/net/..`). Case is ignored, as
+/// macOS ignores it by default. A volume the user mounted (`/Volumes/..`, `/mnt/..`) is
+/// not refused: they chose to connect it. `p` has no `..` (refused before).
+#[cfg(not(windows))]
+fn on_automount(p: &Path) -> bool {
+    let names: Vec<String> = p
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let rest = match names.as_slice() {
+        [a, b, c, rest @ ..] if (a.as_str(), b.as_str(), c.as_str()) == ("system", "volumes", "data") => rest,
+        all => all,
+    };
+    rest.first().is_some_and(|first| first == "net" || first == "network")
 }
 
 /// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).

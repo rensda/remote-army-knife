@@ -74,7 +74,8 @@
       "unsupported": "Le serveur ne prend pas cela en charge.",
       "not_connected": "Non connecté.",
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
-      "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux)."
+      "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux).",
+      "too_many": "Le dossier contient trop d’éléments pour être affiché (plus de 100 000), ou le serveur ne termine pas la liste."
     },
     "telnet": {
       "unreachable": "Le serveur est injoignable.",
@@ -134,7 +135,8 @@
     "import": {
       "cancelled": "Importation annulée.",
       "stale": "Le fichier ou le coffre a changé depuis l’aperçu. Actualisez l’aperçu.",
-      "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez."
+      "unsaved": "Une modification attend encore d’être enregistrée. Enregistrez-la ou résolvez-la d’abord, puis importez.",
+      "too_deep": "Les dossiers sont imbriqués trop profondément pour l’export (plus de 32 niveaux)."
     },
     "audit": {
       "policy_changed": "La règle de conservation a changé entre-temps. Veuillez la vérifier à nouveau."

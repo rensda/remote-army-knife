@@ -68,6 +68,9 @@ pub enum FsError {
     Unsupported,
     /// Folders nested deeper than [`MAX_DEPTH`] (endless trees from a broken or hostile server).
     TooDeep,
+    /// A folder listing longer than [`MAX_LIST_ENTRIES`] or [`MAX_LIST_BYTES`] (an endless
+    /// listing from a broken or hostile server).
+    TooMany,
     /// Anything else; the text is for diagnostics only, never shown untranslated.
     Io(String),
 }
@@ -80,6 +83,7 @@ impl FsError {
             FsError::Exists => "files.exists",
             FsError::Unsupported => "files.unsupported",
             FsError::TooDeep => "files.too_deep",
+            FsError::TooMany => "files.too_many",
             FsError::Io(_) => "files.remote_io",
         }
     }
@@ -95,6 +99,14 @@ impl std::error::Error for FsError {}
 
 /// Deepest folder nesting a recursive transfer or delete descends into.
 pub const MAX_DEPTH: usize = 100;
+
+/// Most entries one folder listing takes. A server that sends more, or never ends the
+/// listing, gets an error instead of all the memory (which would end the whole program).
+pub const MAX_LIST_ENTRIES: usize = 100_000;
+
+/// Most bytes one listing takes: the file names over SFTP, the `ls` output over SCP (and
+/// any other command's output there).
+pub const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
 pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;

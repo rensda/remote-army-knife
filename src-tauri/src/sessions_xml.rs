@@ -126,10 +126,19 @@ struct Emitter<'a> {
     data: &'a VaultData,
     out: String,
     seen: HashSet<Uuid>,
+    /// A folder deeper than [`MAX_DEPTH`] was met (and not written).
+    too_deep: bool,
 }
 
 impl Emitter<'_> {
+    /// `depth`: 1 for a top-level folder. Recursion ends at [`MAX_DEPTH`]: a vault (written by
+    /// anyone who shares it) may nest folders thousands of levels deep, which would overflow
+    /// the stack and end the program.
     fn folder(&mut self, f: &Folder, depth: usize) {
+        if depth > MAX_DEPTH {
+            self.too_deep = true;
+            return;
+        }
         if !self.seen.insert(f.id) {
             return; // a parent loop in a damaged vault
         }
@@ -225,11 +234,16 @@ impl Emitter<'_> {
     }
 }
 
+/// Folders nested deeper than the import takes ([`MAX_DEPTH`]); the export writes no file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TooDeep;
+
 /// The whole tree as XML, or, with `root`, the folder `root` with everything below it.
 /// Folders come before sessions, both sorted like the tree (case-insensitive, numbers by
 /// value). A folder or session whose parent folder does not exist counts as top level.
-pub fn emit(data: &VaultData, root: Option<Uuid>) -> String {
-    let mut e = Emitter { data, out: String::new(), seen: HashSet::new() };
+/// Folders nested deeper than [`MAX_DEPTH`] (counted from `root`) are [`TooDeep`].
+pub fn emit(data: &VaultData, root: Option<Uuid>) -> Result<String, TooDeep> {
+    let mut e = Emitter { data, out: String::new(), seen: HashSet::new(), too_deep: false };
     e.out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rak-sessions version=\"1\">\n");
     let exists = |id: Uuid| data.folders.iter().any(|f| f.id == id);
     match root {
@@ -256,8 +270,11 @@ pub fn emit(data: &VaultData, root: Option<Uuid>) -> String {
             e.children(&mut folders, &mut sessions, 1);
         }
     }
+    if e.too_deep {
+        return Err(TooDeep);
+    }
     e.out.push_str("</rak-sessions>\n");
-    e.out
+    Ok(e.out)
 }
 
 #[cfg(test)]
@@ -385,7 +402,7 @@ mod tests {
         vm.options.hyperv_vm = Some("Win11 <Test>".into());
         let mut d = VaultData::default();
         d.sessions = vec![console, vm];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("protocol=\"serial\"") && xml.contains("protocol=\"hyperv\""), "{xml}");
         assert!(xml.contains("hyperv_vm=\"Win11 &lt;Test&gt;\""), "{xml}");
         let serial_line = xml.lines().find(|l| l.contains("protocol=\"serial\"")).unwrap();
@@ -416,7 +433,7 @@ mod tests {
 
     #[test]
     fn export_never_contains_secret_values() {
-        let xml = emit(&sample(), None);
+        let xml = emit(&sample(), None).unwrap();
         for secret in [
             "app-secret-pw",
             "PRIVATE-KEY-BODY",
@@ -436,12 +453,12 @@ mod tests {
     #[test]
     fn export_matches_golden_file() {
         let golden = include_str!("../tests/fixtures/sessions-export.xml").replace("\r\n", "\n");
-        assert_eq!(emit(&sample(), None), golden);
+        assert_eq!(emit(&sample(), None).unwrap(), golden);
     }
 
     #[test]
     fn folder_export_contains_only_that_subtree() {
-        let xml = emit(&sample(), Some(id(0xf2)));
+        let xml = emit(&sample(), Some(id(0xf2))).unwrap();
         assert_eq!(
             xml,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rak-sessions version=\"1\">\n  \
@@ -449,7 +466,7 @@ mod tests {
              <session id=\"00000000-0000-0000-0000-000000000003\" name=\"Router\" protocol=\"telnet\" host=\"10.0.0.1\" port=\"23\" user=\"root\" auth=\"key\"/>\n  \
              </folder>\n</rak-sessions>\n"
         );
-        let parent = emit(&sample(), Some(id(0xf1)));
+        let parent = emit(&sample(), Some(id(0xf1))).unwrap();
         assert!(parent.contains("Kunden") && parent.contains("Site 2") && parent.contains("Web &amp; Co"));
         assert!(!parent.contains("alpha") && !parent.contains("VNC") && !parent.contains("\"app\""));
     }
@@ -460,7 +477,7 @@ mod tests {
         let mut s = session(1, None, "a\"b", Protocol::Ssh, "h", 22, None, Auth::None);
         s.notes = "l1\r\nl2\ttab <&> 'q' \"d\"\u{1}".into();
         d.sessions = vec![s];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("notes=\"l1&#13;&#10;l2&#9;tab &lt;&amp;&gt; &apos;q&apos; &quot;d&quot;\""), "{xml}");
         assert!(xml.contains("name=\"a&quot;b\""));
         assert_eq!(xml.lines().count(), 4, "one element per line");
@@ -471,7 +488,7 @@ mod tests {
     fn dangling_credential_writes_neither_attribute() {
         let mut d = VaultData::default();
         d.sessions = vec![session(1, None, "x", Protocol::Ssh, "h", 22, None, Auth::Credential { id: id(0xdead) })];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(!xml.contains("auth=") && !xml.contains("credential="), "{xml}");
     }
 
@@ -481,7 +498,7 @@ mod tests {
         let mut s = session(1, None, "n", Protocol::Ssh, "h", 22, None, Auth::None);
         s.notes = "a\u{1}b\u{7f}c\u{85}d\u{fffe}e\u{ffff}f".into();
         d.sessions = vec![s];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("notes=\"ab\u{7f}c\u{85}def\""), "{xml:?}");
     }
 
@@ -489,8 +506,61 @@ mod tests {
     fn unknown_icon_key_is_written_unchanged() {
         let mut d = VaultData::default();
         d.folders = vec![folder(1, None, "x", Some("zukunft-2030"), Some("neon"))];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("icon=\"zukunft-2030\" color=\"neon\"/>"), "{xml}");
+    }
+
+    /// `n` folders, each inside the one before (ids 1..=n).
+    fn chain(n: u32) -> VaultData {
+        let mut d = VaultData::default();
+        d.folders = (1..=n).map(|i| folder(i, (i > 1).then(|| i - 1), &format!("L{i}"), None, None)).collect();
+        d
+    }
+
+    #[test]
+    fn export_stops_at_the_depth_the_import_takes() {
+        let max = u32::try_from(MAX_DEPTH).unwrap();
+        let xml = emit(&chain(max), None).unwrap();
+        let doc = parse(xml.as_bytes()).unwrap();
+        let mut levels = 0;
+        let mut cur = doc.folders.get(1);
+        while let Some(f) = cur {
+            levels += 1;
+            cur = f.children.first();
+        }
+        assert_eq!(levels, MAX_DEPTH, "the import reads every level back");
+        assert_eq!(emit(&chain(max + 1), None), Err(TooDeep));
+        // A folder export counts from its folder.
+        assert!(emit(&chain(max + 1), Some(id(2))).is_ok());
+        assert_eq!(emit(&chain(max + 1), Some(id(1))), Err(TooDeep));
+    }
+
+    /// Anyone who can write a shared vault can nest folders thousands of levels deep; the
+    /// export must neither overflow the stack (which ends the program) nor write the tree.
+    #[test]
+    fn export_of_a_very_deep_tree_does_not_overflow_the_stack() {
+        let d = chain(5_000);
+        let r = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || emit(&d, None)).unwrap().join().unwrap();
+        assert_eq!(r, Err(TooDeep));
+    }
+
+    #[test]
+    fn export_of_a_too_deep_tree_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let mut svc = state.svc();
+        svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+        let mut parent = None;
+        let mut second = None;
+        for i in 0..=MAX_DEPTH {
+            let f = svc.folder_save(None, parent.clone(), format!("L{i}"), None, None).unwrap();
+            if i == 1 {
+                second = Some(f.clone());
+            }
+            parent = Some(f);
+        }
+        assert_eq!(svc.sessions_export_xml(None).unwrap_err().code, "import.too_deep");
+        assert!(svc.sessions_export_xml(second.as_deref()).is_ok());
     }
 
     #[test]
@@ -586,10 +656,10 @@ mod tests {
         let mut odd = session(7, Some(0xf3), "odd", Protocol::Ssh, "o.example", 2222, None, Auth::Credential { id: id(0xdead) });
         odd.notes = "l1\r\nl2\ttab <&> 'q' \"d\" \u{7f}\u{9f}".into();
         d.sessions.push(odd);
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert_eq!(describe_doc(&parse(xml.as_bytes()).unwrap()), describe_vault(&d));
         // a folder export reads back as that subtree
-        let sub = parse(emit(&sample(), Some(id(0xf1))).as_bytes()).unwrap();
+        let sub = parse(emit(&sample(), Some(id(0xf1))).unwrap().as_bytes()).unwrap();
         assert_eq!((sub.folders.len(), sub.folders[1].id, sub.folders[1].children.len()), (2, Some(id(0xf1)), 2));
     }
 
@@ -598,7 +668,7 @@ mod tests {
         let mut d = VaultData::default();
         d.folders = vec![folder(0xa, Some(0xb), "Zyklus A", None, None), folder(0xb, Some(0xa), "Zyklus B", None, None)];
         d.sessions = vec![session(1, Some(0xa), "in-a", Protocol::Ssh, "h.example", 22, None, Auth::None)];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("Zyklus A") && xml.contains("Zyklus B") && xml.contains("in-a"), "{xml}");
         let doc = parse(xml.as_bytes()).unwrap();
         fn count(f: &XFolder) -> usize {
@@ -606,7 +676,7 @@ mod tests {
         }
         assert_eq!(doc.folders.iter().map(count).sum::<usize>(), 1);
         // a subtree export stays as it was
-        assert!(!emit(&sample(), Some(id(0xf2))).contains("Kunden"));
+        assert!(!emit(&sample(), Some(id(0xf2))).unwrap().contains("Kunden"));
     }
 
     #[test]
@@ -615,7 +685,7 @@ mod tests {
         d.folders = vec![folder(0xf, None, "Ord\u{200B}ner", None, None)];
         d.sessions =
             vec![session(1, Some(0xf), "web\u{202E}01", Protocol::Ssh, " h\u{200B}ost.example ", 0, Some("ad\u{AD}min"), Auth::None)];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         assert!(xml.contains("name=\"web01\"") && xml.contains("host=\"host.example\"") && xml.contains("user=\"admin\""), "{xml}");
         assert!(xml.contains("name=\"Ordner\""), "{xml}");
         assert!(!xml.contains('\u{202E}') && !xml.contains('\u{200B}') && !xml.contains("port"), "{xml:?}");
@@ -641,7 +711,7 @@ mod tests {
         let mut d = VaultData::default();
         d.folders = vec![folder(0xf, None, "Ordner", None, None)];
         d.sessions = vec![session(1, Some(0xf), "web01", Protocol::Ssh, "h.example", 22, None, Auth::None)];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("v.rmvault");
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
@@ -670,7 +740,7 @@ mod tests {
             // a noncharacter, which the XML cannot hold at all
             session(2, Some(0xf), "\u{FFFF}", Protocol::Ssh, "h.example", 22, None, Auth::None),
         ];
-        let xml = emit(&d, None);
+        let xml = emit(&d, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
         svc.vault_create(&dir.path().join("v.rmvault"), "master").unwrap();

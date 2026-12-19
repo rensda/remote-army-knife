@@ -425,6 +425,24 @@ impl Binding {
     }
 }
 
+/// Whether `port` may be opened as a serial port on this PC. Windows: the serial port
+/// library hands a name that starts with `\` to `CreateFileW` as it is and puts `\\.\` before
+/// any other, so `\\host\share\x`, `\\?\UNC\host\..` and also `UNC\host\share` (`\\.\UNC\..`)
+/// are network paths: opening one connects to that host and logs in with the user's Windows
+/// account (NTLM). A port is a device name (`COM3`, `\\.\COM10`) without `\` or `/`.
+/// Elsewhere a port is a device file (`/dev/ttyUSB0`): any name.
+pub fn serial_port_ok(port: &str) -> bool {
+    serial_port_ok_on(port, cfg!(windows))
+}
+
+fn serial_port_ok_on(port: &str, windows: bool) -> bool {
+    if !windows {
+        return true;
+    }
+    let device = port.strip_prefix(r"\\.\").unwrap_or(port);
+    !device.is_empty() && !device.contains(['\\', '/'])
+}
+
 /// What a user sets for a session of a team vault for themselves; `None` = the vault's
 /// value applies. Nothing secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -737,9 +755,11 @@ impl Settings {
         true
     }
 
-    /// The serial port this PC uses for `session` under `scope` ([`binding_scope`]).
+    /// The serial port this PC uses for `session` under `scope` ([`binding_scope`]). A name
+    /// that is no serial port of this PC ([`serial_port_ok`]) is as good as none: the file
+    /// may have been written past `set_serial_port`.
     pub fn serial_port(&self, scope: &str, session: Uuid) -> Option<&str> {
-        self.personal.get(scope)?.get(&session.to_string())?.serial_port.as_deref()
+        self.personal.get(scope)?.get(&session.to_string())?.serial_port.as_deref().filter(|p| serial_port_ok(p))
     }
 
     /// Remember (or, empty, forget) the serial port of `session` under `scope`.
@@ -835,6 +855,32 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_serial_port_on_windows_is_a_device_name_never_a_network_path() {
+        for ok in ["COM3", "COM10", r"\\.\COM10", r"\\.\CNCA0", "/dev/x"] {
+            assert!(serial_port_ok_on(ok, false), "{ok}");
+        }
+        for ok in ["COM3", "COM10", r"\\.\COM10", r"\\.\CNCA0"] {
+            assert!(serial_port_ok_on(ok, true), "{ok}");
+        }
+        for bad in [
+            r"\\attacker.example\share\x",
+            r"\\attacker.example\share",
+            r"\attacker",
+            "//attacker.example/share/x",
+            "/dev/x",
+            r"\\?\UNC\attacker.example\share",
+            r"\\.\UNC\attacker.example\share",
+            r"\\.\GLOBALROOT\Device\Mup\attacker.example\share",
+            r"UNC\attacker.example\share",
+            "UNC/attacker.example/share",
+            r"\\.\",
+            r"\\.",
+        ] {
+            assert!(!serial_port_ok_on(bad, true), "{bad}");
+        }
+    }
 
     #[test]
     fn appearance_reads_leniently() {

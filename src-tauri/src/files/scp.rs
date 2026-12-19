@@ -14,7 +14,7 @@ use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::oneshot;
 
-use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer};
+use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::{ls, path};
 use crate::ssh::client::ClientHandler;
 
@@ -154,10 +154,16 @@ impl ScpFs {
         Ok((ChanIn { read, buf: VecDeque::new(), stderr: Vec::new(), status: None }, write))
     }
 
-    /// Run a command to completion; stdout on exit status 0, else the mapped error.
+    /// Run a command to completion; stdout on exit status 0, else the mapped error. More
+    /// than [`MAX_LIST_BYTES`] of output ends the command with [`FsError::TooMany`].
     async fn run(&self, cmd: &str) -> Result<Vec<u8>, FsError> {
-        let (mut input, _out) = self.open(cmd).await?;
-        while input.fill().await {}
+        let (mut input, out) = self.open(cmd).await?;
+        while input.fill().await {
+            if input.buf.len() > MAX_LIST_BYTES {
+                let _ = out.close().await;
+                return Err(FsError::TooMany);
+            }
+        }
         match input.status {
             Some(0) => Ok(input.buf.into()),
             _ => Err(map_failure(&input.stderr_text())),
@@ -208,6 +214,9 @@ impl RemoteFs for ScpFs {
         let mut entries = Vec::new();
         for line in text.lines() {
             if let Some(mut e) = ls::parse_ls_line(line) {
+                if entries.len() >= MAX_LIST_ENTRIES {
+                    return Err(FsError::TooMany);
+                }
                 if e.kind == EntryKind::Symlink {
                     e.link_target_kind = self.stat(&path::join(dir, &e.name)).await.ok().map(|t| t.kind);
                 }

@@ -1,18 +1,27 @@
 //! SFTP backend (`russh-sftp`). Reads and writes are pipelined by the library
 //! (16 requests of 32 KiB in flight), so latency does not throttle transfers.
 
-use async_trait::async_trait;
-use russh::ChannelMsg;
-use russh_sftp::client::error::Error as SftpError;
-use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, StatusCode};
+use std::sync::Arc;
 
-use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer};
+use async_trait::async_trait;
+use russh::client::{Handle, Msg};
+use russh::{ChannelMsg, ChannelStream};
+use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::{RawSftpSession, SftpSession};
+use russh_sftp::protocol::{FileAttributes, SftpHandle, StatusCode};
+use tokio::sync::OnceCell;
+
+use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::path;
-use crate::ssh::client::Established;
+use crate::ssh::client::{ClientHandler, Established};
 
 pub struct SftpFs {
     session: SftpSession,
+    /// Folder listings, on a second `sftp` channel opened on first use. `read_dir` of
+    /// `SftpSession` collects entries until the server says EOF, without any limit; with
+    /// the raw protocol a listing stops after [`MAX_LIST_ENTRIES`].
+    lister: OnceCell<RawSftpSession>,
+    handle: Arc<Handle<ClientHandler>>,
 }
 
 fn map_err(e: SftpError) -> FsError {
@@ -32,20 +41,63 @@ fn entry(name: String, a: &FileAttributes) -> Entry {
     Entry { name, kind, size: a.size.unwrap_or(0), modified: a.mtime.map(i64::from), mode: a.permissions, link_target_kind: None }
 }
 
+/// A channel running the `sftp` subsystem; `None` if the server refuses it.
+async fn subsystem(handle: &Handle<ClientHandler>) -> Result<Option<ChannelStream<Msg>>, FsError> {
+    let mut ch = handle.channel_open_session().await.map_err(|e| FsError::Io(e.to_string()))?;
+    ch.request_subsystem(true, "sftp").await.map_err(|e| FsError::Io(e.to_string()))?;
+    loop {
+        match ch.wait().await {
+            Some(ChannelMsg::Success) => break,
+            Some(ChannelMsg::Failure) | None => return Ok(None),
+            Some(_) => {}
+        }
+    }
+    Ok(Some(ch.into_stream()))
+}
+
+/// READDIR until EOF, without `.` and `..`. More than [`MAX_LIST_ENTRIES`] entries (or
+/// answers: an endless run of empty ones) or [`MAX_LIST_BYTES`] of names is
+/// [`FsError::TooMany`].
+async fn read_entries(raw: &RawSftpSession, handle: &SftpHandle) -> Result<Vec<(String, FileAttributes)>, FsError> {
+    let mut out = Vec::new();
+    let (mut answers, mut bytes) = (0usize, 0usize);
+    loop {
+        let name = match raw.readdir(handle.clone()).await {
+            Ok(name) => name,
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => return Ok(out),
+            Err(e) => return Err(map_err(e)),
+        };
+        answers += 1;
+        for f in name.files {
+            if f.filename == "." || f.filename == ".." {
+                continue;
+            }
+            bytes += f.filename.len();
+            out.push((f.filename, f.attrs));
+        }
+        if out.len() > MAX_LIST_ENTRIES || answers > MAX_LIST_ENTRIES || bytes > MAX_LIST_BYTES {
+            return Err(FsError::TooMany);
+        }
+    }
+}
+
 impl SftpFs {
     /// Open the `sftp` subsystem. `Ok(None)` if the server refuses it (→ SCP fallback).
     pub async fn open(est: &Established) -> Result<Option<SftpFs>, FsError> {
-        let mut ch = est.handle.channel_open_session().await.map_err(|e| FsError::Io(e.to_string()))?;
-        ch.request_subsystem(true, "sftp").await.map_err(|e| FsError::Io(e.to_string()))?;
-        loop {
-            match ch.wait().await {
-                Some(ChannelMsg::Success) => break,
-                Some(ChannelMsg::Failure) | None => return Ok(None),
-                Some(_) => {}
-            }
-        }
-        let session = SftpSession::new(ch.into_stream()).await.map_err(map_err)?;
-        Ok(Some(SftpFs { session }))
+        let Some(stream) = subsystem(&est.handle).await? else { return Ok(None) };
+        let session = SftpSession::new(stream).await.map_err(map_err)?;
+        Ok(Some(SftpFs { session, lister: OnceCell::new(), handle: est.handle.clone() }))
+    }
+
+    async fn lister(&self) -> Result<&RawSftpSession, FsError> {
+        self.lister
+            .get_or_try_init(|| async {
+                let stream = subsystem(&self.handle).await?.ok_or(FsError::Unsupported)?;
+                let raw = RawSftpSession::new(stream);
+                raw.init().await.map_err(map_err)?;
+                Ok(raw)
+            })
+            .await
     }
 
     /// A failed mkdir/rename is usually "target exists" (SFTP v3 only says "failure").
@@ -70,14 +122,13 @@ impl RemoteFs for SftpFs {
     }
 
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, FsError> {
-        let rd = self.session.read_dir(dir).await.map_err(map_err)?;
+        let raw = self.lister().await?;
+        let handle = raw.opendir(dir).await.map_err(map_err)?.handle;
+        let read = read_entries(raw, &handle).await;
+        let _ = raw.close(handle).await;
         let mut out = Vec::new();
-        for d in rd {
-            let name = d.file_name();
-            if name == "." || name == ".." {
-                continue;
-            }
-            let mut e = entry(name, &d.metadata());
+        for (name, attrs) in read? {
+            let mut e = entry(name, &attrs);
             if e.kind == EntryKind::Symlink {
                 e.link_target_kind = self.stat(&path::join(dir, &e.name)).await.ok().map(|t| t.kind);
             }
