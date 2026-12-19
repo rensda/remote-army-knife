@@ -4,7 +4,7 @@
   - Checks host keys.
   - Logs in with a password, keyboard-interactive, OpenSSH or PuTTY keys, or the SSH agent.
   - Offers legacy algorithms only when you enable them per session.
-- **SFTP file transfer**, with SCP as a fallback
+- **SFTP file transfer**, with SCP as a fallback. A folder listing shows at most 100,000 entries.
   - Browse, upload by drag & drop from Explorer/Finder, download, rename and delete.
   - Shows progress and asks what to do on conflicts.
 - **Telnet**: always marked as unencrypted. A stored password is sent only when you ask for it.

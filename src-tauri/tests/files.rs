@@ -202,6 +202,25 @@ async fn scp(vfs: &SharedVfs) -> (TestServer, Established, Arc<dyn RemoteFs>) {
     (s, est, fs)
 }
 
+/// A server whose listings never end gets an error, not all the memory, on both backends;
+/// the connection stays usable.
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_listing_is_cut_off() {
+    for sftp in [true, false] {
+        let vfs = fixture();
+        let (_s, est) = server(&vfs, sftp).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        assert_eq!(fs.list(HOME).await.unwrap().len(), 3);
+        vfs.lock().unwrap().endless_listing = true;
+        let r = tokio::time::timeout(Duration::from_secs(120), fs.list(HOME)).await.expect("listing ends");
+        assert_eq!(r.unwrap_err(), FsError::TooMany, "sftp={sftp}");
+        assert_eq!(FsError::TooMany.code(), "files.too_many");
+        vfs.lock().unwrap().endless_listing = false;
+        assert_eq!(fs.list(HOME).await.unwrap().len(), 3, "sftp={sftp}");
+        assert_eq!(fs.stat("/home/u/a.txt").await.unwrap().size, 3);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sftp_is_preferred_when_available() {
     let vfs = fixture();

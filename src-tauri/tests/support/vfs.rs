@@ -60,11 +60,19 @@ pub struct Vfs {
     pub deny: Vec<String>,
     /// Modification time given to new entries.
     pub now: i64,
+    /// A hostile server: folder listings never end (SFTP READDIR never says EOF, `ls -lan`
+    /// writes lines until the client goes away).
+    pub endless_listing: bool,
 }
 
 impl Default for Vfs {
     fn default() -> Self {
-        let mut v = Vfs { root: Node::Dir { children: BTreeMap::new(), mode: 0o755, mtime: 0 }, deny: vec![], now: 1_700_000_000 };
+        let mut v = Vfs {
+            root: Node::Dir { children: BTreeMap::new(), mode: 0o755, mtime: 0 },
+            deny: vec![],
+            now: 1_700_000_000,
+            endless_listing: false,
+        };
         v.mkdir_all(HOME);
         v
     }

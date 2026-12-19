@@ -161,6 +161,12 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
                 Err(e) => fail(&out, message("cd", p, e), 1).await,
             }
         }
+        ["ls", "-lan", "--", p] if vfs.lock().unwrap().endless_listing => {
+            let m = vfs.lock().unwrap().stat(p).expect("listed folder exists");
+            let chunk: String = (0..1000).map(|i| ls_line(&format!("f{i}"), &m, None)).collect();
+            while out.data(chunk.as_bytes()).await.is_ok() {}
+            finish(&out, 0).await;
+        }
         ["ls", flags, "--", p] => {
             let text = {
                 let v = vfs.lock().unwrap();
