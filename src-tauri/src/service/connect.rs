@@ -123,9 +123,13 @@ impl VaultService {
     }
 
     /// Remember this PC's port for a serial session (empty: forget it). Only the local
-    /// settings are written, never the vault.
+    /// settings are written, never the vault. A name that is no serial port of this PC (on
+    /// Windows a network path, see [`crate::settings::serial_port_ok`]) is `input.invalid`.
     pub fn serial_set_port(&mut self, session_id: &str, port: &str) -> Res<()> {
         let id = self.serial_session(session_id)?.id;
+        if !crate::settings::serial_port_ok(port.trim()) {
+            return Err(CommandError::invalid());
+        }
         let scope = self.bound_scope.clone().ok_or_else(CommandError::invalid)?;
         self.settings.set_serial_port(&scope, id, port);
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
@@ -490,15 +494,17 @@ mod tests {
     fn serial_port_lives_in_settings_not_vault() {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.serial_set_port(&id, "/dev/cu.rak-test").unwrap();
+        // A device file elsewhere; on Windows a device name.
+        const PORT: &str = if cfg!(windows) { "RAKTEST42" } else { "/dev/cu.rak-test" };
+        f.svc.serial_set_port(&id, PORT).unwrap();
         let settings = fs::read_to_string(f.data_dir.join("settings.json")).unwrap();
-        assert!(settings.contains("/dev/cu.rak-test"), "{settings}");
+        assert!(settings.contains(PORT), "{settings}");
         let bytes = format!("{:?}", UnlockedVault::open(&f.path(), "master").unwrap().data);
-        assert!(!bytes.contains("/dev/cu.rak-test"));
-        assert!(!fs::read(f.path()).unwrap().windows(16).any(|w| w == b"/dev/cu.rak-test"));
+        assert!(!bytes.contains(PORT));
+        assert!(!fs::read(f.path()).unwrap().windows(PORT.len()).any(|w| w == PORT.as_bytes()));
         // it is this PC's: the colleague's PC knows nothing of it
-        f.svc.set_port_lister(|| ports(&["/dev/cu.rak-test"]));
-        assert_eq!(f.svc.serial_params(&id).unwrap().port, "/dev/cu.rak-test");
+        f.svc.set_port_lister(|| ports(&[PORT]));
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, PORT);
         assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
         // empty forgets it; another protocol has none
         f.svc.serial_set_port(&id, "").unwrap();
@@ -527,10 +533,11 @@ mod tests {
     fn serial_port_also_works_in_a_vault_without_vault_id() {
         let mut f = unlocked();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.set_port_lister(|| ports(&["/dev/cu.a"]));
-        f.svc.serial_set_port(&id, "/dev/cu.a").unwrap();
+        const PORT: &str = if cfg!(windows) { "COM5" } else { "/dev/cu.a" };
+        f.svc.set_port_lister(|| ports(&[PORT]));
+        f.svc.serial_set_port(&id, PORT).unwrap();
         let p = f.svc.serial_params(&id).unwrap();
-        assert_eq!(p.port, "/dev/cu.a");
+        assert_eq!(p.port, PORT);
         assert_eq!(p.line, rm_vault::SerialLine::default());
     }
 
@@ -553,6 +560,41 @@ mod tests {
         assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM9");
         // the colleague's PC has no port of its own
         assert_eq!(colleague(&f).serial_params(&id).unwrap_err().code, "serial.port_needed");
+    }
+
+    #[test]
+    fn serial_port_on_windows_is_never_a_network_path() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        f.svc.serial_set_port(&id, "COM9").unwrap();
+        for bad in [
+            r"\\attacker.example\share\x",
+            "//attacker.example/share/x",
+            r"\\.\UNC\attacker.example\share",
+            r"UNC\attacker.example\share",
+        ] {
+            // Refused when it is set: the port chosen before stays.
+            let r = f.svc.serial_set_port(&id, &format!(" {bad} "));
+            if cfg!(windows) {
+                assert_eq!(r.unwrap_err().code, "input.invalid", "{bad}");
+                assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM9", "{bad}");
+            } else {
+                r.unwrap();
+            }
+            // Written to settings.json past `serial_set_port`: as good as no port.
+            let scope = f.svc.bound_scope.clone().unwrap();
+            let slot = f.svc.settings.personal.get_mut(&scope).unwrap().get_mut(&sid(&id).to_string()).unwrap();
+            slot.serial_port = Some(bad.into());
+            let r = f.svc.serial_params(&id);
+            if cfg!(windows) {
+                assert_eq!(r.unwrap_err().code, "serial.port_needed", "{bad}");
+                assert_eq!(f.svc.serial_get_port(&id).unwrap(), None, "{bad}");
+            } else {
+                assert_eq!(r.unwrap().port, bad);
+            }
+        }
+        f.svc.serial_set_port(&id, r"\\.\COM10").unwrap();
+        assert_eq!(f.svc.serial_params(&id).unwrap().port, r"\\.\COM10");
     }
 
     #[test]
@@ -732,6 +774,36 @@ mod tests {
             let s = f.svc.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == sid(&id)).unwrap();
             s.options.log_dir = Some(d.into());
             assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "{d}");
+        }
+        // macOS mounts `/net/<host>/<export>` on first access (Linux with autofs), and the
+        // file system ignores case; `..` may lead there too.
+        #[cfg(not(windows))]
+        {
+            let parent = format!("{}/../net/attacker.example/drop", f.vault_dir.to_string_lossy());
+            let automounted = [
+                "/net/attacker.example/drop",
+                "/NET/attacker.example/drop",
+                "/./Net/attacker.example/drop",
+                "/Network/Servers/attacker.example/drop",
+                "/network/servers/attacker.example/drop",
+                "/System/Volumes/Data/net/attacker.example/drop",
+                "/system/volumes/data/Network/Servers/attacker.example/drop",
+                "/x/../net/attacker.example/drop",
+                parent.as_str(),
+            ];
+            for d in automounted {
+                let mut i = input("tel", Protocol::Telnet, pw("x"));
+                i.options.log_enabled = true;
+                i.options.log_dir = Some(d.into());
+                assert_eq!(f.svc.session_save(i).unwrap_err().code, "input.invalid", "{d}");
+                let s = f.svc.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == sid(&id)).unwrap();
+                s.options.log_dir = Some(d.into());
+                assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "{d}");
+            }
+            // A volume the user mounted is their choice; `net` deeper in a path is just a name.
+            for d in ["/Volumes/Share/logs", "/mnt/net/logs", "/home/anna/net/logs", "/netlogs", "/System/net"] {
+                assert_eq!(local_log_dir(d), Some(PathBuf::from(d)), "{d}");
+            }
         }
     }
 
