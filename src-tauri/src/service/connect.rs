@@ -127,7 +127,9 @@ impl VaultService {
     /// Windows a network path, see [`crate::settings::serial_port_ok`]) is `input.invalid`.
     pub fn serial_set_port(&mut self, session_id: &str, port: &str) -> Res<()> {
         let id = self.serial_session(session_id)?.id;
-        if !crate::settings::serial_port_ok(port.trim()) {
+        // Empty forgets the port.
+        let port = port.trim();
+        if !port.is_empty() && !crate::settings::serial_port_ok(port) {
             return Err(CommandError::invalid());
         }
         let scope = self.bound_scope.clone().ok_or_else(CommandError::invalid)?;
@@ -573,6 +575,7 @@ mod tests {
             r"\\.\UNC\attacker.example\share",
             r"UNC\attacker.example\share",
         ] {
+            f.svc.serial_set_port(&id, "COM9").unwrap();
             // Refused when it is set: the port chosen before stays.
             let r = f.svc.serial_set_port(&id, &format!(" {bad} "));
             if cfg!(windows) {
