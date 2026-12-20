@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- RDP: the server can no longer read your clipboard while the RDP tab has no focus. A server could ask for the clipboard again at any time (a repeated "monitor ready") and got whatever text was copied since, also in other programs. Now only the text on the clipboard when the connection starts and text copied while the tab has focus are offered.
+
 ## 1.9.1 – 2026-12-19
 
 ### Security
