@@ -52,6 +52,9 @@ pub struct ClipBridge<L: LocalClipboard> {
     announced: Option<[u8; 32]>,
     /// A vault secret copied with "copy password" never leaves the machine (spec 9).
     is_secret: fn(&str) -> bool,
+    /// The server sent Monitor Ready before. Only the first one (connection setup) may read
+    /// the local clipboard; IronRDP accepts it again at any time.
+    ready_seen: bool,
 }
 
 impl<L: LocalClipboard> std::fmt::Debug for ClipBridge<L> {
@@ -75,7 +78,7 @@ impl<L: LocalClipboard> ClipBridge<L> {
     }
 
     pub fn with_secret_check(local: L, queue: ClipQueue, is_secret: fn(&str) -> bool) -> Self {
-        ClipBridge { local, queue, last: None, announced: None, is_secret }
+        ClipBridge { local, queue, last: None, announced: None, is_secret, ready_seen: false }
     }
 
     /// The local text that may be offered: not empty and not a vault secret.
@@ -134,9 +137,19 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
     /// The format list already went out with `on_request_format_list`.
     fn on_ready(&mut self) {}
 
+    /// The first Monitor Ready (connection setup) offers the current local text. A server may
+    /// send it again at any time; a repeat must not read the clipboard while the tab has no
+    /// focus, so it only repeats what was offered before (or nothing).
     fn on_request_format_list(&mut self) {
-        tracing::debug!("clipboard: server is ready (monitor ready), sending our format list");
-        self.announce(true);
+        if !self.ready_seen {
+            self.ready_seen = true;
+            tracing::debug!("clipboard: server is ready (monitor ready), sending our format list");
+            self.announce(true);
+            return;
+        }
+        tracing::debug!(announced = self.announced.is_some(), "clipboard: repeated monitor ready, repeating the last format list");
+        let formats = if self.announced.is_some() { unicode_text() } else { Vec::new() };
+        self.queue.push(ClipboardMessage::SendInitiateCopy(formats));
     }
 
     fn on_format_list_response(&mut self, ok: bool) {
@@ -346,7 +359,55 @@ mod tests {
         b.poll();
         let _ = q.take();
         b.on_request_format_list();
-        assert_eq!(q.take().len(), 1, "announced again even though unchanged");
+        assert!(
+            matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()),
+            "announced again even though unchanged"
+        );
+    }
+
+    #[test]
+    fn first_monitor_ready_offers_current_text() {
+        let (mut b, q) = bridge(Some("beim Verbinden"));
+        b.on_request_format_list();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()));
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        match q.take().as_slice() {
+            [ClipboardMessage::SendFormatData(r)] => assert_eq!(r.to_unicode_string().unwrap(), "beim Verbinden"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn repeated_monitor_ready_does_not_expose_text_copied_without_focus() {
+        let (mut b, q) = bridge(Some("eins"));
+        b.on_request_format_list();
+        let _ = q.take();
+        // copied in another app while the tab had no focus (no poll)
+        b.local_mut().text = Some("Passwort aus anderem Programm".into());
+        b.on_request_format_list();
+        assert!(
+            matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()),
+            "repeats the earlier offer, it does not announce the new text"
+        );
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+        // with focus again, the poll offers it as usual
+        b.poll();
+        assert_eq!(q.take().len(), 1);
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if !r.is_error()));
+    }
+
+    #[test]
+    fn repeated_monitor_ready_without_earlier_offer_offers_nothing() {
+        let (mut b, q) = bridge(None);
+        b.on_request_format_list();
+        let _ = q.take();
+        b.local_mut().text = Some("später kopiert".into());
+        b.on_request_format_list();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f.is_empty()));
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 }
 
