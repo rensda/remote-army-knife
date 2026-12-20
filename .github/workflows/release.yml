@@ -58,8 +58,11 @@ jobs:
             exit 1
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        # No npm cache restored from another run into a release job, also if package.json
+        # gets a packageManager field later (setup-node would then cache automatically).
         with:
           node-version: "26"
+          package-manager-cache: false
       # A real release needs a tag push (or a dispatch on a tag with dry_run off). A dry run
       # takes the version from tauri.conf.json; the guard script still compares it with
       # Cargo.toml. Anything unexpected fails here, so later jobs never see a bad value.
@@ -159,6 +162,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+          package-manager-cache: false
       - name: Install pinned tools
         shell: bash
         run: bash scripts/install-ci-tools.sh tauri-cli cargo-audit cargo-deny cargo-cyclonedx
@@ -210,6 +214,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+          package-manager-cache: false
       # The ring crate needs clang on ARM64 Windows. Later steps (bash too) see it via GITHUB_PATH.
       - name: Make clang available
         shell: pwsh
@@ -316,6 +321,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+          package-manager-cache: false
       - name: Install pinned tools
         run: bash scripts/install-ci-tools.sh tauri-cli cargo-audit cargo-deny cargo-cyclonedx
       # release-macos.sh runs npm ci and npm run check itself, and refuses a dirty tree.
@@ -365,6 +371,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+          package-manager-cache: false
       - name: Install the system libraries
         run: bash scripts/install-linux-deps.sh
       - name: Install pinned tools
@@ -561,6 +568,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows

@@ -162,7 +162,9 @@ export function checkWorkflow(text, file) {
   return [...new Set(out)];
 }
 
-const UNTRUSTED_TRIGGER = /^(workflow_run|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment):/;
+// As a key (`issue_comment:`) or as a list item under `on:` (`- issue_comment`).
+const UNTRUSTED_TRIGGER =
+  /^(?:- +)?(workflow_run|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment)(:|$)/;
 
 /**
  * Lines where a `${{ }}` expression is part of a `run:` or `script:` value (inline or in a
