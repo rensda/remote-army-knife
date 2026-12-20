@@ -97,7 +97,11 @@ const tests = {
       "discussion_comment",
     ]) {
       assert.ok(rules(COMPLIANT.replace("  push:", `  ${trigger}:\n  push:`)).includes("untrusted-trigger"), trigger);
+      // the list form of `on:` (`on:` followed by `- push`, `- issue_comment`)
+      const list = COMPLIANT.replace("  push:\n    branches:\n      - main\n", `  - push\n  - ${trigger}\n`);
+      assert.ok(rules(list).includes("untrusted-trigger"), `${trigger} (list)`);
     }
+    assert.deepEqual(rules(COMPLIANT.replace("  push:\n    branches:\n      - main\n", "  - push\n  - pull_request\n")), []);
     // a job or step that merely has such a name is fine
     assert.deepEqual(rules(COMPLIANT.replace("  build:", "  issue_comment:")), []);
   },
