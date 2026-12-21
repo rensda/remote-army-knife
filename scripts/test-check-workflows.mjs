@@ -235,6 +235,49 @@ const tests = {
     );
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
+  workflow_policy_global_grammar_rejects_multi_line_values() {
+    // Only a block scalar may span lines: the rest of a multi-line plain or quoted value would
+    // otherwise be read as list items, keys or comments by the line-based rules.
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    const bad = (t, rule, why) => assert.ok(rules(t).includes(rule), why);
+    bad(withLine("      - run: echo\n          - ${{ github.event.issue.title }}"), "multi-line-plain-value", "plain");
+    bad(withLine("      - name: x\n        run: echo\n          ${{ github.event.issue.title }}"), "multi-line-plain-value", "key");
+    bad(withLine("      - run: echo\n          # ${{ github.event.issue.title }}"), "multi-line-plain-value", "comment");
+    bad(withLine('      - run: "echo hi;\n          x: ${{ github.event.issue.title }}"'), "multi-line-quoted-value", '"');
+    bad(withLine("      - run: 'echo hi;\n          x: ${{ github.event.issue.title }}'"), "multi-line-quoted-value", "'");
+    bad(
+      withLine('      - run: "echo hi;\n          # ${{ github.event.head_commit.message }}"'),
+      "multi-line-quoted-value",
+      "quoted comment",
+    );
+    bad(withLine('      - run: "echo \\"hi\\"'), "multi-line-quoted-value", "escaped closing quote");
+    bad(withLine("      - run: 'it''s"), "multi-line-quoted-value", "doubled closing quote");
+    bad(withLine('      - run: "a" b'), "multi-line-quoted-value", "text after the quote");
+    bad(withLine('      - "a'), "multi-line-quoted-value", "list item");
+    // a quoted value spread over lines can hide persist-credentials from the checkout check
+    const hidden = COMPLIANT.replace(
+      "          persist-credentials: false\n",
+      "          ref: 'main\n          persist-credentials: false\n          x: y'\n",
+    );
+    assert.ok(rules(hidden).includes("multi-line-quoted-value"));
+    assert.ok(!checkWorkflow(hidden, "ci.yml").some((v) => v.endsWith("unsupported-format")));
+  },
+  workflow_policy_global_grammar_allows_single_line_quoted_values() {
+    const t = COMPLIANT.replace(
+      "      - run: echo hi",
+      [
+        '      - run: "echo hi"',
+        '      - run: "a #b" # c',
+        '      - run: "say \\"hi\\""',
+        "      - run: 'it''s'",
+        "      - run: echo 'a",
+        "        env:",
+        '          A: "x"',
+        "          B: 'y'",
+      ].join("\n"),
+    );
+    assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
+  },
   workflow_policy_allows_only_printable_ascii_and_lf() {
     const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
     for (const [label, ch] of [
