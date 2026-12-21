@@ -33,7 +33,8 @@ The workflows (in `.github/workflows/`):
 - `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. `sspi`,
   `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
-  commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML.
+  commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML and may only run
+  on `push`, `pull_request`, `workflow_dispatch` and `schedule`.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).

@@ -50,6 +50,7 @@ export function checkWorkflow(text, file) {
   if (grammar.length) return grammar;
 
   let section = ""; // current top-level key
+  let triggerIndent = -1; // indent of the trigger names under `on:`
   let job = null; // current job id under `jobs:`
   let firstJobLine = true;
   let jobKeyIndent = -1; // indent of the keys directly under the current job id
@@ -68,6 +69,7 @@ export function checkWorkflow(text, file) {
 
     if (ind === 0) {
       section = body.replace(/:.*$/, "");
+      triggerIndent = -1;
       job = null;
       permIndent = -1;
       firstJobLine = true;
@@ -120,9 +122,18 @@ export function checkWorkflow(text, file) {
     }
 
     if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
-    // Other triggers that run with the base repository's token and secrets on input that
-    // anyone who can comment, review or open a pull request controls.
-    if (section === "on" && UNTRUSTED_TRIGGER.test(body)) add(i, "untrusted-trigger");
+    // Triggers are an allowlist of the events the workflows use. Others (issue_comment,
+    // workflow_run, issues, release, repository_dispatch ...) can start runs on events or input
+    // from outside the repository; adding one is a deliberate change to ALLOWED_TRIGGERS.
+    if (section === "on" && ind > 0) {
+      if (triggerIndent < 0) triggerIndent = ind;
+      if (ind < triggerIndent) add(i, "unsupported-format");
+      else if (ind === triggerIndent) {
+        // as a key (`push:`) or as a list item (`- push`); a quoted name is refused too
+        const trigger = body.replace(/^- +/, "").replace(/:.*$/, "");
+        if (trigger !== "pull_request_target" && !ALLOWED_TRIGGERS.has(trigger)) add(i, "trigger-not-allowed");
+      }
+    }
 
     // A job container or service image is pulled by tag at run time, outside the pinned
     // runner image and the SHA-pinned actions.
@@ -162,9 +173,8 @@ export function checkWorkflow(text, file) {
   return [...new Set(out)];
 }
 
-// As a key (`issue_comment:`) or as a list item under `on:` (`- issue_comment`).
-const UNTRUSTED_TRIGGER =
-  /^(?:- +)?(workflow_run|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment)(:|$)/;
+/** The only events a workflow may run on (`on:` keys or list items). */
+const ALLOWED_TRIGGERS = new Set(["push", "pull_request", "workflow_dispatch", "schedule"]);
 
 /**
  * Lines where a `${{ }}` expression is part of a `run:` or `script:` value (inline or in a
