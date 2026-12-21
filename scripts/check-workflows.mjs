@@ -46,10 +46,11 @@ export function checkWorkflow(text, file) {
   const add = (i, rule) => out.push(`${file}:${i + 1}: ${rule}`);
 
   // Global grammar first: a file the reader cannot fully understand gets no further checks.
-  const grammar = grammarViolations(lines).map((i) => `${file}:${i + 1}: unsupported-format`);
+  const grammar = grammarViolations(lines).map(([i, rule]) => `${file}:${i + 1}: ${rule}`);
   if (grammar.length) return grammar;
 
   let section = ""; // current top-level key
+  let triggerIndent = -1; // indent of the trigger names under `on:`
   let job = null; // current job id under `jobs:`
   let firstJobLine = true;
   let jobKeyIndent = -1; // indent of the keys directly under the current job id
@@ -68,6 +69,7 @@ export function checkWorkflow(text, file) {
 
     if (ind === 0) {
       section = body.replace(/:.*$/, "");
+      triggerIndent = -1;
       job = null;
       permIndent = -1;
       firstJobLine = true;
@@ -120,9 +122,18 @@ export function checkWorkflow(text, file) {
     }
 
     if (/\bpull_request_target\b/.test(body)) add(i, "pull-request-target");
-    // Other triggers that run with the base repository's token and secrets on input that
-    // anyone who can comment, review or open a pull request controls.
-    if (section === "on" && UNTRUSTED_TRIGGER.test(body)) add(i, "untrusted-trigger");
+    // Triggers are an allowlist of the events the workflows use. Others (issue_comment,
+    // workflow_run, issues, release, repository_dispatch ...) can start runs on events or input
+    // from outside the repository; adding one is a deliberate change to ALLOWED_TRIGGERS.
+    if (section === "on" && ind > 0) {
+      if (triggerIndent < 0) triggerIndent = ind;
+      if (ind < triggerIndent) add(i, "unsupported-format");
+      else if (ind === triggerIndent) {
+        // as a key (`push:`) or as a list item (`- push`); a quoted name is refused too
+        const trigger = body.replace(/^- +/, "").replace(/:.*$/, "");
+        if (trigger !== "pull_request_target" && !ALLOWED_TRIGGERS.has(trigger)) add(i, "trigger-not-allowed");
+      }
+    }
 
     // A job container or service image is pulled by tag at run time, outside the pinned
     // runner image and the SHA-pinned actions.
@@ -162,9 +173,8 @@ export function checkWorkflow(text, file) {
   return [...new Set(out)];
 }
 
-// As a key (`issue_comment:`) or as a list item under `on:` (`- issue_comment`).
-const UNTRUSTED_TRIGGER =
-  /^(?:- +)?(workflow_run|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment)(:|$)/;
+/** The only events a workflow may run on (`on:` keys or list items). */
+const ALLOWED_TRIGGERS = new Set(["push", "pull_request", "workflow_dispatch", "schedule"]);
 
 /**
  * Lines where a `${{ }}` expression is part of a `run:` or `script:` value (inline or in a
@@ -212,15 +222,21 @@ const BLOCK_SCALAR = /^[|>][+-]?[0-9]?[+-]?$/;
  * Strict grammar: every line is a plain `key: value`, a plain list item, a blank/comment line or
  * the body of a block scalar. Quoted or spaced keys, flow values (`{` `[`), anchors, aliases,
  * tags, merge keys, documents, tabs and unknown top-level keys are rejected.
- * @returns {number[]} indexes of offending lines
+ * A value spans exactly one line unless it is a block scalar (`|`, `>`): a quoted value closes
+ * on its own line (`multi-line-quoted-value`), and the line after an inline value, comment lines
+ * included, is not indented deeper than its key (`multi-line-plain-value`). Otherwise the
+ * line-based rules would read the rest of a multi-line scalar as keys, list items or comments.
+ * @returns {[number, string][]} indexes of offending lines with their rule
  */
 function grammarViolations(lines) {
   const bad = [];
+  const fail = (i, rule = "unsupported-format") => bad.push([i, rule]);
   let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
+  let valueCol = -1; // after an inline value: the next line must not be indented deeper than this
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     if (raw.includes("\t")) {
-      bad.push(i);
+      fail(i);
       continue;
     }
     if (raw.trim() === "") continue;
@@ -228,27 +244,53 @@ function grammarViolations(lines) {
       if (indentOf(raw) > scalarCol) continue;
       scalarCol = -1;
     }
+    if (valueCol >= 0 && indentOf(raw) > valueCol) fail(i, "multi-line-plain-value");
+    valueCol = -1;
     if (raw.trim().startsWith("#")) continue;
     const line = stripComment(raw);
     const m = KEY_LINE.exec(line);
     if (m) {
       const col = m[1].length + (m[2] ? 2 : 0);
       const value = (m[4] ?? "").trim();
-      if (/^[{[&*!]/.test(value)) bad.push(i);
-      else if (col === 0 && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) bad.push(i);
+      if (/^[{[&*!]/.test(value)) fail(i);
+      else if (col === 0 && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) fail(i);
       else if (BLOCK_SCALAR.test(value)) scalarCol = col;
+      else if (value) {
+        // the raw line, not the comment-stripped one: ` #` inside a quoted value is no comment
+        if (!quotedValueEndsOnLine(raw.slice(col + m[3].length + 1))) fail(i, "multi-line-quoted-value");
+        else valueCol = col;
+      }
       continue;
     }
     // plain list item: `- scalar`
     const item = /^( *)- +(\S.*)$/.exec(line);
     if (item && item[1].length > 0) {
       const rest = item[2];
-      if (/^[{[&*!]/.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) bad.push(i);
+      if (/^[{[&*!]/.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) fail(i);
+      else if (!quotedValueEndsOnLine(raw.slice(item[1].length + 1))) fail(i, "multi-line-quoted-value");
+      else valueCol = item[1].length;
       continue;
     }
-    bad.push(i);
+    fail(i);
   }
   return bad;
+}
+
+/**
+ * A value that starts with a quote must close with the same quote on the same line, followed
+ * by nothing but spaces or a ` #` comment. Escapes: `\"` in double quotes, `''` in single quotes.
+ * Unquoted values pass.
+ */
+function quotedValueEndsOnLine(text) {
+  const v = text.trim();
+  const q = v[0];
+  if (q !== '"' && q !== "'") return true;
+  for (let k = 1; k < v.length; k++) {
+    if (q === '"' && v[k] === "\\") k++;
+    else if (v[k] === q && q === "'" && v[k + 1] === "'") k++;
+    else if (v[k] === q) return /^(\s+#.*)?$/.test(v.slice(k + 1));
+  }
+  return false;
 }
 
 /** Does the step containing line `at` have `persist-credentials: false` directly under its `with:`? */

@@ -68,7 +68,8 @@ test(telnet): wait for the server in quiet_server_still_works
 - **Secrets:** the vault is the only place where secrets are stored. Never log, print or write a
   password, key or passphrase anywhere else; `src-tauri/tests/secrets_on_disk.rs` checks this.
 - **Workflows:** files in `.github/workflows/` pin actions to full commit SHAs, ask for the least
-  permissions and are plain ASCII block YAML (`npm run check:workflows`).
+  permissions, run only on `push`, `pull_request`, `workflow_dispatch` and `schedule`, and are
+  plain ASCII block YAML (`npm run check:workflows`).
 - **Dependencies:** Dependabot proposes updates; they are merged by hand. `sspi`, `picky` and
   `winscard` are patched copies in `third_party/patched/`.
 

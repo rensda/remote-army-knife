@@ -87,22 +87,47 @@ const tests = {
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
   },
-  workflow_policy_rejects_untrusted_triggers() {
+  workflow_policy_allows_only_listed_triggers() {
+    const list = (...triggers) => COMPLIANT.replace("  push:\n    branches:\n      - main\n", triggers.map((t) => `  - ${t}\n`).join(""));
     for (const trigger of [
-      "workflow_run",
+      "issues",
       "issue_comment",
+      "workflow_run",
       "pull_request_review",
       "pull_request_review_comment",
       "discussion",
       "discussion_comment",
+      "watch",
+      "fork",
+      "label",
+      "status",
+      "check_run",
+      "check_suite",
+      "deployment_status",
+      "release",
+      "repository_dispatch",
+      "merge_group",
     ]) {
-      assert.ok(rules(COMPLIANT.replace("  push:", `  ${trigger}:\n  push:`)).includes("untrusted-trigger"), trigger);
-      // the list form of `on:` (`on:` followed by `- push`, `- issue_comment`)
-      const list = COMPLIANT.replace("  push:\n    branches:\n      - main\n", `  - push\n  - ${trigger}\n`);
-      assert.ok(rules(list).includes("untrusted-trigger"), `${trigger} (list)`);
+      assert.deepEqual(rules(COMPLIANT.replace("  push:", `  ${trigger}:\n  push:`)), ["trigger-not-allowed"], trigger);
+      // the list form of `on:` (`on:` followed by `- push`, `- issues`)
+      assert.deepEqual(rules(list("push", trigger)), ["trigger-not-allowed"], `${trigger} (list)`);
     }
-    assert.deepEqual(rules(COMPLIANT.replace("  push:\n    branches:\n      - main\n", "  - push\n  - pull_request\n")), []);
-    // a job or step that merely has such a name is fine
+    // the scalar and flow forms of `on:` are refused by the grammar
+    assert.ok(rules(COMPLIANT.replace("on:\n  push:\n    branches:\n      - main\n", "on: issues\n")).includes("unsupported-format"));
+    assert.ok(
+      rules(COMPLIANT.replace("on:\n  push:\n    branches:\n      - main\n", "on: [push, issues]\n")).includes("unsupported-format"),
+    );
+    // a quoted trigger name or one that sits outside the trigger column is refused too
+    assert.ok(rules(list('"push"')).includes("trigger-not-allowed"));
+    assert.ok(rules(COMPLIANT.replace("on:\n  push:", "on:\n    push:\n  issues:")).includes("unsupported-format"));
+    // pull_request_target keeps its own rule
+    assert.deepEqual(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")), ["pull-request-target"]);
+    for (const ok of ["pull_request", "workflow_dispatch", "schedule"]) {
+      assert.deepEqual(rules(COMPLIANT.replace("  push:", `  ${ok}:\n  push:`)), [], ok);
+      assert.deepEqual(rules(list("push", ok)), [], `${ok} (list)`);
+    }
+    // keys below a trigger and a job or step that merely has a trigger's name are fine
+    assert.deepEqual(rules(COMPLIANT.replace("      - main\n", "      - main\n    tags:\n      - issues\n")), []);
     assert.deepEqual(rules(COMPLIANT.replace("  build:", "  issue_comment:")), []);
   },
   workflow_policy_rejects_expressions_in_scripts() {
@@ -232,6 +257,49 @@ const tests = {
     const t = COMPLIANT.replace(
       "      - run: echo hi",
       '      - run: |\n          "x": [y] &z\n          {a}\n      - run: echo "q"\n        env:\n          V: "a: b"',
+    );
+    assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
+  },
+  workflow_policy_global_grammar_rejects_multi_line_values() {
+    // Only a block scalar may span lines: the rest of a multi-line plain or quoted value would
+    // otherwise be read as list items, keys or comments by the line-based rules.
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    const bad = (t, rule, why) => assert.ok(rules(t).includes(rule), why);
+    bad(withLine("      - run: echo\n          - ${{ github.event.issue.title }}"), "multi-line-plain-value", "plain");
+    bad(withLine("      - name: x\n        run: echo\n          ${{ github.event.issue.title }}"), "multi-line-plain-value", "key");
+    bad(withLine("      - run: echo\n          # ${{ github.event.issue.title }}"), "multi-line-plain-value", "comment");
+    bad(withLine('      - run: "echo hi;\n          x: ${{ github.event.issue.title }}"'), "multi-line-quoted-value", '"');
+    bad(withLine("      - run: 'echo hi;\n          x: ${{ github.event.issue.title }}'"), "multi-line-quoted-value", "'");
+    bad(
+      withLine('      - run: "echo hi;\n          # ${{ github.event.head_commit.message }}"'),
+      "multi-line-quoted-value",
+      "quoted comment",
+    );
+    bad(withLine('      - run: "echo \\"hi\\"'), "multi-line-quoted-value", "escaped closing quote");
+    bad(withLine("      - run: 'it''s"), "multi-line-quoted-value", "doubled closing quote");
+    bad(withLine('      - run: "a" b'), "multi-line-quoted-value", "text after the quote");
+    bad(withLine('      - "a'), "multi-line-quoted-value", "list item");
+    // a quoted value spread over lines can hide persist-credentials from the checkout check
+    const hidden = COMPLIANT.replace(
+      "          persist-credentials: false\n",
+      "          ref: 'main\n          persist-credentials: false\n          x: y'\n",
+    );
+    assert.ok(rules(hidden).includes("multi-line-quoted-value"));
+    assert.ok(!checkWorkflow(hidden, "ci.yml").some((v) => v.endsWith("unsupported-format")));
+  },
+  workflow_policy_global_grammar_allows_single_line_quoted_values() {
+    const t = COMPLIANT.replace(
+      "      - run: echo hi",
+      [
+        '      - run: "echo hi"',
+        '      - run: "a #b" # c',
+        '      - run: "say \\"hi\\""',
+        "      - run: 'it''s'",
+        "      - run: echo 'a",
+        "        env:",
+        '          A: "x"',
+        "          B: 'y'",
+      ].join("\n"),
     );
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
   },
