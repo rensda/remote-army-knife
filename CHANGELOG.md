@@ -11,6 +11,7 @@
 - A password copied from the vault is cleared from the clipboard even if another program holds the clipboard at that moment: RAK tries again for up to a second, and until it is gone never offers it to an RDP or VNC server.
 - File tab: with several RAK windows open, files dropped on one window could be uploaded by a file tab in another window, to a different server. A drop now belongs to its window.
 - SSH login prompts: a prompt from the server now waits while another dialog is open. Before, it could take the keyboard while you typed a password there. The heading names the connection, and the server's own texts are marked as such, filtered and limited in length.
+- VNC over SSH: if the host, port or user of the jump session changes, for example through an import, RAK asks before it uses the stored VNC password. After this update RAK asks once for each VNC session that uses a jump session and a stored password.
 
 ## 1.9.2 – 2026-12-20
 

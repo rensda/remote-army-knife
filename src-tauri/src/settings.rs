@@ -391,6 +391,18 @@ pub enum SecretSource {
     None,
 }
 
+/// Where the SSH session that a VNC session tunnels through logs in (M5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Jump {
+    /// [`crate::hostkeys::normalize_host`].
+    pub host: String,
+    pub port: u16,
+    /// The user name it logs in with: a central entry's own, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
 /// A session's target as this PC confirmed it (M5): its stored secret goes nowhere else.
 /// Nothing secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +422,11 @@ pub struct Binding {
     /// VNC: the SSH session it tunnels through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<Uuid>,
+    /// VNC: where the session `tunnel` logs in: `localhost:5900` through another jump host is
+    /// another target. `None` with a `tunnel` (a binding written before it was recorded)
+    /// matches no existing tunnel session: that session asks once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<Jump>,
     /// The SSH host key or RDP certificate (SHA-256) this PC last trusted at this target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
@@ -420,8 +437,8 @@ impl Binding {
     /// without a protocol (written before it was recorded) is the same as none.
     pub fn same_target(&self, other: &Binding) -> bool {
         self.protocol.is_some()
-            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel)
-                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel)
+            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel, &self.jump)
+                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel, &other.jump)
     }
 }
 
@@ -1348,6 +1365,7 @@ mod tests {
             username: Some("admin".into()),
             secret: SecretSource::Credential(Uuid::from_u128(7)),
             tunnel: None,
+            jump: None,
             fingerprint: Some("SHA256:a".into()),
         }
     }
@@ -1425,6 +1443,32 @@ mod tests {
         assert_eq!(old.protocol, None);
         let now = Binding { protocol: Some(Protocol::Ssh), ..old.clone() };
         assert!(!old.same_target(&now) && !now.same_target(old) && !old.same_target(old));
+    }
+
+    #[test]
+    fn a_vnc_binding_from_before_the_jump_was_recorded_reads_and_matches_no_tunnel() {
+        let tunnel = Uuid::from_u128(9);
+        // As RAK 1.9.2 wrote it.
+        let json = serde_json::json!({
+            "host": "localhost", "port": 5900, "protocol": "vnc", "secret": "own", "tunnel": tunnel, "fingerprint": null,
+        });
+        let old: Binding = serde_json::from_value(json).unwrap();
+        assert_eq!((old.tunnel, &old.jump), (Some(tunnel), &None));
+        let jump = Jump { host: "jump.example".into(), port: 22, username: Some("admin".into()) };
+        let now = Binding { jump: Some(jump.clone()), ..old.clone() };
+        assert!(!old.same_target(&now) && !now.same_target(&old), "asks once");
+        assert!(now.same_target(&now));
+        for other in [
+            Jump { host: "evil.example".into(), ..jump.clone() },
+            Jump { port: 2222, ..jump.clone() },
+            Jump { username: None, ..jump.clone() },
+        ] {
+            assert!(!now.same_target(&Binding { jump: Some(other), ..now.clone() }));
+        }
+        // Written without a tunnel, it is the file RAK 1.9.2 writes: no new field.
+        let direct = Binding { tunnel: None, ..old };
+        assert!(serde_json::to_value(&direct).unwrap().get("jump").is_none());
+        assert_eq!(serde_json::from_value::<Binding>(serde_json::to_value(&now).unwrap()).unwrap(), now);
     }
 
     #[test]

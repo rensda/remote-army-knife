@@ -17,7 +17,7 @@ use crate::audit_cmd;
 use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
-use crate::settings::{binding_scope, canonical_path, mark_key, Binding, PersonalSession, SecretSource, Settings};
+use crate::settings::{binding_scope, canonical_path, mark_key, Binding, Jump, PersonalSession, SecretSource, Settings};
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
 use crate::text::clean_name;
@@ -533,7 +533,8 @@ fn non_empty(s: &Option<Secret>) -> bool {
 /// differ by spelling alone: port and protocol are a number and an enum the editor sends back
 /// as `session_get` gave them; the source of the secret follows the stored auth, which
 /// `build_auth` keeps for an untouched form (and an entry id that does not exist is refused);
-/// the tunnel is a session id, sent back as given (one that is not an SSH session is refused);
+/// the tunnel is a session id, sent back as given (one that is not an SSH session is refused),
+/// and its jump is read from the same vault on both sides;
 /// the fingerprint is not part of [`Binding::same_target`].
 fn comparable(b: &Binding) -> Binding {
     Binding {

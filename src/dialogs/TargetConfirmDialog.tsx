@@ -8,11 +8,13 @@ import { dialogText, hostText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
 /**
- * `admin@10.0.0.5:22 (SSH, Eintrag „Domain-Admin“, über Tunnel „Jump“)`: the core sends data, not
- * words. The host is shown in full (its end tells where the password goes), other names capped.
+ * `localhost:5900 (VNC, Eintrag „Domain-Admin“, über Tunnel „Jump“ = admin@10.0.0.5:22)`: the core
+ * sends data, not words. A host is shown in full (its end tells where the password goes), other names capped.
  */
 export function describeTarget(t: TFunction, d: TargetDto): string {
-  const where = `${d.username ? `${dialogText(d.username)}@` : ""}${hostText(d.host)}:${d.port}`;
+  const address = (a: { host: string; port: number; username?: string | null }) =>
+    `${a.username ? `${dialogText(a.username)}@` : ""}${hostText(a.host)}:${a.port}`;
+  const where = address(d);
   const parts: string[] = [];
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
@@ -22,7 +24,10 @@ export function describeTarget(t: TFunction, d: TargetDto): string {
         ? t("targetConfirm.secret_credential", { name: dialogText(d.secretName) })
         : t("targetConfirm.secret_credential_unnamed"),
     );
-  if (d.tunnelName) parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }));
+  if (d.tunnelName) {
+    const at = d.tunnelTarget ? ` = ${address(d.tunnelTarget)}` : "";
+    parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }) + at);
+  }
   return parts.length ? `${where} (${parts.join(", ")})` : where;
 }
 

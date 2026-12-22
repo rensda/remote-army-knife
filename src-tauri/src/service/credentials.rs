@@ -111,7 +111,7 @@ impl VaultService {
         // M5: another user name in the entry is another target of the sessions using it; those
         // this PC may send to now stay confirmed with this own change.
         let users = self.vault()?.data.sessions.iter().filter(|s| matches!(s.auth, Auth::Credential { id: c } if c == entry.id));
-        let keep = self.sendable(users.map(|s| s.id).collect::<Vec<_>>());
+        let keep = self.sendable(self.with_tunnelled(users.map(|s| s.id)));
         let before = self.snapshot()?;
         let list = &mut self.vault_mut()?.data.credentials;
         match list.iter_mut().find(|c| c.id == entry.id) {

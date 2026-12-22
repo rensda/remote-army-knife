@@ -233,7 +233,7 @@ pub(super) fn question<T>(r: Res<T>) -> TargetChange {
     *e.target.expect("by, old, new, token")
 }
 
-/// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel`.
+/// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel [user@host:port]`.
 pub(super) fn shown(t: &TargetDto) -> String {
     let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
     let mut s = match &t.username {
@@ -245,6 +245,9 @@ pub(super) fn shown(t: &TargetDto) -> String {
     }
     if let Some(n) = &t.tunnel_name {
         s.push_str(&format!(" via {n}"));
+    }
+    if let Some(j) = &t.tunnel_target {
+        s.push_str(&format!(" [{}@{}:{}]", j.username.as_deref().unwrap_or(""), j.host, j.port));
     }
     s
 }

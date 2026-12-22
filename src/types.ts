@@ -420,6 +420,8 @@ export interface TargetDto {
   secretKind: "own" | "credential" | "none";
   secretName: string | null;
   tunnelName: string | null;
+  /** Where the tunnel's SSH session logs in; null or absent: no tunnel, or not recorded yet. */
+  tunnelTarget?: { host: string; port: number; username?: string } | null;
 }
 
 /** Payload of `session.target_unconfirmed`. `old`: null for a session this PC never confirmed. */
