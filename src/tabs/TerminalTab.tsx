@@ -4,7 +4,6 @@ import { Channel } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
@@ -21,7 +20,7 @@ import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
-import { activateLink } from "./terminal/links";
+import { activateLink, plainLinksAddon } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
@@ -360,7 +359,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       cursorBlink: true,
       allowProposedApi: false,
       // OSC 8 hyperlinks from the server: their target is their own, whatever text they show,
-      // so the core always asks first (natively). Plain-text links below open at once.
+      // so the core always asks first (natively). Plain-text links below open at once unless
+      // part of their text is hidden.
       linkHandler: {
         activate: (event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal_osc8", u).catch(() => {})),
         allowNonHttpProtocols: false,
@@ -371,7 +371,8 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.loadAddon(fa);
     tm.loadAddon(sa);
     // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
-    tm.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal", u).catch(() => {}))));
+    // A plain link with concealed or background-coloured text goes as "terminal_osc8": asks first.
+    tm.loadAddon(plainLinksAddon(tm, (kind, u) => api.linkOpen(kind, u).catch(() => {})));
     tm.open(host.current);
     // The web view's own paste (Shift+Insert, middle click on Linux, Edit menu) fires a paste
     // event that xterm would send raw. Catch it first (capture phase) and take the safe path.

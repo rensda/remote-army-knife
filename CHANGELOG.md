@@ -13,6 +13,7 @@
 - SSH login prompts: a prompt from the server now waits while another dialog is open. Before, it could take the keyboard while you typed a password there. The heading names the connection, and the server's own texts are marked as such, filtered and limited in length.
 - VNC over SSH: if the host, port or user of the jump session changes, for example through an import, RAK asks before it uses the stored VNC password. After this update RAK asks once for each VNC session that uses a jump session and a stored password.
 - macOS: another user account on the same Mac could keep RAK from starting. Starting a second copy by hand (`open -n`) now shows the "already running" message instead of bringing the first window to the front.
+- Terminal: a plain link in the text whose address is partly hidden (concealed text, or text in about the colour of its background) now asks first and shows the real address, like an OSC 8 link. Links shown in full still open at once.
 
 ## 1.9.2 – 2026-12-20
 

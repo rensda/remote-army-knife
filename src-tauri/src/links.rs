@@ -14,7 +14,8 @@ type Res<T> = Result<T, CommandError>;
 pub enum LinkKind {
     Support,
     FeatureRequest,
-    /// A URL the terminal found in its text: opened at once.
+    /// A URL the terminal found in its text and shows in full: opened at once. If part of it is
+    /// hidden (concealed, or in about its background colour), the page sends `TerminalOsc8`.
     Terminal,
     /// An OSC 8 hyperlink from the server: its target is its own, whatever text it shows (the
     /// server can also hide text in its own colours), so it is always asked about first.
