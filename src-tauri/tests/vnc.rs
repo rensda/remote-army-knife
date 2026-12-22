@@ -589,3 +589,60 @@ async fn closing_stops_reading_so_late_server_clipboard_is_ignored() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(clip.sets.lock().unwrap().is_empty(), "the closed session must not touch the clipboard");
 }
+
+/// RFB 3.8 server without a password that sends `payload` over and over after the handshake.
+async fn flood_server(payload: Vec<u8>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 12];
+        s.write_all(b"RFB 003.008\n").await.unwrap();
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&[1, 1]).await.unwrap();
+        s.read_exact(&mut buf[..1]).await.unwrap();
+        s.write_all(&[0; 4]).await.unwrap();
+        s.read_exact(&mut buf[..1]).await.unwrap();
+        s.write_all(&[0, 64, 0, 48, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let (mut rd, mut wr) = s.into_split();
+        tokio::spawn(async move { while matches!(rd.read(&mut [0u8; 4096]).await, Ok(n) if n > 0) {} });
+        while wr.write_all(&payload).await.is_ok() {}
+    });
+    port
+}
+
+/// Every message to the UI waits in an unbounded queue of the main thread: a server must not
+/// be able to queue more than the flow control allows while the UI has not caught up.
+#[tokio::test(flavor = "multi_thread")]
+async fn message_floods_are_bounded_while_the_ui_is_behind() {
+    let rect = |w: u8, enc: i32, data: &[u8]| [&[0, 0, 0, 0, 0, w, 0, 1][..], &enc.to_be_bytes(), data].concat();
+    let update = |rects: Vec<u8>, n: u16| [&[0, 0][..], &n.to_be_bytes(), &rects].concat();
+    let sizes = [rect(1, -223, &[]), rect(2, -223, &[])].concat();
+    for (what, payload) in [
+        ("bell", vec![2u8; 4096]),
+        ("desktop size", update(sizes.repeat(100), 200)),
+        ("1x1 pixels", update(rect(1, 0, &[1, 2, 3, 0]).repeat(200), 200)),
+    ] {
+        let p = params(flood_server(payload).await, None);
+        let (h, _) = connect(tcp_factory("127.0.0.1".into(), p.port), &p, &Ui::default()).await.expect("connect");
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (c1, c2) = (count.clone(), count.clone());
+        let add = |c: &std::sync::atomic::AtomicUsize| c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let conn = run(
+            h,
+            Box::new(move |_| {
+                add(&c1);
+            }),
+            Arc::new(move |_| {
+                add(&c2);
+            }),
+            VncOpts { view_only: false, clipboard: None, frame_high_water: 32 << 20 },
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        remote_manager_lib::ssh::manager::Closeable::close(&conn);
+        let n = count.load(std::sync::atomic::Ordering::SeqCst);
+        // Each size packet comes with one event.
+        assert!(n <= 2 * remote_manager_lib::flow::MAX_MESSAGES + 8, "{what}: {n} messages without an acknowledgement");
+    }
+}

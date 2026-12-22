@@ -25,6 +25,8 @@ struct TestUi {
     host_key_delay: Duration,
     requests: Mutex<Vec<(String, u8, bool)>>,
     output: Mutex<Vec<u8>>,
+    /// Calls of `output`: each is one message to the UI.
+    chunks: Mutex<usize>,
     closed: Mutex<Option<DisconnectReason>>,
     trusted: Mutex<Vec<String>>,
     saved_password: Mutex<Option<String>>,
@@ -67,6 +69,7 @@ impl SshUi for TestUi {
         }
     }
     fn output(&self, utf8: Vec<u8>) {
+        *self.chunks.lock().unwrap() += 1;
         self.output.lock().unwrap().extend_from_slice(&utf8);
     }
     fn closed(&self, reason: DisconnectReason) {
@@ -394,6 +397,25 @@ async fn output_pauses_without_acks_and_resumes() {
     let expected = big_payload();
     wait_acking(&conn, &ui, |o| o.len() >= expected.len()).await;
     assert!(ui.out() == expected);
+}
+
+/// Each chunk is one message on the UI's unbounded queue: 1-byte chunks stay far below the
+/// byte limit, empty ones do not even use up the SSH window.
+#[tokio::test(flavor = "multi_thread")]
+async fn tiny_and_empty_output_cannot_flood_the_ui() {
+    use remote_manager_lib::flow::MAX_MESSAGES;
+    let s = start(ServerOptions::default()).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+    conn.input(b"empty".to_vec());
+    wait_for(&ui, |o| o == b"END").await;
+    let after_empty = *ui.chunks.lock().unwrap();
+    assert!(after_empty <= 3, "{after_empty} messages for empty output");
+    conn.input(b"tiny".to_vec());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let chunks = *ui.chunks.lock().unwrap();
+    assert!(chunks <= MAX_MESSAGES + 3, "{chunks} messages without acks");
+    wait_acking(&conn, &ui, |o| o.len() == support::TINY_CHUNKS + 6).await;
 }
 
 /// Heavy traffic in both directions at once. Stalls intermittently (~1 in 6 runs) between

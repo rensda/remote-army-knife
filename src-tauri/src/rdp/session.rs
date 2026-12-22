@@ -12,6 +12,7 @@ use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, Gracef
 use ironrdp_tokio::FramedWrite as _;
 use serde::Serialize;
 use tokio::sync::{mpsc, Notify};
+use tokio::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
 
@@ -152,6 +153,38 @@ pub fn run(c: Connected, frames: FrameOut, events: EventOut, opts: SessionOpts) 
     conn
 }
 
+/// Shortest time between two pointer events for the UI. A server can show and hide the pointer
+/// with a few bytes each, far faster than the UI handles events.
+const POINTER_EVERY: Duration = Duration::from_millis(50);
+
+/// Whether the remote pointer is visible, and what the UI knows of it.
+struct Pointer {
+    visible: bool,
+    told: bool,
+    /// Earliest time of the next event.
+    next: Instant,
+}
+
+impl Pointer {
+    fn new(now: Instant) -> Self {
+        Pointer { visible: true, told: true, next: now }
+    }
+
+    fn pending(&self) -> bool {
+        self.visible != self.told
+    }
+
+    /// The state to tell the UI now, if it changed and the last event is long enough ago.
+    fn due(&mut self, now: Instant) -> Option<bool> {
+        if !self.pending() || now < self.next {
+            return None;
+        }
+        self.told = self.visible;
+        self.next = now + POINTER_EVERY;
+        Some(self.visible)
+    }
+}
+
 struct Session {
     framed: super::connect::UpgradedFramed,
     stage: ActiveStage,
@@ -160,7 +193,7 @@ struct Session {
     sink: FrameSink,
     frames: FrameOut,
     events: EventOut,
-    pointer_visible: bool,
+    pointer: Pointer,
     resizable_sent: bool,
     fit: bool,
     clip: Option<ClipQueue>,
@@ -204,7 +237,7 @@ impl Session {
             sink: FrameSink::default(),
             frames,
             events,
-            pointer_visible: true,
+            pointer: Pointer::new(Instant::now()),
             resizable_sent: false,
             fit: opts.fit,
             clip: opts.clip,
@@ -240,6 +273,7 @@ impl Session {
                         None => Flow::Continue,
                     }
                 }
+                _ = tokio::time::sleep_until(self.pointer.next), if self.pointer.pending() => self.tell_pointer(),
                 pdu = self.framed.read_pdu() => match pdu {
                     Ok((action, payload)) => self.server_frame(action, &payload).await,
                     Err(e) => Flow::End(io_end(e)),
@@ -347,9 +381,11 @@ impl Session {
                     }
                     self.image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
                     let frames = &mut self.frames;
-                    self.sink.resize_marker(desktop_size.width, desktop_size.height, frames);
+                    // Otherwise the event goes out with the marker, once the UI has caught up.
+                    if self.sink.resize_marker(desktop_size.width, desktop_size.height, frames) {
+                        (self.events)(RdpEvent::Resized { width: desktop_size.width, height: desktop_size.height });
+                    }
                     self.sink.reset(desktop_size.width, desktop_size.height);
-                    (self.events)(RdpEvent::Resized { width: desktop_size.width, height: desktop_size.height });
                     return Flow::Continue;
                 }
                 ConnectionActivationState::Redirected { .. } => {
@@ -392,8 +428,12 @@ impl Session {
     }
 
     fn pointer(&mut self, visible: bool) -> Flow {
-        if self.pointer_visible != visible {
-            self.pointer_visible = visible;
+        self.pointer.visible = visible;
+        self.tell_pointer()
+    }
+
+    fn tell_pointer(&mut self) -> Flow {
+        if let Some(visible) = self.pointer.due(Instant::now()) {
             (self.events)(RdpEvent::Pointer { visible });
         }
         Flow::Continue
@@ -405,7 +445,9 @@ impl Session {
             Cmd::Ack(bytes) => {
                 let w = self.image.width();
                 let frames = &mut self.frames;
-                self.sink.ack(bytes, self.image.data(), w, frames);
+                if let Some((width, height)) = self.sink.ack(bytes, self.image.data(), w, frames) {
+                    (self.events)(RdpEvent::Resized { width, height });
+                }
                 Flow::Continue
             }
             Cmd::Resize { width, height, scale } => self.resize(width, height, scale).await,
@@ -473,6 +515,27 @@ mod tests {
         assert_eq!(j["promptId"], 3);
         let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned }).unwrap();
         assert_eq!(j["cert"], "pinned");
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn pointer_flicker_is_told_at_most_every_50_ms_and_ends_with_the_last_state() {
+        let start = Instant::now();
+        let mut p = Pointer::new(start);
+        let mut told = Vec::new();
+        for i in 0..100_000u32 {
+            p.visible = i % 2 == 1; // hidden, visible, hidden, ...
+            told.extend(p.due(start + Duration::from_micros(u64::from(i))));
+        }
+        assert_eq!(told, vec![false, true], "100 ms of flicker");
+        p.visible = false;
+        assert!(p.pending());
+        assert_eq!(p.due(start + Duration::from_secs(1)), Some(false));
+        assert!(!p.pending());
     }
 }
 

@@ -17,6 +17,7 @@ pub mod desktop;
 pub mod dto;
 pub mod e2e;
 pub mod files;
+pub mod flow;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub mod hostkeys;

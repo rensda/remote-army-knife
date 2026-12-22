@@ -18,6 +18,7 @@ use rm_vault::{Auth, Charset, KnownHost};
 use super::auth;
 use super::charset::{self, Decoder};
 use super::config::client_config;
+use crate::flow::Unacked;
 use crate::hostkeys::{self, HostKeyStatus};
 
 /// Time allowed for TCP connect + key exchange.
@@ -387,7 +388,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
         let mut decoder = Decoder::new(charset);
         let mut exit_status = None;
         // Output handed to the UI but not yet rendered by the terminal.
-        let mut unacked: usize = 0;
+        let mut unacked = Unacked::default();
         let mut paused = false;
         let reason = loop {
             tokio::select! {
@@ -403,8 +404,8 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                         let _ = wtx.send(WriteCmd::Resize(c, r));
                     }
                     Some(Cmd::Ack(n)) => {
-                        unacked = unacked.saturating_sub(n);
-                        if paused && unacked <= FLOW_LOW_WATER {
+                        unacked.ack(n);
+                        if paused && unacked.drained(FLOW_LOW_WATER) {
                             paused = false;
                         }
                     }
@@ -418,10 +419,11 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                 msg = read.wait(), if !paused => match msg {
                     Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                         let out = decoder.decode(&data);
-                        unacked += out.len();
-                        ui.output(out);
-                        if unacked >= FLOW_HIGH_WATER {
-                            paused = true;
+                        // Empty data costs the server no window, so nothing would stop it.
+                        if !out.is_empty() {
+                            unacked.sent(out.len());
+                            ui.output(out);
+                            paused = unacked.full(FLOW_HIGH_WATER);
                         }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),

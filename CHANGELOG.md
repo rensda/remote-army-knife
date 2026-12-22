@@ -6,6 +6,7 @@
 
 - macOS and Linux: an RDP or VNC tab no longer offers your clipboard to the server while another program has the focus. RAK kept checking the clipboard after you switched away, so text copied in the other program, such as a password, was offered (RDP) or sent (VNC) within a second. RAK now checks only while its window has the focus and the vault is unlocked. Text that is still on the clipboard when you return to the tab is shared as before.
 - RDP: a server that delays its first "monitor ready" no longer gets text you copied after the connection started. This closes the rest of the clipboard fix in 1.9.2.
+- VNC, SSH, Telnet, serial and RDP: a server that sends a flood of tiny messages can no longer freeze RAK and fill the memory. RAK now also limits how many messages wait for the window, not only how many bytes.
 
 ## 1.9.2 – 2026-12-20
 

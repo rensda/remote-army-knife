@@ -566,7 +566,6 @@ export type VncEvent =
   | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }
   | { type: "keyboard"; physical: boolean }
   | { type: "resized"; width: number; height: number }
-  | { type: "bell" }
   | { type: "error"; code: string }
   | { type: "closed" };
 

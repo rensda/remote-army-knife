@@ -27,6 +27,8 @@ pub fn new_vfs() -> SharedVfs {
     Arc::new(Mutex::new(Vfs::default()))
 }
 
+/// Data messages the shell sends for "empty" (0 bytes each) and "tiny" (1 byte each).
+pub const TINY_CHUNKS: usize = 20_000;
 pub const USER: &str = "u";
 pub const PASSWORD: &str = "pw";
 pub const PPK_PASSPHRASE: &str = "123";
@@ -331,6 +333,17 @@ impl russh::server::Handler for Handler {
                             return;
                         }
                     }
+                });
+            }
+            "empty" | "tiny" => {
+                let chunk = if text.trim() == "tiny" { vec![b'x'] } else { Vec::new() };
+                tokio::spawn(async move {
+                    for _ in 0..TINY_CHUNKS {
+                        if handle.data(channel, chunk.clone()).await.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = handle.data(channel, b"END".to_vec()).await;
                 });
             }
             "utf8" => {
