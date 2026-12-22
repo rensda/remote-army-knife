@@ -21,6 +21,7 @@ use ironrdp_cliprdr::CliprdrClient;
 
 use super::cert::CertState;
 use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
+use super::config::DisplayControl;
 use super::connect::{Connected, RdpError};
 use super::input::{to_operations, RdpInput};
 use crate::desktop::frames::{FrameSink, Rect};
@@ -301,7 +302,7 @@ impl Session {
         if matches!(flow, Flow::Continue) {
             flow = self.clipboard_out().await;
         }
-        if self.fit && !self.resizable_sent && self.stage.display_control_ready() == Some(true) {
+        if self.fit && !self.resizable_sent && self.display_control_ready() {
             self.resizable_sent = true;
             (self.events)(RdpEvent::Resizable);
         }
@@ -340,11 +341,25 @@ impl Session {
         if !self.fit || (width, height) == (self.image.width(), self.image.height()) {
             return Flow::Continue;
         }
-        match self.stage.encode_resize(u32::from(width), u32::from(height), Some(scale), None) {
+        match self.encode_resize(width, height, scale) {
             Some(Ok(frame)) => self.write(&frame).await,
-            Some(Err(e)) => Flow::End(protocol_end(e)),
+            Some(Err(end)) => Flow::End(end),
             None => Flow::Continue,
         }
+    }
+
+    /// The resize request; `None` while the server cannot take one. (`ActiveStage::encode_resize`
+    /// only finds an unwrapped `DisplayControlClient`.)
+    fn encode_resize(&mut self, width: u16, height: u16, scale: u32) -> Option<Result<Vec<u8>, RdpEvent>> {
+        let dvc = self.stage.get_dvc::<DisplayControl>().filter(|d| d.processor().0.ready())?;
+        let client = &dvc.processor().0;
+        let msgs = client.encode_single_primary_monitor(dvc.channel_id(), u32::from(width), u32::from(height), Some(scale), None);
+        Some(msgs.map_err(protocol_end).and_then(|m| self.stage.encode_dvc_messages(m).map_err(protocol_end)))
+    }
+
+    /// The Display Control channel is open and the server sent its capabilities.
+    fn display_control_ready(&self) -> bool {
+        self.stage.get_dvc::<DisplayControl>().is_some_and(|d| d.processor().0.ready())
     }
 
     /// Deactivation-Reactivation Sequence (MS-RDPBCGR 1.3.1.3): the server changed the
