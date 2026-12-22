@@ -171,12 +171,18 @@ pub async fn files_upload_pick(
 }
 
 #[tauri::command]
-pub async fn files_upload_drop(state: State<'_, AppState>, tab_id: String, drop_id: u64, remote_dir: String) -> Res<u64> {
+pub async fn files_upload_drop(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    tab_id: String,
+    drop_id: u64,
+    remote_dir: String,
+) -> Res<u64> {
     if !remote_dir.starts_with('/') {
         return Err(CommandError::invalid());
     }
     let queue = file_queue(&state, &tab_id)?;
-    let sources = state.drops.take(drop_id).ok_or_else(|| CommandError::new("files.drop_expired"))?;
+    let sources = state.drops.take(window.label(), drop_id).ok_or_else(|| CommandError::new("files.drop_expired"))?;
     Ok(queue.enqueue(Job::Upload { sources, remote_dir }))
 }
 

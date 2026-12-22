@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
 import { ConfirmDialog, FolderDialog } from "../dialogs/SimpleDialogs";
 import { errorKey } from "../i18n";
@@ -168,24 +169,30 @@ export default function FileTab({ tab }: { tab: Tab }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Files dropped from Explorer: the core holds the paths, we only pick the folder.
+  // Files dropped from Explorer: the core holds the paths, we only pick the folder. Without a
+  // target the listener would also hear the drops of other windows.
   useEffect(() => {
     const mine = (p: { x: number; y: number }) => {
       const target = fileDropTarget(p.x, p.y);
       return target?.tabId === tab.id ? target : null;
     };
+    const here = { target: getCurrentWindow().label };
     const subs = [
-      listen<DropPayload>("files-dropped", (ev) => {
-        setDropHover(false);
-        const target = mine(ev.payload);
-        if (!target) return;
-        api
-          .filesUploadDrop(tab.id, ev.payload.dropId, target.dir)
-          .then((id) => uploads.current.set(id, target.dir))
-          .catch(report);
-      }),
-      listen<{ x: number; y: number }>("files-drag-over", (ev) => setDropHover(mine(ev.payload) !== null)),
-      listen("files-drag-leave", () => setDropHover(false)),
+      listen<DropPayload>(
+        "files-dropped",
+        (ev) => {
+          setDropHover(false);
+          const target = mine(ev.payload);
+          if (!target) return;
+          api
+            .filesUploadDrop(tab.id, ev.payload.dropId, target.dir)
+            .then((id) => uploads.current.set(id, target.dir))
+            .catch(report);
+        },
+        here,
+      ),
+      listen<{ x: number; y: number }>("files-drag-over", (ev) => setDropHover(mine(ev.payload) !== null), here),
+      listen("files-drag-leave", () => setDropHover(false), here),
     ];
     return () => {
       subs.forEach((s) => s.then((unlisten) => unlisten()).catch(() => {}));

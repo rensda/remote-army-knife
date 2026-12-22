@@ -67,23 +67,26 @@ struct PointDto {
 }
 
 /// Files dragged in from the OS: the paths stay in the core (`DropStore`), the UI gets
-/// an id plus the drop position and decides which file tab (if any) it belongs to.
+/// an id plus the drop position and decides which file tab (if any) it belongs to. Only the
+/// window under the pointer hears of it: `emit` would reach every window, and a file tab of
+/// another window at the same position would take the files for its own server.
 fn on_drag_drop(window: &Window, e: &DragDropEvent) {
     let scale = window.scale_factor().unwrap_or(1.0);
+    let label = window.label();
     match e {
         DragDropEvent::Drop { paths, position } => {
             if paths.is_empty() {
                 return;
             }
-            let drop_id = window.state::<AppState>().drops.put(paths.clone());
+            let drop_id = window.state::<AppState>().drops.put(label, paths.clone());
             let dto = DropDto { drop_id, x: position.x / scale, y: position.y / scale, count: paths.len() };
-            let _ = window.emit("files-dropped", dto);
+            let _ = window.emit_to(label, "files-dropped", dto);
         }
         DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
-            let _ = window.emit("files-drag-over", PointDto { x: position.x / scale, y: position.y / scale });
+            let _ = window.emit_to(label, "files-drag-over", PointDto { x: position.x / scale, y: position.y / scale });
         }
         DragDropEvent::Leave => {
-            let _ = window.emit("files-drag-leave", ());
+            let _ = window.emit_to(label, "files-drag-leave", ());
         }
         _ => {}
     }

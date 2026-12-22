@@ -9,6 +9,7 @@
 - VNC, SSH, Telnet, serial and RDP: a server that sends a flood of tiny messages can no longer freeze RAK and fill the memory. RAK now also limits how many messages wait for the window, not only how many bytes.
 - RDP: messages the server sends in pieces are limited in size. Before, a server you signed in to could make RAK use gigabytes of memory until it closed. Clipboard text over 64 MiB from the server now ends the session.
 - A password copied from the vault is cleared from the clipboard even if another program holds the clipboard at that moment: RAK tries again for up to a second, and until it is gone never offers it to an RDP or VNC server.
+- File tab: with several RAK windows open, files dropped on one window could be uploaded by a file tab in another window, to a different server. A drop now belongs to its window.
 
 ## 1.9.2 – 2026-12-20
 
