@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import MainWindow from "./MainWindow";
 import { useVault } from "../stores/vault";
 import { api } from "../api";
+import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs } from "../stores/tabs";
 import i18n from "i18next";
 import { listen } from "@tauri-apps/api/event";
@@ -895,4 +896,30 @@ describe("ping", () => {
       kind: "ping",
     });
   });
+});
+
+test("a server's login question never takes the keyboard from the change-password dialog", async () => {
+  useTabs.setState({
+    tabs: [{ id: "t1", kind: "ping", sessionId: null, protocol: "ssh", title: "u@web01", state: "connecting" }],
+    activeId: "t1",
+  });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: /master password/i }));
+  await userEvent.keyboard("ma");
+  act(() =>
+    useSshPrompts.getState().push("t1", {
+      type: "credentials",
+      promptId: 7,
+      kind: "interactive",
+      prompts: [{ text: "Code:", echo: false }],
+      attempt: 1,
+      canSave: false,
+    }),
+  );
+  await userEvent.keyboard("ster");
+  expect(screen.getByLabelText("Current master password")).toHaveValue("master");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getByLabelText("Code:")).toHaveFocus();
+  act(() => useSshPrompts.getState().clearTab("t1"));
 });

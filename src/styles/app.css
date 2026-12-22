@@ -163,6 +163,11 @@ button.link {
   gap: 12px;
 }
 
+/* A login text sent by the server: a long word must not widen the dialog. */
+.server-text {
+  overflow-wrap: anywhere;
+}
+
 /* Mac: one sheet; the fields (.form-group, .editor-body) are an inset rounded group
    (like .formStyle(.grouped)); the .actions row stays outside, bottom right. */
 [data-os="mac"] .modal .form-group,

@@ -517,6 +517,7 @@
     "title_password": "Password",
     "title_passphrase": "Key passphrase",
     "title_interactive": "Login",
+    "from_server": "The texts below come from the server, not from RAK. Never enter your master password here.",
     "attempt": "Attempt {{n}} of 3",
     "save": "Save password in the vault",
     "save_shared": "Save in “{{name}}” – applies to all {{count}} sessions using it"
