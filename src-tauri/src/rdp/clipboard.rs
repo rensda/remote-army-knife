@@ -52,9 +52,6 @@ pub struct ClipBridge<L: LocalClipboard> {
     announced: Option<[u8; 32]>,
     /// A vault secret copied with "copy password" never leaves the machine (spec 9).
     is_secret: fn(&str) -> bool,
-    /// The server sent Monitor Ready before. Only the first one (connection setup) may read
-    /// the local clipboard; IronRDP accepts it again at any time.
-    ready_seen: bool,
 }
 
 impl<L: LocalClipboard> std::fmt::Debug for ClipBridge<L> {
@@ -78,7 +75,7 @@ impl<L: LocalClipboard> ClipBridge<L> {
     }
 
     pub fn with_secret_check(local: L, queue: ClipQueue, is_secret: fn(&str) -> bool) -> Self {
-        ClipBridge { local, queue, last: None, announced: None, is_secret, ready_seen: false }
+        ClipBridge { local, queue, last: None, announced: None, is_secret }
     }
 
     /// The local text that may be offered: not empty and not a vault secret.
@@ -97,30 +94,17 @@ impl<L: LocalClipboard> ClipBridge<L> {
         &mut self.local
     }
 
-    /// Announce the local text if it changed (or always with `force`). With `force` and no
-    /// text, an empty format list is sent: the channel only becomes ready after the first
-    /// format list, so it must go out even when there is nothing to offer.
-    fn announce(&mut self, force: bool) {
-        let Some(text) = self.offerable_text() else {
-            if force {
-                tracing::debug!("clipboard: sending empty format list (no local text)");
-                self.announced = None;
-                self.queue.push(ClipboardMessage::SendInitiateCopy(Vec::new()));
-            }
-            return;
-        };
+    /// Offer the local text to the server if it changed since the last check. The only place
+    /// that reads the local clipboard for the server: the UI calls it while the tab has focus.
+    pub fn poll(&mut self) {
+        let Some(text) = self.offerable_text() else { return };
         let d = digest(&text);
-        if force || self.last != Some(d) {
-            tracing::debug!(chars = text.chars().count(), force, "clipboard: announcing local text in a format list");
+        if self.last != Some(d) {
+            tracing::debug!(chars = text.chars().count(), "clipboard: announcing local text in a format list");
             self.last = Some(d);
             self.announced = Some(d);
             self.queue.push(ClipboardMessage::SendInitiateCopy(unicode_text()));
         }
-    }
-
-    /// Offer the local text to the server if it changed since the last check.
-    pub fn poll(&mut self) {
-        self.announce(false);
     }
 }
 
@@ -137,17 +121,13 @@ impl<L: LocalClipboard + 'static> CliprdrBackend for ClipBridge<L> {
     /// The format list already went out with `on_request_format_list`.
     fn on_ready(&mut self) {}
 
-    /// The first Monitor Ready (connection setup) offers the current local text. A server may
-    /// send it again at any time; a repeat must not read the clipboard while the tab has no
-    /// focus, so it only repeats what was offered before (or nothing).
+    /// Monitor Ready. The server decides when it comes (it may hold back the first one and
+    /// send it at any time, also again), so it never reads the local clipboard: it repeats
+    /// what a focused poll offered before, or sends an empty format list. A format list must
+    /// go out even when there is nothing to offer: the channel only becomes ready after the
+    /// first one. The focused poll then offers the local text.
     fn on_request_format_list(&mut self) {
-        if !self.ready_seen {
-            self.ready_seen = true;
-            tracing::debug!("clipboard: server is ready (monitor ready), sending our format list");
-            self.announce(true);
-            return;
-        }
-        tracing::debug!(announced = self.announced.is_some(), "clipboard: repeated monitor ready, repeating the last format list");
+        tracing::debug!(announced = self.announced.is_some(), "clipboard: monitor ready, repeating the last format list");
         let formats = if self.announced.is_some() { unicode_text() } else { Vec::new() };
         self.queue.push(ClipboardMessage::SendInitiateCopy(formats));
     }
@@ -366,9 +346,17 @@ mod tests {
     }
 
     #[test]
-    fn first_monitor_ready_offers_current_text() {
+    fn first_monitor_ready_offers_nothing_until_the_focused_poll() {
         let (mut b, q) = bridge(Some("beim Verbinden"));
         b.on_request_format_list();
+        assert!(
+            matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f.is_empty()),
+            "a format list goes out, but monitor ready does not read the clipboard"
+        );
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+        // the tab has focus: the poll offers the text
+        b.poll();
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()));
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
         match q.take().as_slice() {
@@ -378,8 +366,31 @@ mod tests {
     }
 
     #[test]
+    fn first_monitor_ready_after_a_focused_poll_repeats_the_offer() {
+        let (mut b, q) = bridge(Some("beim Verbinden"));
+        b.poll();
+        let _ = q.take();
+        b.on_request_format_list();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()));
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if !r.is_error()));
+    }
+
+    #[test]
+    fn late_first_monitor_ready_without_poll_does_not_read_the_clipboard() {
+        // the server holds back monitor ready; meanwhile the tab never had focus
+        let (mut b, q) = bridge(None);
+        b.local_mut().text = Some("Passwort".into());
+        b.on_request_format_list();
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f.is_empty()));
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+    }
+
+    #[test]
     fn repeated_monitor_ready_does_not_expose_text_copied_without_focus() {
         let (mut b, q) = bridge(Some("eins"));
+        b.poll();
         b.on_request_format_list();
         let _ = q.take();
         // copied in another app while the tab had no focus (no poll)
@@ -396,6 +407,18 @@ mod tests {
         assert_eq!(q.take().len(), 1);
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if !r.is_error()));
+    }
+
+    #[test]
+    fn late_first_monitor_ready_does_not_read_text_copied_without_focus() {
+        let (mut b, q) = bridge(Some("eins"));
+        b.poll();
+        let _ = q.take();
+        b.local_mut().text = Some("Passwort".into());
+        b.on_request_format_list();
+        let _ = q.take();
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
     }
 
     #[test]
