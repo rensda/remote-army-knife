@@ -203,9 +203,14 @@ pub fn run() {
     *state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths.webview_dir.clone());
     state.portable.store(paths.portable, std::sync::atomic::Ordering::Relaxed);
 
-    let app = tauri::Builder::default()
-        // First, so a second start hands over before anything else of this app runs.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| instance::focus_main(app)))
+    let builder = tauri::Builder::default();
+    // First, so a second start hands over before anything else of this app runs. Not on
+    // macOS: there the plugin trusts any socket at a fixed path in `/tmp` and exits, so
+    // another account could keep RAK from starting. LaunchServices brings the open app to
+    // the front, and `rak.lock` (below) stops every other second start with a message.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| instance::focus_main(app)));
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
