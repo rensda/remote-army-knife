@@ -8,9 +8,11 @@ use zeroize::Zeroizing;
 /// How long a copied secret stays on the clipboard.
 pub const AUTOCLEAR_AFTER: Duration = Duration::from_secs(30);
 
-/// How often a failed clear is tried again, and how long the caller waits in between.
+/// How often a failed clear is tried again, and the pause in between.
 const CLEAR_TRIES: u32 = 10;
 const CLEAR_RETRY: Duration = Duration::from_millis(100);
+/// How long the exit waits for the clear.
+const EXIT_WAIT: Duration = Duration::from_millis(1500);
 
 /// The secret we last put on the clipboard and have not cleared yet.
 static PENDING: Pending = Pending(Mutex::new((0, None)));
@@ -60,7 +62,7 @@ impl Pending {
         let gone = match board.text().map(Zeroizing::new) {
             Ok(t) if t.as_str() == secret.as_str() => board.wipe().is_ok(),
             // Something else was copied in the meantime.
-            Ok(_) | Err(arboard::Error::ContentNotAvailable) => true,
+            Ok(_) | Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => true,
             Err(_) => false,
         };
         let mut p = self.lock();
@@ -92,15 +94,38 @@ pub fn copy_with_autoclear(text: Zeroizing<String>, after: Duration) -> Result<(
     PENDING.set(Some(text));
     std::thread::spawn(move || {
         std::thread::sleep(after);
-        clear_pending();
+        clear_with_retries();
     });
     Ok(())
 }
 
 /// Clear the clipboard if it still holds the secret we copied — never wipe something the
-/// user copied in the meantime. Called by the timer, when the vault locks and on exit. Tries
-/// again for up to a second when another program holds the clipboard.
+/// user copied in the meantime. Called when the vault locks. Returns at once: another program
+/// can hold the clipboard, or (Wayland) never finish handing over its text, and neither may
+/// delay the lock screen.
 pub fn clear_pending() {
+    std::thread::spawn(clear_with_retries);
+}
+
+/// [`clear_pending`] on exit: waits for the clear, but not longer than [`EXIT_WAIT`].
+pub fn clear_pending_before_exit() {
+    run_at_most(EXIT_WAIT, clear_with_retries);
+}
+
+/// Run `job` on its own thread and wait for it for at most `limit`. `false`: still running.
+fn run_at_most(limit: Duration, job: impl FnOnce() + Send + 'static) -> bool {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        job();
+        let _ = done.send(());
+    });
+    wait.recv_timeout(limit).is_ok()
+}
+
+/// One clear at a time; the next one then finds nothing left to do.
+fn clear_with_retries() {
+    static CLEARING: Mutex<()> = Mutex::new(());
+    let _one = CLEARING.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..CLEAR_TRIES {
         if try_clear() {
             return;
@@ -113,11 +138,12 @@ pub fn clear_pending() {
 fn try_clear() -> bool {
     #[cfg(target_os = "linux")]
     {
-        let mut owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cb) = owner.as_mut() {
-            let cleared = PENDING.clear(Ok(cb));
-            if cleared {
-                *owner = None;
+        // Taken out, so a read that hangs does not block the next copy.
+        let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut cb) = owner {
+            let cleared = PENDING.clear(Ok(&mut cb));
+            if !cleared {
+                OWNER.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(cb);
             }
             return cleared;
         }
@@ -223,6 +249,33 @@ mod pending_tests {
         assert!(p.clear(Ok(&mut cb)));
         assert_eq!(cb.text, "");
         assert!(!p.is("geheim"));
+    }
+
+    /// Text that cannot be read as UTF-8 is not the secret: nothing to retry.
+    #[test]
+    fn unreadable_text_of_another_program_counts_as_gone() {
+        struct Foreign;
+        impl Board for Foreign {
+            fn text(&mut self) -> Result<String, arboard::Error> {
+                Err(arboard::Error::ConversionFailure)
+            }
+            fn wipe(&mut self) -> Result<(), arboard::Error> {
+                panic!("must not wipe what the user copied")
+            }
+        }
+        let p = pending("geheim");
+        assert!(p.clear(Ok(&mut Foreign)));
+        assert!(!p.is("geheim"));
+    }
+
+    #[test]
+    fn a_hanging_clear_does_not_hold_up_the_exit() {
+        let (release, hang) = std::sync::mpsc::channel::<()>();
+        assert!(!run_at_most(Duration::from_millis(20), move || {
+            let _ = hang.recv();
+        }));
+        drop(release);
+        assert!(run_at_most(Duration::from_secs(10), || {}));
     }
 
     #[test]

@@ -432,7 +432,7 @@ pub fn run() {
             handle.state::<AppState>().pings.stop_all();
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
-            clipboard::clear_pending();
+            clipboard::clear_pending_before_exit();
         }
     });
 }

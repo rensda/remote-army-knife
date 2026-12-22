@@ -323,9 +323,16 @@ impl AppState {
     /// Whether a clipboard poll of a remote desktop may read the local clipboard: only while the
     /// window that asks has the focus, else the server got what the user copies in other
     /// programs, and never behind the lock screen. The UI stops polling by itself, but which
-    /// focus events it gets depends on the WebView.
+    /// focus events it gets depends on the WebView. Never waits: while the service is busy (a save
+    /// to a slow share) this poll is skipped, the next one comes a second later.
     pub fn may_share_clipboard(&self, window_focused: bool) -> bool {
-        window_focused && self.svc().vault_status().unlocked
+        use std::sync::TryLockError;
+        window_focused
+            && match self.svc.try_lock() {
+                Ok(svc) => svc.vault_status().unlocked,
+                Err(TryLockError::Poisoned(e)) => e.into_inner().vault_status().unlocked,
+                Err(TryLockError::WouldBlock) => false,
+            }
     }
 
     pub fn lock_vault(&self) {
@@ -591,6 +598,9 @@ mod tests {
         state.create_vault(&dir.path().join("v.rmvault"), "master", state.locks_so_far()).unwrap();
         assert!(state.may_share_clipboard(true));
         assert!(!state.may_share_clipboard(false), "another program has the focus");
+        let busy = state.svc();
+        assert!(!state.may_share_clipboard(true), "a poll does not wait for a save");
+        drop(busy);
         state.lock_vault();
         assert!(!state.may_share_clipboard(true), "behind the lock screen");
     }
