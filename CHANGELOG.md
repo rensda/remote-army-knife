@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.9.3 – 2026-12-22
 
 ### Security
 
 - macOS and Linux: an RDP or VNC tab no longer offers your clipboard to the server while another program has the focus. RAK kept checking the clipboard after you switched away, so text copied in the other program, such as a password, was offered (RDP) or sent (VNC) within a second. RAK now checks only while its window has the focus and the vault is unlocked. Text that is still on the clipboard when you return to the tab is shared as before.
-- RDP: a server that delays its first "monitor ready" no longer gets text you copied after the connection started. This closes the rest of the clipboard fix in 1.9.2.
+- RDP: the server can no longer read your clipboard while the RDP tab has no focus. A server could ask for the clipboard again at any time (a repeated "monitor ready") and got whatever text was copied since, also in other programs. Now only the text on the clipboard when the connection starts and text copied while the tab has focus are offered. A server that delays its first "monitor ready" gets nothing copied after the connection started either.
 - VNC, SSH, Telnet, serial and RDP: a server that sends a flood of tiny messages can no longer freeze RAK and fill the memory. RAK now also limits how many messages wait for the window, not only how many bytes.
 - RDP: messages the server sends in pieces are limited in size. Before, a server you signed in to could make RAK use gigabytes of memory until it closed. Clipboard text over 64 MiB from the server now ends the session.
 - A password copied from the vault is cleared from the clipboard even if another program holds the clipboard at that moment: RAK tries again for about a second, and until it is gone never offers it to an RDP or VNC server.
@@ -14,13 +14,11 @@
 - VNC over SSH: if the host, port or user of the jump session changes, for example through an import, RAK asks before it uses the stored VNC password. After this update RAK asks once for each VNC session that uses a jump session and a stored password.
 - macOS: another user account on the same Mac could keep RAK from starting. Starting a second copy by hand (`open -n`) now shows the "already running" message instead of bringing the first window to the front.
 - Terminal: a plain link in the text whose address is partly hidden (concealed text, or text in about the colour of its background) now asks first and shows the real address, like an OSC 8 link. The same applies to every plain link once the server has changed the terminal's colours. Other links shown in full still open at once.
+- The translation library i18next is updated to 27.2.13 (GHSA-8wxj-2q28-5gvw). RAK uses none of the affected options; no way to exploit it in RAK is known.
 
 ## 1.9.2 – 2026-12-20
 
-### Security
-
-- RDP: the server can no longer read your clipboard while the RDP tab has no focus. A server could ask for the clipboard again at any time (a repeated "monitor ready") and got whatever text was copied since, also in other programs. Now only the text on the clipboard when the connection starts and text copied while the tab has focus are offered.
-- The translation library i18next is updated to 27.2.13 (GHSA-8wxj-2q28-5gvw). RAK uses none of the affected options; no way to exploit it in RAK is known.
+Not published. Its changes are in 1.9.3.
 
 ## 1.9.1 – 2026-12-19
 
