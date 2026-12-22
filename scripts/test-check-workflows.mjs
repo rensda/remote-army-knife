@@ -84,6 +84,36 @@ const tests = {
       assert.deepEqual(rules(COMPLIANT.replace("runs-on: ubuntu-26.04", `runs-on: ${label}`)), [], label);
     }
   },
+  workflow_policy_requires_one_inline_runner_label() {
+    const withRunner = (runsOn) => COMPLIANT.replace("    runs-on: ubuntu-26.04\n", `${runsOn}\n`);
+    const bad = (runsOn, rule = "unpinned-runner") => assert.deepEqual(rules(withRunner(runsOn)), [rule], runsOn);
+    // the label comes from somewhere else in the file or from an input
+    bad("    strategy:\n      matrix:\n        os:\n          - ubuntu-latest\n    runs-on: ${{ matrix.os }}");
+    bad("    runs-on: ubuntu-${{ inputs.version }}");
+    // the label is on a following line
+    bad("    runs-on:\n      - ubuntu-latest");
+    bad("    runs-on:\n      labels: ubuntu-latest");
+    bad("    runs-on:\n      group: some-group\n      labels:\n        - ubuntu-latest");
+    bad("    runs-on: >-\n      ubuntu-latest");
+    bad("    runs-on:");
+    // inline lists and maps are refused by the grammar
+    bad("    runs-on: [ubuntu-latest]", "unsupported-format");
+    bad("    runs-on: { labels: ubuntu-latest }", "unsupported-format");
+    // quotes can hide the label behind an escape; GitHub ignores the case of a label
+    bad('    runs-on: "ubuntu-\\x6catest"');
+    bad("    runs-on: 'ubuntu-26.04'");
+    bad("    runs-on: Ubuntu-Latest");
+    // labels without an OS version
+    bad("    runs-on: ubuntu-slim");
+    bad("    runs-on: self-hosted");
+    bad("    runs-on: ubuntu-26.04-latest");
+    // a step input called `runs-on` is no runner label
+    const input = COMPLIANT.replace(
+      "          persist-credentials: false\n",
+      "          persist-credentials: false\n          runs-on: x\n",
+    );
+    assert.deepEqual(rules(input), []);
+  },
   workflow_policy_rejects_pull_request_target() {
     assert.ok(rules(COMPLIANT.replace("  push:", "  pull_request_target:\n  push:")).includes("pull-request-target"));
   },

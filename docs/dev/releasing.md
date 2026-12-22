@@ -28,8 +28,9 @@ The workflows (in `.github/workflows/`):
   lock, unlock). The debug-only variables `RAK_E2E=1` and `RAK_E2E_VAULT_PATH` are documented in
   `e2e/README.md`; release builds ignore them.
 - Runner images are pinned (`ubuntu-26.04`, `ubuntu-22.04` for Linux builds, `windows-2025`,
-  `macos-26`, `windows-11-arm`); `check:workflows` rejects `-latest`. Bump them by hand following
-  the comment in `.github/dependabot.yml`.
+  `macos-26`, `windows-11-arm`); `check:workflows` accepts only one such label, written out on the
+  `runs-on:` line, and rejects `-latest`, expressions (`${{ matrix.os }}`), lists and maps. Bump them
+  by hand following the comment in `.github/dependabot.yml`.
 - `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. `sspi`,
   `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
@@ -53,7 +54,7 @@ Steps for a release:
    - a release or draft for the tag already exists, or
    - the CHANGELOG section is missing or empty.
 
-   It then builds Windows x64 on `windows-latest`, Windows ARM64 on `windows-11-arm` and macOS,
+   It then builds Windows x64 on `windows-2025`, Windows ARM64 on `windows-11-arm` and macOS,
    attests all 20 files and creates the draft (three groups: Windows x64, Windows ARM64, macOS).
    An acceptance job on `windows-11-arm` installs the x64 1.6.1 MSI, then the new ARM64 MSI over it,
    and checks that exactly one product remains and that `RAK.exe` is ARM64. The checksums of all
