@@ -8,8 +8,69 @@ use zeroize::Zeroizing;
 /// How long a copied secret stays on the clipboard.
 pub const AUTOCLEAR_AFTER: Duration = Duration::from_secs(30);
 
+/// How often a failed clear is tried again, and how long the caller waits in between.
+const CLEAR_TRIES: u32 = 10;
+const CLEAR_RETRY: Duration = Duration::from_millis(100);
+
 /// The secret we last put on the clipboard and have not cleared yet.
-static PENDING: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
+static PENDING: Pending = Pending(Mutex::new((0, None)));
+
+/// A counter for each copied secret, and the secret until it is known to be gone.
+struct Pending(Mutex<(u64, Option<Zeroizing<String>>)>);
+
+/// What clearing needs from the system clipboard.
+trait Board {
+    fn text(&mut self) -> Result<String, arboard::Error>;
+    fn wipe(&mut self) -> Result<(), arboard::Error>;
+}
+
+impl Board for arboard::Clipboard {
+    fn text(&mut self) -> Result<String, arboard::Error> {
+        self.get_text()
+    }
+    fn wipe(&mut self) -> Result<(), arboard::Error> {
+        self.clear()
+    }
+}
+
+impl Pending {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, Option<Zeroizing<String>>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, text: Option<Zeroizing<String>>) {
+        let mut p = self.lock();
+        *p = (p.0 + 1, text);
+    }
+
+    fn is(&self, text: &str) -> bool {
+        self.lock().1.as_deref().is_some_and(|s| s.as_str() == text)
+    }
+
+    /// Clear `board` if it still holds the secret. `false`: the clipboard could not be read or
+    /// cleared (on Windows any program can hold it open); the secret stays pending then, so it
+    /// is still recognised and the next try can clear it.
+    fn clear(&self, board: Result<&mut impl Board, arboard::Error>) -> bool {
+        let (id, secret) = {
+            let p = self.lock();
+            let Some(secret) = p.1.clone() else { return true };
+            (p.0, secret)
+        };
+        let Ok(board) = board else { return false };
+        let gone = match board.text().map(Zeroizing::new) {
+            Ok(t) if t.as_str() == secret.as_str() => board.wipe().is_ok(),
+            // Something else was copied in the meantime.
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => true,
+            Err(_) => false,
+        };
+        let mut p = self.lock();
+        // A secret copied meanwhile has its own number and stays pending.
+        if gone && p.0 == id {
+            p.1 = None;
+        }
+        gone
+    }
+}
 
 /// Linux: the clipboard that put the secret there. On X11 (and XWayland) the owning program
 /// serves the text to whoever pastes, and dropping the last `Clipboard` hands the text to a
@@ -28,7 +89,7 @@ pub fn copy_with_autoclear(text: Zeroizing<String>, after: Duration) -> Result<(
     {
         *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+    PENDING.set(Some(text));
     std::thread::spawn(move || {
         std::thread::sleep(after);
         clear_pending();
@@ -37,30 +98,45 @@ pub fn copy_with_autoclear(text: Zeroizing<String>, after: Duration) -> Result<(
 }
 
 /// Clear the clipboard if it still holds the secret we copied — never wipe something the
-/// user copied in the meantime. Called by the timer, when the vault locks and on exit.
+/// user copied in the meantime. Called by the timer, when the vault locks and on exit. Tries
+/// again for up to a second when another program holds the clipboard.
 pub fn clear_pending() {
-    let Some(secret) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    #[cfg(target_os = "linux")]
-    let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    #[cfg(not(target_os = "linux"))]
-    let owner: Option<arboard::Clipboard> = None;
-    if let Ok(mut cb) = owner.map(Ok).unwrap_or_else(arboard::Clipboard::new) {
-        let current = cb.get_text().map(Zeroizing::new);
-        if current.as_deref().is_ok_and(|c| c.as_str() == secret.as_str()) {
-            let _ = cb.clear();
+    for _ in 0..CLEAR_TRIES {
+        if try_clear() {
+            return;
         }
+        std::thread::sleep(CLEAR_RETRY);
+    }
+    tracing::warn!("clipboard: the copied secret could not be cleared");
+}
+
+fn try_clear() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cb) = owner.as_mut() {
+            let cleared = PENDING.clear(Ok(cb));
+            if cleared {
+                *owner = None;
+            }
+            return cleared;
+        }
+    }
+    match arboard::Clipboard::new() {
+        Ok(mut cb) => PENDING.clear(Ok(&mut cb)),
+        Err(e) => PENDING.clear(Err::<&mut arboard::Clipboard, _>(e)),
     }
 }
 
 /// Whether `text` is the vault secret we copied and have not cleared yet. Remote desktops
 /// must not receive it just because their tab got the focus.
 pub fn is_pending_secret(text: &str) -> bool {
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_deref().is_some_and(|s| s.as_str() == text)
+    PENDING.is(text)
 }
 
 #[cfg(test)]
 pub(crate) fn set_pending_for_test(text: Option<&str>) {
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = text.map(|t| Zeroizing::new(t.to_string()));
+    PENDING.set(text.map(|t| Zeroizing::new(t.to_string())));
 }
 
 #[cfg(windows)]
@@ -103,6 +179,59 @@ mod pending_tests {
         assert!(!is_pending_secret("etwas anderes"));
         set_pending_for_test(None);
         assert!(!is_pending_secret("Tresor-Geheimnis"));
+    }
+
+    /// `text` on the clipboard; the next `busy` accesses fail as if another program held it.
+    struct Fake {
+        text: String,
+        busy: u32,
+    }
+
+    impl Fake {
+        fn open(&mut self) -> Result<(), arboard::Error> {
+            if self.busy > 0 {
+                self.busy -= 1;
+                return Err(arboard::Error::ClipboardOccupied);
+            }
+            Ok(())
+        }
+    }
+
+    impl Board for Fake {
+        fn text(&mut self) -> Result<String, arboard::Error> {
+            self.open().map(|()| self.text.clone())
+        }
+        fn wipe(&mut self) -> Result<(), arboard::Error> {
+            self.open().map(|()| self.text.clear())
+        }
+    }
+
+    fn pending(secret: &str) -> Pending {
+        let p = Pending(Mutex::new((0, None)));
+        p.set(Some(Zeroizing::new(secret.into())));
+        p
+    }
+
+    #[test]
+    fn secret_stays_marked_until_the_clipboard_is_really_cleared() {
+        let p = pending("geheim");
+        let mut cb = Fake { text: "geheim".into(), busy: 1 };
+        assert!(!p.clear(Ok(&mut cb)), "clipboard held by another program");
+        assert!(p.is("geheim"), "still not offered to remote desktops");
+        assert!(!p.clear(Err::<&mut Fake, _>(arboard::Error::ClipboardOccupied)), "cannot open it");
+        assert!(p.is("geheim"));
+        assert!(p.clear(Ok(&mut cb)));
+        assert_eq!(cb.text, "");
+        assert!(!p.is("geheim"));
+    }
+
+    #[test]
+    fn text_copied_meanwhile_is_kept() {
+        let p = pending("geheim");
+        let mut cb = Fake { text: "von Hand kopiert".into(), busy: 0 };
+        assert!(p.clear(Ok(&mut cb)));
+        assert_eq!(cb.text, "von Hand kopiert");
+        assert!(!p.is("geheim"));
     }
 }
 
