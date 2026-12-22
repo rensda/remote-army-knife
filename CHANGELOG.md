@@ -8,12 +8,12 @@
 - RDP: a server that delays its first "monitor ready" no longer gets text you copied after the connection started. This closes the rest of the clipboard fix in 1.9.2.
 - VNC, SSH, Telnet, serial and RDP: a server that sends a flood of tiny messages can no longer freeze RAK and fill the memory. RAK now also limits how many messages wait for the window, not only how many bytes.
 - RDP: messages the server sends in pieces are limited in size. Before, a server you signed in to could make RAK use gigabytes of memory until it closed. Clipboard text over 64 MiB from the server now ends the session.
-- A password copied from the vault is cleared from the clipboard even if another program holds the clipboard at that moment: RAK tries again for up to a second, and until it is gone never offers it to an RDP or VNC server.
+- A password copied from the vault is cleared from the clipboard even if another program holds the clipboard at that moment: RAK tries again for about a second, and until it is gone never offers it to an RDP or VNC server.
 - File tab: with several RAK windows open, files dropped on one window could be uploaded by a file tab in another window, to a different server. A drop now belongs to its window.
 - SSH login prompts: a prompt from the server now waits while another dialog is open. Before, it could take the keyboard while you typed a password there. The heading names the connection, and the server's own texts are marked as such, filtered and limited in length.
 - VNC over SSH: if the host, port or user of the jump session changes, for example through an import, RAK asks before it uses the stored VNC password. After this update RAK asks once for each VNC session that uses a jump session and a stored password.
 - macOS: another user account on the same Mac could keep RAK from starting. Starting a second copy by hand (`open -n`) now shows the "already running" message instead of bringing the first window to the front.
-- Terminal: a plain link in the text whose address is partly hidden (concealed text, or text in about the colour of its background) now asks first and shows the real address, like an OSC 8 link. Links shown in full still open at once.
+- Terminal: a plain link in the text whose address is partly hidden (concealed text, or text in about the colour of its background) now asks first and shows the real address, like an OSC 8 link. The same applies to every plain link once the server has changed the terminal's colours. Other links shown in full still open at once.
 
 ## 1.9.2 – 2026-12-20
 

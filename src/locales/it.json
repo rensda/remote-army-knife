@@ -592,9 +592,6 @@
     "send_cad": "Invia Ctrl+Alt+Canc",
     "fullscreen": "Schermo intero (F11)",
     "closed": "La sessione remota è terminata.",
-    "login_title": "Accedi",
-    "login_user": "Nome utente",
-    "login_password": "Password",
     "cad_hint": "Oppure premi Ctrl+Alt+Fine"
   },
   "vnc": {

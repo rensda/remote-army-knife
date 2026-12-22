@@ -82,7 +82,7 @@ vi.mock("@xterm/xterm", () => ({
       alternate: { length: 0, getLine: () => undefined },
       onBufferChange: () => ({ dispose() {} }),
     };
-    parser = { registerCsiHandler: () => ({ dispose() {} }) };
+    parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) };
     registerMarker() {
       return { line: screenState.cursorY, isDisposed: false, dispose() {} };
     }

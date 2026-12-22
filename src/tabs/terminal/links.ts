@@ -23,6 +23,8 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
  * Plain-text links (WebLinksAddon). A plain link opens at once because its visible text is its
  * target. The server can still hide part of that text (concealed cells, or text in about the
  * colour of its background), so such a link is sent as "terminal_osc8" and the core asks first.
+ * The colours are read from the theme. Once the server changes the terminal's own colours (OSC 4,
+ * 10, 11), the theme no longer says what is on screen, so from then on every plain link asks.
  *
  * The addon gives `activate` no range. xterm activates only the link under the mouse, and it
  * always calls `hover` (with the range) when that link becomes the current one and `leave` when
@@ -30,15 +32,24 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
  * link counts as hidden (asks first).
  */
 export function plainLinksAddon(
-  term: Pick<Terminal, "buffer" | "options">,
+  term: Pick<Terminal, "buffer" | "options" | "parser">,
   open: (kind: TerminalLinkKind, uri: string) => void,
   mac = isMac(),
 ): WebLinksAddon {
   let hovered: { text: string; range: IBufferRange } | undefined;
+  let recoloured = false;
+  // `false`: xterm still handles the sequence itself. A "?" only asks for a colour.
+  const watch = (id: number, sets: (parts: string[]) => boolean) =>
+    term.parser.registerOscHandler(id, (data) => {
+      recoloured ||= sets(data.split(";"));
+      return false;
+    });
+  watch(4, (parts) => parts.some((p, i) => i % 2 === 1 && p !== "?")); // index;colour;index;colour…
+  for (const id of [10, 11]) watch(id, (parts) => parts.some((p) => p !== "?"));
   return new WebLinksAddon(
     (event, uri) => {
       const range = hovered?.text === uri ? hovered.range : undefined;
-      const hidden = linkHasHiddenText(term.buffer.active, range, uri, term.options);
+      const hidden = recoloured || linkHasHiddenText(term.buffer.active, range, uri, term.options);
       activateLink(event, uri, (u) => open(hidden ? "terminal_osc8" : "terminal", u), mac);
     },
     {
@@ -96,7 +107,9 @@ export function linkHasHiddenText(
   if (!colours) return true;
   const boldBright = options.drawBoldTextInBrightColors ?? true;
   let text = "";
-  for (let y = range.start.y; y <= range.end.y; y++) {
+  // A link up to the last column ends at column 0 of the next line, which need not exist.
+  const last = range.end.x === 0 ? range.end.y - 1 : range.end.y;
+  for (let y = range.start.y; y <= last; y++) {
     const line = buffer.getLine(y - 1);
     if (!line) return true;
     const from = y === range.start.y ? range.start.x - 1 : 0;
@@ -106,6 +119,8 @@ export function linkHasHiddenText(
       if (!cell) return true;
       // The right half of a wide character: drawn with its left half.
       if (cell.getWidth() === 0) continue;
+      // The empty last cell of a line whose next wide character did not fit any more.
+      if (x === line.length - 1 && y < last && !cell.getChars() && buffer.getLine(y)?.getCell(0)?.getWidth() === 2) continue;
       if (cell.isInvisible()) return true;
       const [fg, bg] = cellColours(cell, colours, boldBright);
       if (contrast(fg, bg) < MIN_LINK_CONTRAST) return true;

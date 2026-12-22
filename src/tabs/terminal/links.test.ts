@@ -175,6 +175,39 @@ test("a link with wide characters is read like the addon reads it", async () => 
   expect(linkHasHiddenText(s.term.buffer.active, link.range, link.text, s.term.options)).toBe(false);
 });
 
+test("a link that ends in the last column of the last line is not hidden", async () => {
+  const s = setup({ cols: SHOWN.length });
+  await s.write(`\n\n\n\n${SHOWN}`);
+  const [link] = await s.links(5);
+  expect(link.text).toBe(SHOWN);
+  expect(linkHasHiddenText(s.term.buffer.active, link.range, link.text, s.term.options)).toBe(false);
+});
+
+test("a wide character that wraps early leaves no gap in the link", async () => {
+  const uri = "https://example.com/日本";
+  const s = setup({ cols: 21 });
+  await s.write(uri);
+  const [link] = await s.links();
+  expect(link.text).toBe(uri);
+  expect(link.range.end.y).toBe(2);
+  expect(linkHasHiddenText(s.term.buffer.active, link.range, link.text, s.term.options)).toBe(false);
+});
+
+test("once the server changes the terminal's colours, plain links ask first", async () => {
+  // Palette red, default text or default background set to hide the rest of the address.
+  for (const osc of ["4;1;#0f1115", "4;7;?;1;#0f1115", "10;#0f1115", "11;#e06c75", "10;?;#0f1115"]) {
+    const s = setup();
+    await s.write(`\x1b]${osc}\x07https://bank.example\x1b[31m.evil.example/login\x1b[0m`);
+    await hoverAndClick(s);
+    expect([osc, s.opened]).toEqual([osc, [["terminal_osc8", SHOWN]]]);
+  }
+  // Only asking for a colour, as vim and others do at start, changes nothing.
+  const s = setup();
+  await s.write(`\x1b]10;?\x07\x1b]11;?\x07\x1b]4;1;?\x07${SHOWN}`);
+  await hoverAndClick(s);
+  expect(s.opened).toEqual([["terminal", SHOWN]]);
+});
+
 test("without a range, or with cells that no longer spell the address, it asks first", async () => {
   const s = setup();
   await s.write(SHOWN);

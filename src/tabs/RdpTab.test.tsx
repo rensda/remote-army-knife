@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import RdpTab from "./RdpTab";
 import { api, ApiError } from "../api";
-import { useSshPrompts } from "../stores/sshPrompts";
+import CredentialDialog from "../dialogs/CredentialDialog";
+import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import type { RdpEvent } from "../types";
@@ -340,13 +341,16 @@ test("credentials prompt asks for the user name when the session has none", asyn
   emit({ type: "credentials", promptId: 9, username: "", failed: 0 });
   expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
     type: "credentials",
-    kind: "interactive",
+    kind: "password",
     canSave: false,
-    prompts: [
-      { text: "User name", echo: true },
-      { text: "Password", echo: false },
-    ],
+    prompts: [{ echo: true }, { echo: false }],
   });
+  // RAK asks here, so nothing is marked as the server's text.
+  const event = useSshPrompts.getState().forTab("t1")[0] as CredentialsEvent;
+  render(<CredentialDialog event={event} title="server01" onDone={() => {}} />);
+  expect(screen.getByLabelText("User name")).toBeInTheDocument();
+  expect(screen.getByLabelText("Password")).toBeInTheDocument();
+  expect(screen.queryByText(/come from the server/)).toBeNull();
 });
 
 test("Ctrl+Alt+End sends Ctrl+Alt+Del to the server, End itself is not sent", async () => {

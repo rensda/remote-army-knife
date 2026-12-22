@@ -14,7 +14,7 @@
 - Links open only through the core, never from the web page itself. A link in terminal output
   with its own target (OSC 8) always asks first and shows the real address; plain links in the
   text open directly, unless part of the link is hidden (concealed, or in about the colour of its
-  background): then RAK asks first as well.
+  background) or the server has changed the terminal's colours: then RAK asks first as well.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI

@@ -592,9 +592,6 @@
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
     "closed": "La session distante est terminée.",
-    "login_title": "Connexion",
-    "login_user": "Nom d'utilisateur",
-    "login_password": "Mot de passe",
     "cad_hint": "Ou appuyez sur Ctrl+Alt+Fin"
   },
   "vnc": {
