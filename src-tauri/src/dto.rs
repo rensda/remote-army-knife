@@ -613,6 +613,8 @@ pub struct TargetDto {
     pub secret_name: Option<String>,
     /// VNC: the name of the SSH session it tunnels through.
     pub tunnel_name: Option<String>,
+    /// VNC: where that session logs in. `None`: no tunnel, or a binding recorded before this was.
+    pub tunnel_target: Option<crate::settings::Jump>,
 }
 
 /// Where a stored secret comes from, for the UI.

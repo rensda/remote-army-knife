@@ -49,6 +49,32 @@ test("a binding without protocol and user is still worded", () => {
   expect(screen.getByRole("dialog")).toHaveTextContent("10.0.0.5:22 →");
 });
 
+test("shows where the tunnel's SSH session logs in", () => {
+  const vnc = (host: string) =>
+    dto({
+      host: "localhost",
+      port: 5900,
+      username: null,
+      protocol: "vnc",
+      secretKind: "own",
+      secretName: null,
+      tunnelName: "Jump",
+      tunnelTarget: { host, port: 22, username: "admin" },
+    });
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ old: vnc("jump.example"), new: vnc("evil.example") })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "localhost:5900 (VNC, own credentials, via tunnel “Jump” = admin@jump.example:22) → localhost:5900 (VNC, own credentials, via tunnel “Jump” = admin@evil.example:22)",
+  );
+});
+
 test("a target changed again meanwhile shows the new one and is not confirmed unseen", async () => {
   const onConfirmed = vi.fn();
   vi.mocked(api.sessionConfirmTarget).mockRejectedValueOnce(

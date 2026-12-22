@@ -1,5 +1,5 @@
-//! Only one RAK per data folder: the single-instance plugin brings an open window to the
-//! front; the lock file is the hard guarantee (another Windows session, another PC).
+//! Only one RAK per data folder: the single-instance plugin (Windows, Linux) brings an open
+//! window to the front; the lock file is the hard guarantee (another session, another PC).
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
@@ -34,7 +34,7 @@ pub fn acquire(data_dir: &Path) -> LockOutcome {
 pub fn already_running_text(data_dir: &Path, os: crate::platform::Os) -> String {
     use crate::platform::Os;
     let (de, en) = match os {
-        Os::MacOs => ("einem anderen Benutzerkonto", "another user account"),
+        Os::MacOs => ("einem anderen Fenster, einem anderen Benutzerkonto", "another window, another user account"),
         Os::Linux => ("einer anderen Sitzung", "another session"),
         Os::Windows | Os::Other => ("einer anderen Windows-Sitzung", "another Windows session"),
     };
@@ -83,6 +83,8 @@ mod tests {
         assert!(win.contains("Windows-Sitzung") && win.contains("Windows session"), "{win}");
         let mac = already_running_text(path, crate::platform::Os::MacOs);
         assert!(mac.contains("Benutzerkonto") && mac.contains("user account"), "{mac}");
+        // No single-instance plugin there: the other RAK may be in the same account.
+        assert!(mac.contains("anderen Fenster") && mac.contains("another window"), "{mac}");
         let linux = already_running_text(Path::new("/home/rene/.config/RAK"), crate::platform::Os::Linux);
         assert!(linux.contains("/home/rene/.config/RAK"), "{linux}");
         assert!(linux.contains("anderen Sitzung") && linux.contains("another session") && !linux.contains("Windows"), "{linux}");

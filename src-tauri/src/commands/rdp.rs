@@ -133,8 +133,12 @@ pub fn rdp_resize(state: State<'_, AppState>, tab_id: String, width: u32, height
     state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.resize(w, h, scale)));
 }
 
+/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`].
 #[tauri::command(async)]
-pub fn rdp_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
+pub fn rdp_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab_id: String) {
+    if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
+        return;
+    }
     state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
 }
 

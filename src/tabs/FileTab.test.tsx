@@ -8,6 +8,9 @@ import { useVault } from "../stores/vault";
 import type { Entry, Listing, SshEvent, TransferEvent } from "../types";
 
 const listeners = vi.hoisted(() => ({}) as Record<string, (e: { payload: unknown }) => void>);
+const targets = vi.hoisted(() => ({}) as Record<string, unknown>);
+
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "tab-7" }) }));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -17,8 +20,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void, options?: { target?: unknown }) => {
     listeners[name] = cb;
+    targets[name] = options?.target;
     return () => {
       delete listeners[name];
     };
@@ -237,6 +241,17 @@ test("explorer drop on the tab uploads into the current dir", async () => {
   await waitFor(() => expect(listeners["files-dropped"]).toBeDefined());
   act(() => listeners["files-dropped"]({ payload: { dropId: 3, x: 5, y: 5, count: 1 } }));
   await waitFor(() => expect(api.filesUploadDrop).toHaveBeenCalledWith("t1", 3, "/home/u"));
+});
+
+// A listener without a target hears the drops of every window, even those sent to one label.
+test("drop events are heard only from the tab's own window", async () => {
+  await connected();
+  await waitFor(() => expect(listeners["files-drag-leave"]).toBeDefined());
+  expect(targets).toMatchObject({
+    "files-dropped": "tab-7",
+    "files-drag-over": "tab-7",
+    "files-drag-leave": "tab-7",
+  });
 });
 
 // ----- review fixes -------------------------------------------------------------------------

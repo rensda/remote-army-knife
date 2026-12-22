@@ -234,3 +234,30 @@ async fn connected_comes_before_closed() {
         assert!(contains(&ui.out(), b"no free lines"));
     }
 }
+
+/// A server that sends one byte per segment must not queue a UI message for each without limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_byte_segments_cannot_flood_the_ui() {
+    use std::io::Write;
+    #[derive(Default)]
+    struct Count(std::sync::atomic::AtomicUsize);
+    impl TermUi for Count {
+        fn output(&self, _: Vec<u8>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn closed(&self, _: DisconnectReason) {}
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.set_nodelay(true).unwrap();
+        while s.write_all(b"x").is_ok() {}
+    });
+    let ui = Arc::new(Count::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let n = ui.0.load(std::sync::atomic::Ordering::SeqCst);
+    conn.close();
+    assert!(n <= remote_manager_lib::flow::MAX_MESSAGES, "{n} messages without acks");
+}

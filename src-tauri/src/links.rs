@@ -14,7 +14,8 @@ type Res<T> = Result<T, CommandError>;
 pub enum LinkKind {
     Support,
     FeatureRequest,
-    /// A URL the terminal found in its text: opened at once.
+    /// A URL the terminal found in its text and shows in full: opened at once. If part of it is
+    /// hidden (concealed, or in about its background colour), the page sends `TerminalOsc8`.
     Terminal,
     /// An OSC 8 hyperlink from the server: its target is its own, whatever text it shows (the
     /// server can also hide text in its own colours), so it is always asked about first.
@@ -70,7 +71,7 @@ pub fn check_terminal_url(raw: &str) -> Res<url::Url> {
     Ok(url)
 }
 
-/// The question before an OSC 8 link opens (German, English).
+/// The question before an OSC 8 link, or a plain link with a hidden part, opens (German, English).
 pub fn osc8_link_question(url: &url::Url) -> String {
     let host = match url.host_str() {
         Some(h) => dialog_host(&idna::domain_to_unicode(h).0),
@@ -78,14 +79,14 @@ pub fn osc8_link_question(url: &url::Url) -> String {
     };
     let address = dialog_text(url.as_str(), 500);
     let de = format!(
-        "Dieser Link aus der Terminal-Ausgabe hat ein eigenes Ziel, das vom angezeigten Text abweichen kann.
+        "Das Ziel dieses Links aus der Terminal-Ausgabe kann vom angezeigten Text abweichen oder dort teilweise verborgen sein.
 Ziel: {host}
 {address}
 
 Nur öffnen, wenn Sie dieser Adresse trauen."
     );
     let en = format!(
-        "This link in the terminal output has its own target, which can differ from the text it shows.
+        "The target of this link in the terminal output can differ from the text it shows, or be partly hidden there.
 Target: {host}
 {address}
 
@@ -131,7 +132,7 @@ mod tests {
             q.contains(
                 "
 
-This link in the terminal output has its own target"
+The target of this link in the terminal output can differ"
             ),
             "{q}"
         );

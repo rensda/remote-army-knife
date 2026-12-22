@@ -170,6 +170,16 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     drop(tx);
 }
 
+/// Whether `window` has the keyboard focus, so another program does not. `false` if unknown.
+pub fn window_focused(window: &tauri::Window) -> bool {
+    // Tauri's `is_focused` asks for the Win32 focus of the window itself, but that is with the
+    // WebView2 child inside it: it would be false while the user works in the window.
+    #[cfg(windows)]
+    return window.hwnd().is_ok_and(|h| windows::is_foreground(h.0));
+    #[cfg(not(windows))]
+    window.is_focused().unwrap_or(false)
+}
+
 /// The keyboard layout of this process as a KLID number (e.g. 0x0407 for German), sent to
 /// RDP servers so the remote side interprets the physical keys like the local keyboard.
 /// 0 where unknown (the server then uses its own default).

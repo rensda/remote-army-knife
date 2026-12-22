@@ -517,6 +517,7 @@
     "title_password": "Passwort",
     "title_passphrase": "Schlüssel-Passphrase",
     "title_interactive": "Anmeldung",
+    "from_server": "Die folgenden Texte stammen vom Server, nicht von RAK. Geben Sie hier nie Ihr Master-Passwort ein.",
     "attempt": "Versuch {{n}} von 3",
     "save": "Passwort im Tresor speichern",
     "save_shared": "In „{{name}}“ speichern – gilt für alle {{count}} Sessions mit diesem Eintrag"
@@ -591,9 +592,6 @@
     "send_cad": "Strg+Alt+Entf senden",
     "fullscreen": "Vollbild (F11)",
     "closed": "Die entfernte Sitzung wurde beendet.",
-    "login_title": "Anmelden",
-    "login_user": "Benutzername",
-    "login_password": "Passwort",
     "cad_hint": "Oder Strg+Alt+Ende drücken"
   },
   "vnc": {

@@ -135,8 +135,6 @@ export default function VncTab({ tab }: { tab: Tab }) {
         case "resized":
           update(tab.id, { info: { size: `${e.width}×${e.height}` } });
           break;
-        case "bell":
-          break;
         case "error":
           useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });

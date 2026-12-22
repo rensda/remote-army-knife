@@ -181,12 +181,18 @@ impl VaultService {
         let submitted = self.binding_now(&session);
         let confirm =
             prev.as_ref().is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
+        // The VNC sessions tunnelling through this one that this PC may send to now stay
+        // confirmed with this own change.
+        let mut through = self.sendable(self.with_tunnelled([sid]));
+        through.retain(|id| *id != sid);
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
             Some(slot) => *slot = session,
             None => sessions.push(session),
         }
+        let mut expected = self.bindings_now(&through);
+        expected.extend(confirm.then_some((sid, submitted)));
         let result = self.commit(before);
         if let Some(vault_id) = team {
             let favorite = (input.favorite != shown_favorite).then_some(input.favorite);
@@ -194,7 +200,7 @@ impl VaultService {
         }
         // Only if it is in memory like that (saved, or waiting); a merge may have changed
         // its entry's user name meanwhile: then that asks.
-        self.confirm_saved(confirm.then_some((sid, submitted)).into_iter().collect());
+        self.confirm_saved(expected);
         result?;
         Ok(sid.to_string())
     }

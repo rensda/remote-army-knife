@@ -517,6 +517,7 @@
     "title_password": "Password",
     "title_passphrase": "Key passphrase",
     "title_interactive": "Login",
+    "from_server": "The texts below come from the server, not from RAK. Never enter your master password here.",
     "attempt": "Attempt {{n}} of 3",
     "save": "Save password in the vault",
     "save_shared": "Save in “{{name}}” – applies to all {{count}} sessions using it"
@@ -591,9 +592,6 @@
     "send_cad": "Send Ctrl+Alt+Del",
     "fullscreen": "Full screen (F11)",
     "closed": "The remote session has ended.",
-    "login_title": "Sign in",
-    "login_user": "User name",
-    "login_password": "Password",
     "cad_hint": "Or press Ctrl+Alt+End"
   },
   "vnc": {

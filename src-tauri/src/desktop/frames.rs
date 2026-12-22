@@ -1,6 +1,9 @@
 //! Changed rectangles to the canvas, with flow control: the UI acknowledges what it drew;
 //! above [`FRAME_HIGH_WATER`] unacknowledged bytes only the changed area is remembered and
-//! sent, from the then current image, once the UI has caught up.
+//! sent, from the then current image, once the UI has caught up. The same holds for a new
+//! desktop size, and for many small packets (see [`crate::flow`]).
+
+use crate::flow::Unacked;
 
 /// Unacknowledged frame bytes before the core stops sending and only remembers changes.
 pub const FRAME_HIGH_WATER: usize = 32 << 20;
@@ -52,8 +55,10 @@ pub fn rect_packet(fb: &[u8], fb_width: u16, x: u16, y: u16, w: u16, h: u16) -> 
 /// Flow control for frame packets (see module docs).
 pub struct FrameSink {
     high_water: usize,
-    unacked: usize,
+    unacked: Unacked,
     dirty: Option<Rect>,
+    /// A new desktop size the UI has not been told yet.
+    resize: Option<(u16, u16)>,
 }
 
 impl Default for FrameSink {
@@ -64,22 +69,36 @@ impl Default for FrameSink {
 
 impl FrameSink {
     pub fn with_high_water(high_water: usize) -> Self {
-        FrameSink { high_water, unacked: 0, dirty: None }
+        FrameSink { high_water, unacked: Unacked::default(), dirty: None, resize: None }
     }
 
     pub fn unacked(&self) -> usize {
-        self.unacked
+        self.unacked.bytes()
+    }
+
+    /// The UI has more than half of what it may have still to draw.
+    pub fn behind(&self) -> bool {
+        !self.unacked.drained(self.high_water / 2)
     }
 
     fn send(&mut self, fb: &[u8], fb_width: u16, r: Rect, send: &mut impl FnMut(Vec<u8>)) {
         let p = rect_packet(fb, fb_width, r.x, r.y, r.w, r.h);
-        self.unacked += p.len();
+        self.unacked.sent(p.len());
+        send(p);
+    }
+
+    fn send_marker(&mut self, (width, height): (u16, u16), send: &mut impl FnMut(Vec<u8>)) {
+        let mut p = Vec::with_capacity(8);
+        for v in [width, height, 0, 0] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        self.unacked.sent(p.len());
         send(p);
     }
 
     /// The image changed in `rect`.
     pub fn update(&mut self, fb: &[u8], fb_width: u16, rect: Rect, mut send: impl FnMut(Vec<u8>)) {
-        if self.unacked < self.high_water {
+        if self.resize.is_none() && !self.unacked.full(self.high_water) {
             let r = self.dirty.take().map_or(rect, |d| d.union(rect));
             self.send(fb, fb_width, r, &mut send);
         } else {
@@ -87,26 +106,35 @@ impl FrameSink {
         }
     }
 
-    /// The UI drew `bytes`. Sends the remembered area once it has caught up halfway.
-    pub fn ack(&mut self, bytes: usize, fb: &[u8], fb_width: u16, mut send: impl FnMut(Vec<u8>)) {
-        self.unacked = self.unacked.saturating_sub(bytes);
-        if self.unacked <= self.high_water / 2 {
-            if let Some(d) = self.dirty.take() {
-                self.send(fb, fb_width, d, &mut send);
-            }
+    /// The UI drew `bytes`. Sends the remembered size and area once it has caught up halfway.
+    /// Returns the desktop size if the UI was told a new one.
+    pub fn ack(&mut self, bytes: usize, fb: &[u8], fb_width: u16, mut send: impl FnMut(Vec<u8>)) -> Option<(u16, u16)> {
+        self.unacked.ack(bytes);
+        if self.behind() {
+            return None;
         }
+        let size = self.resize.take();
+        if let Some(size) = size {
+            self.send_marker(size, &mut send);
+        }
+        if let Some(d) = self.dirty.take() {
+            self.send(fb, fb_width, d, &mut send);
+        }
+        size
     }
 
     /// Tell the UI, in order with the pixels, that the desktop now has this size: a packet
     /// with `w = h = 0` carrying the size in the `x`/`y` fields. Frames and events travel on
-    /// different channels, so the size must not come only as an event.
-    pub fn resize_marker(&mut self, width: u16, height: u16, mut send: impl FnMut(Vec<u8>)) {
-        let mut p = Vec::with_capacity(8);
-        for v in [width, height, 0, 0] {
-            p.extend_from_slice(&v.to_le_bytes());
+    /// different channels, so the size must not come only as an event. While the UI is behind,
+    /// only the latest size is remembered; `true` if the packet went out now.
+    pub fn resize_marker(&mut self, width: u16, height: u16, mut send: impl FnMut(Vec<u8>)) -> bool {
+        if self.unacked.full(self.high_water) {
+            self.resize = Some((width, height));
+            return false;
         }
-        self.unacked += p.len();
-        send(p);
+        self.resize = None;
+        self.send_marker((width, height), &mut send);
+        true
     }
 
     /// New desktop size: everything has to be drawn again.
@@ -209,5 +237,28 @@ mod marker_tests {
         sink.resize_marker(1920, 1080, |p| sent.push(p));
         assert_eq!(sent, vec![vec![0x80, 0x07, 0x38, 0x04, 0, 0, 0, 0]]);
         assert_eq!(sink.unacked(), 8);
+    }
+
+    /// A server that changes the desktop size (or sends 1×1 updates) in a loop.
+    #[test]
+    fn tiny_packets_stop_while_the_ui_is_behind() {
+        use crate::flow::MAX_MESSAGES;
+        let mut sent = Vec::new();
+        let fb = vec![7u8; 9 * 4];
+        let mut sink = FrameSink::with_high_water(FRAME_HIGH_WATER);
+        for i in 0..100_000u32 {
+            let w = 1 + (i % 9) as u16;
+            sink.resize_marker(w, 1, |p| sent.push(p));
+            sink.reset(w, 1);
+            sink.update(&fb, w, Rect { x: 0, y: 0, w: 1, h: 1 }, |p| sent.push(p));
+        }
+        assert_eq!(sent.len(), MAX_MESSAGES);
+        assert!(sink.behind());
+        // 99_999 % 9 = 0: the last size is 1×1. It comes first, then its picture.
+        let drawn = sent.iter().map(Vec::len).sum();
+        assert_eq!(sink.ack(drawn, &fb, 1, |p| sent.push(p)), Some((1, 1)));
+        assert_eq!(sent[MAX_MESSAGES], vec![1, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(sent[MAX_MESSAGES + 1], vec![0, 0, 0, 0, 1, 0, 1, 0, 7, 7, 7, 7]);
+        assert_eq!(sent.len(), MAX_MESSAGES + 2);
     }
 }

@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import RdpTab from "./RdpTab";
 import { api, ApiError } from "../api";
-import { useSshPrompts } from "../stores/sshPrompts";
+import CredentialDialog from "../dialogs/CredentialDialog";
+import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import type { RdpEvent } from "../types";
@@ -150,6 +151,47 @@ test("dead keys wait for the composed character", async () => {
   expect(api.rdpInput).not.toHaveBeenCalled();
   fireEvent.keyDown(desktop(), { code: "KeyE", key: "é" });
   expect(api.rdpInput).toHaveBeenCalledWith("t1", { type: "unicode", ch: "é", down: true });
+});
+
+// WebKit (macOS, Linux) keeps the element focused when the window loses the focus: no focusout.
+test("clipboard_poll_stops_while_another_program_has_the_focus", async () => {
+  const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await connected();
+  vi.useFakeTimers();
+  try {
+    const polls = vi.mocked(api.rdpClipboardPoll).mock.calls;
+    act(() => desktop().blur());
+    act(() => desktop().focus());
+    let before = polls.length;
+    vi.advanceTimersByTime(3000);
+    expect(polls.length).toBe(before + 3);
+
+    windowFocus.mockReturnValue(false);
+    fireEvent.blur(window);
+    before = polls.length;
+    vi.advanceTimersByTime(5000);
+    expect(polls.length).toBe(before);
+
+    windowFocus.mockReturnValue(true);
+    fireEvent.focus(window);
+    expect(polls.length).toBe(before + 1);
+    vi.advanceTimersByTime(2000);
+    expect(polls.length).toBe(before + 3);
+  } finally {
+    vi.useRealTimers();
+    windowFocus.mockRestore();
+  }
+});
+
+test("clipboard_poll_does_not_start_when_the_connection_is_ready_in_the_background", async () => {
+  const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await connected();
+  expect(desktop()).toHaveFocus();
+  expect(api.rdpClipboardPoll).not.toHaveBeenCalled();
+  windowFocus.mockReturnValue(true);
+  fireEvent.focus(window);
+  expect(api.rdpClipboardPoll).toHaveBeenCalledTimes(1);
+  windowFocus.mockRestore();
 });
 
 test("blur_releases_all_pressed_keys", async () => {
@@ -299,13 +341,16 @@ test("credentials prompt asks for the user name when the session has none", asyn
   emit({ type: "credentials", promptId: 9, username: "", failed: 0 });
   expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({
     type: "credentials",
-    kind: "interactive",
+    kind: "password",
     canSave: false,
-    prompts: [
-      { text: "User name", echo: true },
-      { text: "Password", echo: false },
-    ],
+    prompts: [{ echo: true }, { echo: false }],
   });
+  // RAK asks here, so nothing is marked as the server's text.
+  const event = useSshPrompts.getState().forTab("t1")[0] as CredentialsEvent;
+  render(<CredentialDialog event={event} title="server01" onDone={() => {}} />);
+  expect(screen.getByLabelText("User name")).toBeInTheDocument();
+  expect(screen.getByLabelText("Password")).toBeInTheDocument();
+  expect(screen.queryByText(/come from the server/)).toBeNull();
 });
 
 test("Ctrl+Alt+End sends Ctrl+Alt+Del to the server, End itself is not sent", async () => {

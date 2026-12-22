@@ -94,3 +94,24 @@ test("password dialog with a user field: pre-filled, editable, both values sent"
   await userEvent.type(screen.getByLabelText("Password"), "pw{Enter}");
   expect(api.promptAnswer).toHaveBeenCalledWith(3, { kind: "credentials", values: ["anna", "pw"], save: false });
 });
+
+test("the server's texts are marked as such and never become the heading", () => {
+  const ev = pw({
+    kind: "interactive",
+    name: "\u202eUnlock\u200b vault",
+    instructions: "Line one\r\nline\u0007 two " + "i".repeat(5000),
+    prompts: [{ text: "Master\u202e password: " + "p".repeat(5000), echo: false }],
+    canSave: false,
+  });
+  render(<CredentialDialog event={ev} title="admin@web01" onDone={() => {}} />);
+  expect(screen.getByRole("dialog")).toHaveAccessibleName("Login – admin@web01");
+  expect(screen.getByText(/The texts below come from the server, not from RAK\./)).toBeInTheDocument();
+  expect(screen.getByText("Unlock vault")).toBeInTheDocument();
+  expect(screen.getByText(/^Line one line two i+…$/).textContent).toHaveLength(1000);
+  expect(screen.getByText(/^Master password: p+…$/).textContent).toHaveLength(500);
+});
+
+test("RAK's own password question carries no server note", () => {
+  render(<CredentialDialog event={pw()} title="x" onDone={() => {}} />);
+  expect(screen.queryByText(/come from the server/)).not.toBeInTheDocument();
+});

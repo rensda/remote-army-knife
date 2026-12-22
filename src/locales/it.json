@@ -517,6 +517,7 @@
     "title_password": "Password",
     "title_passphrase": "Passphrase della chiave",
     "title_interactive": "Accesso",
+    "from_server": "I testi seguenti provengono dal server, non da RAK. Non inserire mai qui la password principale.",
     "attempt": "Tentativo {{n}} di 3",
     "save": "Salva la password nella cassaforte",
     "save_shared": "Salva in «{{name}}»: vale per tutte le {{count}} sessioni che la usano"
@@ -591,9 +592,6 @@
     "send_cad": "Invia Ctrl+Alt+Canc",
     "fullscreen": "Schermo intero (F11)",
     "closed": "La sessione remota è terminata.",
-    "login_title": "Accedi",
-    "login_user": "Nome utente",
-    "login_password": "Password",
     "cad_hint": "Oppure premi Ctrl+Alt+Fine"
   },
   "vnc": {

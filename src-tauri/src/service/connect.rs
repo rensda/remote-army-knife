@@ -237,6 +237,11 @@ impl VaultService {
         if s.protocol != Protocol::Vnc {
             return Err(CommandError::invalid());
         }
+        // Before the check: a tunnel session that is gone is no other target to ask about.
+        let jump = match s.options.vnc_tunnel {
+            None => None,
+            Some(t) => Some(self.jump_session(t).ok_or_else(|| CommandError::new("vnc.tunnel_session_missing"))?),
+        };
         let (username, auth) = if without_stored_secret {
             (s.username.clone(), Auth::None)
         } else {
@@ -247,16 +252,9 @@ impl VaultService {
             Auth::Password { password } if !password.is_empty() => Some(Zeroizing::new(password.expose().to_string())),
             _ => None,
         };
-        let (tunnel, tunnel_name) = match s.options.vnc_tunnel {
+        let (tunnel, tunnel_name) = match jump {
             None => (None, None),
-            Some(t) => {
-                let jump = self
-                    .vault()?
-                    .data
-                    .sessions
-                    .iter()
-                    .find(|j| j.id == t && j.protocol == Protocol::Ssh)
-                    .ok_or_else(|| CommandError::new("vnc.tunnel_session_missing"))?;
+            Some(jump) => {
                 let ssh = self.connect_params(&jump.id.to_string(), 80, 24, without_stored_secret)?;
                 (Some(ssh), Some(jump.name.clone()))
             }

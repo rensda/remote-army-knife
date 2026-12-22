@@ -401,7 +401,6 @@ pub enum VncEvent {
         width: u16,
         height: u16,
     },
-    Bell,
     Error {
         code: String,
     },
@@ -478,6 +477,7 @@ struct Picture {
     fb: Framebuffer,
     sink: FrameSink,
     frames: FrameOut,
+    events: EventOut,
 }
 
 impl Picture {
@@ -485,16 +485,26 @@ impl Picture {
     /// areas remembered in the old coordinates; the whole new picture goes out when acked.
     fn resize(&mut self, w: u16, h: u16) {
         self.fb.resize(w, h);
-        let Picture { sink, frames, .. } = self;
-        sink.resize_marker(w, h, frames);
+        let Picture { sink, frames, events, .. } = self;
+        if sink.resize_marker(w, h, frames) {
+            events(VncEvent::Resized { width: w, height: h });
+        }
         sink.reset(w, h);
+    }
+
+    /// The UI drew `bytes`; a size it could not be told before goes out now.
+    fn ack(&mut self, bytes: usize) {
+        let Picture { fb, sink, frames, events } = self;
+        if let Some((width, height)) = sink.ack(bytes, &fb.rgba, fb.width, frames) {
+            events(VncEvent::Resized { width, height });
+        }
     }
 
     fn changed(&mut self, r: &RectHeader) {
         if r.w == 0 || r.h == 0 {
             return;
         }
-        let Picture { fb, sink, frames } = self;
+        let Picture { fb, sink, frames, .. } = self;
         sink.update(&fb.rgba, fb.width, Rect { x: r.x, y: r.y, w: r.w, h: r.h }, frames);
     }
 }
@@ -586,6 +596,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         fb: Framebuffer::new(w, hgt),
         sink: FrameSink::with_high_water(opts.frame_high_water),
         frames,
+        events: events.clone(),
     }));
     {
         let mut p = lock(&picture);
@@ -629,7 +640,6 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         physical,
         clip,
         view_only: opts.view_only,
-        high_water: opts.frame_high_water,
         mask: 0,
         pos: (0, 0),
         pressed: BTreeSet::new(),
@@ -671,7 +681,8 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
                 let _ = self.tx.send(Cmd::UpdateDone { full });
             }
             ServerMsg::ColourMap => {}
-            ServerMsg::Bell => (self.events)(VncEvent::Bell),
+            // RAK has no bell. An event per bell would let a server queue one UI message per byte.
+            ServerMsg::Bell => {}
             ServerMsg::CutText(latin1) => {
                 let text = incoming_clipboard(&latin1);
                 let mut c = lock(&self.clip);
@@ -727,8 +738,6 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
                 check_size(r.w, r.h)?;
                 let mut p = lock(&self.picture);
                 p.resize(r.w, r.h);
-                drop(p);
-                (self.events)(VncEvent::Resized { width: r.w, height: r.h });
                 return Ok(true);
             }
             ENC_QEMU_EXTENDED_KEY => {
@@ -764,7 +773,6 @@ struct Control<W> {
     physical: Arc<AtomicBool>,
     clip: Arc<Mutex<Clip>>,
     view_only: bool,
-    high_water: usize,
     mask: u8,
     pos: (u16, u16),
     pressed: BTreeSet<(u32, u16)>,
@@ -837,11 +845,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         match cmd {
             Cmd::Input(ev) => self.input(ev).await,
             Cmd::Ack(n) => {
-                {
-                    let mut p = lock(&self.picture);
-                    let Picture { fb, sink, frames } = &mut *p;
-                    sink.ack(n, &fb.rgba, fb.width, frames);
-                }
+                lock(&self.picture).ack(n);
                 self.maybe_request().await
             }
             Cmd::UpdateDone { full } => {
@@ -873,7 +877,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     }
 
     async fn maybe_request(&mut self) -> std::io::Result<()> {
-        let behind = lock(&self.picture).sink.unacked() > self.high_water / 2;
+        let behind = lock(&self.picture).sink.behind();
         if self.outstanding || !self.want || behind {
             return Ok(());
         }
@@ -1277,13 +1281,13 @@ mod resize_tests {
             fb: Framebuffer::new(64, 48),
             sink: FrameSink::with_high_water(100),
             frames: Box::new(move |pkt| s.lock().unwrap().push(pkt)),
+            events: Arc::new(|_| {}),
         };
         let full = RectHeader { x: 0, y: 0, w: 64, h: 48, encoding: 0 };
         p.changed(&full); // sent, UI now behind
         p.changed(&full); // remembered as dirty (old coordinates)
         p.resize(32, 16);
-        let Picture { fb, sink, frames } = &mut p;
-        sink.ack(usize::MAX, &fb.rgba, fb.width, frames);
+        p.ack(usize::MAX);
         let last = sent.lock().unwrap().last().cloned().unwrap();
         assert_eq!(u16::from_le_bytes([last[4], last[5]]), 32, "flushed with the new size");
     }

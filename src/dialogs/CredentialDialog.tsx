@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import { Switch } from "../components/Switch";
+import { dialogText } from "../lib/dialogText";
 import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 
 interface Props {
@@ -13,6 +14,14 @@ interface Props {
   sharedEntry?: { name: string; count: number } | null;
   onDone: () => void;
 }
+
+const NAME_MAX = 64;
+const INSTRUCTIONS_MAX = 1000;
+/** Long enough for a menu of second factors in the prompt itself. */
+const PROMPT_MAX = 500;
+
+/** Text the server sent: on one line, without hidden characters, capped. */
+const serverText = (s: string | null | undefined, max: number) => dialogText((s ?? "").replace(/\s+/g, " ").trim(), max);
 
 /** Password, key passphrase or the server's keyboard-interactive prompts. */
 export default function CredentialDialog({ event, title, sharedEntry, onDone }: Props) {
@@ -25,11 +34,14 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
       ? t("credentials.title_password")
       : event.kind === "passphrase"
         ? t("credentials.title_passphrase")
-        : event.name || t("credentials.title_interactive");
+        : t("credentials.title_interactive");
+  const interactive = event.kind === "interactive";
+  const name = interactive ? serverText(event.name, NAME_MAX) : "";
+  const instructions = interactive ? serverText(event.instructions, INSTRUCTIONS_MAX) : "";
 
   // A password dialog with a user field (Mac sign-in): the echoed field is the user name.
   const label = (text: string, echo: boolean) => {
-    if (event.kind === "interactive") return text.trim();
+    if (interactive) return serverText(text, PROMPT_MAX);
     if (event.kind === "password") return echo ? t("editor.username") : t("credentials.title_password");
     return t("credentials.title_passphrase");
   };
@@ -50,11 +62,13 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
     <Modal title={`${heading} – ${title}`} onClose={() => finish({ kind: "cancelled" })}>
       <form className="dialog-form" onSubmit={submit}>
         <div className="form-group">
-          {event.instructions && <p>{event.instructions}</p>}
           {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
+          {interactive && <p className="muted">{t("credentials.from_server")}</p>}
+          {name && <p className="server-text">{name}</p>}
+          {instructions && <p className="server-text">{instructions}</p>}
           {event.prompts.map((p, i) => (
             <label className="field" key={i}>
-              <span>{label(p.text, p.echo)}</span>
+              <span className={interactive ? "server-text" : undefined}>{label(p.text, p.echo)}</span>
               <input
                 type={p.echo ? "text" : "password"}
                 autoComplete="off"

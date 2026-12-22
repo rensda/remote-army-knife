@@ -111,11 +111,11 @@ export default function RdpTab({ tab }: { tab: Tab }) {
               : {
                   type: "credentials",
                   promptId: e.promptId,
-                  kind: "interactive",
-                  name: t("rdp.login_title"),
+                  // RAK's own question: "interactive" would mark it as the server's text.
+                  kind: "password",
                   prompts: [
-                    { text: t("rdp.login_user"), echo: true },
-                    { text: t("rdp.login_password"), echo: false },
+                    { text: "", echo: true },
+                    { text: "", echo: false },
                   ],
                   attempt: e.failed + 1,
                   canSave: false,

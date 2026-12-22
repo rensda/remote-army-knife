@@ -11,6 +11,7 @@ use rm_vault::{Charset, FlowControl, LineEnd, Parity, SerialLine};
 use serialport::{DataBits, SerialPort, StopBits};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::flow::Unacked;
 use crate::ssh::charset::{self, Decoder};
 use crate::ssh::client::{DisconnectReason, FLOW_HIGH_WATER, FLOW_LOW_WATER};
 use crate::ssh::manager::Closeable;
@@ -215,7 +216,7 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
     let charset = p.charset;
     let mut decoder = Decoder::new(charset);
     let mut buf = vec![0u8; READ_BUF];
-    let mut unacked: usize = 0;
+    let mut unacked = Unacked::default();
     let mut paused = false;
     // Encoded input not yet written, and how much of it is. The port's write timeout is
     // the short read timeout, so a full output queue (long paste at a low baud rate) shows
@@ -242,15 +243,15 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
                 Cmd::Input { bytes, echo } => {
                     if echo && p.line.local_echo {
                         let shown = local_echo(&bytes);
-                        unacked += shown.len();
+                        unacked.sent(shown.len());
                         ui.output(shown);
                     }
                     let encoded = Zeroizing::new(charset::encode(charset, &bytes));
                     out.extend_from_slice(&encoded);
                 }
                 Cmd::Ack(n) => {
-                    unacked = unacked.saturating_sub(n);
-                    if paused && unacked <= FLOW_LOW_WATER {
+                    unacked.ack(n);
+                    if paused && unacked.drained(FLOW_LOW_WATER) {
                         paused = false;
                     }
                 }
@@ -287,9 +288,9 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
             Ok(n) => {
                 let out = decoder.decode(&buf[..n]);
                 if !out.is_empty() {
-                    unacked += out.len();
+                    unacked.sent(out.len());
                     ui.output(out);
-                    if unacked >= FLOW_HIGH_WATER {
+                    if unacked.full(FLOW_HIGH_WATER) {
                         paused = true;
                     }
                 }

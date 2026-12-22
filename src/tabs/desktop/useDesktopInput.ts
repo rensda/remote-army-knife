@@ -53,7 +53,9 @@ interface Options {
   remote: RefObject<{ w: number; h: number }>;
   onToggleStats: () => void;
   onToggleFullscreen: () => void;
+  /** The desktop has the keyboard: focused, in the focused window. May repeat without `onBlur`. */
   onFocus?: () => void;
+  /** The desktop or its window lost the focus. May repeat. */
   onBlur?: () => void;
   /** macOS rules for ⌘ and ⌥ (default: detected from the platform). */
   mac?: boolean;
@@ -74,6 +76,8 @@ export function useDesktopInput(o: Options) {
   const swallowed = useRef(new Set<string>());
   /** macOS characters mode: ⌥ held but not sent (by code). */
   const altPending = useRef<string | null>(null);
+  const callbacks = useRef(o);
+  callbacks.current = o;
 
   const releaseAll = useCallback(() => {
     if (metaTimer.current) window.clearTimeout(metaTimer.current.id);
@@ -85,6 +89,23 @@ export function useDesktopInput(o: Options) {
     altPending.current = null;
     if (active) send({ kind: "releaseAll" });
   }, [send, active]);
+
+  // WebKit (WKWebView, WebKitGTK) keeps the element focused when its window loses the focus: only
+  // `blur` fires, not the `focusout` React's onBlur needs, and a `focus()` call in a window
+  // without the focus fires `focusin`. So the window's own focus counts as well.
+  useEffect(() => {
+    const onWindowBlur = () => callbacks.current.onBlur?.();
+    const onWindowFocus = () => {
+      const { box, onFocus } = callbacks.current;
+      if (box.current && document.activeElement === box.current) onFocus?.();
+    };
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
+    };
+  }, []);
 
   useEffect(() => {
     const onHidden = () => {
@@ -298,7 +319,9 @@ export function useDesktopInput(o: Options) {
         acc.x -= dir * WHEEL_NOTCH_PX;
       }
     },
-    onFocus: () => o.onFocus?.(),
+    onFocus: () => {
+      if (document.hasFocus()) o.onFocus?.();
+    },
     onBlur: () => {
       o.onBlur?.();
       releaseAll();

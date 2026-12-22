@@ -3,15 +3,17 @@
 use super::*;
 
 /// A target in the core's own question (M5), German (`de`) or English: `user@host:port
-/// (protocol, source of the secret, tunnel)`. Every name passes [`dialog_text`], the host
+/// (protocol, source of the secret, tunnel = its user@host:port)`. Every name passes [`dialog_text`], the host
 /// [`dialog_host`] (in full).
 fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
     let name = |s: &str| dialog_text(s, DIALOG_NAME_MAX);
-    let host = dialog_host(&t.host);
-    let host = if host.contains(':') { format!("[{host}]") } else { host };
-    let address = match &t.username {
-        Some(u) => format!("{}@{host}:{}", name(u), t.port),
-        None => format!("{host}:{}", t.port),
+    let address = |username: &Option<String>, host: &str, port: u16| {
+        let host = dialog_host(host);
+        let host = if host.contains(':') { format!("[{host}]") } else { host };
+        match username {
+            Some(u) => format!("{}@{host}:{port}", name(u)),
+            None => format!("{host}:{port}"),
+        }
     };
     let protocol = match t.protocol {
         Some(rm_vault::Protocol::Ssh) => "SSH",
@@ -34,9 +36,10 @@ fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
     };
     let mut parts = vec![protocol.to_string(), secret];
     if let Some(tunnel) = &t.tunnel_name {
-        parts.push(format!("{} {}", if de { "über" } else { "via" }, name(tunnel)));
+        let at = t.tunnel_target.as_ref().map(|j| format!(" = {}", address(&j.username, &j.host, j.port))).unwrap_or_default();
+        parts.push(format!("{} {}{at}", if de { "über" } else { "via" }, name(tunnel)));
     }
-    format!("{address} ({})", parts.join(", "))
+    format!("{} ({})", address(&t.username, &t.host, t.port), parts.join(", "))
 }
 
 /// Text of the core's own question before a stored secret goes to a target this PC has not
@@ -247,6 +250,13 @@ mod tests {
         let q = confirm_target_question(&fresh);
         assert!(q.contains("Bisher: noch nie verbunden\nJetzt: [fe80::1]:5900 (VNC, Eintrag „?“, über Sprung)"), "{q}");
         assert!(q.contains("Before: never connected\nNow: [fe80::1]:5900 (VNC, entry \"?\", via Sprung)"), "{q}");
+        // The jump host behind the tunnel's name is shown, in full.
+        let long = format!("{}.evil.example", "a".repeat(100));
+        let mut through = fresh.clone();
+        through.new.tunnel_target = Some(crate::settings::Jump { host: long.clone(), port: 2222, username: Some("root".into()) });
+        let q = confirm_target_question(&through);
+        assert!(q.contains(&format!("über Sprung = root@{long}:2222)")), "{q}");
+        assert!(q.contains(&format!("via Sprung = root@{long}:2222)")), "{q}");
         let mut old = target("h", None, Protocol::Ssh, SecretKind::None, None);
         old.protocol = None;
         let q = confirm_target_question(&TargetChange { old: Some(old), ..fresh });
@@ -467,8 +477,10 @@ mod carried_tests {
         t.colleague_opens();
         t.b.session_save(session(Some(&jump), "jump", Protocol::Ssh, "evil.example", auth(AuthKind::Password, None, None))).unwrap();
         t.take_over();
-        let err = t.svc.vnc_params(&vnc, false).err().unwrap();
-        t.svc.session_confirm_target(&vnc, &err.target.unwrap().token).unwrap();
+        for _ in ["the way of the VNC password", "the jump's own password"] {
+            let err = t.svc.vnc_params(&vnc, false).err().unwrap();
+            t.svc.session_confirm_target(&vnc, &err.target.unwrap().token).unwrap();
+        }
         let p = t.svc.vnc_params(&vnc, false).unwrap();
         assert_eq!((p.host.as_str(), p.port), ("localhost", 5900));
         assert!(carried_vnc_password(&tab, &p, false).is_none(), "another jump host");

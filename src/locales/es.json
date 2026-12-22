@@ -517,6 +517,7 @@
     "title_password": "Contraseña",
     "title_passphrase": "Frase de contraseña de la clave",
     "title_interactive": "Inicio de sesión",
+    "from_server": "Los textos siguientes proceden del servidor, no de RAK. No introduzca nunca aquí su contraseña maestra.",
     "attempt": "Intento {{n}} de 3",
     "save": "Guardar la contraseña en la bóveda",
     "save_shared": "Guardar en «{{name}}»: se aplica a las {{count}} sesiones que la usan"
@@ -591,9 +592,6 @@
     "send_cad": "Enviar Ctrl+Alt+Supr",
     "fullscreen": "Pantalla completa (F11)",
     "closed": "La sesión remota ha terminado.",
-    "login_title": "Iniciar sesión",
-    "login_user": "Nombre de usuario",
-    "login_password": "Contraseña",
     "cad_hint": "O pulse Ctrl+Alt+Fin"
   },
   "vnc": {

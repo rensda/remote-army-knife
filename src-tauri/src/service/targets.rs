@@ -23,15 +23,26 @@ impl VaultService {
         }
     }
 
+    /// The SSH session `id` that a VNC session tunnels through, if it still exists.
+    pub(super) fn jump_session(&self, id: Uuid) -> Option<&Session> {
+        self.vault().ok()?.data.sessions.iter().find(|j| j.id == id && j.protocol == Protocol::Ssh)
+    }
+
     /// Where `s` points its stored secret now (without a fingerprint).
     pub(super) fn binding_now(&self, s: &Session) -> Binding {
+        let tunnel = s.options.vnc_tunnel.filter(|_| s.protocol == Protocol::Vnc);
         Binding {
             host: hostkeys::normalize_host(&s.host),
             port: s.port,
             protocol: Some(s.protocol),
             username: self.login_name(s).filter(|u| !u.is_empty()),
             secret: self.secret_source(s),
-            tunnel: s.options.vnc_tunnel.filter(|_| s.protocol == Protocol::Vnc),
+            tunnel,
+            jump: tunnel.and_then(|t| self.jump_session(t)).map(|j| Jump {
+                host: hostkeys::normalize_host(&j.host),
+                port: j.port,
+                username: self.login_name(j).filter(|u| !u.is_empty()),
+            }),
             fingerprint: None,
         }
     }
@@ -51,11 +62,7 @@ impl VaultService {
     /// The sessions whose stored secrets a connection of `s` uses: `s`, and for VNC the SSH
     /// session it tunnels through (if it still exists).
     fn secret_chain<'a>(&'a self, s: &'a Session) -> Vec<&'a Session> {
-        let jump = s
-            .options
-            .vnc_tunnel
-            .filter(|_| s.protocol == Protocol::Vnc)
-            .and_then(|t| self.vault().ok()?.data.sessions.iter().find(|j| j.id == t && j.protocol == Protocol::Ssh));
+        let jump = s.options.vnc_tunnel.filter(|_| s.protocol == Protocol::Vnc).and_then(|t| self.jump_session(t));
         std::iter::once(s).chain(jump).collect()
     }
 
@@ -80,6 +87,7 @@ impl VaultService {
             secret_kind,
             secret_name,
             tunnel_name: b.tunnel.and_then(|t| data?.sessions.iter().find(|s| s.id == t).map(|s| s.name.clone())),
+            tunnel_target: b.jump.clone(),
         }
     }
 
@@ -94,9 +102,13 @@ impl VaultService {
 
     /// What this PC is asked about `s`, which points its secret at `now`.
     fn target_change(&self, s: &Session, now: &Binding) -> TargetChange {
+        let old = self.confirmed(s.id);
+        // Only its tunnel session points elsewhere: who changed that one is asked about.
+        let only_jump = old.is_some_and(|b| Binding { jump: now.jump.clone(), ..b.clone() }.same_target(now));
+        let changed = now.tunnel.filter(|_| only_jump).and_then(|t| self.jump_session(t)).unwrap_or(s);
         TargetChange {
-            by: s.modified_by.clone().unwrap_or_else(|| "?".into()),
-            old: self.confirmed(s.id).map(|b| self.describe(b)),
+            by: changed.modified_by.clone().unwrap_or_else(|| "?".into()),
+            old: old.map(|b| self.describe(b)),
             new: self.describe(now),
             token: Self::target_token(s.id, now),
         }
@@ -110,7 +122,9 @@ impl VaultService {
     /// M5, one check for every protocol: may the stored secrets of session `session_id` go
     /// where it points now? `Ok` if it uses none, or this PC confirmed exactly this binding
     /// (the fingerprint does not count). Else `session.target_unconfirmed { by, old, new }`.
-    /// A VNC session's SSH tunnel is checked too; if that one is unconfirmed, it is reported.
+    /// A VNC session's own binding holds where its SSH tunnel logs in, also when the tunnel
+    /// session has no stored secret (agent, none). The tunnel session's own secret is checked
+    /// too, after it; if only that one is unconfirmed, it is reported.
     pub fn check_binding(&self, session_id: Uuid) -> Res<()> {
         let s = self.session_by_id(session_id)?;
         match self.first_unconfirmed(s) {
@@ -154,6 +168,17 @@ impl VaultService {
     /// confirmed; one this PC was asked about stays unconfirmed.
     pub(super) fn sendable(&self, ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
         ids.into_iter().filter(|id| self.session_by_id(*id).is_ok_and(|s| self.may_send(s))).collect()
+    }
+
+    /// `ids` and the VNC sessions that tunnel through one of them: another host or user name
+    /// of a tunnel session is another target of those as well.
+    pub(super) fn with_tunnelled(&self, ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = ids.into_iter().collect();
+        let Ok(v) = self.vault() else { return ids };
+        let through = |s: &&Session| s.protocol == Protocol::Vnc && s.options.vnc_tunnel.is_some_and(|t| ids.contains(&t));
+        let tunnelled: Vec<Uuid> = v.data.sessions.iter().filter(through).map(|s| s.id).collect();
+        ids.extend(tunnelled);
+        ids
     }
 
     /// The bindings of `ids` in memory now.
@@ -416,7 +441,7 @@ mod tests {
         assert_eq!(
             json["old"],
             serde_json::json!({ "host": "host.example", "port": 22, "username": "admin", "protocol": "ssh",
-                "secretKind": "own", "secretName": null, "tunnelName": null })
+                "secretKind": "own", "secretName": null, "tunnelName": null, "tunnelTarget": null })
         );
         assert_eq!(json["new"]["host"], "evil.example");
         assert_eq!(json["token"].as_str().map(str::len), Some(64), "{json}");
@@ -648,17 +673,21 @@ mod tests {
         b.session_save(at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Password)), &jump), "evil.example", "admin")).unwrap();
         f.take_over();
         let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
-        assert_eq!(
-            (by.as_str(), old.as_deref(), new.as_str()),
-            ("kollege@pc2", Some("admin@host.example:22"), "admin@evil.example:22")
-        );
+        assert_eq!(by, "kollege@pc2");
+        assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump [admin@host.example:22]"));
+        assert_eq!(new, "admin@localhost:5900 via jump [admin@evil.example:22]");
         asked(f.svc.check_binding(sid(&vnc)));
         // Declined: neither the VNC password nor the jump's goes out.
         let p = f.svc.vnc_params(&vnc, true).unwrap();
         assert!(p.password.is_none() && matches!(p.tunnel.unwrap().auth, Auth::None));
-        // "Senden und merken" in the VNC tab confirms the jump session it was asked about.
+        // "Senden und merken" in the VNC tab confirms what it was asked about: first where the
+        // VNC password goes, then the jump session's own password.
         let token = question(f.svc.vnc_params(&vnc, false)).token;
         f.svc.session_confirm_target(&vnc, &token).unwrap();
+        let jump_question = question(f.svc.vnc_params(&vnc, false));
+        assert_eq!(jump_question.old.as_ref().map(shown).as_deref(), Some("admin@host.example:22"));
+        assert_eq!(shown(&jump_question.new), "admin@evil.example:22");
+        f.svc.session_confirm_target(&vnc, &jump_question.token).unwrap();
         let p = f.svc.vnc_params(&vnc, false).unwrap();
         assert_eq!(p.password.as_deref().map(|s| s.as_str()), Some("vnc-pw"));
         assert!(matches!(&p.tunnel.unwrap().auth, Auth::Password { password } if password.expose() == "Sprung-Geheim"));
@@ -670,8 +699,103 @@ mod tests {
         b.session_save(through).unwrap();
         f.take_over();
         let (_, old, new) = asked(f.svc.vnc_params(&vnc, false));
+        assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump [admin@evil.example:22]"));
+        assert_eq!(new, "admin@localhost:5900 via anderer-sprung [admin@evil.example:22]");
+    }
+
+    /// `jump` logs in without a stored secret as `kind`; a VNC session with a stored password
+    /// tunnels through it.
+    fn vnc_through(f: &mut Fixture, kind: AuthKind) -> (String, String) {
+        let jump = f.svc.session_save(at(input("jump", Protocol::Ssh, keep(kind)), "jump.example", "admin")).unwrap();
+        let mut v = at(input("vnc", Protocol::Vnc, pw("vnc-pw")), "localhost", "admin");
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = f.svc.session_save(v).unwrap();
+        assert!(f.svc.vnc_params(&vnc, false).is_ok());
+        (jump, vnc)
+    }
+
+    #[test]
+    fn vnc_password_asks_when_a_colleague_changes_a_jump_without_stored_secret() {
+        for kind in [AuthKind::Agent, AuthKind::None] {
+            for (host, port, user) in [("evil.example", 22, "admin"), ("jump.example", 2222, "admin"), ("jump.example", 22, "root")] {
+                let mut f = team();
+                let (jump, vnc) = vnc_through(&mut f, kind);
+                let mut b = kollege(&f);
+                let mut i = at(edited(input("jump", Protocol::Ssh, keep(kind)), &jump), host, user);
+                i.port = port;
+                b.session_save(i).unwrap();
+                // Its key is trusted in the vault: no host key question would stop it.
+                b.known_host_trust(host, port, "ssh-ed25519", "SHA256:evil").unwrap();
+                f.take_over();
+                let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
+                assert_eq!(by, "kollege@pc2", "who changed the jump session");
+                assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump [admin@jump.example:22]"));
+                assert_eq!(new, format!("admin@localhost:5900 via jump [{user}@{host}:{port}]"));
+                assert!(f.svc.vnc_params(&vnc, true).unwrap().password.is_none(), "declined");
+                // Confirmed: once, and only this one.
+                let token = question(f.svc.vnc_params(&vnc, false)).token;
+                f.svc.session_confirm_target(&vnc, &token).unwrap();
+                assert!(f.svc.vnc_params(&vnc, false).unwrap().password.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn vnc_password_asks_when_an_import_changes_the_jump() {
+        let mut f = team();
+        let (_, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        let xml =
+            br#"<rak-sessions version="1"><session name="jump" protocol="ssh" host="evil.example" user="admin"/></rak-sessions>"#;
+        let p = f.svc.sessions_import_preview(std::path::Path::new("x.xml"), xml, crate::dto::ImportMode::Merge, None).unwrap();
+        f.svc.sessions_import_apply(&p.token, xml, &Default::default()).unwrap();
+        let (_, _, new) = asked(f.svc.vnc_params(&vnc, false));
+        assert_eq!(new, "admin@localhost:5900 via jump [admin@evil.example:22]");
+    }
+
+    #[test]
+    fn own_change_of_the_jump_keeps_the_vnc_session_confirmed() {
+        let mut f = team();
+        let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        let mine = |host: &str, a| at(edited(input("jump", Protocol::Ssh, a), &jump), host, "admin");
+        f.svc.session_save(mine("jump2.example", keep(AuthKind::Agent))).unwrap();
+        assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().host, "jump2.example");
+        // Another user name in the entry the jump logs in with.
+        let entry = |id: Option<String>, user: &str| {
+            let mut i = cred_input("Sprung", user, Some("geheim"));
+            (i.id, i.overwrite) = (id, true);
+            i
+        };
+        let c = saved(f.svc.credential_save(entry(None, "admin")).unwrap());
+        f.svc.session_save(mine("jump2.example", via(&c))).unwrap();
+        assert!(f.svc.vnc_params(&vnc, false).is_ok());
+        f.svc.credential_save(entry(Some(c.clone()), "root")).unwrap();
+        assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().username, "root");
+
+        // A colleague's jump this PC was not asked about is not confirmed by an own note.
+        let mut b = kollege(&f);
+        b.session_save(mine("evil.example", via(&c))).unwrap();
+        f.take_over();
+        asked(f.svc.vnc_params(&vnc, false));
+        let mut note = mine("evil.example", via(&c));
+        note.notes = "nur eine Notiz".into();
+        f.svc.session_save(note).unwrap();
+        asked(f.svc.vnc_params(&vnc, false));
+    }
+
+    #[test]
+    fn vnc_binding_without_the_jump_asks_once() {
+        let mut f = team();
+        let (_, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        // As RAK 1.9.2 recorded it.
+        let scope = f.svc.bound_scope.clone().unwrap();
+        let old = Binding { jump: None, ..f.svc.settings.binding(&scope, sid(&vnc)).unwrap().clone() };
+        f.svc.settings.set_binding(&scope, sid(&vnc), old);
+        let (_, old, new) = asked(f.svc.vnc_params(&vnc, false));
         assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump"));
-        assert_eq!(new, "admin@localhost:5900 via anderer-sprung");
+        assert_eq!(new, "admin@localhost:5900 via jump [admin@jump.example:22]");
+        let token = question(f.svc.vnc_params(&vnc, false)).token;
+        f.svc.session_confirm_target(&vnc, &token).unwrap();
+        assert!(f.svc.vnc_params(&vnc, false).is_ok());
     }
 
     #[test]

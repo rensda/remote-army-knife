@@ -8,11 +8,13 @@
   certificate and deleting a known SSH host key each ask in a native dialog of RAK's core that the
   web page cannot answer on its own. The dialog shows host, port and the whole fingerprint to
   compare. Like RAK's other own confirmations, it is in German and English.
-- RAK runs only once per data folder: a second start brings the open window to the front instead
-  of starting another process that could overwrite its settings.
+- RAK runs only once per data folder: a second start brings the open window to the front, or says
+  that RAK is already running, instead of starting another process that could overwrite its
+  settings.
 - Links open only through the core, never from the web page itself. A link in terminal output
   with its own target (OSC 8) always asks first and shows the real address; plain links in the
-  text open directly.
+  text open directly, unless part of the link is hidden (concealed, or in about the colour of its
+  background) or the server has changed the terminal's colours: then RAK asks first as well.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI

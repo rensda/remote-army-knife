@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, Notify};
 use zeroize::Zeroizing;
 
 use super::proto::Telnet;
+use crate::flow::Unacked;
 use crate::ssh::charset::{self, Decoder};
 use crate::ssh::client::{DisconnectReason, FLOW_HIGH_WATER, FLOW_LOW_WATER};
 use crate::ssh::manager::Closeable;
@@ -162,7 +163,7 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
     tokio::spawn(async move {
         let mut decoder = Decoder::new(charset);
         let mut buf = vec![0u8; READ_BUF];
-        let mut unacked: usize = 0;
+        let mut unacked = Unacked::default();
         let mut paused = false;
         let reason = loop {
             let backlog = backlog_probe.load(Ordering::SeqCst) >= MAX_QUEUED;
@@ -172,7 +173,7 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
                         // Line-mode servers expect the client to echo (RFC 854 default).
                         if echo && !tn.remote_echo() {
                             let shown = local_echo(&bytes);
-                            unacked += shown.len();
+                            unacked.sent(shown.len());
                             ui.output(shown);
                         }
                         let encoded = Zeroizing::new(charset::encode(charset, &bytes));
@@ -187,8 +188,8 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
                         }
                     }
                     Some(Cmd::Ack(n)) => {
-                        unacked = unacked.saturating_sub(n);
-                        if paused && unacked <= FLOW_LOW_WATER {
+                        unacked.ack(n);
+                        if paused && unacked.drained(FLOW_LOW_WATER) {
                             paused = false;
                         }
                     }
@@ -207,9 +208,9 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
                         }
                         if !fed.data.is_empty() {
                             let out = decoder.decode(&fed.data);
-                            unacked += out.len();
+                            unacked.sent(out.len());
                             ui.output(out);
-                            if unacked >= FLOW_HIGH_WATER {
+                            if unacked.full(FLOW_HIGH_WATER) {
                                 paused = true;
                             }
                         }

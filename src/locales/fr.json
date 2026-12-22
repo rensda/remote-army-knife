@@ -517,6 +517,7 @@
     "title_password": "Mot de passe",
     "title_passphrase": "Phrase secrète de la clé",
     "title_interactive": "Connexion",
+    "from_server": "Les textes ci-dessous viennent du serveur, pas de RAK. Ne saisissez jamais votre mot de passe maître ici.",
     "attempt": "Tentative {{n}} sur 3",
     "save": "Enregistrer le mot de passe dans le coffre",
     "save_shared": "Enregistrer dans « {{name}} » – s'applique aux {{count}} sessions qui l'utilisent"
@@ -591,9 +592,6 @@
     "send_cad": "Envoyer Ctrl+Alt+Suppr",
     "fullscreen": "Plein écran (F11)",
     "closed": "La session distante est terminée.",
-    "login_title": "Connexion",
-    "login_user": "Nom d'utilisateur",
-    "login_password": "Mot de passe",
     "cad_hint": "Ou appuyez sur Ctrl+Alt+Fin"
   },
   "vnc": {

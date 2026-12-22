@@ -27,6 +27,9 @@ const screenState = vi.hoisted(() => ({
   textarea: null as HTMLTextAreaElement | null,
   /** The handler the web-links addon got (plain URLs found in the text). */
   webLinks: null as ((e: MouseEvent, uri: string) => void) | null,
+  /** The addon's hover callback: xterm calls it with the link's range before a click. */
+  webLinksHover: null as
+    ((e: MouseEvent, text: string, range: { start: { x: number; y: number }; end: { x: number; y: number } }) => void) | null,
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -44,7 +47,30 @@ vi.mock("@xterm/xterm", () => ({
     }
     buffer = {
       get active() {
-        return { type: "normal" };
+        // Rows of plain cells in default colours (read by the plain-link check).
+        const cell = (ch: string) => ({
+          getChars: () => ch,
+          getWidth: () => 1,
+          isInvisible: () => 0,
+          isInverse: () => 0,
+          isBold: () => 0,
+          isDim: () => 0,
+          isFgDefault: () => true,
+          isFgPalette: () => false,
+          isFgRGB: () => false,
+          getFgColor: () => 0,
+          isBgDefault: () => true,
+          isBgPalette: () => false,
+          isBgRGB: () => false,
+          getBgColor: () => 0,
+        });
+        return {
+          type: "normal",
+          getLine: (y: number) => {
+            const row = screenState.rows[y];
+            return row === undefined ? undefined : { length: 80, getCell: (x: number) => cell(row[x] ?? "") };
+          },
+        };
       },
       normal: {
         baseY: 0,
@@ -56,7 +82,7 @@ vi.mock("@xterm/xterm", () => ({
       alternate: { length: 0, getLine: () => undefined },
       onBufferChange: () => ({ dispose() {} }),
     };
-    parser = { registerCsiHandler: () => ({ dispose() {} }) };
+    parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) };
     registerMarker() {
       return { line: screenState.cursorY, isDisposed: false, dispose() {} };
     }
@@ -111,8 +137,14 @@ vi.mock("@xterm/addon-search", () => ({
 }));
 vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: class {
-    constructor(handler: (e: MouseEvent, uri: string) => void) {
+    constructor(
+      handler: (e: MouseEvent, uri: string) => void,
+      options: {
+        hover?: (e: MouseEvent, text: string, range: { start: { x: number; y: number }; end: { x: number; y: number } }) => void;
+      },
+    ) {
       screenState.webLinks = handler;
+      screenState.webLinksHover = options?.hover ?? null;
     }
   },
 }));
@@ -890,8 +922,24 @@ test("an OSC 8 link always opens through the native question, a plain link at on
   const osc8 = screenState.term!.options.linkHandler as { activate: (e: MouseEvent, uri: string, r: typeof range) => void };
   osc8.activate(click, target, range);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
+  // xterm hovers a link (with its range) before it can be clicked.
+  screenState.webLinksHover!(click, target, range);
   screenState.webLinks!(click, target);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal", target);
+});
+
+test("a plain link whose range is unknown asks first", async () => {
+  screenState.term = null;
+  screenState.webLinks = null;
+  const target = "https://a.example/x";
+  screenState.rows = [target];
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.term).not.toBeNull());
+  // Clicked without a hover on it: no range to check, so it is not opened at once.
+  screenState.webLinks!({ ctrlKey: true, metaKey: true } as MouseEvent, target);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
 });
 
 function nativePaste(text: string): Event {

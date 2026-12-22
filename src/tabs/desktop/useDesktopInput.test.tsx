@@ -7,16 +7,29 @@ function Harness({
   mode = "characters",
   active = true,
   mac,
+  onFocus,
 }: {
   send: (e: DesktopInput) => void;
   mode?: InputMode;
   active?: boolean;
   mac?: boolean;
+  onFocus?: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const remote = useRef({ w: 100, h: 50 });
-  const h = useDesktopInput({ send, mode, active, box, canvas, remote, onToggleStats: () => {}, onToggleFullscreen: () => {}, mac });
+  const h = useDesktopInput({
+    send,
+    mode,
+    active,
+    box,
+    canvas,
+    remote,
+    onToggleStats: () => {},
+    onToggleFullscreen: () => {},
+    mac,
+    onFocus,
+  });
   return (
     <div ref={box} aria-label="desk" tabIndex={0} {...h}>
       <canvas ref={canvas} />
@@ -101,6 +114,17 @@ test("blur_releases_all_pressed_keys", () => {
   fireEvent.keyDown(desk, { code: "ShiftLeft", key: "Shift" });
   fireEvent.blur(desk);
   expect(sent.at(-1)).toEqual({ kind: "releaseAll" });
+});
+
+test("window_focus_does_not_report_focus_when_another_element_is_active", () => {
+  const onFocus = vi.fn();
+  render(<Harness send={() => {}} onFocus={onFocus} />);
+  fireEvent.focus(window);
+  expect(onFocus).not.toHaveBeenCalled();
+  screen.getByLabelText("desk").focus();
+  onFocus.mockClear();
+  fireEvent.focus(window);
+  expect(onFocus).toHaveBeenCalledTimes(1);
 });
 
 test("wheel accumulates touchpad deltas", () => {

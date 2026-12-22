@@ -36,7 +36,6 @@ russh = { version = "0.66.1", default-features = false, features = [
 ] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tauri-plugin-opener = "2.7.3"
-tauri-plugin-single-instance = "2.5"
 russh-sftp = { version = "4.0.0", default-features = false }
 ironrdp-connector = "0.12"
 # Pinned to the patched copy (third_party/patched); 0.23.1 needs a picky release that
@@ -49,9 +48,8 @@ ironrdp-pdu = "0.11"
 ironrdp-core = "0.3"
 ironrdp-svc = "0.10"
 ironrdp-dvc = "0.10"
-# The version ironrdp-session uses: it finds the Display Control channel by this type
-# (get_dvc::<DisplayControlClient>), so another version registers a channel it never finds and
-# the dynamic resize does nothing. Move both together (deny.toml refuses two versions).
+# The version ironrdp-session uses (deny.toml refuses two versions). RAK wraps its client to
+# limit the message size (rdp/config.rs) and finds the channel by that wrapper type.
 ironrdp-displaycontrol = "0.10"
 ironrdp-cliprdr = "0.9"
 ironrdp-tokio = "0.12"
@@ -89,6 +87,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Cargo.lock (rm-vault, russh).
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 hkdf = "0.13"
+
+# Not on macOS: its socket in /tmp lets another account keep RAK from starting (lib.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [

@@ -17,6 +17,7 @@ pub mod desktop;
 pub mod dto;
 pub mod e2e;
 pub mod files;
+pub mod flow;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub mod hostkeys;
@@ -66,23 +67,26 @@ struct PointDto {
 }
 
 /// Files dragged in from the OS: the paths stay in the core (`DropStore`), the UI gets
-/// an id plus the drop position and decides which file tab (if any) it belongs to.
+/// an id plus the drop position and decides which file tab (if any) it belongs to. Only the
+/// window under the pointer hears of it: `emit` would reach every window, and a file tab of
+/// another window at the same position would take the files for its own server.
 fn on_drag_drop(window: &Window, e: &DragDropEvent) {
     let scale = window.scale_factor().unwrap_or(1.0);
+    let label = window.label();
     match e {
         DragDropEvent::Drop { paths, position } => {
             if paths.is_empty() {
                 return;
             }
-            let drop_id = window.state::<AppState>().drops.put(paths.clone());
+            let drop_id = window.state::<AppState>().drops.put(label, paths.clone());
             let dto = DropDto { drop_id, x: position.x / scale, y: position.y / scale, count: paths.len() };
-            let _ = window.emit("files-dropped", dto);
+            let _ = window.emit_to(label, "files-dropped", dto);
         }
         DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
-            let _ = window.emit("files-drag-over", PointDto { x: position.x / scale, y: position.y / scale });
+            let _ = window.emit_to(label, "files-drag-over", PointDto { x: position.x / scale, y: position.y / scale });
         }
         DragDropEvent::Leave => {
-            let _ = window.emit("files-drag-leave", ());
+            let _ = window.emit_to(label, "files-drag-leave", ());
         }
         _ => {}
     }
@@ -199,9 +203,14 @@ pub fn run() {
     *state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths.webview_dir.clone());
     state.portable.store(paths.portable, std::sync::atomic::Ordering::Relaxed);
 
-    let app = tauri::Builder::default()
-        // First, so a second start hands over before anything else of this app runs.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| instance::focus_main(app)))
+    let builder = tauri::Builder::default();
+    // First, so a second start hands over before anything else of this app runs. Not on
+    // macOS: there the plugin trusts any socket at a fixed path in `/tmp` and exits, so
+    // another account could keep RAK from starting. LaunchServices brings the open app to
+    // the front, and `rak.lock` (below) stops every other second start with a message.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| instance::focus_main(app)));
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
@@ -423,7 +432,7 @@ pub fn run() {
             handle.state::<AppState>().pings.stop_all();
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
-            clipboard::clear_pending();
+            clipboard::clear_pending_before_exit();
         }
     });
 }

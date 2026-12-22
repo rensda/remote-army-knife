@@ -1,5 +1,6 @@
 //! Files dropped from the OS file manager: the core keeps the paths, the UI only gets an
-//! id it can redeem once for an upload (the WebView never names a local path).
+//! id it can redeem once for an upload (the WebView never names a local path). A drop belongs
+//! to the window it landed on: no other window can redeem it.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -12,7 +13,15 @@ const MAX_ENTRIES: usize = 16;
 #[derive(Default)]
 struct Inner {
     next: u64,
-    entries: VecDeque<(u64, Instant, Vec<PathBuf>)>,
+    entries: VecDeque<Dropped>,
+}
+
+struct Dropped {
+    id: u64,
+    /// Label of the window the files were dropped on.
+    window: String,
+    at: Instant,
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -25,31 +34,32 @@ impl DropStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn put(&self, paths: Vec<PathBuf>) -> u64 {
-        self.put_at(paths, Instant::now())
+    pub fn put(&self, window: &str, paths: Vec<PathBuf>) -> u64 {
+        self.put_at(window, paths, Instant::now())
     }
 
-    pub fn put_at(&self, paths: Vec<PathBuf>, now: Instant) -> u64 {
+    pub fn put_at(&self, window: &str, paths: Vec<PathBuf>, now: Instant) -> u64 {
         let mut g = self.lock();
         g.next += 1;
         let id = g.next;
-        g.entries.push_back((id, now, paths));
+        g.entries.push_back(Dropped { id, window: window.to_string(), at: now, paths });
         while g.entries.len() > MAX_ENTRIES {
             g.entries.pop_front();
         }
         id
     }
 
-    /// The paths of drop `id`, once; `None` if unknown, used or older than 60 s.
-    pub fn take(&self, id: u64) -> Option<Vec<PathBuf>> {
-        self.take_at(id, Instant::now())
+    /// The paths of drop `id`, once; `None` if unknown, used, older than 60 s or dropped on
+    /// another window (which can still redeem it).
+    pub fn take(&self, window: &str, id: u64) -> Option<Vec<PathBuf>> {
+        self.take_at(window, id, Instant::now())
     }
 
-    pub fn take_at(&self, id: u64, now: Instant) -> Option<Vec<PathBuf>> {
+    pub fn take_at(&self, window: &str, id: u64, now: Instant) -> Option<Vec<PathBuf>> {
         let mut g = self.lock();
-        g.entries.retain(|(_, t, _)| now.duration_since(*t) <= KEEP_FOR);
-        let i = g.entries.iter().position(|(i, _, _)| *i == id)?;
-        g.entries.remove(i).map(|(_, _, p)| p)
+        g.entries.retain(|d| now.duration_since(d.at) <= KEEP_FOR);
+        let i = g.entries.iter().position(|d| d.id == id && d.window == window)?;
+        g.entries.remove(i).map(|d| d.paths)
     }
 }
 
@@ -65,29 +75,37 @@ mod tests {
     #[test]
     fn take_is_single_use() {
         let d = DropStore::default();
-        let id = d.put(p("a"));
-        assert_eq!(d.take(id), Some(p("a")));
-        assert_eq!(d.take(id), None);
-        assert_eq!(d.take(999), None);
+        let id = d.put("main", p("a"));
+        assert_eq!(d.take("main", id), Some(p("a")));
+        assert_eq!(d.take("main", id), None);
+        assert_eq!(d.take("main", 999), None);
+    }
+
+    #[test]
+    fn only_the_window_it_landed_on_can_take_a_drop() {
+        let d = DropStore::default();
+        let id = d.put("main", p("a"));
+        assert_eq!(d.take("tab-1", id), None);
+        assert_eq!(d.take("main", id), Some(p("a")), "the refused call must not use the drop up");
     }
 
     #[test]
     fn entries_expire_after_60s() {
         let d = DropStore::default();
         let t0 = Instant::now();
-        let id = d.put_at(p("a"), t0);
-        assert_eq!(d.take_at(id, t0 + Duration::from_secs(61)), None);
-        let id = d.put_at(p("b"), t0);
-        assert_eq!(d.take_at(id, t0 + Duration::from_secs(59)), Some(p("b")));
+        let id = d.put_at("main", p("a"), t0);
+        assert_eq!(d.take_at("main", id, t0 + Duration::from_secs(61)), None);
+        let id = d.put_at("main", p("b"), t0);
+        assert_eq!(d.take_at("main", id, t0 + Duration::from_secs(59)), Some(p("b")));
     }
 
     #[test]
     fn store_keeps_at_most_16() {
         let d = DropStore::default();
-        let first = d.put(p("0"));
-        let ids: Vec<u64> = (1..=16).map(|i| d.put(p(&i.to_string()))).collect();
-        assert_eq!(d.take(first), None, "oldest evicted");
-        assert_eq!(d.take(ids[0]), Some(p("1")));
-        assert_eq!(d.take(ids[15]), Some(p("16")));
+        let first = d.put("main", p("0"));
+        let ids: Vec<u64> = (1..=16).map(|i| d.put("main", p(&i.to_string()))).collect();
+        assert_eq!(d.take("main", first), None, "oldest evicted");
+        assert_eq!(d.take("main", ids[0]), Some(p("1")));
+        assert_eq!(d.take("main", ids[15]), Some(p("16")));
     }
 }

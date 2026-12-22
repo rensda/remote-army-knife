@@ -66,13 +66,54 @@ pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
     SCALES.iter().copied().min_by(|a, b| (f64::from(*a) - want).abs().total_cmp(&(f64::from(*b) - want).abs())).unwrap_or(100)
 }
 
+/// Largest message of a static channel (CLIPRDR). IronRDP has no limit of its own and would
+/// collect up to 4 GiB. A larger clipboard text ends the session, so this is far above the
+/// 4 MiB [`crate::rdp::clipboard::MAX_CLIP_BYTES`] that RAK takes over.
+const MAX_STATIC_MESSAGE: usize = 64 << 20;
+
+/// Largest DRDYNVC PDU and Display Control message. The protocol keeps the PDUs at 1600 bytes,
+/// and the server's only Display Control message has 20.
+const MAX_DYNAMIC_MESSAGE: usize = 64 << 10;
+
+/// The Display Control client with a limit for its messages, see [`MAX_DYNAMIC_MESSAGE`].
+pub struct DisplayControl(pub ironrdp_displaycontrol::client::DisplayControlClient);
+
+ironrdp_core::impl_as_any!(DisplayControl);
+
+impl ironrdp_dvc::DvcProcessor for DisplayControl {
+    fn channel_name(&self) -> &str {
+        self.0.channel_name()
+    }
+
+    fn max_message_size(&self) -> Option<usize> {
+        Some(MAX_DYNAMIC_MESSAGE)
+    }
+
+    fn start(&mut self, channel_id: u32) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+        self.0.start(channel_id)
+    }
+
+    fn process(&mut self, channel_id: u32, payload: &[u8]) -> ironrdp_pdu::PduResult<Vec<ironrdp_dvc::DvcMessage>> {
+        self.0.process(channel_id, payload)
+    }
+
+    fn close(&mut self, channel_id: u32) {
+        self.0.close(channel_id);
+    }
+}
+
+impl ironrdp_dvc::DvcClientProcessor for DisplayControl {}
+
 /// Static channels for a new connector: DRDYNVC with DisplayControl (dynamic resolution),
 /// and CLIPRDR (text clipboard) only if the session shares the clipboard. Called for every
 /// connection attempt; all attempts feed the same queue.
 pub fn channel_setup(clip: Option<crate::rdp::clipboard::ClipQueue>) -> crate::rdp::connect::ChannelSetup {
-    std::sync::Arc::new(move |c: ironrdp_connector::ClientConnector| {
-        let display = ironrdp_displaycontrol::client::DisplayControlClient::new(|_caps| Ok(Vec::new()));
-        let c = c.with_static_channel(ironrdp_dvc::DrdynvcClient::new().with_dynamic_channel(display));
+    std::sync::Arc::new(move |mut c: ironrdp_connector::ClientConnector| {
+        c.static_channels.set_max_message_size(MAX_STATIC_MESSAGE);
+        let display = DisplayControl(ironrdp_displaycontrol::client::DisplayControlClient::new(|_caps| Ok(Vec::new())));
+        let c = c.with_static_channel(
+            ironrdp_dvc::DrdynvcClient::new().with_max_transport_message_size(MAX_DYNAMIC_MESSAGE).with_dynamic_channel(display),
+        );
         match &clip {
             Some(q) => c.with_static_channel(ironrdp_cliprdr::CliprdrClient::new(Box::new(crate::rdp::clipboard::ClipBridge::new(
                 crate::rdp::clipboard::SystemClipboard,
@@ -280,6 +321,40 @@ mod channel_tests {
     fn display_control_channel_is_registered() {
         let c = connector(false);
         assert!(c.static_channels.get_by_type::<ironrdp_dvc::DrdynvcClient>().is_some());
+    }
+
+    /// A static channel chunk: total length, flags (1 = first, 2 = last), data.
+    fn chunk(total: usize, flags: u32, data: &[u8]) -> Vec<u8> {
+        [&(total as u32).to_le_bytes()[..], &flags.to_le_bytes(), data].concat()
+    }
+
+    #[test]
+    fn clipboard_messages_are_bounded() {
+        let mut c = connector(true);
+        let clip = c.static_channels.get_by_type_mut::<ironrdp_cliprdr::CliprdrClient>().unwrap();
+        assert!(clip.process(&chunk(MAX_STATIC_MESSAGE, 1, &[0; 1600])).is_ok());
+        let mut c = connector(true);
+        let clip = c.static_channels.get_by_type_mut::<ironrdp_cliprdr::CliprdrClient>().unwrap();
+        assert!(clip.process(&chunk(MAX_STATIC_MESSAGE + 1, 1, &[0; 1600])).is_err());
+    }
+
+    #[test]
+    fn dynamic_channel_messages_are_bounded() {
+        let mut c = connector(false);
+        let dvc = c.static_channels.get_by_type_mut::<ironrdp_dvc::DrdynvcClient>().unwrap();
+        let mut send = |pdu: &[u8]| dvc.process(&chunk(pdu.len(), 3, pdu));
+        send(&[0x50, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap(); // capabilities, version 2
+        send(&[&[0x10, 3][..], b"Microsoft::Windows::RDS::DisplayControl\0"].concat()).unwrap(); // create channel 3
+                                                                                                 // The server's capabilities (type 5, length 20) in two parts: accepted.
+        let caps = [5u32, 20, 1, 1920, 1080].map(u32::to_le_bytes).concat();
+        send(&[&[0x20, 3, 20][..], &caps[..8]].concat()).unwrap();
+        send(&[&[0x30, 3][..], &caps[8..]].concat()).unwrap();
+        // "First" PDU that announces almost 4 GiB: refused before anything is collected.
+        assert!(send(&[&[0x28, 3][..], &0xffff_0000u32.to_le_bytes(), &[0; 8]].concat()).is_err());
+        // The carrier message itself.
+        assert!(dvc.process(&chunk(MAX_DYNAMIC_MESSAGE + 1, 1, &[0x30, 3])).is_err());
+        let client = dvc.channel_processor_downcast_ref::<ironrdp_dvc::DrdynvcClient>().unwrap();
+        assert!(client.get_dvc::<DisplayControl>().unwrap().processor().0.ready(), "the session finds it by this type");
     }
 }
 
