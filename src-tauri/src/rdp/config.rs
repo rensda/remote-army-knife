@@ -1,7 +1,7 @@
 //! Pure helpers: account parsing, size limits and the IronRDP connector configuration.
 
-use ironrdp_connector::{BitmapConfig, Config, Credentials, DesktopSize};
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_connector::{AudioPlaybackMode, BitmapConfig, Config, Credentials, DesktopSize};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 
@@ -72,7 +72,8 @@ pub fn scale_factor(device_pixel_ratio: f64) -> u32 {
 const MAX_STATIC_MESSAGE: usize = 64 << 20;
 
 /// Largest DRDYNVC PDU and Display Control message. The protocol keeps the PDUs at 1600 bytes,
-/// and the server's only Display Control message has 20.
+/// and the server's only Display Control message has 20. A larger PDU ends the session, a larger
+/// Display Control message closes that channel (no more resizing).
 const MAX_DYNAMIC_MESSAGE: usize = 64 << 10;
 
 /// The Display Control client with a limit for its messages, see [`MAX_DYNAMIC_MESSAGE`].
@@ -125,6 +126,7 @@ pub fn channel_setup(clip: Option<crate::rdp::clipboard::ClipQueue>) -> crate::r
 }
 
 /// Connector configuration: NLA (CredSSP) only, no plain TLS or standard RDP security.
+#[expect(deprecated, reason = "`enable_audio_playback` still has to be set; `audio_playback_mode` decides")]
 pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16, u16), scale: u32) -> Config {
     Config {
         desktop_size: DesktopSize { width: size.0, height: size.1 },
@@ -152,6 +154,7 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
             lossy_compression: false,
             color_depth: u32::from(p.color_depth),
             codecs: BitmapCodecs(Vec::new()),
+            drawing_orders: false,
         }),
         dig_product_id: String::new(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
@@ -165,14 +168,18 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
         autologon: false,
         enable_audio_playback: false,
         enable_audio_capture: false,
+        redirect_multiple_audio_devices: false,
+        audio_playback_mode: Some(AudioPlaybackMode::Disabled),
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
+        dynamic_time_zone: None,
         compression_type: None,
         enable_server_pointer: false,
         pointer_software_rendering: true,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: false,
+        rdp_version: RdpVersion::V5_PLUS,
     }
 }
 
@@ -338,23 +345,48 @@ mod channel_tests {
         assert!(clip.process(&chunk(MAX_STATIC_MESSAGE + 1, 1, &[0; 1600])).is_err());
     }
 
+    /// The Display Control client's state: `None` = its channel is not open, `Some(true)` = it
+    /// has the server's capabilities.
+    fn display_ready(dvc: &ironrdp_svc::StaticVirtualChannel) -> Option<bool> {
+        let client = dvc.channel_processor_downcast_ref::<ironrdp_dvc::DrdynvcClient>().unwrap();
+        client.get_dvc::<DisplayControl>().map(|d| d.processor().0.ready())
+    }
+
     #[test]
     fn dynamic_channel_messages_are_bounded() {
-        let mut c = connector(false);
-        let dvc = c.static_channels.get_by_type_mut::<ironrdp_dvc::DrdynvcClient>().unwrap();
-        let mut send = |pdu: &[u8]| dvc.process(&chunk(pdu.len(), 3, pdu));
-        send(&[0x50, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap(); // capabilities, version 2
-        send(&[&[0x10, 3][..], b"Microsoft::Windows::RDS::DisplayControl\0"].concat()).unwrap(); // create channel 3
-                                                                                                 // The server's capabilities (type 5, length 20) in two parts: accepted.
-        let caps = [5u32, 20, 1, 1920, 1080].map(u32::to_le_bytes).concat();
-        send(&[&[0x20, 3, 20][..], &caps[..8]].concat()).unwrap();
-        send(&[&[0x30, 3][..], &caps[8..]].concat()).unwrap();
-        // "First" PDU that announces almost 4 GiB: refused before anything is collected.
-        assert!(send(&[&[0x28, 3][..], &0xffff_0000u32.to_le_bytes(), &[0; 8]].concat()).is_err());
-        // The carrier message itself.
-        assert!(dvc.process(&chunk(MAX_DYNAMIC_MESSAGE + 1, 1, &[0x30, 3])).is_err());
-        let client = dvc.channel_processor_downcast_ref::<ironrdp_dvc::DrdynvcClient>().unwrap();
-        assert!(client.get_dvc::<DisplayControl>().unwrap().processor().0.ready(), "the session finds it by this type");
+        let whole = |pdu: &[&[u8]]| {
+            let pdu = pdu.concat();
+            chunk(pdu.len(), 3, &pdu)
+        };
+        let limit = MAX_DYNAMIC_MESSAGE as u32;
+        for (announced, accepted) in [(limit, true), (limit + 1, false), (0xffff_0000, false)] {
+            let mut c = connector(false);
+            let dvc = c.static_channels.get_by_type_mut::<ironrdp_dvc::DrdynvcClient>().unwrap();
+            dvc.process(&whole(&[&[0x50, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]])).unwrap(); // capabilities, version 2
+            dvc.process(&whole(&[&[0x10, 3], b"Microsoft::Windows::RDS::DisplayControl\0"])).unwrap(); // create channel 3
+
+            // The server's capabilities (type 5, length 20) in two parts: accepted.
+            let caps = [5u32, 20, 1, 1920, 1080].map(u32::to_le_bytes).concat();
+            dvc.process(&whole(&[&[0x20, 3, 20], &caps[..8]])).unwrap();
+            dvc.process(&whole(&[&[0x30, 3], &caps[8..]])).unwrap();
+            assert_eq!(display_ready(dvc), Some(true), "the session finds it by this type");
+
+            // A "first" PDU that announces a message. Too large: the client closes the channel
+            // before anything is collected and drops what the server still sends on it.
+            let reply = dvc.process(&whole(&[&[0x28, 3], &announced.to_le_bytes(), &[0; 8]])).unwrap();
+            let reply = ironrdp_svc::client_encode_svc_messages(reply, 1004, 1001).unwrap();
+            if accepted {
+                assert!(reply.is_empty());
+                assert_eq!(display_ready(dvc), Some(true));
+            } else {
+                assert!(reply.ends_with(&[0x40, 3]), "close PDU for channel 3: {reply:02x?}");
+                assert_eq!(display_ready(dvc), None);
+                assert!(dvc.process(&whole(&[&[0x30, 3], &[0; 1000]])).unwrap().is_empty());
+            }
+
+            // The carrier message itself: refused, which ends the session.
+            assert!(dvc.process(&chunk(MAX_DYNAMIC_MESSAGE + 1, 1, &[0x30, 3])).is_err());
+        }
     }
 }
 

@@ -11,9 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence};
 use ironrdp_connector::{
-    ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind, Credentials, ServerName,
+    ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind, ConnectorResult, Credentials,
+    MultitransportResult, ServerName,
 };
+use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
@@ -201,11 +204,40 @@ where
 struct NoNetwork;
 
 impl ironrdp_tokio::NetworkClient for NoNetwork {
-    async fn send(
-        &mut self,
-        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
-    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
+    async fn send(&mut self, _request: &ironrdp_connector::sspi::generator::NetworkRequest) -> ConnectorResult<Vec<u8>> {
         Err(ironrdp_connector::general_err!("Kerberos is not supported"))
+    }
+}
+
+/// The connection after TLS: CredSSP with NTLM unless it is already done (Kerberos), then the rest
+/// of the sequence. The same steps as `ironrdp_tokio::connect_finalize` 0.14, whose future rustc
+/// cannot prove to be `Send` (it nests async closures), and `tokio::spawn` needs that.
+async fn finalize<S>(
+    mut connector: ClientConnector,
+    framed: &mut ironrdp_tokio::Framed<S>,
+    server_name: ServerName,
+    server_public_key: Vec<u8>,
+) -> ConnectorResult<ConnectionOutcome>
+where
+    S: ironrdp_tokio::FramedRead + ironrdp_tokio::FramedWrite,
+{
+    let mut buf = ironrdp_core::WriteBuf::new();
+    if connector.should_perform_credssp() {
+        let (sequence, request) = CredsspSequence::init_for_connector(&connector, server_name, server_public_key, CredsspAuth::Ntlm)?;
+        let sequence = ironrdp_tokio::perform_credssp_with_context(framed, &mut NoNetwork, &mut buf, sequence, request).await?;
+        connector.complete_credssp(sequence)?;
+    }
+    loop {
+        if connector.should_perform_multitransport() {
+            // RAK never announces UDP; a server that asks anyway is told no.
+            let no = MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT);
+            ironrdp_tokio::complete_multitransport(&mut connector, framed, no).await?;
+            continue;
+        }
+        ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf).await?;
+        if let Some(outcome) = connector.state.take_outcome() {
+            return Ok(outcome);
+        }
     }
 }
 
@@ -251,16 +283,21 @@ pub fn scrubbed_activation(
     scale: u32,
 ) -> ironrdp_connector::connection_activation::ConnectionActivationFactory {
     ironrdp_connector::connection_activation::ConnectionActivationFactory::new(
-        build_config(p, account, "", size, scale),
+        activation_config(p, account, size, scale),
         f.io_channel_id(),
         f.user_channel_id(),
     )
 }
 
+/// The config the activation factory keeps: as for the connection, without the password.
+fn activation_config(p: &RdpParams, account: &super::config::Account, size: (u16, u16), scale: u32) -> ironrdp_connector::Config {
+    build_config(p, account, "", size, scale)
+}
+
 /// Preconnection PDU version 2 (MS-RDPEPS 2.2.1.2) with `Id = 0` and `vm_id` as the string.
 pub fn preconnection_bytes(vm_id: &str) -> Vec<u8> {
     let pdu =
-        ironrdp_pdu::pcb::PreconnectionBlob { version: ironrdp_pdu::pcb::PcbVersion::V2, id: 0, v2_payload: Some(vm_id.to_owned()) };
+        ironrdp_pdu::pcb::PreconnectionBlob { version: ironrdp_pdu::pcb::PcbVersion::V2, id: 0, v2_payload: Some(vm_id.into()) };
     ironrdp_core::encode_vec(&pdu).expect("encoding a preconnection PDU into a Vec cannot fail")
 }
 
@@ -403,7 +440,7 @@ async fn attempt_inner(
         None => plan_auth(&username, &p.host, protocol, ui.kerberos_kdc().as_deref()).await,
     };
     tracing::debug!(kerberos = matches!(plan, AuthPlan::Kerberos { .. }), "RDP sign-in");
-    let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_tokio::TokioFramed::new(tls);
     let outcome = async {
         if let AuthPlan::Kerberos { kdc, spn, .. } = &plan {
@@ -411,17 +448,9 @@ async fn attempt_inner(
         }
         // After a Kerberos CredSSP the connector is past CredSSP and this only finishes the
         // connection; otherwise it runs the NTLM CredSSP as before.
-        ironrdp_tokio::connect_finalize(
-            upgraded,
-            connector,
-            &mut framed,
-            &mut NoNetwork,
-            ServerName::new(p.host.clone()),
-            public_key,
-            None,
-        )
-        .await
-        .map_err(CredsspFailure::Connector)
+        Box::pin(finalize(connector, &mut framed, ServerName::new(p.host.clone()), public_key))
+            .await
+            .map_err(CredsspFailure::Connector)
     }
     .await;
     match outcome {
@@ -698,10 +727,17 @@ mod review_tests {
         let account = split_account(&p.username);
         let with_pw = build_config(&p, &account, "Canary-pw-77", (1024, 768), 100);
         let f = ironrdp_connector::connection_activation::ConnectionActivationFactory::new(with_pw, 1003, 1007);
-        assert!(format!("{f:?}").contains("Canary-pw-77"), "precondition: Debug shows the config");
-        let s = scrubbed_activation(&f, &p, &account, (1024, 768), 100);
-        assert!(!format!("{s:?}").contains("Canary-pw-77"));
+        assert!(!format!("{f:?}").contains("Canary-pw-77"), "IronRDP keeps passwords out of Debug output");
+        // The factory does not give its config back. A size of its own shows that the new factory
+        // is built from `activation_config` and is not a copy of the old one with the password.
+        let s = scrubbed_activation(&f, &p, &account, (801, 601), 100);
         assert_eq!((s.io_channel_id(), s.user_channel_id()), (1003, 1007));
+        let shown = format!("{s:?}");
+        assert!(shown.contains("801") && !shown.contains("1024"), "{shown}");
+        match activation_config(&p, &account, (801, 601), 100).credentials {
+            Credentials::UsernamePassword { password, .. } => assert_eq!(password, ""),
+            _ => panic!("expected username/password"),
+        }
     }
 }
 

@@ -221,7 +221,7 @@ pub enum CredsspFailure {
     /// …), a KDC that is gone or answers nonsense, any other sspi error without NTSTATUS. The
     /// caller redoes the attempt with NTLM.
     Kerberos(String),
-    /// As from `connect_finalize`: a refused login (by the KDC or the server), I/O, protocol.
+    /// As without Kerberos: a refused login (by the KDC or the server), I/O, protocol.
     Connector(ConnectorError),
 }
 
@@ -231,9 +231,9 @@ impl From<ConnectorError> for CredsspFailure {
     }
 }
 
-/// CredSSP with Kerberos (SPNEGO). Replaces the CredSSP step of
-/// `ironrdp_tokio::connect_finalize`, which always asks for `TERMSRV/<host>`; afterwards the
-/// connector is past CredSSP and `connect_finalize` goes on with the rest.
+/// CredSSP with Kerberos (SPNEGO). Replaces IronRDP's CredSSP step, which always asks for
+/// `TERMSRV/<host>`; afterwards the connector is past CredSSP and the rest of the connection
+/// goes on as with NTLM.
 pub async fn credssp<S>(
     framed: &mut Framed<S>,
     connector: &mut ClientConnector,
@@ -255,11 +255,8 @@ where
     let identity = sspi::AuthIdentity { username, password: password.clone().into() };
     let kdc_url = url::Url::parse(&format!("tcp://{kdc}")).map_err(|e| custom_err!("KDC URL", e))?;
     let computer = connector.config.client_name.clone();
-    let mode = ClientMode::Negotiate(sspi::NegotiateConfig {
-        protocol_config: Box::new(sspi::KerberosConfig { kdc_url: Some(kdc_url), client_computer_name: computer.clone() }),
-        package_list: None,
-        client_computer_name: computer,
-    });
+    let kerberos = sspi::KerberosConfig::new(sspi::KdcResolution::KdcUrl(Some(kdc_url)), computer.clone());
+    let mode = ClientMode::Negotiate(sspi::NegotiateConfig::new(Box::new(kerberos), None, computer));
     let mut client = CredSspClient::new(server_public_key, identity.into(), CredSspMode::WithCredentials, mode, spn.to_owned())
         .map_err(credssp_err)?;
 

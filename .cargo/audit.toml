@@ -8,6 +8,8 @@
 # graph as Windows x64. Rechecked on 2026-12-18 after the Linux release target was added
 # (x86_64-unknown-linux-gnu as the fourth target); entries that no longer match anything in
 # Cargo.lock (glib 0.22 is patched; proc-macro-error and chrono are gone) were removed.
+# Rechecked on 2026-12-22 with sspi 0.24, winscard 0.5 and ironrdp-connector 0.14: every entry
+# still matches the version in Cargo.lock, for the same reasons.
 
 [advisories]
 ignore = [

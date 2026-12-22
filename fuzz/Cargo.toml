@@ -18,12 +18,6 @@ rm-update = { path = "../crates/rm-update", features = ["fuzzing"] }
 [workspace]
 members = ["."]
 
-# Same patches as the main workspace (see ../third_party/patched/README.md).
-[patch.crates-io]
-picky = { path = "../third_party/patched/picky-7.0.0-rc.26" }
-sspi = { path = "../third_party/patched/sspi-0.23.0" }
-winscard = { path = "../third_party/patched/winscard-0.4.0" }
-
 [profile.release]
 debug = 1
 

@@ -5,14 +5,11 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    # sspi, picky and winscard are patched: vendored copies under third_party/patched/ are
-    # wired in through `[patch.crates-io]` in the workspace Cargo.toml, and src-tauri/Cargo.toml
-    # pins sspi exactly (=0.23.0). A Dependabot bump would conflict with the patch, so they are
-    # excluded and updated by hand together with the patches (see third_party/patched/README.md).
     # windows-core has to stay on the version webview2-com (and so Tauri) uses; a newer 0.x
     # line does not compile with it (0.100 and 0.101 were tried, PR #28). Patch updates stay.
     # picky-krb and ironrdp-displaycontrol stay on the versions sspi and ironrdp-session use
-    # (deny.toml refuses a second version): bump them together with those by hand.
+    # (deny.toml refuses a second version): bump them together with those by hand. sspi has to
+    # match ironrdp-connector in the same way, but a mismatch does not compile, so CI shows it.
     ignore:
       - dependency-name: "picky-krb"
         update-types:
@@ -22,9 +19,6 @@ updates:
         update-types:
           - "version-update:semver-major"
           - "version-update:semver-minor"
-      - dependency-name: "sspi"
-      - dependency-name: "picky"
-      - dependency-name: "winscard"
       - dependency-name: "windows-core"
         update-types:
           - "version-update:semver-major"

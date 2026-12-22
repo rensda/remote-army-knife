@@ -31,8 +31,9 @@ The workflows (in `.github/workflows/`):
   `macos-26`, `windows-11-arm`); `check:workflows` accepts only one such label, written out on the
   `runs-on:` line, and rejects `-latest`, expressions (`${{ matrix.os }}`), lists and maps. Bump them
   by hand following the comment in `.github/dependabot.yml`.
-- `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. `sspi`,
-  `picky` and `winscard` are ignored because they are patched copies in `third_party/patched/`.
+- `.github/dependabot.yml` proposes weekly updates for cargo, npm and GitHub Actions. New release
+  lines of `picky-krb`, `ironrdp-displaycontrol` and `windows-core` are ignored, because they must
+  stay on the version another crate uses; the comment there says which.
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
   commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML and may only run
   on `push`, `pull_request`, `workflow_dispatch` and `schedule`.
@@ -42,9 +43,10 @@ tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
 
 Steps for a release:
 
-1. Set the version in `src-tauri/tauri.conf.json` and `Cargo.toml`, add the `## <version> – <date>`
-   section to `CHANGELOG.md` (it becomes the release notes), and merge to `main`. Wait until the
-   `ci.yml` run for that commit is green.
+1. Set the version in `src-tauri/tauri.conf.json` and `Cargo.toml`, refresh `fuzz/Cargo.lock` (see
+   `fuzz.yml` above; `audit.yml` checks that file), add the `## <version> – <date>` section to
+   `CHANGELOG.md` (it becomes the release notes), and merge to `main`. Wait until the `ci.yml` run
+   for that commit is green.
 2. Tag exactly that commit and push the tag (`git tag v<v>`, `git push origin v<v>`). The tag
    starts `release.yml`. It refuses to run when
    - the tag differs from the version in `tauri.conf.json` or `Cargo.toml`,
