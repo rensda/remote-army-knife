@@ -86,6 +86,12 @@ pub fn spawn_session_watcher(tx: Sender<PlatformEvent>) {
     });
 }
 
+/// Whether the top-level window `hwnd` is the one the user works with.
+pub fn is_foreground(hwnd: *mut std::ffi::c_void) -> bool {
+    // SAFETY: GetForegroundWindow takes no arguments; the handles are only compared.
+    !hwnd.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == hwnd
+}
+
 /// KLID of the active keyboard layout of the calling thread, e.g. "00000407".
 pub fn keyboard_layout_name() -> Option<String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutNameW;

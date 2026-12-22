@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- macOS and Linux: an RDP or VNC tab no longer offers your clipboard to the server while another program has the focus. RAK kept checking the clipboard after you switched away, so text copied in the other program, such as a password, was offered (RDP) or sent (VNC) within a second. RAK now checks only while its window has the focus and the vault is unlocked. Text that is still on the clipboard when you return to the tab is shared as before.
+
 ## 1.9.2 – 2026-12-20
 
 ### Security

@@ -155,8 +155,12 @@ pub fn vnc_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
     state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
 }
 
+/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`].
 #[tauri::command(async)]
-pub fn vnc_clipboard_poll(state: State<'_, AppState>, tab_id: String) {
+pub fn vnc_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab_id: String) {
+    if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
+        return;
+    }
     state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
 }
 

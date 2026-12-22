@@ -134,6 +134,47 @@ test("quick_connect_passes_host_and_port_after_warning", async () => {
   expect(api.sessionAckInsecure).not.toHaveBeenCalled();
 });
 
+// WebKit (macOS, Linux) keeps the element focused when the window loses the focus: no focusout.
+test("clipboard_poll_stops_while_another_program_has_the_focus", async () => {
+  const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await connected();
+  vi.useFakeTimers();
+  try {
+    const polls = vi.mocked(api.vncClipboardPoll).mock.calls;
+    act(() => desktop().blur());
+    act(() => desktop().focus());
+    let before = polls.length;
+    vi.advanceTimersByTime(3000);
+    expect(polls.length).toBe(before + 3);
+
+    windowFocus.mockReturnValue(false);
+    fireEvent.blur(window);
+    before = polls.length;
+    vi.advanceTimersByTime(5000);
+    expect(polls.length).toBe(before);
+
+    windowFocus.mockReturnValue(true);
+    fireEvent.focus(window);
+    expect(polls.length).toBe(before + 1);
+    vi.advanceTimersByTime(2000);
+    expect(polls.length).toBe(before + 3);
+  } finally {
+    vi.useRealTimers();
+    windowFocus.mockRestore();
+  }
+});
+
+test("clipboard_poll_does_not_start_when_the_connection_is_ready_in_the_background", async () => {
+  const windowFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await connected();
+  expect(desktop()).toHaveFocus();
+  expect(api.vncClipboardPoll).not.toHaveBeenCalled();
+  windowFocus.mockReturnValue(true);
+  fireEvent.focus(window);
+  expect(api.vncClipboardPoll).toHaveBeenCalledTimes(1);
+  windowFocus.mockRestore();
+});
+
 test("keys_become_keysyms_in_character_mode", async () => {
   await connected();
   fireEvent.keyDown(desktop(), { code: "Semicolon", key: "ö" });

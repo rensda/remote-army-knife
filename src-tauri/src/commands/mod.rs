@@ -320,6 +320,14 @@ impl AppState {
         self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     }
 
+    /// Whether a clipboard poll of a remote desktop may read the local clipboard: only while the
+    /// window that asks has the focus, else the server got what the user copies in other
+    /// programs, and never behind the lock screen. The UI stops polling by itself, but which
+    /// focus events it gets depends on the WebView.
+    pub fn may_share_clipboard(&self, window_focused: bool) -> bool {
+        window_focused && self.svc().vault_status().unlocked
+    }
+
     pub fn lock_vault(&self) {
         // Counted before the service lock is taken: an unlock that holds it and still sees the
         // old count is locked by this call afterwards.
@@ -574,6 +582,28 @@ mod tests {
 
     fn creds() -> TabCreds {
         TabCreds::new("dc01", 3389, "alice", Zeroizing::new("pw".into()))
+    }
+
+    #[test]
+    fn clipboard_is_shared_only_from_a_focused_window_with_an_unlocked_vault() {
+        let (dir, state) = state();
+        assert!(!state.may_share_clipboard(true), "no vault open");
+        state.create_vault(&dir.path().join("v.rmvault"), "master", state.locks_so_far()).unwrap();
+        assert!(state.may_share_clipboard(true));
+        assert!(!state.may_share_clipboard(false), "another program has the focus");
+        state.lock_vault();
+        assert!(!state.may_share_clipboard(true), "behind the lock screen");
+    }
+
+    /// The commands need a real window, so this only checks that both ask before they poll.
+    #[test]
+    fn clipboard_polls_ask_before_they_read() {
+        for (name, src) in [("rdp", include_str!("rdp.rs")), ("vnc", include_str!("vnc.rs"))] {
+            let body = src.split(&format!("pub fn {name}_clipboard_poll(")).nth(1).unwrap();
+            let check = body.find("if !state.may_share_clipboard(crate::platform::window_focused(&window))");
+            let poll = body.find(".clipboard_poll()");
+            assert!(check.is_some() && check < poll, "{name}");
+        }
     }
 
     #[test]
