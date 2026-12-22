@@ -25,6 +25,8 @@ const indentOf = (l) => l.length - l.trimStart().length;
 const isBlank = (l) => l.trim() === "" || l.trim().startsWith("#");
 const stripComment = (l) => l.replace(/\s+#.*$/, "").trimEnd();
 const PIN = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
+/** `<os>-<version>`, optionally with a suffix (`ubuntu-26.04`, `windows-11-arm`), never `-latest`. */
+const RUNNER_LABEL = /^(?!.*-latest)[a-z]+-\d[\w.-]*$/;
 
 /** @returns {string[]} violations as `<file>:<line>: <rule>` */
 export function checkWorkflow(text, file) {
@@ -143,9 +145,12 @@ export function checkWorkflow(text, file) {
     if (/^(- )?secrets:\s*inherit$/.test(body)) add(i, "secrets-inherit");
 
     // Runner images are pinned to a fixed label; `-latest` moves to a new OS without notice
-    // in the workflow (how to bump: the comment in .github/dependabot.yml).
-    const runner = /^runs-on:\s*(.*)$/.exec(body);
-    if (runner && /-latest\b/.test(runner[1])) add(i, "unpinned-runner");
+    // in the workflow (how to bump: the comment in .github/dependabot.yml). The label is
+    // written out on the `runs-on:` line: an expression, a list, a map, a block scalar or a
+    // quoted value could bring in `-latest` from where this line-based check does not see it.
+    if (section === "jobs" && ind === jobKeyIndent && /^runs-on:/.test(body)) {
+      if (!RUNNER_LABEL.test(body.slice("runs-on:".length).trim())) add(i, "unpinned-runner");
+    }
 
     // `uses:` anywhere on the line (block, after `- `, or flow style)
     const u = /\buses:\s*(["']?)([^\s"',}]*)/.exec(body);

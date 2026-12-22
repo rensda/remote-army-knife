@@ -33,10 +33,10 @@ ignore = [
   "RUSTSEC-2026-0370", # zvariant
   "RUSTSEC-2026-0371", # zbus_names
   "RUSTSEC-2026-0372", # zvariant_derive
-  # pin-utils (unmaintained): IS in the macOS build, via async-dnssd <- sspi, which sspi uses
-  # on macOS only to look up a Kerberos KDC over DNS (detect_kdc_url). That lookup runs only
-  # on sspi's Kerberos/Negotiate path; RAK passes no Kerberos config to connect_finalize, so
-  # ironrdp-connector uses ClientMode::Ntlm and the code is linked but not reached. Not in
-  # the Windows or the Linux build.
+  # pin-utils (unmaintained, no known vulnerability): IS in the macOS build, via async-dnssd
+  # <- sspi, which uses it on macOS to look up a Kerberos KDC over DNS. It is reached: for an
+  # RDP sign-in with a domain and no configured Kerberos server, RAK calls
+  # sspi::detect_kdc_host (src-tauri/src/rdp/kerberos.rs). No patched version exists.
+  # Accepted; recheck when sspi is updated. Not in the Windows or the Linux build.
   "RUSTSEC-2026-0441",
 ]
