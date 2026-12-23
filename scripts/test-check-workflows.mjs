@@ -63,7 +63,7 @@ const tests = {
     assert.deepEqual(rules(attest, "release.yml"), []);
     // same job name in another file, or a different write, stays refused
     assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
-    assert.ok(rules(attest.replace("attestations: write", "contents: write"), "release.yml").includes("write-outside-allowed-job"));
+    assert.ok(rules(attest.replace("attestations: write", "issues: write"), "release.yml").includes("write-outside-allowed-job"));
   },
   workflow_policy_allows_attest_linux_writes() {
     const attest = COMPLIANT.replace(
@@ -100,7 +100,8 @@ const tests = {
     bad("    runs-on: [ubuntu-latest]", "unsupported-format");
     bad("    runs-on: { labels: ubuntu-latest }", "unsupported-format");
     // quotes can hide the label behind an escape; GitHub ignores the case of a label
-    bad('    runs-on: "ubuntu-\\x6catest"');
+    bad('    runs-on: "ubuntu-\\x6catest"', "escape-in-quoted-value");
+    bad('    runs-on: "ubuntu-latest"');
     bad("    runs-on: 'ubuntu-26.04'");
     bad("    runs-on: Ubuntu-Latest");
     // labels without an OS version
@@ -187,6 +188,37 @@ const tests = {
     const after = COMPLIANT.replace("- run: echo hi", "- run: |\n          echo hi\n        env:\n          X: ${{ github.sha }}");
     assert.deepEqual(rules(after), []);
   },
+  workflow_policy_rejects_expressions_in_shell() {
+    // the runner starts the `shell:` template as a command line
+    const shell = "bash -c '${{ github.event.pull_request.title }}' {0}";
+    const step = (value) => COMPLIANT.replace("- run: echo hi", `- run: echo hi\n        shell: ${value}`);
+    assert.deepEqual(rules(step(shell)), ["expression-in-script"]);
+    assert.deepEqual(rules(step(`"${shell}"`)), ["expression-in-script"]);
+    assert.deepEqual(rules(step(`>-\n          ${shell}`)), ["expression-in-script"]);
+    assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", `- shell: ${shell}\n        run: echo hi`)), ["expression-in-script"]);
+    const defaults = `    defaults:\n      run:\n        shell: ${shell}\n`;
+    assert.deepEqual(rules(COMPLIANT.replace("    steps:\n", `${defaults}    steps:\n`)), ["expression-in-script"]);
+    // the whole map from an expression
+    const map = "    defaults:\n      run: ${{ fromJSON(github.event.pull_request.body) }}\n";
+    assert.deepEqual(rules(COMPLIANT.replace("    steps:\n", `${map}    steps:\n`)), ["expression-in-script"]);
+    // `defaults:` for the whole workflow is no known top-level key
+    assert.ok(rules(COMPLIANT.replace("jobs:\n", `defaults:\n  run:\n    shell: ${shell}\njobs:\n`)).includes("unsupported-format"));
+    // a fixed shell, and an environment variable SHELL or SCRIPT
+    assert.deepEqual(rules(step("bash -e {0}")), []);
+    assert.deepEqual(rules(step("bash\n        env:\n          SHELL: ${{ github.sha }}\n          SCRIPT: ${{ github.sha }}")), []);
+  },
+  workflow_policy_rejects_action_inputs_it_cannot_follow() {
+    const script = (body) => COMPLIANT.replace("- run: echo hi", `- uses: actions/github-script@${SHA} # v8.0.0\n        with:${body}`);
+    assert.deepEqual(rules(script("\n          script: core.info('hi')")), []);
+    // the runner ignores the case of an input name
+    for (const name of ["Script", "SCRIPT"]) {
+      const t = script(`\n          github-token: x\n          ${name}: core.info('\${{ github.head_ref }}')`);
+      assert.deepEqual(rules(t), ["unsupported-format"], name);
+    }
+    assert.deepEqual(rules(script("\n        - Script: x")), ["unsupported-format"]);
+    // all inputs from an expression
+    assert.deepEqual(rules(script(" ${{ fromJSON(github.event.pull_request.body) }}")), ["unsupported-format"]);
+  },
   workflow_policy_rejects_job_containers_and_services() {
     const container = COMPLIANT.replace(
       "    runs-on: ubuntu-26.04\n",
@@ -213,6 +245,30 @@ const tests = {
       "    uses: actions/reusable/.github/workflows/x.yml@" + SHA + " # v1\n    secrets: inherit\n",
     );
     assert.ok(rules(t).includes("secrets-inherit"));
+  },
+  workflow_policy_accepts_secrets_only_as_a_map() {
+    const call = (secrets) =>
+      COMPLIANT.replace(/ {4}runs-on: [^]*$/, () => `    uses: actions/reusable/.github/workflows/x.yml@${SHA} # v1\n    ${secrets}\n`);
+    const bad = (secrets, rule = "secrets-inherit") => assert.ok(rules(call(secrets)).includes(rule), secrets);
+    bad("secrets: inherit");
+    bad("secrets:   inherit # comment");
+    bad('secrets: "inherit"');
+    bad("secrets: 'inherit'");
+    bad("secrets: >-\n      inherit");
+    bad("secrets: |-\n      inherit");
+    bad("secrets: ${{ secrets }}");
+    // refused by the grammar
+    bad(String.raw`secrets: "\x69nherit"`, "escape-in-quoted-value");
+    bad("secrets:\n      inherit", "unsupported-format");
+    bad('secrets:\n      "inherit"', "unsupported-format");
+    bad("secrets: !!str inherit", "unsupported-format");
+    bad("secrets: &a inherit", "unsupported-format");
+    bad("secrets: *a", "unsupported-format");
+    bad('"secrets": inherit', "unsupported-format");
+    bad("? secrets\n    : inherit", "unsupported-format");
+    // the secrets it needs by name; a line of a script is no key
+    assert.deepEqual(rules(call("secrets:\n      TOKEN: ${{ secrets.TOKEN }}")), []);
+    assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", "- run: |\n          secrets: inherit")), []);
   },
   workflow_policy_requires_checkout_without_credentials() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");
@@ -261,6 +317,69 @@ const tests = {
       "        env:\n          persist-credentials: false\n",
     );
     assert.ok(rules(t).includes("checkout-persists-credentials"));
+  },
+  workflow_policy_accepts_persist_credentials_only_as_a_checkout_input() {
+    const step = (...body) =>
+      COMPLIANT.replace(/ {6}- uses: [^]*$/, () => [...body, "      - run: echo hi", ""].join("\n")).replaceAll(
+        "CHECKOUT",
+        `actions/checkout@${SHA} # v7.0.1`,
+      );
+    const bad = (...body) => assert.deepEqual(rules(step(...body)), ["checkout-persists-credentials"], body.join("\n"));
+    const OPTION = "persist-credentials: false";
+    // text in the body of a block scalar, below and above `uses:`
+    bad("      - uses: CHECKOUT", "        with:", "          sparse-checkout: |", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        with:", "          sparse-checkout: |", "            src", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        with:", "          ref: >-", `            ${OPTION}`, "          path: x");
+    bad("      - uses: CHECKOUT", "        with:", "          ref: x # |", "          path: |2", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        env:", "          A: |", "            with:", `              ${OPTION}`);
+    bad(
+      "      - env:",
+      "          A: |",
+      "            - x",
+      "              with:",
+      `                ${OPTION}`,
+      "        uses: CHECKOUT",
+    );
+    // not directly under the `with:` of this step
+    bad("      - uses: CHECKOUT", "        with:", "          ref:", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        env:", "          with:", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        with:", `          - ${OPTION}`);
+    bad("      - uses: CHECKOUT", "        with:", "          - ref: x", `            ${OPTION}`);
+    bad("      - uses: CHECKOUT", "      - run: echo", "        with:", `          ${OPTION}`);
+    bad("      - run: echo", "        with:", `          ${OPTION}`, "      - uses: CHECKOUT");
+    // a comment, another value
+    bad("      - uses: CHECKOUT", "        with:", `          # ${OPTION}`, "          ref: x");
+    bad("      - uses: CHECKOUT", "        with:", "          persist-credentials: true # false");
+    bad("      - uses: CHECKOUT", "        with:", '          persist-credentials: "false"');
+    bad("      - uses: CHECKOUT", "        with:", "          persist-credentials: >-", "            false");
+    // the option after a block scalar, and a step that does not start with `uses:`
+    const ok = (...body) => assert.deepEqual(rules(step(...body)), [], body.join("\n"));
+    ok("      - uses: CHECKOUT", "        with:", "          sparse-checkout: |", "            src", `          ${OPTION}`);
+    ok(
+      "      - name: x",
+      "        env:",
+      "          A: b",
+      "        uses: CHECKOUT",
+      "",
+      "        with: # c",
+      "          ref: x",
+      `          ${OPTION} # c`,
+    );
+    ok("      - with:", `          ${OPTION}`, "        uses: CHECKOUT");
+  },
+  workflow_policy_rejects_other_spellings_of_an_action() {
+    const uses = (value) => rules(COMPLIANT.replace(`actions/checkout@${SHA}`, value).replace("persist-credentials: false", "ref: x"));
+    // GitHub ignores the case of a repository name
+    assert.deepEqual(uses(`actions/Checkout@${SHA}`), ["checkout-persists-credentials"]);
+    // empty, `.` and `..` segments
+    for (const path of ["checkout/", "checkout/.", "checkout//", "../evil/action", "x/../../evil", "", "."]) {
+      assert.ok(uses(`actions/${path}@${SHA}`).includes("unsupported-format"), path);
+    }
+    // the value goes on after the SHA: this is a branch or tag name
+    for (const rest of [",x", "}", "'x", " x"]) {
+      assert.ok(uses(`actions/cache@${SHA}${rest}`).includes("unsupported-format"), rest);
+    }
+    assert.deepEqual(uses(`actions/cache/restore@${SHA}`), []);
   },
   workflow_policy_global_grammar_rejects_odd_keys_and_values() {
     const bad = (t, why) => assert.ok(rules(t).includes("unsupported-format"), why);
@@ -332,6 +451,74 @@ const tests = {
       ].join("\n"),
     );
     assert.deepEqual(checkWorkflow(t, "ci.yml"), []);
+  },
+  workflow_policy_rejects_escapes_in_double_quoted_values() {
+    // YAML decodes `\x7b` to `{`, the rules read the raw text: GitHub would see `${{`, they not.
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    const bad = (line) => assert.deepEqual(rules(withLine(line)), ["escape-in-quoted-value"], line);
+    bad(String.raw`      - run: "echo $\x7b{ github.event.pull_request.title }}"`);
+    bad(String.raw`      - run: "echo \u0024{{ github.event.pull_request.title }}"`);
+    bad(String.raw`      - run: "echo \U00000024{{ github.event.pull_request.title }}"`);
+    bad(String.raw`      - run: "echo \\\x24{{ github.head_ref }}" # comment`);
+    bad("      - name: x\n" + String.raw`        run: "echo $\x7B{ github.head_ref }}"`);
+    bad("      - run: echo\n        env:\n" + String.raw`          A: "\x41"`);
+    bad("      - run: echo\n        list:\n" + String.raw`          - "\x41"`);
+    // every escape except \" \\ and \n, also those that only spell a space or a slash
+    for (const e of [..."0abtvfre /N_LP'"]) bad(`      - run: "echo \\${e}"`);
+    assert.deepEqual(rules(COMPLIANT.replace("name: x", String.raw`name: "\x41"`)), ["escape-in-quoted-value"]);
+    // in a value over two lines (the escaped line break joins them) and in a key
+    assert.ok(rules(withLine('      - run: "echo $\\\n          {{ github.head_ref }}"')).includes("multi-line-quoted-value"));
+    assert.ok(rules(withLine('      - run: "echo $\\x7b\n          { github.head_ref }}"')).includes("escape-in-quoted-value"));
+    assert.ok(rules(withLine(String.raw`      - "r\x75n": echo hi`)).includes("unsupported-format"));
+    assert.ok(rules(withLine("      - name: x\n" + String.raw`        "r\x75n": echo hi`)).includes("unsupported-format"));
+    // nothing is decoded here: `\\` before an x, single quotes, plain values and block scalars
+    for (const line of [
+      String.raw`      - run: "say \"hi\"\n"`,
+      String.raw`      - run: "a \\x7b"`,
+      String.raw`      - run: 'a \x7b'`,
+      String.raw`      - run: printf "\x7b"`,
+      "      - run: |\n" + String.raw`          "\x7b"`,
+    ]) {
+      assert.deepEqual(rules(withLine(line)), [], line);
+    }
+  },
+  workflow_policy_rejects_values_that_start_with_an_indicator() {
+    const withLine = (line) => COMPLIANT.replace("      - run: echo hi", line);
+    const bad = (line) => assert.deepEqual([...new Set(rules(withLine(line)))], ["unsupported-format"], line);
+    // looks like a block scalar, but the reader does not know where its body would end
+    bad("      - run: |10");
+    bad("      - run: |x");
+    bad("      - run: >#");
+    bad("      - |");
+    bad("      - >-");
+    // nested lists and explicit keys
+    bad("      - - run");
+    bad("      - ? run");
+    bad("      - run: - x");
+    bad("      - run: ? x");
+    bad("      ? run");
+    bad("      ? run\n      : echo hi");
+    // a list of maps at the left margin: `- issues` is no top-level key
+    const list = COMPLIANT.replace("on:\n  push:\n    branches:\n      - main\n", "on:\n- issues:\n");
+    assert.deepEqual(rules(list), ["unsupported-format"]);
+    // `-` and `?` without a space start a plain value
+    assert.deepEqual(rules(withLine("      - run: -x\n      - run: ?x")), []);
+  },
+  workflow_policy_rejects_duplicate_keys() {
+    // GitHub refuses them as well (ignoring case); the rules must not depend on which one counts.
+    const bad = (t, why) => assert.deepEqual(rules(t), ["duplicate-key"], why);
+    const option = "          persist-credentials: false\n";
+    bad(COMPLIANT.replace(option, `${option}          persist-credentials: true\n`), "input");
+    bad(COMPLIANT.replace(option, `${option}        with:\n          ref: x\n`), "with");
+    bad(COMPLIANT.replace("name: x\n", "name: x\nname: y\n"), "top level");
+    bad(COMPLIANT.replace("- run: echo hi", "- run: echo hi\n        env:\n          A: x\n          a: y"), "other case");
+    bad(`${COMPLIANT}  build:\n    runs-on: ubuntu-26.04\n`, "job id");
+    // the same key in another map and in the body of a block scalar
+    const ok = COMPLIANT.replace(
+      "- run: echo hi",
+      "- run: |\n          a: x\n          a: y\n        env:\n          A: x\n      - run: echo\n        env:\n          A: x",
+    );
+    assert.deepEqual(rules(ok), []);
   },
   workflow_policy_allows_only_printable_ascii_and_lf() {
     const hidden = (ch) => COMPLIANT.replace("name: x", `name: x # a${ch}b: c`);
