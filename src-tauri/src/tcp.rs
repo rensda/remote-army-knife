@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
-use tokio::time::{sleep_until, timeout_at, Instant};
+use tokio::time::{timeout_at, Instant};
 
 /// How long a connection may go on after its tab let go of it, to send what was typed last.
 pub const END_GRACE: Duration = Duration::from_secs(1);
@@ -26,7 +26,7 @@ pub struct Tcp {
     /// `None` only once it is dropped.
     stream: Option<TcpStream>,
     end: End,
-    /// Bytes the system has taken from RAK.
+    /// Bytes the system has taken from RAK to send.
     written: u64,
 }
 
@@ -98,13 +98,11 @@ impl AsyncWrite for Tcp {
         self.stream()?.poll_flush(cx)
     }
 
-    /// Windows does not reset a connection any more after its sending side was shut down. There
-    /// this waits for the drop, which does it once the server has taken everything.
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if cfg!(windows) {
-            return self.poll_flush(cx);
-        }
-        self.stream()?.poll_shutdown(cx)
+    /// RAK's side is shut down only after the drop, once the server has taken everything. Before
+    /// that Windows would never reset the connection any more, and macOS not if the server has
+    /// ended its side as well.
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
     }
 }
 
@@ -125,30 +123,42 @@ impl Drop for Tcp {
 async fn say_goodbye(mut tcp: TcpStream, by: Instant, written: u64) {
     #[cfg(windows)]
     let socket = std::os::windows::io::AsRawSocket::as_raw_socket(&tcp);
-    #[cfg(not(windows))]
-    let _ = written;
+    #[cfg(unix)]
+    let socket = std::os::fd::AsRawFd::as_raw_fd(&tcp);
     let (mut rd, mut wr) = tcp.split();
     let mut unread = vec![0; 16 * 1024];
     // Without reading on, the system would answer the close with a reset of its own and throw away
     // the last input, and a server that waits for room to send would not get to read it.
     let server_ends = async { while matches!(rd.read(&mut unread).await, Ok(1..)) {} };
     let rak_ends = async {
-        #[cfg(windows)]
         while !all_taken(socket, written) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let _ = wr.shutdown().await;
     };
     let _ = timeout_at(by, async { tokio::join!(server_ends, rak_ends) }).await;
-    // A server can end its side and still leave the input where it is.
-    if !cfg!(windows) {
-        sleep_until(by).await;
-    }
+    // No effect on a connection that both sides have ended.
     let _ = tcp.set_zero_linger();
 }
 
-/// Whether the server has taken the `written` bytes. `false` if Windows does not tell (before
-/// version 1703).
+/// Whether the server's system has confirmed everything RAK sent. `false` if this one does not say.
+#[cfg(unix)]
+fn all_taken(socket: std::os::fd::RawFd, _written: u64) -> bool {
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: `waiting` has the size both calls write to.
+    #[cfg(target_os = "macos")]
+    let failed = unsafe {
+        let mut len = size_of_val(&waiting) as libc::socklen_t;
+        libc::getsockopt(socket, libc::SOL_SOCKET, libc::SO_NWRITE, (&raw mut waiting).cast(), &mut len)
+    } != 0;
+    // SAFETY: as above.
+    #[cfg(not(target_os = "macos"))]
+    let failed = unsafe { libc::ioctl(socket, libc::TIOCOUTQ, &raw mut waiting) } != 0;
+    !failed && waiting == 0
+}
+
+/// Whether the server's system has confirmed the `written` bytes. `false` if Windows does not say
+/// (before version 1703).
 #[cfg(windows)]
 fn all_taken(socket: std::os::windows::io::RawSocket, written: u64) -> bool {
     use windows_sys::Win32::Networking::WinSock::{TCP_INFO_v0, WSAIoctl, SIO_TCP_INFO};
