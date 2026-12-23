@@ -178,9 +178,15 @@ impl VaultService {
         // notes is no answer to "send the password there?"): the next connect asks. "Changed"
         // is decided on both sides spelled the same way ([`comparable`]): the editor trims,
         // the vault holds whatever a colleague wrote.
-        let submitted = self.binding_now(&session);
+        let mut submitted = self.binding_now(&session);
         let confirm =
             prev.as_ref().is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
+        // The jump server of a VNC tunnel is no field of this form but part of another session:
+        // unless this edit picked the tunnel (the list shows where it logs in), the one this PC
+        // recorded stays the confirmed one, and the next connect asks about another one.
+        if prev.as_ref().is_some_and(|p| self.binding_now(p).tunnel == submitted.tunnel) {
+            submitted.jump = self.recorded_jump(sid, submitted.tunnel);
+        }
         // The VNC sessions tunnelling through this one that this PC may send to now stay
         // confirmed with this own change.
         let mut through = self.sendable(self.with_tunnelled([sid]));
@@ -233,7 +239,7 @@ impl VaultService {
     pub fn session_duplicate(&mut self, id: &str) -> Res<String> {
         let original = self.session(id)?;
         let mut copy = original.clone();
-        let confirmed = self.may_send(original).then(|| self.binding_now(original));
+        let confirmed = self.stays_confirmed(original).then(|| self.binding_now(original));
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (2)", copy.name);
         copy.modified_ms = now_ms();

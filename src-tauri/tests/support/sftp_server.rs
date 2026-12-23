@@ -156,7 +156,8 @@ impl russh_sftp::server::Handler for SftpHandler {
         let mut entries = self.vfs().list(&path).map_err(code)?;
         let dot = self.vfs().stat(&path).map_err(code)?;
         entries.insert(0, (".".into(), dot.clone()));
-        entries.insert(1, ("..".into(), dot));
+        entries.insert(1, ("..".into(), dot.clone()));
+        entries.extend(self.vfs().forged_name.clone().filter(|(dir, _)| *dir == path).map(|(_, name)| (name, dot)));
         let h = self.handle(Open::Dir { entries, sent: false });
         Ok(Handle { id, handle: h.into() })
     }

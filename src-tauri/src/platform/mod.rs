@@ -62,6 +62,10 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// A folder can pass an access list on to a new file, which counts beside its mode.
+#[cfg(target_os = "macos")]
+pub use macos::clear_access_list;
+
 /// Roots only an administrator can write to (Windows: Known Folders Program Files and
 /// Program Files (x86); never read from environment variables).
 pub fn protected_roots() -> Vec<std::path::PathBuf> {

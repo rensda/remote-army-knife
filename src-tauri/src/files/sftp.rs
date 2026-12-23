@@ -11,7 +11,7 @@ use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, SftpHandle, StatusCode};
 use tokio::sync::OnceCell;
 
-use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
+use super::fs::{remove_walking, Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::path;
 use crate::ssh::client::{ClientHandler, Established};
 
@@ -127,7 +127,7 @@ impl RemoteFs for SftpFs {
         let read = read_entries(raw, &handle).await;
         let _ = raw.close(handle).await;
         let mut out = Vec::new();
-        for (name, attrs) in read? {
+        for (name, attrs) in read?.into_iter().filter(|(name, _)| path::valid_remote_name(name)) {
             let mut e = entry(name, &attrs);
             if e.kind == EntryKind::Symlink {
                 e.link_target_kind = self.stat(&path::join(dir, &e.name)).await.ok().map(|t| t.kind);
@@ -186,6 +186,10 @@ impl RemoteFs for SftpFs {
 
     async fn remove_dir(&self, p: &str) -> Result<(), FsError> {
         self.session.remove_dir(p).await.map_err(map_err)
+    }
+
+    async fn remove_tree(&self, dir: &str) -> Result<u64, FsError> {
+        remove_walking(self, dir).await
     }
 
     async fn open_read(&self, p: &str) -> Result<Reader, FsError> {

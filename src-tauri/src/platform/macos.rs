@@ -1,6 +1,7 @@
 //! macOS: operating-system calls through libc and the Objective-C runtime (objc2).
 
 use std::ffi::c_void;
+use std::os::fd::AsRawFd;
 use std::ptr::NonNull;
 use std::sync::mpsc::Sender;
 
@@ -121,6 +122,28 @@ pub fn local_time() -> crate::terminal_log::LocalTime {
         hour: tm.tm_hour as u8,
         minute: tm.tm_min as u8,
         second: tm.tm_sec as u8,
+    }
+}
+
+// <sys/acl.h>, part of libSystem; not in the libc crate.
+unsafe extern "C" {
+    fn acl_init(count: libc::c_int) -> *mut c_void;
+    fn acl_set_fd(fd: libc::c_int, acl: *mut c_void) -> libc::c_int;
+    fn acl_free(obj: *mut c_void) -> libc::c_int;
+}
+
+/// Take away the access list `file` got from its folder (inherited entries), so that its mode
+/// alone says who may open it.
+pub fn clear_access_list(file: &std::fs::File) {
+    // SAFETY: `acl_init` returns an empty list or NULL; it is freed once, after its last use.
+    // The descriptor stays open for the whole call.
+    unsafe {
+        let empty = acl_init(1);
+        if !empty.is_null() {
+            // Fails on a file system without access lists: then there is none to clear.
+            acl_set_fd(file.as_raw_fd(), empty);
+            acl_free(empty);
+        }
     }
 }
 

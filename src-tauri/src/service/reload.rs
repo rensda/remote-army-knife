@@ -147,10 +147,13 @@ impl VaultService {
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
     /// `None` while locked or while an own change is not saved yet (nothing is taken over),
-    /// except after a rollback: then the poll keeps looking until the file is repaired.
+    /// except after a rollback: then the poll keeps looking until the file is repaired. A file
+    /// refused a few times is not read again until it changes: a large one would keep the
+    /// network and every PC busy at each poll.
     pub fn watch_target(&self) -> Option<(PathBuf, Option<FileStamp>)> {
         let v = self.vault.as_ref().filter(|_| !self.unsaved || self.rolled_back)?;
-        Some((v.path().to_path_buf(), v.stamp()))
+        let given_up = self.refused.filter(|(_, reads)| *reads >= REFUSED_READS).map(|(stamp, _)| stamp);
+        Some((v.path().to_path_buf(), given_up.or(v.stamp())))
     }
 
     /// Take over the file's state read by the poll (`bytes` at `stamp`, no lock held while
@@ -163,15 +166,27 @@ impl VaultService {
         if self.unsaved && !self.rolled_back {
             return Ok(RefreshOutcome::Unchanged);
         }
+        let before = self.refused.take();
+        let (outcome, refused) = self.refresh(bytes, stamp);
+        if refused {
+            let reads = before.filter(|(s, _)| *s == stamp).map_or(0, |(_, reads)| reads);
+            self.refused = Some((stamp, reads + 1));
+        }
+        Ok(outcome)
+    }
+
+    /// [`Self::apply_refresh`] after its checks. Also returns whether the file is refused:
+    /// reading the same state again would lead to nothing else.
+    fn refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> (RefreshOutcome, bool) {
         let waiting = self.rolled_back;
-        let Some(v) = self.vault.as_mut() else { return Ok(RefreshOutcome::Unchanged) };
+        let Some(v) = self.vault.as_mut() else { return (RefreshOutcome::Unchanged, false) };
         // A repair (write-back, restore) is always above the mark. Another state at exactly
         // the mark's revision was saved onto the older file by a PC that never saw the
         // newest one: taking it over would drop this PC's newer state. It waits for the user.
         if waiting && rm_vault::peek(bytes).is_ok_and(|file| file.revision == v.floor().revision) && !v.is_last_read(bytes) {
-            return Ok(RefreshOutcome::Unchanged);
+            return (RefreshOutcome::Unchanged, true);
         }
-        Ok(match v.refresh_from(bytes, stamp) {
+        match v.refresh_from(bytes, stamp) {
             // After a rollback this happens only without an own change (data == base).
             Ok(Refreshed::Updated { by }) => {
                 self.unsaved = false;
@@ -179,17 +194,18 @@ impl VaultService {
                 self.follow_binding_scope();
                 self.raise_mark();
                 self.check_audit();
-                RefreshOutcome::Updated { by: by.map(|w| w.who) }
+                (RefreshOutcome::Updated { by: by.map(|w| w.who) }, false)
             }
             Ok(Refreshed::Unchanged) if waiting => self.after_rollback(bytes),
-            Err(VaultError::PasswordChanged) => RefreshOutcome::PasswordChanged,
+            Ok(Refreshed::Unchanged) => (RefreshOutcome::Unchanged, false),
+            Err(VaultError::PasswordChanged) => (RefreshOutcome::PasswordChanged, true),
             Err(VaultError::RolledBack { file, mark, .. }) => {
                 self.unsaved = true;
                 self.rolled_back = true;
-                RefreshOutcome::RolledBack { file, mark }
+                (RefreshOutcome::RolledBack { file, mark }, true)
             }
-            Ok(Refreshed::Unchanged) | Err(_) => RefreshOutcome::Unchanged,
-        })
+            Err(_) => (RefreshOutcome::Unchanged, true),
+        }
     }
 
     /// The poll read `bytes` while this PC waits after a rollback, and nothing was taken
@@ -198,31 +214,33 @@ impl VaultService {
     /// changed something meanwhile: that change is saved onto the file, merged like any
     /// save (it runs under the service lock, once per repair). A conflict waits for the
     /// user as after a failed save; a file put back again, or busy, waits for the next poll.
-    fn after_rollback(&mut self, bytes: &[u8]) -> RefreshOutcome {
-        let Some(v) = self.vault.as_ref() else { return RefreshOutcome::Unchanged };
+    /// Returns what [`Self::refresh`] does.
+    fn after_rollback(&mut self, bytes: &[u8]) -> (RefreshOutcome, bool) {
+        let Some(v) = self.vault.as_ref() else { return (RefreshOutcome::Unchanged, false) };
         if rm_vault::peek(bytes).map_or(true, |file| v.floor().refuses(&file)) {
-            return RefreshOutcome::Unchanged;
+            return (RefreshOutcome::Unchanged, false);
         }
         if !v.has_own_change() {
             self.unsaved = false;
             self.rolled_back = false;
             self.raise_mark();
-            return RefreshOutcome::Updated { by: None };
+            return (RefreshOutcome::Updated { by: None }, false);
         }
         match self.vault_save() {
-            Ok(()) => RefreshOutcome::Updated { by: None },
+            Ok(()) => (RefreshOutcome::Updated { by: None }, false),
             Err(e) if Self::needs_the_user(&e.code) => {
                 self.rolled_back = false;
-                RefreshOutcome::SaveProblem { code: e.code }
+                (RefreshOutcome::SaveProblem { code: e.code }, false)
             }
-            Err(_) => RefreshOutcome::Unchanged,
+            Err(e) => (RefreshOutcome::Unchanged, !Self::passes_by_itself(&e.code)),
         }
     }
 
     /// After a repaired rollback, a save error the user has to decide (a conflict, also the
     /// 1.1 one of a vault that stayed personal after "Nein" to the team upgrade: every later
     /// poll would only run into it again; the team-upgrade question) ends the wait; any other
-    /// (busy, put back again, a share error) is tried again at the next poll.
+    /// (busy, put back again, a share error) is tried again at the next poll, but not for good
+    /// unless it [passes by itself](Self::passes_by_itself).
     fn needs_the_user(code: &str) -> bool {
         matches!(
             code,
@@ -232,6 +250,12 @@ impl VaultService {
                 | "vault.format4_question"
                 | "vault.format5_question"
         )
+    }
+
+    /// A save error that has nothing to do with the state of the file: the same file may take
+    /// the change at a later poll. After any other (damaged, another key) only a new state helps.
+    fn passes_by_itself(code: &str) -> bool {
+        matches!(code, "vault.busy" | "vault.io" | "vault.missing")
     }
 
     /// A colleague changed the master password (`vault.password_changed`): continue with
@@ -267,6 +291,7 @@ impl VaultService {
         v.set_writer(writer_name());
         self.follow_vault_id(id_before);
         if reopened.is_ok() {
+            self.refused = None;
             self.follow_binding_scope();
             self.check_audit();
         }
@@ -625,6 +650,85 @@ mod tests {
         for code in ["vault.io", "vault.busy", "vault.rolled_back", "vault.missing", "vault.password_changed"] {
             assert!(!VaultService::needs_the_user(code), "{code} waits for the next poll");
         }
+        // Tried for as long as it takes; after any other error only a few times.
+        for code in ["vault.io", "vault.busy", "vault.missing"] {
+            assert!(VaultService::passes_by_itself(code), "{code}");
+        }
+        for code in ["vault.wrong_password", "vault.corrupt", "vault.rolled_back", "vault.password_changed"] {
+            assert!(!VaultService::passes_by_itself(code), "{code}");
+        }
+    }
+
+    /// A poll as in the app: a file at the stamp given to it is not read. Returns whether it was.
+    fn poll_reads(svc: &mut VaultService, p: &Path) -> bool {
+        let (_, last) = svc.watch_target().unwrap();
+        if last == rm_vault::file_stamp(p).ok() {
+            return false;
+        }
+        assert_eq!(poll(svc, p), RefreshOutcome::Unchanged);
+        true
+    }
+
+    /// `b` saw a newer state than `older`, which is put back; `b` made a change of its own
+    /// since if `own_change`. Returns the newer state.
+    fn waiting_after_a_rollback(f: &mut Fixture, b: &mut VaultService, own_change: bool) -> Vec<u8> {
+        let p = f.path();
+        let older = fs::read(&p).unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        assert!(matches!(poll(b, &p), RefreshOutcome::Updated { .. }));
+        let newer = fs::read(&p).unwrap();
+        rolled_back_for_both(f, b, &older);
+        if own_change {
+            assert_eq!(b.session_save(ssh("mail")).unwrap_err().code, "vault.rolled_back");
+        }
+        newer
+    }
+
+    #[test]
+    fn a_file_refused_while_waiting_after_a_rollback_is_not_read_at_every_poll() {
+        // A forged header: the mark's own revision (never taken over then), or one above it,
+        // onto which the own change cannot be saved.
+        for own_change in [false, true] {
+            let mut f = team();
+            let p = f.path();
+            let mut b = colleague(&f);
+            let newer = waiting_after_a_rollback(&mut f, &mut b, own_change);
+            let mark = rm_vault::peek(&newer).unwrap().revision;
+            let mut forged = fs::read(&p).unwrap();
+            forged[127..135].copy_from_slice(&(if own_change { mark + 5 } else { mark }).to_le_bytes());
+            fs::write(&p, &forged).unwrap();
+            for _ in 0..REFUSED_READS {
+                assert!(poll_reads(&mut b, &p), "own_change={own_change}");
+            }
+            assert!(!poll_reads(&mut b, &p), "own_change={own_change}");
+            assert_eq!(names(&b).len(), if own_change { 2 } else { 1 }, "the state in memory stays");
+            assert!(b.vault_status().unsaved);
+
+            // The newer state is put back: the wait ends as before.
+            fs::write(&p, &newer).unwrap();
+            assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }), "own_change={own_change}");
+            assert!(!b.vault_status().unsaved);
+            assert_eq!(names_on_disk(&p).len(), if own_change { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn a_save_after_a_rollback_that_fails_for_now_is_tried_at_every_poll() {
+        let mut f = team();
+        let p = f.path();
+        let mut b = colleague(&f);
+        waiting_after_a_rollback(&mut f, &mut b, true);
+        f.svc.vault_write_back().unwrap();
+        // The backup cannot be written: `vault.io`.
+        let bak = rm_vault::store::bak_path(&p);
+        let _ = fs::remove_file(&bak);
+        fs::create_dir_all(bak.join("in the way")).unwrap();
+        for _ in 0..=REFUSED_READS {
+            assert!(poll_reads(&mut b, &p));
+        }
+        fs::remove_dir_all(&bak).unwrap();
+        assert!(matches!(poll(&mut b, &p), RefreshOutcome::Updated { .. }));
+        assert_eq!(names_on_disk(&p), ["db", "mail"]);
     }
 
     #[test]

@@ -310,7 +310,7 @@ export interface SettingsReset {
   copy: string | null;
 }
 
-/** `broken`: an entry does not match its hash or predecessor; `markMissing`: the entry this PC last saw is gone or changed. */
+/** `broken`: an entry does not match its hash or predecessor, or the entries before it were deleted; `markMissing`: the entry this PC last saw is gone or changed. */
 export interface AuditWarning {
   kind: "broken" | "markMissing";
   seq: number;

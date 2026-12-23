@@ -1185,6 +1185,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recursive_delete_never_joins_a_path_from_the_listing() {
+        let fs = MemFs::new();
+        fs.v().put("/d/f.txt", b"f", 0o644);
+        fs.v().put("/victim/keep.txt", b"keep", 0o644);
+        let forged = |name: &str| Entry {
+            name: name.into(),
+            kind: EntryKind::Dir,
+            size: 0,
+            modified: None,
+            mode: Some(0o40755),
+            link_target_kind: None,
+        };
+        fs.knobs.lock().unwrap().extra.insert("/d".into(), vec![forged("../victim"), forged(".."), forged("")]);
+        assert_eq!(crate::files::fs::remove_recursive(&fs, "/d").await.unwrap(), 2, "the forged entries do not exist");
+        assert!(!fs.v().exists("/d") && fs.v().exists("/victim/keep.txt"));
+    }
+
+    #[tokio::test]
     async fn missing_source_fails_with_code() {
         let fs = MemFs::new();
         let ui = Arc::new(TestUi::default());

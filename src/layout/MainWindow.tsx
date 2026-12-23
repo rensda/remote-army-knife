@@ -22,6 +22,7 @@ import RestoreBackupDialog from "../dialogs/RestoreBackupDialog";
 import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
+import { biometricName } from "../lib/biometric";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, pickSessionsImport, vaultName } from "../lib/vaultFiles";
 import { useTabs } from "../stores/tabs";
@@ -113,7 +114,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
     window.addEventListener("resize", check);
     return () => window.removeEventListener("resize", check);
   }, [mac]);
-  const { tree, status, lock, mutate, settings, saveSettings, saveProblem } = useVault();
+  const { tree, status, lock, mutate, settings, saveSettings, saveProblem, biometricOff } = useVault();
   const tabs = useTabs();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -604,6 +605,14 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
         />
       )}
       {!locked && lockHolder && <LockHolderNotice holder={lockHolder} onDismiss={() => onDismissLockHolder?.()} />}
+      {!locked && biometricOff && (
+        <div className="notice" role="status">
+          <span>{t("changepw.biometric_off", { method: biometricName(biometricOff) })}</span>
+          <button onClick={() => useVault.setState({ biometricOff: null })} aria-label={t("common.close")}>
+            ✕
+          </button>
+        </div>
+      )}
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>

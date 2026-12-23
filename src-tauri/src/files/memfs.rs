@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Sleep;
 
-use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer};
+use super::fs::{remove_walking, Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer};
 use super::path;
 
 #[path = "../../tests/support/vfs.rs"]
@@ -123,6 +123,9 @@ impl RemoteFs for MemFs {
     }
     async fn remove_dir(&self, p: &str) -> Result<(), FsError> {
         self.v().rmdir(p).map_err(err)
+    }
+    async fn remove_tree(&self, dir: &str) -> Result<u64, FsError> {
+        remove_walking(self, dir).await
     }
     async fn open_read(&self, p: &str) -> Result<Reader, FsError> {
         let data = self.v().read(p).map_err(err)?;

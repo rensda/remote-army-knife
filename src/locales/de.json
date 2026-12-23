@@ -96,6 +96,7 @@
       "not_connected": "Der Tab ist nicht verbunden.",
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
       "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen.",
+      "credssp_outdated": "Der Server verwendet eine veraltete, unsichere Version des Anmeldeprotokolls CredSSP (CVE-2018-0886). Aus Sicherheitsgründen meldet sich RAK dort nicht an. Der Server braucht ein Update (Windows: März 2018 oder neuer).",
       "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.\nAuf dem Host ausführen: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Anmeldung fehlgeschlagen: Benutzername oder Passwort falsch. Das Konto muss außerdem auf dem Host zur Gruppe Hyper-V-Administratoren gehören."
     },
@@ -789,7 +790,7 @@
     "kind_Credential": "Anmeldedaten",
     "kind_KnownHost": "Bekannter Host",
     "kind_Vault": "Tresor",
-    "warning_broken": "Das Änderungsprotokoll wurde verändert: Eintrag {{seq}} passt nicht zu seiner Prüfsumme oder zum Eintrag davor.",
+    "warning_broken": "Das Änderungsprotokoll wurde verändert: Eintrag {{seq}} passt nicht zu seiner Prüfsumme oder zum Eintrag davor, oder die Einträge davor wurden gelöscht.",
     "warning_markMissing": "Das Änderungsprotokoll wurde gekürzt oder umgeschrieben: Eintrag {{seq}}, den dieser Rechner schon gesehen hat, fehlt oder ist anders.",
     "acknowledge": "Hinweis gesehen",
     "acknowledge_each": "Jeder Rechner bestätigt einen Hinweis selbst.",

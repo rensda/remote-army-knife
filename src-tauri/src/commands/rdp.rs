@@ -85,7 +85,7 @@ pub fn rdp_connect(
             };
             // Declined target (M5): nothing typed there goes into the vault either.
             if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, pw));
+                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, None, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),

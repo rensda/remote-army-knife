@@ -12,6 +12,7 @@ import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { keepsChange, useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
+import { focusTab } from "./focusTab";
 import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import SerialPortDialog from "../dialogs/SerialPortDialog";
@@ -225,7 +226,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         case "connected":
           pickedJustNow.current = false;
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
-          tm.focus();
+          focusTab(tab.id, () => term.current?.focus());
           if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
           break;
         case "closed": {
@@ -324,7 +325,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         // The target is unconfirmed: ask; after "Senden und merken" send again.
         if (!confirm.handle(e, sendPassword)) setBannerError(e instanceof ApiError ? e.code : "unknown");
       })
-      .finally(() => term.current?.focus());
+      .finally(() => focusTab(tab.id, () => term.current?.focus()));
   };
 
   /** Serial menu commands. The core types the password itself; it never passes through the UI. */
@@ -332,7 +333,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     setNotice(null);
     run()
       .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))))
-      .finally(() => term.current?.focus());
+      .finally(() => focusTab(tab.id, () => term.current?.focus()));
   };
 
   /** Every paste ends here: control characters removed, several lines asked first. */
@@ -360,7 +361,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       allowProposedApi: false,
       // OSC 8 hyperlinks from the server: their target is their own, whatever text they show,
       // so the core always asks first (natively). Plain-text links below open at once unless
-      // part of their text is hidden.
+      // part of their text is hidden or they may not be what the user sees.
       linkHandler: {
         activate: (event, uri) => activateLink(event, uri, (u) => api.linkOpen("terminal_osc8", u).catch(() => {})),
         allowNonHttpProtocols: false,
@@ -371,7 +372,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     tm.loadAddon(fa);
     tm.loadAddon(sa);
     // Links only with Ctrl+click (⌘-click on macOS) and only http(s) — never file: or custom schemes.
-    // A plain link with concealed or background-coloured text goes as "terminal_osc8": asks first.
+    // A plain link that may not be what the user sees goes as "terminal_osc8": asks first.
     tm.loadAddon(plainLinksAddon(tm, (kind, u) => api.linkOpen(kind, u).catch(() => {})));
     tm.open(host.current);
     // The web view's own paste (Shift+Insert, middle click on Linux, Edit menu) fires a paste
@@ -611,7 +612,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
               onClick={() => {
                 term.current?.paste(pasteText);
                 setPasteText(null);
-                term.current?.focus();
+                focusTab(tab.id, () => term.current?.focus());
               }}
             >
               {t("terminal.paste")}

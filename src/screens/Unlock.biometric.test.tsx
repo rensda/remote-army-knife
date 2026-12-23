@@ -10,7 +10,14 @@ vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
   return {
     ...real,
-    api: { ...real.api, vaultOpen: vi.fn(), biometricStatus: vi.fn(), biometricUnlock: vi.fn(), updateCheck: vi.fn() },
+    api: {
+      ...real.api,
+      vaultOpen: vi.fn(),
+      vaultForgetMark: vi.fn(),
+      biometricStatus: vi.fn(),
+      biometricUnlock: vi.fn(),
+      updateCheck: vi.fn(),
+    },
   };
 });
 
@@ -85,4 +92,17 @@ test("a rolled back file asks for the password instead of opening the dialog", a
   await user.click(await screen.findByRole("button", { name: "Unlock with Windows Hello" }));
   expect(await screen.findByText(/Unlock with the master password to decide/)).toBeInTheDocument();
   expect(screen.queryByText(/revision 4 instead of 7/)).toBeNull();
+});
+
+test("forgetting the stored state removes the button", async () => {
+  vi.mocked(api.vaultOpen)
+    .mockRejectedValueOnce(Object.assign(new ApiError("vault.rolled_back"), { file: 4, mark: 7, otherKey: true }))
+    .mockRejectedValueOnce(new ApiError("vault.wrong_password"));
+  vi.mocked(api.vaultForgetMark).mockResolvedValueOnce(true);
+  const { user } = setup(hello);
+  await screen.findByRole("button", { name: "Unlock with Windows Hello" });
+  await user.type(screen.getByLabelText("Master password"), "secret{Enter}");
+  await user.click(await screen.findByRole("button", { name: "Forget the stored state of this file" }));
+  expect(await screen.findByText(/Wrong master password/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Unlock with Windows Hello" })).toBeNull();
 });

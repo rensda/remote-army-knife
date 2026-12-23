@@ -335,6 +335,15 @@ test("the_weak_password_hint_opens_the_change_password_dialog", async () => {
   useVault.setState({ weakPassword: false });
 });
 
+test("says that biometric unlock was turned off, until dismissed", async () => {
+  withTabs(0);
+  useVault.setState({ biometricOff: "touchId" });
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  const notice = screen.getByText(/^Touch ID unlock is turned off for this vault/).closest<HTMLElement>(".notice")!;
+  await userEvent.click(within(notice).getByRole("button", { name: "Close" }));
+  expect(screen.queryByText(/Touch ID unlock is turned off/)).toBeNull();
+});
+
 test("export_asks_the_core_for_a_place_with_the_purpose_export", async () => {
   withTabs(0);
   vi.mocked(api.vaultPickNew).mockResolvedValueOnce("D:/x/backup.rmvault");

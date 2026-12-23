@@ -150,6 +150,7 @@ pub fn build_config(p: &RdpParams, account: &Account, password: &str, size: (u16
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: u32::from(p.color_depth),
+            // Without a codec no surface commands are announced; [`super::updates`] refuses them.
             codecs: BitmapCodecs(Vec::new()),
             drawing_orders: false,
         }),

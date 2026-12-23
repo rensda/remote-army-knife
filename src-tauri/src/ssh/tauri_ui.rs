@@ -185,7 +185,7 @@ impl SshUi for TauriSshUi {
     fn password_to_save(&self, password: Zeroizing<String>) {
         if let Some(id) = &self.session_id {
             let (host, port) = (&self.target.0, self.target.1);
-            save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, &password));
+            save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, None, &password));
         }
     }
 

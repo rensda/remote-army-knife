@@ -27,7 +27,8 @@ use super::clipboard::{self, ClipQueue, LocalClipboard, SessionBridge, TextHash}
 use super::config::DisplayControl;
 use super::connect::{Connected, RdpError};
 use super::input::{to_operations, RdpInput};
-use crate::desktop::frames::{FrameSink, Rect};
+use super::updates::Updates;
+use crate::desktop::frames::{FrameSink, Rect, Turn};
 use crate::ssh::manager::Closeable;
 
 /// Events for the UI (camelCase, tag `type`).
@@ -257,6 +258,8 @@ struct Session {
     framed: super::connect::UpgradedFramed,
     stage: ActiveStage,
     image: DecodedImage,
+    updates: Updates,
+    turn: Turn,
     db: Database,
     sink: FrameSink,
     frames: FrameOut,
@@ -301,6 +304,8 @@ impl Session {
             framed: c.framed,
             stage,
             image,
+            updates: Updates::default(),
+            turn: Turn::default(),
             db: Database::new(),
             sink: FrameSink::default(),
             frames,
@@ -365,6 +370,10 @@ impl Session {
     }
 
     async fn server_frame(&mut self, action: ironrdp_pdu::Action, payload: &[u8]) -> Flow {
+        match self.updates.check(action, payload, self.activation.io_channel_id(), self.image.data().len()) {
+            Ok(pixels) => self.turn.draw(pixels).await,
+            Err(e) => return Flow::End(protocol_end(e)),
+        }
         let outputs = match self.stage.process(&mut self.image, action, payload, self.framed.last_read_at()) {
             Ok(o) => o,
             Err(e) => return Flow::End(protocol_end(e)),

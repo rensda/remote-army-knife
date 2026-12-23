@@ -472,8 +472,8 @@ pub struct VaultStatus {
 }
 
 /// What the audit check found: `kind` `"broken"` (the entry `seq` does not match its hash
-/// or its predecessor) or `"markMissing"` (the entry `seq` this PC last saw is gone or
-/// changed).
+/// or its predecessor, or it is the first one and the entries before it were deleted) or
+/// `"markMissing"` (the entry `seq` this PC last saw is gone or changed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditWarningDto {

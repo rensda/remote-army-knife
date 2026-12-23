@@ -1,4 +1,4 @@
-import type { IBufferCell, IBufferRange, ITerminalOptions, ITheme, Terminal } from "@xterm/xterm";
+import type { IBufferCell, IBufferLine, IBufferRange, ITerminalOptions, ITheme, Terminal } from "@xterm/xterm";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { isMac } from "../../lib/platform";
 
@@ -22,7 +22,8 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
 /**
  * Plain-text links (WebLinksAddon). A plain link opens at once because its visible text is its
  * target. The server can still hide part of that text (concealed cells, or text in about the
- * colour of its background), so such a link is sent as "terminal_osc8" and the core asks first.
+ * colour of its background) or make another text appear under the mouse (`linkMisleads`), so
+ * such a link is sent as "terminal_osc8" and the core asks first.
  * The colours are read from the theme. Once the server changes the terminal's own colours (OSC 4,
  * 10, 11), the theme no longer says what is on screen, so from then on every plain link asks.
  *
@@ -32,7 +33,7 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
  * link counts as hidden (asks first).
  */
 export function plainLinksAddon(
-  term: Pick<Terminal, "buffer" | "options" | "parser">,
+  term: TerminalView & Pick<Terminal, "parser">,
   open: (kind: TerminalLinkKind, uri: string) => void,
   mac = isMac(),
 ): WebLinksAddon {
@@ -49,8 +50,8 @@ export function plainLinksAddon(
   return new WebLinksAddon(
     (event, uri) => {
       const range = hovered?.text === uri ? hovered.range : undefined;
-      const hidden = recoloured || linkHasHiddenText(term.buffer.active, range, uri, term.options);
-      activateLink(event, uri, (u) => open(hidden ? "terminal_osc8" : "terminal", u), mac);
+      const ask = recoloured || linkHasHiddenText(term.buffer.active, range, uri, term.options) || linkMisleads(term, range, uri);
+      activateLink(event, uri, (u) => open(ask ? "terminal_osc8" : "terminal", u), mac);
     },
     {
       hover: (_event, text, range) => {
@@ -62,6 +63,140 @@ export function plainLinksAddon(
     },
   );
 }
+
+/** The parts of the terminal the checks at a click read. */
+type TerminalView = Pick<Terminal, "buffer" | "options" | "modes" | "cols" | "rows" | "element">;
+
+/** Characters that change the reading order of the text after them. */
+const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+/**
+ * True if the link at `range`, though none of its text is hidden, may not be what the user sees
+ * under the mouse. Each case opened another address than the one shown there:
+ * - The screen is held back (synchronized output): it still shows an older line.
+ * - Characters outside printable ASCII: some draw nothing (the rest looks like a second link),
+ *   some look like others. A second address inside, also with one slash or none: at the start of
+ *   a wrapped line it reads like a link of its own.
+ * - A row of the link is scrolled out of view.
+ * - The cursor stands on a character: in the colour of the background it hides it.
+ * - A bidi control before the link. It has to be looked for in the text: once the mouse is over
+ *   the link, xterm draws the link on its own and the control no longer reaches it.
+ * - The row is full, or almost (`MAX_FREE`), and the next one starts at once, or after one blank,
+ *   after a hard line break: together they read like one longer address.
+ * - The link is not drawn in its own cells, or other text is drawn over it (`drawnInPlace`).
+ */
+function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: string): boolean {
+  if (!range || term.modes.synchronizedOutputMode) return true;
+  // The core has this rule too (links.rs).
+  if (!/^[!-~]+$/.test(uri) || /.https?:|:\/\/.*:\/\//i.test(uri)) return true;
+  const buffer = term.buffer.active;
+  const { start, end } = range;
+  const last = lastRow(range);
+  if (start.y <= buffer.viewportY || last > buffer.viewportY + term.rows) return true;
+  const at = (x: number, y: number) => y * term.cols + x;
+  // After text up to the last column the cursor waits on that column.
+  const cursor = at(Math.min(buffer.cursorX, term.cols - 1) + 1, buffer.baseY + buffer.cursorY + 1);
+  if (cursor >= at(start.x, start.y) && cursor <= at(end.x, end.y)) return true;
+  const text = (x: number, y: number) => {
+    const line = buffer.getLine(y - 1);
+    return line?.getCell(x)?.getChars() ?? "";
+  };
+  for (let x = 0; x < start.x - 1; x++) if (BIDI_CONTROL.test(text(x, start.y))) return true;
+  // The row is full up to the last columns, maybe with a full stop that is not part of the link.
+  let after = end.x || term.cols;
+  while (after < term.cols && text(after, last).trim()) after++;
+  const next = text(0, last + 1) + text(1, last + 1);
+  if (after >= term.cols - MAX_FREE && !buffer.getLine(last)?.isWrapped && next.trim()) return true;
+  return !drawnInPlace(term, range);
+}
+
+/** A row with at most this many free columns at its end still looks full. */
+const MAX_FREE = 2;
+
+/** A link drawn further than this from its own cells (in cells) is not the one under the mouse. */
+const MAX_SHIFT = 0.5;
+/** The width of each character is right to 1/64 px: far right in a wide terminal it adds up. */
+const ROUNDING_PX = 1 / 64;
+
+/**
+ * True if the screen shows the text of the link in the cells the link has. The web view draws
+ * some characters narrower or wider than their cells (soft hyphens, marks without a letter,
+ * concealed emoji, some joining scripts and symbols; it depends on the fonts), and all text after
+ * them on the line moves along: the mouse is then over the cells of one link and the picture of
+ * another. Text after the link can even be drawn over it: in the colour of the background it
+ * hides the end. So each row of the link is measured. What cannot be measured counts as moved.
+ */
+function drawnInPlace(term: TerminalView, range: IBufferRange): boolean {
+  const { start, end } = range;
+  const buffer = term.buffer.active;
+  // xterm's DOM renderer: a row of spans per line. There is no public way to its text.
+  const rows = term.element?.querySelector(".xterm-rows")?.children;
+  for (let y = start.y; y <= lastRow(range); y++) {
+    const row = rows?.[y - 1 - buffer.viewportY];
+    const line = buffer.getLine(y - 1);
+    if (!row || !line) return false;
+    // A cell can hold any number of marks: measuring them all would stop the window for seconds.
+    if (row.textContent.length > 8 * term.cols) return false;
+    const from = y === start.y ? start.x - 1 : 0;
+    const to = y === end.y ? end.x : term.cols;
+    const cells = drawnCells(row, line);
+    for (let x = from; x < to; x++) if (cells[x]?.text !== line.getCell(x)?.getChars()) return false;
+    const { left } = cells[from];
+    const { right } = cells[to - 1];
+    const box = row.getBoundingClientRect();
+    const cell = box.width / term.cols;
+    const slack = MAX_SHIFT * cell;
+    // Less than a cell in any case: the next link can start after one blank. Written so that a
+    // size of 0 (NaN) is not in place.
+    const near = (px: number, x: number) => Math.abs(px - box.left - x * cell) < Math.min(slack + x * ROUNDING_PX, cell);
+    if (!near(left, from) || !near(right, to)) return false;
+    // Rows are clipped, so only text of the same row can cover the link.
+    const covers = (c: DrawnCell, x: number) => (x < from ? c.right > left + slack : x >= to && c.inkLeft < right - slack);
+    if (cells.some(covers)) return false;
+  }
+  return true;
+}
+
+interface DrawnCell {
+  text: string;
+  /** The room the text takes. */
+  left: number;
+  right: number;
+  /** As far left as its picture can go. */
+  inkLeft: number;
+}
+
+/** The cells of a row, by column, as the screen shows them. The right half of a wide one is left out. */
+function drawnCells(row: Element, line: IBufferLine): DrawnCell[] {
+  const cells: DrawnCell[] = [];
+  const range = document.createRange();
+  const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let x = 0;
+  while (texts.nextNode()) {
+    const node = texts.currentNode as Text;
+    // xterm squeezes text that is too wide for its cells: what follows a character starts this
+    // much further left, also each mark in the same cell, but the pictures keep their size.
+    const squeeze = Math.max(0, -parseFloat(getComputedStyle(node.parentElement!).letterSpacing) || 0);
+    for (let i = 0; i < node.length && x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell?.getWidth()) continue;
+      // A blank is written for an empty or concealed cell.
+      const next = i + (cell.isInvisible() ? 1 : cell.getChars().length || 1);
+      if (next > node.length) return []; // the screen still shows an older line
+      range.setStart(node, i);
+      range.setEnd(node, next);
+      const { left, right } = range.getBoundingClientRect();
+      const text = node.data.slice(i, next);
+      i = next;
+      const marks = [...text.replace(/\u200d|\ufe0f/g, "")].length; // these two draw nothing
+      cells[x] = { text, left, right, inkLeft: left - marks * squeeze };
+    }
+  }
+  return cells;
+}
+
+/** The last row of a link. One up to the last column ends at column 0 of the next line, which need not exist. */
+const lastRow = ({ end }: IBufferRange) => (end.x === 0 ? end.y - 1 : end.y);
 
 /** Text whose contrast to its background is below this counts as hidden (WCAG ratio, 1–21). */
 export const MIN_LINK_CONTRAST = 2;
@@ -107,8 +242,7 @@ export function linkHasHiddenText(
   if (!colours) return true;
   const boldBright = options.drawBoldTextInBrightColors ?? true;
   let text = "";
-  // A link up to the last column ends at column 0 of the next line, which need not exist.
-  const last = range.end.x === 0 ? range.end.y - 1 : range.end.y;
+  const last = lastRow(range);
   for (let y = range.start.y; y <= last; y++) {
     const line = buffer.getLine(y - 1);
     if (!line) return true;

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
+import { focusTab } from "./focusTab";
 import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { errorKey } from "../i18n";
@@ -126,7 +127,7 @@ export default function VncTab({ tab }: { tab: Tab }) {
               message: undefined,
             },
           });
-          box.current?.focus();
+          focusTab(tab.id, () => box.current?.focus(), { wait: false });
           break;
         }
         case "keyboard":

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -18,6 +18,13 @@ use crate::transient::{self, injected, Op, Patience};
 use crate::unlock_key::{KeyCheck, UnlockKey};
 use crate::writelock::{self, WriteLock};
 use crate::{KdfParams, VaultData, VaultError};
+
+/// Largest vault file RAK reads or writes. Whoever may write to the share can put a file of any
+/// size there, and every PC with the vault open reads it within seconds: without a limit it
+/// would fill their memory. Real vaults stay far below: 2,000 sessions and a full change log
+/// (50,000 entries) take about 25 MB. A save above the limit is refused, so RAK never
+/// writes a vault it would not open again.
+pub const MAX_VAULT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Leftover temp files older than this are removed when a vault is opened.
 const STALE_TMP_AGE: Duration = Duration::from_secs(3600);
@@ -216,10 +223,36 @@ fn write_atomic_with<E: From<io::Error>>(path: &Path, bytes: &[u8], mut ready: i
     result
 }
 
-/// `fs::read`, tried again while a scanner or sync client holds the file (see
+/// The whole file at `path`; `None` if it holds more than `max` bytes (then at most one more
+/// is read, also of a file that grows meanwhile) or is no plain file. A link is followed.
+fn read_at_most(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // Opening a pipe would wait for a writer, forever.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > max {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(meta.len() as usize)?;
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
+}
+
+/// The bytes of the vault file (or a copy or backup of one) at `path`. One larger than
+/// [`MAX_VAULT_BYTES`], or something that is no plain file, is no vault of ours:
+/// [`VaultError::Corrupt`], without reading it.
+pub fn read_vault_file(path: &Path) -> Result<Vec<u8>, VaultError> {
+    read_at_most(path, MAX_VAULT_BYTES)?.ok_or(VaultError::Corrupt)
+}
+
+/// [`read_vault_file`], tried again while a scanner or sync client holds the file (see
 /// [`crate::transient`]).
-fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
-    transient::retry(Op::Read, || fs::read(path))
+fn read_patiently(path: &Path) -> Result<Vec<u8>, VaultError> {
+    transient::retry(Op::Read, || read_at_most(path, MAX_VAULT_BYTES))?.ok_or(VaultError::Corrupt)
 }
 
 #[cfg(test)]
@@ -496,9 +529,8 @@ impl UnlockedVault {
 
     fn read_file(&self) -> Result<Vec<u8>, VaultError> {
         match read_patiently(&self.path) {
-            Ok(b) => Ok(b),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
-            Err(e) => Err(e.into()),
+            Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
+            other => other,
         }
     }
 
@@ -701,7 +733,7 @@ impl UnlockedVault {
             // on since: no news, the next poll sees it), or the file was put back to an
             // older state. Only the content tells: the stamp may not change within one
             // tick of a share's clock.
-            if fs::read(&self.path).ok().as_deref() != Some(bytes) {
+            if read_vault_file(&self.path).ok().as_deref() != Some(bytes) {
                 return Ok(Refreshed::Unchanged);
             }
             return Err(floor.rolled_back(&theirs));
@@ -864,7 +896,7 @@ impl UnlockedVault {
     /// [`Self::save_as_copy`] (the wrapped key itself differs between format versions).
     /// Unreadable files: `false`.
     pub fn shares_key_with(&self, path: &Path) -> bool {
-        fs::read(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
+        read_vault_file(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
     }
 
     /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
@@ -934,6 +966,90 @@ mod tests {
         } else {
             v.save().map(|_| ())
         }
+    }
+
+    /// Make the file at `p` `len` bytes long, without writing them where the disk allows it.
+    fn grow(p: &Path, len: u64) {
+        fs::OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_read_up_to_the_limit_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f");
+        fs::write(&p, b"abc").unwrap();
+        assert_eq!(read_at_most(&p, 3).unwrap().unwrap(), b"abc");
+        assert_eq!(read_at_most(&p, 2).unwrap(), None);
+        assert_eq!(read_at_most(&dir.path().join("missing"), 3).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // Says it is empty but is not, like a file that grows while it is read.
+        #[cfg(target_os = "linux")]
+        assert_eq!(read_at_most(Path::new("/proc/self/status"), 10).unwrap(), None);
+    }
+
+    /// Opening a pipe without a writer waits for one, forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_vault_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v.rmvault");
+        assert!(std::process::Command::new("mkfifo").arg(&p).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        // On another thread, so a wait fails the test instead of hanging it.
+        std::thread::spawn(move || {
+            tx.send(read_vault_file(&p).map(|_| ())).unwrap();
+            tx.send(UnlockedVault::open(&p, "pw").map(|_| ())).unwrap();
+        });
+        for _ in 0..2 {
+            let r = rx.recv_timeout(Duration::from_secs(20)).expect("does not wait for a writer");
+            assert!(matches!(r, Err(VaultError::Corrupt)), "{r:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_behind_a_link_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let link = dir.path().join("link.rmvault");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert_eq!(read_vault_file(&link).unwrap(), fs::read(&p).unwrap());
+        assert!(UnlockedVault::open(&link, "pw").is_ok());
+    }
+
+    #[test]
+    fn a_file_above_the_limit_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let v = opened_by(&p, "a@pc1");
+        assert!(v.shares_key_with(&p));
+        // Its header is still intact, so only the size can tell.
+        grow(&p, MAX_VAULT_BYTES + 1);
+        assert!(!v.shares_key_with(&p));
+        assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::Corrupt)));
+        assert!(matches!(v.export_backup(&dir.path().join("copy.rmvault")), Err(VaultError::Corrupt)));
+    }
+
+    #[test]
+    fn a_vault_too_large_to_be_read_again_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut v = opened_by(&p, "a@pc1");
+        let before = fs::read(&p).unwrap();
+        v.data.credentials.push(crate::Credential {
+            id: Uuid::new_v4(),
+            name: "c".into(),
+            username: "u".into(),
+            password: crate::Secret::new("p".into()),
+            notes: "x".repeat(MAX_VAULT_BYTES as usize),
+            modified_ms: 0,
+            modified_by: None,
+        });
+        match v.save() {
+            Err(VaultError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::FileTooLarge),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read(&p).unwrap(), before, "nothing written");
+        assert!(tmp_files(dir.path()).is_empty() && !bak_path(&p).exists());
     }
 
     #[test]

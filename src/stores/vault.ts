@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api, ApiError } from "../api";
-import type { Settings, TreeDto, VaultStatus } from "../types";
+import type { BiometricMethod, Settings, TreeDto, VaultStatus } from "../types";
 
 /**
  * Why the last save could not reach the file; shows the save-problem dialog. In every case
@@ -56,6 +56,8 @@ interface VaultStore {
   rollback: Rollback | null;
   /** The master password typed at the last unlock is weak; the status line offers to change it. */
   weakPassword: boolean;
+  /** The core turned Windows Hello / Touch ID off for this vault: its master password changed. */
+  biometricOff: BiometricMethod | null;
   refresh: () => Promise<void>;
   /** Hide the weak-password hint until the next unlock. */
   dismissWeakPassword: () => void;
@@ -136,6 +138,7 @@ const CLEARED = {
   restored: null,
   formatRaised: null,
   weakPassword: false,
+  biometricOff: null,
 };
 
 /** `{file, mark}` of a rolled-back payload or error, else null. */
@@ -182,6 +185,7 @@ export const useVault = create<VaultStore>((set, get) => {
     restored: null,
     formatRaised: null,
     weakPassword: false,
+    biometricOff: null,
     dismissWeakPassword: () => set({ weakPassword: false }),
     refresh: async () => {
       const status = await api.vaultStatus();
@@ -253,6 +257,8 @@ export function listenForVaultEvents(): Promise<() => void> {
     }),
     // A save wrote format version 4 over an older file: older RAK versions refuse it now.
     listen("vault-format-raised", () => useVault.setState({ formatRaised: { at: Date.now() } })),
+    // Also while the unlock with the new password is still running.
+    listen<BiometricMethod | null>("vault-biometric-off", (e) => useVault.setState({ biometricOff: e.payload })),
     listen("vault-password-changed", () => useVault.setState({ saveProblem: "password", problemWho: null })),
     // The background poll found an older file; the core kept the newer state in memory.
     listen<{ file: number; mark: number } | null>("vault-rolled-back", async (e) => {

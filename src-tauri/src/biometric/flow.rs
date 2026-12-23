@@ -215,8 +215,9 @@ pub fn disable(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> Res<()
     Ok(())
 }
 
-/// After the open vault's key changed (own password change, or a colleague's taken over):
-/// an enrolment made for the earlier key goes. Returns whether one went.
+/// After the open vault's key may have changed (own password change, or a colleague's taken
+/// over, also by an unlock or reload with the new password): an enrolment made for the earlier
+/// key goes. Returns whether one went.
 pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> bool {
     let (gone, dir) = {
         let mut s = lock(svc);
@@ -230,6 +231,19 @@ pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> boo
     };
     cleanup(bio, &dir, &gone);
     !gone.is_empty()
+}
+
+/// This PC forgets the vault file at `path` ([`VaultService::vault_forget_mark`]), its enrolment
+/// included: without a mark, nothing would tell a file with a retired key from the one now (see
+/// [`prepare`]). The enrolment goes first, so it is never left without a mark.
+pub fn forget_mark(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, path: &Path) -> Res<()> {
+    let (gone, dir, forgotten) = {
+        let mut s = lock(svc);
+        let gone = forget(&mut s, &canonical_path(path));
+        (gone, s.biometric_dir(), s.vault_forget_mark(path))
+    };
+    cleanup(bio, &dir, &gone);
+    forgotten
 }
 
 /// Unlock step 1, under the service lock: everything that can be told without a prompt.
@@ -255,12 +269,17 @@ fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> 
         return Err(CommandError::new("biometric.not_enrolled"));
     };
     let record = record.clone();
-    let bytes = fs::read(path).map_err(|e| CommandError::from(VaultError::from(e)))?;
+    let bytes = rm_vault::read_vault_file(path)?;
     let file = rm_vault::peek(&bytes)?;
     // Rollback protection first, as with the password: told from the header alone.
     if let Some(mark) = settings.mark_for_path(canonical) {
         if mark.refuses(&file) {
             return Err(rolled_back(&mark, &file));
+        }
+        // Another key than this PC saw last, at a higher revision: the password changed since, or
+        // the enrolment is for a retired one and the file was made with it.
+        if mark.key != file.key {
+            return Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.stale" });
         }
     }
     let enrolled_key = unhex::<32>(&record.key);
@@ -655,6 +674,92 @@ mod tests {
         from_ui.biometric.clear();
         lock(&t.svc).settings_set(from_ui).unwrap();
         assert!(t.enrolled());
+    }
+
+    /// A colleague changes the master password; the file from before, saved on with the retired
+    /// one until its revision is above the genuine file's.
+    fn planted_with_the_retired_password(t: &T) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.rmvault");
+        fs::copy(&t.path, &old).unwrap();
+        let mut theirs = UnlockedVault::open(&t.path, "master").unwrap();
+        theirs.change_password("their new password", KdfParams::MIN).unwrap();
+        let mut forger = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+        forger.vault_open(&old, "master").unwrap();
+        for i in 0..5 {
+            forger.folder_save(None, None, format!("planted {i}"), None, None).unwrap();
+        }
+        let planted = fs::read(&old).unwrap();
+        assert!(rm_vault::peek(&planted).unwrap().revision > theirs.floor().revision);
+        planted
+    }
+
+    #[test]
+    fn a_file_with_a_retired_password_is_stale_once_the_new_one_was_typed() {
+        // Enrolled before the colleague's change, then unlocked by typing the new password: the
+        // enrolment for the retired key must not open a file someone puts there with it.
+        let t = T::new();
+        t.enroll();
+        t.lock_vault();
+        let planted = planted_with_the_retired_password(&t);
+        lock(&t.svc).vault_open(&t.path, "their new password").unwrap();
+        t.lock_vault();
+        fs::write(&t.path, &planted).unwrap();
+        assert_eq!(lock(&t.svc).vault_open(&t.path, "their new password").unwrap_err().code, "vault.wrong_password");
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.stale");
+        assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted");
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty());
+        assert_eq!(t.blobs(), 0);
+    }
+
+    #[test]
+    fn the_new_password_drops_the_enrolment_typed_or_on_reload() {
+        for reload in [false, true] {
+            let t = T::new();
+            t.enroll();
+            if !reload {
+                t.lock_vault();
+            }
+            let mut theirs = UnlockedVault::open(&t.path, "master").unwrap();
+            theirs.change_password("their new password", KdfParams::MIN).unwrap();
+            if reload {
+                lock(&t.svc).vault_reload("their new password").unwrap();
+            } else {
+                lock(&t.svc).vault_open(&t.path, "their new password").unwrap();
+            }
+            assert!(drop_stale(&t.svc, t.bio()), "reload: {reload}");
+            assert!(!t.enrolled());
+            assert!(t.fake.names().is_empty());
+            // Turned on again it works for the new key, also after a colleague's next save.
+            enroll(&t.svc, t.bio(), "their new password", "en").unwrap();
+            t.lock_vault();
+            theirs.save().unwrap();
+            assert!(t.unlock().is_ok(), "reload: {reload}");
+            assert!(!drop_stale(&t.svc, t.bio()));
+        }
+    }
+
+    #[test]
+    fn forgetting_the_mark_turns_biometric_unlock_off() {
+        // The vault was made anew with another password (elsewhere): its revision is low, so
+        // even the unchanged old file is above the mark the new one gets.
+        let t = T::new();
+        lock(&t.svc).folder_save(None, None, "x".into(), None, None).unwrap();
+        t.enroll();
+        t.lock_vault();
+        let old = fs::read(&t.path).unwrap();
+        fs::remove_file(&t.path).unwrap();
+        UnlockedVault::create(&t.path, "another", KdfParams::MIN).unwrap();
+        assert_eq!(lock(&t.svc).vault_open(&t.path, "another").unwrap_err().code, "vault.rolled_back");
+        forget_mark(&t.svc, t.bio(), &t.path).unwrap();
+        assert!(!t.enrolled());
+        assert!(t.fake.names().is_empty(), "the platform credential is deleted");
+        assert_eq!(t.blobs(), 0);
+        lock(&t.svc).vault_open(&t.path, "another").unwrap();
+        t.lock_vault();
+        fs::write(&t.path, &old).unwrap();
+        assert_eq!(t.unlock().unwrap_err().code, "biometric.not_enrolled");
     }
 
     #[test]

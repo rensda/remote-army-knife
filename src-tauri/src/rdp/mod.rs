@@ -32,3 +32,4 @@ pub mod creds;
 pub mod input;
 pub mod session;
 pub mod tauri_ui;
+mod updates;

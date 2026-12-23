@@ -5,6 +5,7 @@ import Modal from "../components/Modal";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { errorKey } from "../i18n";
+import { addressText, dialogText } from "../lib/dialogText";
 import { keepsChange, useVault } from "../stores/vault";
 import {
   PROTOCOLS,
@@ -15,6 +16,7 @@ import {
   type SecretField,
   type SerialLine,
   type SessionOptions,
+  type SessionSummary,
 } from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
@@ -163,6 +165,14 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const line = serialOptions(form.options);
   const setLine = <K extends keyof SerialLine>(k: K, v: SerialLine[K]) => setOpt("serial", { ...line, [k]: v });
   const sshSessions = useVault.getState().tree.sessions.filter((s) => s.protocol === "ssh");
+  /**
+   * An SSH session in the tunnel list, with where it logs in: a colleague may have pointed it
+   * elsewhere under the same name. A central entry's user name goes before the session's own.
+   */
+  const jumpLabel = (s: SessionSummary) => {
+    const entry = s.authKind === "credential" ? credentials.find((c) => c.id === s.credentialId) : undefined;
+    return `${dialogText(s.name)} (${addressText({ ...s, username: entry?.username || s.username })})`;
+  };
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
@@ -584,7 +594,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 )}
                 {sshSessions.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name}
+                    {jumpLabel(s)}
                   </option>
                 ))}
               </select>

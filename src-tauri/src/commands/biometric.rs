@@ -61,9 +61,12 @@ pub async fn biometric_unlock(app: AppHandle, path: PathBuf, lang: String) -> Re
     r
 }
 
-/// The open vault's key changed (own password change, a colleague's taken over): an
-/// enrolment made for the earlier key goes at once (spec 21).
+/// The open vault's key may have changed (own password change, a colleague's taken over, an
+/// unlock or reload): an enrolment made for the earlier key goes at once (spec 21), and the
+/// windows hear `vault-biometric-off` with its method.
 pub(super) fn biometric_after_key_change(app: &AppHandle, state: &AppState) {
     let bio = app.state::<crate::biometric::Biometric>();
-    crate::biometric::flow::drop_stale(&state.svc, bio.provider.as_ref());
+    if crate::biometric::flow::drop_stale(&state.svc, bio.provider.as_ref()) {
+        let _ = app.emit("vault-biometric-off", bio.provider.method());
+    }
 }

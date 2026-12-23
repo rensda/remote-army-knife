@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import RdpTab from "./RdpTab";
 import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
 import CredentialDialog from "../dialogs/CredentialDialog";
 import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
@@ -101,6 +102,35 @@ test("quick_connect_tab_passes_host_port_and_user", async () => {
       expect.objectContaining({ sessionId: null, quick: { host: "server01", port: 3390, user: "alice" } }),
     ),
   );
+});
+
+// The server chooses when the login ends; what the user types next must not go to it, nor the clipboard.
+test("connected_does_not_take_the_keyboard_from_an_open_dialog", async () => {
+  open();
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
+  const { unmount } = render(
+    <Modal title="Change master password">
+      <input aria-label="Current password" autoFocus />
+    </Modal>,
+  );
+  const field = screen.getByLabelText("Current password");
+  await userEvent.type(field, "correct-horse");
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
+    emit({ type: "connected", width: 1024, height: 768, cert: "pinned" });
+    await userEvent.keyboard("-battery");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("correct-horse-battery");
+    expect(api.rdpInput).not.toHaveBeenCalled();
+    expect(api.rdpClipboardPoll).not.toHaveBeenCalled();
+    // Not after the dialog is closed either: the focus also offers the clipboard, so it takes a click.
+    unmount();
+    await act(() => new Promise<void>((done) => setTimeout(done, 5)));
+    expect(desktop()).not.toHaveFocus();
+    expect(api.rdpClipboardPoll).not.toHaveBeenCalled();
+  } finally {
+    hasFocus.mockRestore();
+  }
 });
 
 test("printable characters go out as unicode, special keys as scan codes", async () => {

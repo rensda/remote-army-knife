@@ -45,7 +45,7 @@ impl VaultService {
     /// waited (the poll takes nothing over then). Told from the header alone. A file that
     /// cannot be read, or whose header cannot, says no: the question is asked as before.
     fn converted_on_disk(v: &UnlockedVault) -> bool {
-        std::fs::read(v.path()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
+        rm_vault::read_vault_file(v.path()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
     }
 
     /// Before a write that is no save (write-back, restore, password change): a team vault
@@ -78,6 +78,8 @@ impl VaultService {
                 self.restored.extend(restored_names(&v.data, &outcome.restored));
                 self.unsaved = false;
                 self.rolled_back = false;
+                // The poll goes by the file just written, also if a refused one is put back.
+                self.refused = None;
                 self.conflicts.clear();
                 self.follow_vault_id(id_before);
                 self.follow_binding_scope();

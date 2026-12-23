@@ -14,8 +14,9 @@ type Res<T> = Result<T, CommandError>;
 pub enum LinkKind {
     Support,
     FeatureRequest,
-    /// A URL the terminal found in its text and shows in full: opened at once. If part of it is
-    /// hidden (concealed, or in about its background colour), the page sends `TerminalOsc8`.
+    /// A URL the terminal found in its text and shows in full: opened at once, unless its text can
+    /// mislead (`asks_first`). If part of it is hidden (concealed, scrolled away, …) or another
+    /// text can stand in its place, the page sends `TerminalOsc8`.
     Terminal,
     /// An OSC 8 hyperlink from the server: its target is its own, whatever text it shows (the
     /// server can also hide text in its own colours), so it is always asked about first.
@@ -23,10 +24,23 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    /// Asked natively before it opens.
-    pub fn asks_first(self) -> bool {
-        self == LinkKind::TerminalOsc8
+    /// Asked natively before it opens. A plain link too if its own text can mislead: characters
+    /// outside printable ASCII can draw nothing or look like others, and a second address in it
+    /// reads like a link of its own at the start of a wrapped line. The page has these rules too.
+    pub fn asks_first(self, url: &str) -> bool {
+        match self {
+            LinkKind::TerminalOsc8 => true,
+            LinkKind::Terminal => !url.bytes().all(|b| b.is_ascii_graphic()) || second_address(url),
+            LinkKind::Support | LinkKind::FeatureRequest => false,
+        }
     }
+}
+
+/// Another address inside the link, also with one slash or none (`https:/bank.example`): browsers
+/// and people read it the same. An encoded one (`%3A%2F%2F`) does not read like a link.
+fn second_address(url: &str) -> bool {
+    let rest = url.get(1..).unwrap_or_default().to_ascii_lowercase();
+    rest.contains("http:") || rest.contains("https:") || url.matches("://").count() > 1
 }
 
 /// Where people can support RAK (shown in "About").
@@ -141,9 +155,35 @@ The target of this link in the terminal output can differ"
     #[test]
     fn the_page_names_an_osc8_link_terminal_osc8() {
         let kind = |s: &str| serde_json::from_str::<LinkKind>(&format!("\"{s}\""));
-        assert!(kind("terminal_osc8").unwrap().asks_first());
-        assert!(!kind("terminal").unwrap().asks_first());
+        assert!(kind("terminal_osc8").unwrap().asks_first("https://example.com/"));
+        assert!(!kind("terminal").unwrap().asks_first("https://example.com/"));
         assert!(kind("terminal_hidden").is_err(), "the old name is gone");
+    }
+
+    #[test]
+    fn a_plain_link_that_can_read_like_another_address_asks_first() {
+        for ask in [
+            "https://evil.example/\u{2800}\u{2800}bank.example/login",
+            "https://evil.example/\u{202e}moc.knab",
+            "https://b\u{0430}nk.example/",
+            "https://example.com/日本語",
+            "https://evil.example/?aaaahttps://bank.example/login",
+            "https://evil.example/?aaaahttps:/bank.example/login",
+            "HTTPS://evil.example/?aaaaHttp:bank.example/login",
+            "https://evil.example/?aaaaftp://bank.example/login",
+        ] {
+            assert!(check_terminal_url(ask).is_ok(), "{ask}");
+            assert!(LinkKind::Terminal.asks_first(ask), "{ask}");
+        }
+        for open in [
+            "https://example.com/a?b=1#c~",
+            "http://[::1]:8080/",
+            "https://a.example/?redirect_uri=https%3A%2F%2Fb.example&scope=urn:x:http",
+        ] {
+            assert!(!LinkKind::Terminal.asks_first(open), "{open}");
+        }
+        // RAK's own links.
+        assert!(!LinkKind::Support.asks_first("") && !LinkKind::FeatureRequest.asks_first(""));
     }
 
     #[test]

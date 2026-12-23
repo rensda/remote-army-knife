@@ -16,6 +16,8 @@ pub const KDC_ERR_PREAUTH_REQUIRED: u8 = 25;
 pub const KRB_AP_ERR_SKEW: u8 = 37;
 /// Script entry: read the request, then close without an answer.
 pub const CLOSE: u8 = 0;
+/// Script entry: an AS-REP whose encrypted part names DES3 and has only 20 bytes.
+pub const SHORT_DES3: u8 = 255;
 
 #[derive(Default)]
 pub struct Counters {
@@ -37,14 +39,39 @@ impl FakeKdc {
     }
 }
 
+fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(body.len()).unwrap();
+    let mut v = if len < 128 { vec![tag, len] } else { vec![tag, 0x81, len] };
+    v.extend_from_slice(body);
+    v
+}
+
+/// DER of an AS-REP (RFC 4120 5.4.2) for [`SHORT_DES3`].
+pub fn short_des3_reply() -> Vec<u8> {
+    let int = |n: u8| tlv(0x02, &[n]);
+    let gs = |s: &str| tlv(0x1b, s.as_bytes());
+    let field = |n: u8, body: &[u8]| tlv(0xa0 + n, body);
+    let name = |kind: u8, parts: &[&str]| {
+        let parts: Vec<u8> = parts.iter().flat_map(|p| gs(p)).collect();
+        tlv(0x30, &[field(0, &int(kind)), field(1, &tlv(0x30, &parts))].concat())
+    };
+    // des3-cbc-sha1-kd.
+    let encrypted = tlv(0x30, &[field(0, &int(16)), field(2, &tlv(0x04, &[0; 20]))].concat());
+    let ticket = [field(0, &int(5)), field(1, &gs("CORP")), field(2, &name(2, &["krbtgt", "CORP"])), field(3, &encrypted)].concat();
+    let reply = [
+        field(0, &int(5)),
+        field(1, &int(11)),
+        field(3, &gs("CORP")),
+        field(4, &name(1, &["rene"])),
+        field(5, &tlv(0x61, &tlv(0x30, &ticket))),
+        field(6, &encrypted),
+    ]
+    .concat();
+    tlv(0x6b, &tlv(0x30, &reply))
+}
+
 /// DER of a KRB-ERROR (RFC 4120 5.9.1) with `code`.
 pub fn krb_error(code: u8) -> Vec<u8> {
-    fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-        assert!(body.len() < 128);
-        let mut v = vec![tag, body.len() as u8];
-        v.extend_from_slice(body);
-        v
-    }
     let int = |n: u8| tlv(0x02, &[n]);
     let gs = |s: &str| tlv(0x1b, s.as_bytes());
     let mut seq = Vec::new();
@@ -82,7 +109,7 @@ pub async fn start(script: Vec<u8>) -> FakeKdc {
             if code == CLOSE {
                 continue;
             }
-            let reply = krb_error(code);
+            let reply = if code == SHORT_DES3 { short_des3_reply() } else { krb_error(code) };
             let mut out = (reply.len() as u32).to_be_bytes().to_vec();
             out.extend_from_slice(&reply);
             let _ = s.write_all(&out).await;

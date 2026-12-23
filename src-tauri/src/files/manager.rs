@@ -44,9 +44,13 @@ pub fn child_path(dir: &str, name: &str) -> Result<String, CommandError> {
     Ok(path::join(dir, name))
 }
 
-/// Recursive delete only of absolute paths, never of `/` itself.
+/// Recursive delete only of absolute paths without `.` and `..`, never of `/` itself. The UI
+/// joins names to the folder as the server resolved it, so its paths never hold either.
 pub fn check_delete_paths(paths: &[String]) -> Result<(), CommandError> {
-    let ok = !paths.is_empty() && paths.iter().all(|p| p.starts_with('/') && !p.trim_end_matches('/').is_empty());
+    let ok = !paths.is_empty()
+        && paths
+            .iter()
+            .all(|p| p.starts_with('/') && !p.trim_end_matches('/').is_empty() && !p.split('/').any(|c| c == "." || c == ".."));
     if ok {
         Ok(())
     } else {
@@ -74,5 +78,9 @@ mod tests {
         for bad in [vec![], vec!["/".to_string()], vec!["".to_string()], vec!["rel".to_string()]] {
             assert_eq!(check_delete_paths(&bad).unwrap_err().code, "input.invalid", "{bad:?}");
         }
+        for bad in ["/home/u/../v", "/home/u/..", "/home/u/.", "/./home", "/home/u/../"] {
+            assert_eq!(check_delete_paths(&["/home/u/a".into(), bad.into()]).unwrap_err().code, "input.invalid", "{bad:?}");
+        }
+        assert!(check_delete_paths(&["/home/u/..a".into(), "/home/u/.b".into(), "/home/u/c..".into()]).is_ok());
     }
 }

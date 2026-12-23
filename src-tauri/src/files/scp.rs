@@ -213,7 +213,7 @@ impl RemoteFs for ScpFs {
         let text = String::from_utf8_lossy(&out).into_owned();
         let mut entries = Vec::new();
         for line in text.lines() {
-            if let Some(mut e) = ls::parse_ls_line(line) {
+            if let Some(mut e) = ls::parse_ls_line(line).filter(|e| path::valid_remote_name(&e.name)) {
                 if entries.len() >= MAX_LIST_ENTRIES {
                     return Err(FsError::TooMany);
                 }
@@ -264,6 +264,12 @@ impl RemoteFs for ScpFs {
 
     async fn remove_dir(&self, p: &str) -> Result<(), FsError> {
         self.run(&format!("rmdir -- {}", quote(p)?)).await.map(|_| ())
+    }
+
+    /// One command on the server: between commands of our own, somebody else could replace a
+    /// folder by a link.
+    async fn remove_tree(&self, dir: &str) -> Result<u64, FsError> {
+        self.run(&format!("rm -rf -- {}", quote(dir)?)).await.map(|_| 1)
     }
 
     async fn open_read(&self, p: &str) -> Result<Reader, FsError> {

@@ -8,14 +8,19 @@ impl VaultService {
     /// `without_stored_secret` (the user declined the target): no stored password, key or
     /// entry, not even its user name, and nothing typed is saved.
     pub fn connect_params(&self, session_id: &str, cols: u16, rows: u16, without_stored_secret: bool) -> Res<ConnectParams> {
-        let s = self.session(session_id)?;
+        self.connect_params_of(self.session(session_id)?, cols, rows, without_stored_secret)
+    }
+
+    /// [`Self::connect_params`] of the record `s` itself: a vault file written by another tool
+    /// can hold two records with one id, and looking `s` up again could find the other one.
+    fn connect_params_of(&self, s: &Session, cols: u16, rows: u16, without_stored_secret: bool) -> Res<ConnectParams> {
         if !matches!(s.protocol, Protocol::Ssh | Protocol::Sftp) {
             return Err(CommandError::invalid());
         }
         let (username, auth) = if without_stored_secret {
             (s.username.clone(), Self::without_stored(&s.auth))
         } else {
-            self.check_binding(s.id)?;
+            self.check_session(s)?;
             self.resolve(s)
         };
         Ok(ConnectParams {
@@ -255,7 +260,7 @@ impl VaultService {
         let (tunnel, tunnel_name) = match jump {
             None => (None, None),
             Some(jump) => {
-                let ssh = self.connect_params(&jump.id.to_string(), 80, 24, without_stored_secret)?;
+                let ssh = self.connect_params_of(jump, 80, 24, without_stored_secret)?;
                 (Some(ssh), Some(jump.name.clone()))
             }
         };

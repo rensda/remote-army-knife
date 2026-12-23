@@ -11,6 +11,7 @@ import type { RdpEvent, RdpInput } from "../types";
 import { FramePainter } from "./desktop/canvas";
 import { scancodeFor } from "./desktop/scancodes";
 import { useDesktopInput, type DesktopInput } from "./desktop/useDesktopInput";
+import { focusTab } from "./focusTab";
 import { useTargetConfirm } from "./useTargetConfirm";
 import { useTabCommand } from "../stores/tabCommands";
 
@@ -129,7 +130,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
             state: "connected",
             info: { cert: e.cert, size: `${e.width}×${e.height}`, scaled: true, message: undefined },
           });
-          box.current?.focus();
+          focusTab(tab.id, () => box.current?.focus(), { wait: false });
           break;
         case "resizable": {
           resizable.current = true;

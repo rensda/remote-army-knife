@@ -7,7 +7,10 @@ interface OpenModalsStore {
   decrement: () => void;
 }
 
-/** How many modal dialogs are open; the native Mac menu is disabled while it is above 0. */
+/**
+ * How many modal dialogs are open. While it is above 0 the native Mac menu is disabled, and
+ * neither a server's login prompt nor a finished login (`focusTab`) takes the keyboard.
+ */
 export const useOpenModals = create<OpenModalsStore>((set) => ({
   openModals: 0,
   increment: () => set((s) => ({ openModals: s.openModals + 1 })),

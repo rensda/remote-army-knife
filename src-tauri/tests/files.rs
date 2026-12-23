@@ -318,11 +318,88 @@ async fn scp_mkdir_rename_remove_recursive() {
     fs.mkdir("/home/u/new").await.unwrap();
     fs.rename("/home/u/a.txt", "/home/u/new/a2.txt").await.unwrap();
     let n = tokio::time::timeout(Duration::from_secs(10), remove_recursive(fs.as_ref(), "/home/u/sub")).await.unwrap().unwrap();
-    assert_eq!(n, 3);
+    assert_eq!(n, 1, "one command for the whole folder");
     fs.remove_file("/home/u/new/a2.txt").await.unwrap();
     fs.remove_dir("/home/u/new").await.unwrap();
     let v = vfs.lock().unwrap();
     assert!(!v.exists("/home/u/sub") && !v.exists("/home/u/new") && v.exists("/home/u/link"));
+}
+
+/// A listed name with a path in it never leads out of the folder, on both backends: over SCP
+/// the target of a symlink with a line break forges a line of `ls`, over SFTP a hostile
+/// server just sends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_name_does_not_lead_out_of_a_deleted_folder() {
+    for sftp in [true, false] {
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.put("/home/u/victim/keep.txt", b"keep", 0o644);
+            v.put("/home/u/sub/f.txt", b"f", 0o644);
+            v.symlink("/home/u/sub/up", "a\ndrwxr-xr-x 2 0 0 4096 Nov 28 12:00 ../victim").unwrap();
+            v.forged_name = sftp.then(|| ("/home/u/sub".into(), "../victim".into()));
+        }
+        let (_s, est) = server(&vfs, sftp).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        let mut names: Vec<String> = fs.list("/home/u/sub").await.unwrap().into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, ["f.txt", "up"], "sftp={sftp}");
+        assert_eq!(remove_recursive(fs.as_ref(), "/home/u/sub").await.unwrap(), if sftp { 3 } else { 1 }, "sftp={sftp}");
+        let v = vfs.lock().unwrap();
+        assert!(!v.exists("/home/u/sub") && v.exists("/home/u/victim/keep.txt"), "sftp={sftp}");
+    }
+}
+
+/// Somebody who may write there replaces the folder by a symlink while it is being deleted:
+/// nothing is deleted behind the link, also when the delete is already in a folder below.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_swapped_for_a_link_during_the_delete_is_not_followed() {
+    for sftp in [true, false] {
+        // Another file to delete in the target, or only an empty folder of the same name.
+        for (dir, second) in [("", true), ("/inner", true), ("/inner", false)] {
+            let vfs = fixture();
+            {
+                let mut v = vfs.lock().unwrap();
+                v.put(&format!("/home/u/sub{dir}/a"), b"a", 0o644);
+                v.mkdir_all(&format!("/home/u/victim{dir}"));
+                if second {
+                    v.put(&format!("/home/u/sub{dir}/passwd"), b"mine", 0o644);
+                    v.put(&format!("/home/u/victim{dir}/passwd"), b"keep", 0o644);
+                }
+                v.swap = Some(("/home/u/sub".into(), "/home/u/victim".into()));
+            }
+            let (_s, est) = server(&vfs, sftp).await;
+            let fs = open_remote_fs(&est).await.unwrap();
+            let r = remove_recursive(fs.as_ref(), "/home/u/sub").await;
+            let v = vfs.lock().unwrap();
+            let case = format!("sftp={sftp} dir={dir:?} second={second}: {r:?}");
+            assert!(v.exists(&format!("/home/u/victim{dir}")), "{case}");
+            assert!(!second || v.exists(&format!("/home/u/victim{dir}/passwd")), "{case}");
+            // Over SCP the server deletes in one go, before the swap.
+            assert_eq!(r.is_ok(), !sftp, "{case}");
+        }
+    }
+}
+
+/// The folder's own path may lead through a link (`/home/u/way` -> `real`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_reached_through_a_link_is_deleted() {
+    for sftp in [true, false] {
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.put("/home/u/real/sub/inner/f.txt", b"f", 0o644);
+            v.put("/home/u/real/keep.txt", b"k", 0o644);
+            v.symlink("/home/u/way", "real").unwrap();
+        }
+        let (_s, est) = server(&vfs, sftp).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        remove_recursive(fs.as_ref(), "/home/u/way/sub").await.unwrap();
+        // A link itself goes, its target stays.
+        remove_recursive(fs.as_ref(), "/home/u/way").await.unwrap();
+        let v = vfs.lock().unwrap();
+        assert!(!v.exists("/home/u/real/sub") && !v.exists("/home/u/way") && v.exists("/home/u/real/keep.txt"), "sftp={sftp}");
+    }
 }
 
 // ----- transfer queue over real SFTP -------------------------------------------------------

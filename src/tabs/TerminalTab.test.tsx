@@ -1,8 +1,11 @@
+import type { Terminal as RealTerminal } from "@xterm/xterm";
 import { tabCommands } from "../stores/tabCommands";
 import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
 import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
+import { drawScreen } from "../test/terminalScreen";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent } from "../types";
@@ -66,6 +69,10 @@ vi.mock("@xterm/xterm", () => ({
         });
         return {
           type: "normal",
+          viewportY: 0,
+          baseY: 0,
+          cursorX: 0,
+          cursorY: 23,
           getLine: (y: number) => {
             const row = screenState.rows[y];
             return row === undefined ? undefined : { length: 80, getCell: (x: number) => cell(row[x] ?? "") };
@@ -82,6 +89,10 @@ vi.mock("@xterm/xterm", () => ({
       alternate: { length: 0, getLine: () => undefined },
       onBufferChange: () => ({ dispose() {} }),
     };
+    modes = { synchronizedOutputMode: false };
+    get element() {
+      return drawScreen(this as unknown as RealTerminal);
+    }
     parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) };
     registerMarker() {
       return { line: screenState.cursorY, isDisposed: false, dispose() {} };
@@ -116,7 +127,9 @@ vi.mock("@xterm/xterm", () => ({
       return screenState.selection;
     }
     write() {}
-    focus() {}
+    focus() {
+      screenState.textarea?.focus();
+    }
     paste(text: string) {
       screenState.pasted.push(text);
     }
@@ -320,6 +333,77 @@ test("reconnect_command_reconnects", async () => {
   act(() => tabCommands.send("t1", "disconnect"));
   act(() => tabCommands.send("t1", "reconnect"));
   await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+});
+
+/** A dialog of the main window over the tab. */
+function PasswordDialog() {
+  return (
+    <Modal title="Change master password">
+      <input aria-label="Current password" autoFocus />
+    </Modal>
+  );
+}
+
+// The server chooses when the login ends; what the user types next must not go to it.
+test.each([
+  ["ssh", "sshConnect"],
+  ["telnet", "telnetConnect"],
+  ["serial", "serialConnect"],
+] as const)("connected_does_not_take_the_keyboard_from_an_open_dialog_%s", async (protocol, connect) => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol, options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  vi.mocked(api[connect]).mockResolvedValueOnce(undefined);
+  open({ protocol });
+  await waitFor(() => expect(api[connect]).toHaveBeenCalledTimes(1));
+  const { unmount } = render(<PasswordDialog />);
+  const field = screen.getByLabelText("Current password");
+  await userEvent.type(field, "correct-horse");
+  const events = vi.mocked(api[connect]).mock.calls[0][0].events as unknown as { onmessage: (e: SshEvent) => void };
+  act(() => events.onmessage({ type: "connected", legacy: false }));
+  await userEvent.keyboard("-battery");
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue("correct-horse-battery");
+  // Once the dialog is closed the terminal gets the keyboard after all.
+  unmount();
+  await waitFor(() => expect(screenState.textarea).toHaveFocus());
+});
+
+test("connected_focuses_the_terminal_even_from_the_search_field_of_the_sidebar", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  vi.mocked(api.sshConnect).mockResolvedValueOnce(undefined);
+  render(<input aria-label="Search" autoFocus />);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(1));
+  expect(screen.getByLabelText("Search")).toHaveFocus();
+  const events = vi.mocked(api.sshConnect).mock.calls[0][0].events as unknown as { onmessage: (e: SshEvent) => void };
+  act(() => events.onmessage({ type: "connected", legacy: false }));
+  expect(screenState.textarea).toHaveFocus();
+});
+
+test("a_serial_command_that_returns_late_does_not_take_the_keyboard_from_a_dialog", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  let sent = () => {};
+  vi.mocked(api.serialSendBreak).mockImplementationOnce(() => new Promise<void>((done) => (sent = done)));
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "sendBreak"));
+  const { unmount } = render(<PasswordDialog />);
+  await act(async () => sent());
+  expect(screen.getByLabelText("Current password")).toHaveFocus();
+  unmount();
+  await waitFor(() => expect(screenState.textarea).toHaveFocus());
+});
+
+test("a_sent_password_that_returns_late_does_not_take_the_keyboard_from_a_dialog", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  connectsAndReportsConnected(api.telnetConnect);
+  let sent = () => {};
+  vi.mocked(api.telnetSendPassword).mockImplementationOnce(() => new Promise<void>((done) => (sent = done)));
+  open({});
+  await userEvent.click(await screen.findByRole("button", { name: "Send password" }));
+  render(<PasswordDialog />);
+  await act(async () => sent());
+  expect(screen.getByLabelText("Current password")).toHaveFocus();
 });
 
 function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
@@ -961,6 +1045,20 @@ test("zz_native_multiline_paste_is_sanitized_and_confirmed", async () => {
   expect(screenState.raw).toEqual([]);
   expect(screenState.pasted).toEqual([]);
   await screen.findByRole("dialog");
+});
+
+test("zz_after_the_paste_question_the_terminal_has_the_keyboard", async () => {
+  screenState.pasted = [];
+  screenState.textarea = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.textarea).not.toBeNull());
+  act(() => {
+    screenState.textarea!.dispatchEvent(nativePaste("a\nb"));
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Paste" }));
+  expect(screenState.pasted).toEqual(["a\nb"]);
+  await waitFor(() => expect(screenState.textarea).toHaveFocus());
 });
 
 test("zz_native_single_line_paste_is_sanitized", async () => {

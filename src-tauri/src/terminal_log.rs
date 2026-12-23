@@ -119,7 +119,14 @@ impl TerminalLogs {
         self.stop(tab, "recording restarted", at);
         crate::platform::create_private_dir_all(dir)?;
         let path = unique_path(dir, &log_file_name(&target.host, at));
-        let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // The folder may be one that others can enter: the recording is for this user only.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let file = o.open(&path)?;
+        #[cfg(target_os = "macos")]
+        crate::platform::clear_access_list(&file);
         let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };
         r.line(&format!("RAK – Remote Army Knife {version} – session recording"))?;
         if let Some(name) = &target.session_name {
@@ -329,6 +336,35 @@ mod tests {
         let first = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
         let _second = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
         assert!(fs::read_to_string(first).unwrap().contains("Ended:"));
+    }
+
+    /// Also in an existing folder that others can enter, e.g. one the user picked.
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_is_readable_for_its_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        let logs = TerminalLogs::default();
+        let p = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// A folder can hand its access list to new files, whatever their mode says.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_recording_takes_no_access_list_from_its_folder() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let rule = "everyone allow read,file_inherit";
+        assert!(Command::new("/bin/chmod").args(["+a", rule]).arg(dir.path()).status().unwrap().success());
+        let listed = |p: &Path| String::from_utf8(Command::new("/bin/ls").arg("-le").arg(p).output().unwrap().stdout).unwrap();
+        let plain = dir.path().join("plain.txt");
+        fs::write(&plain, b"x").unwrap();
+        assert!(listed(&plain).contains("inherited allow read"), "{}", listed(&plain));
+        let logs = TerminalLogs::default();
+        let p = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        assert!(!listed(&p).contains("allow"), "{}", listed(&p));
     }
 
     #[test]
