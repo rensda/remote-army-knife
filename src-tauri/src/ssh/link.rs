@@ -156,6 +156,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Link<S> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.check(cx, true)?;
         if !self.is_shut {
+            // Before the shutdown: Windows no longer resets the connection for a cut after it.
+            if let (true, Some(reset)) = (self.released.already(), self.reset) {
+                reset(&self.stream);
+            }
             ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
             self.is_shut = true;
         }
