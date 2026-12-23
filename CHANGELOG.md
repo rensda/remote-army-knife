@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- RDP: text you copy after leaving RAK or locking the vault no longer reaches a server that keeps RAK waiting. RAK checked the focus and the vault first, but read the clipboard only once the server had taken the data before it or had finished resizing the desktop. Now RAK offers and sends only the text it found right after the check, and only while that text is still on the clipboard.
+- RDP: closing a tab ends the connection within about a second even if the server stops reading or does not finish resizing the desktop. Before, the connection and its picture (up to 256 MB) stayed until the server went on or hung up.
+- RDP: a server that sends a flood of tiny messages no longer keeps one of the threads that all tabs share busy without a break.
+- VNC: a server that keeps sending screen updates but stops reading what RAK sends can no longer fill the memory. Before, every update waited in a queue, even an empty one of 4 bytes, and took about four times that in memory. Now RAK only remembers that updates came.
+- VNC: closing a tab ends the connection, and its SSH tunnel, normally within a second, even if the VNC server stops reading or sends without a pause. Before, such a connection stayed open until the server read on or hung up, or for minutes while RAK worked through what it had received, and text from the server could still replace your clipboard. It now also ends when such a server breaks the protocol, and when RAK can no longer send.
+- VNC: text you copy after leaving RAK or locking the vault no longer reaches a server that delays reading. RAK checked the focus and the vault first, but read the clipboard only when the server took the data before it. Now the text is read right after the check.
+
 ### Changed
 
 - RDP: the session no longer ends when the server sends a beep, an input method status or a status message while it prepares the session. RAK ignores them.

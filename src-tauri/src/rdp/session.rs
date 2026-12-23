@@ -2,6 +2,9 @@
 //! Server frames → image → changed rectangles to the UI; UI input → fast-path input.
 //! Mouse moves are coalesced (only the latest position counts), so a flood of moves can
 //! never queue up; keys and buttons are never dropped.
+//!
+//! The task waits for as long as the server does not read what it writes, or does not go on with
+//! a reactivation. Closing the tab does not wait for that (see [`run`]).
 
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +14,7 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
 use ironrdp_tokio::FramedWrite as _;
 use serde::Serialize;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use tokio::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
@@ -20,7 +23,7 @@ use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_cliprdr::CliprdrClient;
 
 use super::cert::CertState;
-use super::clipboard::{ClipBridge, ClipQueue, SystemClipboard};
+use super::clipboard::{self, ClipQueue, LocalClipboard, SessionBridge, TextHash};
 use super::config::DisplayControl;
 use super::connect::{Connected, RdpError};
 use super::input::{to_operations, RdpInput};
@@ -60,19 +63,34 @@ pub enum RdpEvent {
 pub type FrameOut = Box<dyn FnMut(Vec<u8>) + Send>;
 pub type EventOut = Arc<dyn Fn(RdpEvent) + Send + Sync>;
 
+type SharedClipboard = AsyncMutex<Box<dyn LocalClipboard>>;
+
 pub(crate) enum Cmd {
     Input(RdpInput),
     Ack(usize),
-    Resize { width: u16, height: u16, scale: u32 },
-    ClipboardPoll,
+    Resize {
+        width: u16,
+        height: u16,
+        scale: u32,
+    },
+    /// Local text a poll found. The lock on the clipboard goes along, so the next poll starts
+    /// only once the session has come to this one.
+    ClipboardOffer(TextHash, OwnedMutexGuard<Box<dyn LocalClipboard>>),
     Close,
 }
 
-/// Handle to a running session. Dropping it does not end the session; [`Closeable::close`] does.
+/// How long a closed session may still send what was typed before.
+const END_GRACE: Duration = Duration::from_secs(1);
+
+/// Handle to a running session, which ends with [`Closeable::close`].
+#[derive(Clone)]
 pub struct RdpConn {
     cmd: mpsc::UnboundedSender<Cmd>,
     mouse: Arc<Mutex<Option<(u16, u16)>>>,
     mouse_moved: Arc<Notify>,
+    /// `None`: the session does not share the clipboard.
+    clip: Option<Arc<SharedClipboard>>,
+    closing: watch::Sender<bool>,
 }
 
 impl RdpConn {
@@ -99,13 +117,13 @@ impl RdpConn {
     #[cfg(test)]
     pub(crate) fn with_receiver() -> (RdpConn, mpsc::UnboundedReceiver<Cmd>) {
         let (cmd, rx) = mpsc::unbounded_channel();
-        (RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default() }, rx)
+        (RdpConn { cmd, ..RdpConn::detached() }, rx)
     }
 
     #[cfg(test)]
     pub(crate) fn detached() -> RdpConn {
         let (cmd, _) = mpsc::unbounded_channel();
-        RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default() }
+        RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default(), clip: None, closing: watch::Sender::new(false) }
     }
 
     /// Ask the server for a new desktop size (only if it supports DisplayControl).
@@ -113,15 +131,24 @@ impl RdpConn {
         let _ = self.cmd.send(Cmd::Resize { width, height, scale });
     }
 
-    /// Check the local clipboard for new text to offer to the server.
+    /// Check the local clipboard for new text to offer to the server. It is read here and not
+    /// when the session gets to it: the caller has checked that the text may be shared now, but
+    /// the server decides how long the session waits. Skipped while an earlier poll still reads
+    /// or waits; the next one comes a second later.
     pub fn clipboard_poll(&self) {
-        let _ = self.cmd.send(Cmd::ClipboardPoll);
+        let Some(Ok(mut local)) = self.clip.clone().map(|c| c.try_lock_owned()) else { return };
+        if let Some(text) = clipboard::poll(&mut *local) {
+            let _ = self.cmd.send(Cmd::ClipboardOffer(text, local));
+        }
     }
 }
 
 impl Closeable for RdpConn {
     fn close(&self) {
+        // The command marks the end of what is still to be sent. It comes before the signal, so
+        // a closed session finds it before the server's next message.
         let _ = self.cmd.send(Cmd::Close);
+        self.closing.send_replace(true);
     }
 }
 
@@ -133,23 +160,63 @@ pub fn terminate_event(reason: &GracefulDisconnectReason) -> RdpEvent {
     }
 }
 
-/// Start the session task for an established connection.
 /// Per-session options for [`run`].
 pub struct SessionOpts {
     /// The desktop follows the tab size (resolution option "fit").
     pub fit: bool,
-    /// Shared clipboard: the queue the CLIPRDR backend writes to (see `config::channel_setup`).
-    pub clip: Option<ClipQueue>,
+    /// `None`: the session does not share the clipboard.
+    pub clip: Option<ClipOpts>,
 }
 
-pub fn run(c: Connected, frames: FrameOut, events: EventOut, opts: SessionOpts) -> RdpConn {
+pub struct ClipOpts {
+    /// The queue the CLIPRDR backend writes to (see `config::channel_setup`).
+    pub queue: ClipQueue,
+    /// The clipboard that [`RdpConn::clipboard_poll`] reads.
+    pub local: Box<dyn LocalClipboard>,
+}
+
+/// Start the session task for an established connection. It sends one end event, as the last
+/// one: at once when the tab is closed, whatever the session waits for. What was typed before
+/// closing is still sent, if the server takes it within [`END_GRACE`].
+pub fn run(c: Connected, mut frames: FrameOut, events: EventOut, opts: SessionOpts) -> RdpConn {
     let (tx, rx) = mpsc::unbounded_channel();
     let mouse = Arc::new(Mutex::new(None));
     let mouse_moved = Arc::new(Notify::new());
-    let conn = RdpConn { cmd: tx, mouse: mouse.clone(), mouse_moved: mouse_moved.clone() };
+    let (closing_tx, mut closing) = watch::channel(false);
+    let (queue, local) = opts.clip.map(|c| (c.queue, c.local)).unzip();
+    let conn = RdpConn {
+        cmd: tx,
+        mouse: mouse.clone(),
+        mouse_moved: mouse_moved.clone(),
+        clip: local.map(|l| Arc::new(AsyncMutex::new(l))),
+        closing: closing_tx,
+    };
     tokio::spawn(async move {
-        let end = Session::new(c, frames, events.clone(), opts).run(rx, mouse, mouse_moved).await;
-        events(end);
+        // The UI hears nothing of a closed session, although it may still go on for a moment.
+        let (closed, tell) = (closing.clone(), events.clone());
+        let session_events: EventOut = Arc::new(move |e| {
+            if !*closed.borrow() {
+                tell(e)
+            }
+        });
+        let closed = closing.clone();
+        let session_frames: FrameOut = Box::new(move |p| {
+            if !*closed.borrow() {
+                frames(p)
+            }
+        });
+        let session = Session::new(c, session_frames, session_events, opts.fit, queue).run(rx, mouse, mouse_moved);
+        tokio::pin!(session);
+        let end = tokio::select! {
+            biased;
+            _ = closing.changed() => None,
+            end = &mut session => Some(end),
+        };
+        let closed = end.is_none();
+        events(end.unwrap_or(RdpEvent::Closed));
+        if closed {
+            let _ = tokio::time::timeout(END_GRACE, session).await;
+        }
     });
     conn
 }
@@ -215,7 +282,7 @@ fn protocol_end(_: impl std::fmt::Display) -> RdpEvent {
 }
 
 impl Session {
-    fn new(c: Connected, frames: FrameOut, events: EventOut, opts: SessionOpts) -> Self {
+    fn new(c: Connected, frames: FrameOut, events: EventOut, fit: bool, clip: Option<ClipQueue>) -> Self {
         let r = c.result;
         let activation = r.activation_factory;
         let image = DecodedImage::new(PixelFormat::RgbA32, r.desktop_size.width, r.desktop_size.height);
@@ -240,8 +307,8 @@ impl Session {
             events,
             pointer: Pointer::new(Instant::now()),
             resizable_sent: false,
-            fit: opts.fit,
-            clip: opts.clip,
+            fit,
+            clip,
             activation,
         }
     }
@@ -276,7 +343,11 @@ impl Session {
                 }
                 _ = tokio::time::sleep_until(self.pointer.next), if self.pointer.pending() => self.tell_pointer(),
                 pdu = self.framed.read_pdu() => match pdu {
-                    Ok((action, payload)) => self.server_frame(action, &payload).await,
+                    Ok((action, payload)) => {
+                        // One read can bring thousands of tiny messages: let other tasks run.
+                        tokio::task::coop::consume_budget().await;
+                        self.server_frame(action, &payload).await
+                    }
                     Err(e) => Flow::End(io_end(e)),
                 },
             };
@@ -466,13 +537,12 @@ impl Session {
                 Flow::Continue
             }
             Cmd::Resize { width, height, scale } => self.resize(width, height, scale).await,
-            Cmd::ClipboardPoll => {
-                if let Some(b) = self
-                    .stage
-                    .get_svc_processor_mut::<CliprdrClient>()
-                    .and_then(|c| c.downcast_backend_mut::<ClipBridge<SystemClipboard>>())
+            Cmd::ClipboardOffer(text, next_poll) => {
+                drop(next_poll);
+                if let Some(b) =
+                    self.stage.get_svc_processor_mut::<CliprdrClient>().and_then(|c| c.downcast_backend_mut::<SessionBridge>())
                 {
-                    b.poll();
+                    b.offer(text);
                 }
                 self.clipboard_out().await
             }

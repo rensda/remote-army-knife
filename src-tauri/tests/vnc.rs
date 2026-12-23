@@ -2,18 +2,24 @@
 
 mod support;
 
+use std::io::{Read, Write};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use remote_manager_lib::desktop::clipboard::LocalClipboard;
 use remote_manager_lib::vnc::client::{
-    connect, run, tcp_factory, PasswordAnswer, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi,
+    connect, run, tcp_factory, BoxFut, Handshaked, KeepAlive, PasswordAnswer, VncConn, VncError, VncEvent, VncInput, VncOpts, VncUi,
 };
 use remote_manager_lib::vnc::VncParams;
 use rm_vault::VncQuality;
 use support::vnc_server::{start, Enc, Msg, Opts, Security, Server};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -35,6 +41,8 @@ impl VncUi for Ui {
 struct FakeClip {
     text: Arc<Mutex<Option<String>>>,
     sets: Arc<Mutex<Vec<String>>>,
+    /// How long the system takes to accept a text.
+    slow: Duration,
 }
 
 impl LocalClipboard for FakeClip {
@@ -42,6 +50,7 @@ impl LocalClipboard for FakeClip {
         self.text.lock().unwrap().clone()
     }
     fn set_text(&mut self, t: &str) {
+        std::thread::sleep(self.slow);
         *self.text.lock().unwrap() = Some(t.to_string());
         self.sets.lock().unwrap().push(t.to_string());
     }
@@ -67,6 +76,8 @@ struct Session {
     conn: VncConn,
     frames: UnboundedReceiver<Vec<u8>>,
     events: UnboundedReceiver<VncEvent>,
+    /// 0 until the end event, then 1 plus what the UI still got after it.
+    ended: Arc<AtomicUsize>,
 }
 
 impl Session {
@@ -80,6 +91,24 @@ impl Session {
                 return e;
             }
         }
+    }
+
+    fn close(&self) {
+        remote_manager_lib::ssh::manager::Closeable::close(&self.conn);
+    }
+
+    /// The events until both tasks have ended and let go of the connection ([`attach`]).
+    async fn end_events(&mut self) -> Vec<VncEvent> {
+        let mut all = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(3), self.events.recv()).await {
+                Ok(Some(e)) => all.push(e),
+                Ok(None) => break,
+                Err(_) => panic!("the session still holds the connection, last event: {:?}", all.last()),
+            }
+        }
+        assert_eq!(self.ended.load(Ordering::SeqCst), 1, "nothing may follow the one end event");
+        all
     }
 }
 
@@ -100,19 +129,39 @@ impl Default for Run {
     }
 }
 
+fn with_clip(clip: &FakeClip) -> Run {
+    Run { clip: Some(clip.clone()), ..Default::default() }
+}
+
 async fn open(o: Opts, password: Option<&str>, r: Run) -> (Server, Session) {
     let server = start(o).await;
     let p = params(server.port, password);
     let ui = Ui::default();
     let (h, _) = connect(tcp_factory("127.0.0.1".into(), server.port), &p, &ui).await.expect("connect");
+    (server, session(h, r, unbounded_channel()))
+}
+
+fn session<S: AsyncRead + AsyncWrite + Send + 'static>(
+    h: Handshaked<S>,
+    r: Run,
+    (etx, events): (UnboundedSender<VncEvent>, UnboundedReceiver<VncEvent>),
+) -> Session {
     let (ftx, frames) = unbounded_channel();
-    let (etx, events) = unbounded_channel();
+    let ended = Arc::new(AtomicUsize::new(0));
+    let (frame_ended, event_ended) = (ended.clone(), ended.clone());
+    let count = |ended: &AtomicUsize, end: bool| {
+        if end || ended.load(Ordering::SeqCst) > 0 {
+            ended.fetch_add(1, Ordering::SeqCst);
+        }
+    };
     let conn = run(
         h,
         Box::new(move |p| {
+            count(&frame_ended, false);
             let _ = ftx.send(p);
         }),
         Arc::new(move |e| {
+            count(&event_ended, matches!(e, VncEvent::Closed | VncEvent::Error { .. }));
             let _ = etx.send(e);
         }),
         VncOpts {
@@ -121,7 +170,20 @@ async fn open(o: Opts, password: Option<&str>, r: Run) -> (Server, Session) {
             frame_high_water: r.high_water,
         },
     );
-    (server, Session { conn, frames, events })
+    Session { conn, frames, events, ended }
+}
+
+/// A session on `stream` whose events end only when it has let go of its [`KeepAlive`], which
+/// is the SSH tunnel of a real one.
+async fn attach<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, r: Run) -> Session {
+    let (etx, events) = unbounded_channel();
+    let mut stream = Some((stream, Some(Box::new(etx.clone()) as Box<dyn std::any::Any + Send>)));
+    let factory = move || -> BoxFut<Result<(S, KeepAlive), VncError>> {
+        let s = stream.take().expect("one connection");
+        Box::pin(async move { Ok(s) })
+    };
+    let (h, _) = connect(factory, &params(5900, None), &Ui::default()).await.expect("connect");
+    session(h, r, (etx, events))
 }
 
 #[tokio::test]
@@ -590,21 +652,25 @@ async fn closing_stops_reading_so_late_server_clipboard_is_ignored() {
     assert!(clip.sets.lock().unwrap().is_empty(), "the closed session must not touch the clipboard");
 }
 
-/// RFB 3.8 server without a password that sends `payload` over and over after the handshake.
+/// Server side of an RFB 3.8 handshake without a password; the desktop is 64×48.
+async fn greet(s: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
+    let mut buf = [0u8; 12];
+    s.write_all(b"RFB 003.008\n").await.unwrap();
+    s.read_exact(&mut buf).await.unwrap();
+    s.write_all(&[1, 1]).await.unwrap();
+    s.read_exact(&mut buf[..1]).await.unwrap();
+    s.write_all(&[0; 4]).await.unwrap();
+    s.read_exact(&mut buf[..1]).await.unwrap();
+    s.write_all(&[0, 64, 0, 48, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0]).await.unwrap();
+}
+
+/// A server without a password that sends `payload` over and over after the handshake.
 async fn flood_server(payload: Vec<u8>) -> u16 {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move {
         let (mut s, _) = l.accept().await.unwrap();
-        let mut buf = [0u8; 12];
-        s.write_all(b"RFB 003.008\n").await.unwrap();
-        s.read_exact(&mut buf).await.unwrap();
-        s.write_all(&[1, 1]).await.unwrap();
-        s.read_exact(&mut buf[..1]).await.unwrap();
-        s.write_all(&[0; 4]).await.unwrap();
-        s.read_exact(&mut buf[..1]).await.unwrap();
-        s.write_all(&[0, 64, 0, 48, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        greet(&mut s).await;
         let (mut rd, mut wr) = s.into_split();
         tokio::spawn(async move { while matches!(rd.read(&mut [0u8; 4096]).await, Ok(n) if n > 0) {} });
         while wr.write_all(&payload).await.is_ok() {}
@@ -612,17 +678,29 @@ async fn flood_server(payload: Vec<u8>) -> u16 {
     port
 }
 
+const RAW: i32 = 0;
+const ZRLE: i32 = 16;
+const DESKTOP_SIZE: i32 = -223;
+const QEMU_KEYS: i32 = -258;
+
+/// A rectangle at the top left.
+fn rect(w: u16, h: u16, encoding: i32, data: &[u8]) -> Vec<u8> {
+    [&[0; 4][..], &w.to_be_bytes(), &h.to_be_bytes(), &encoding.to_be_bytes(), data].concat()
+}
+
+fn update(count: u16, rects: &[u8]) -> Vec<u8> {
+    [&[0, 0][..], &count.to_be_bytes(), rects].concat()
+}
+
 /// Every message to the UI waits in an unbounded queue of the main thread: a server must not
 /// be able to queue more than the flow control allows while the UI has not caught up.
 #[tokio::test(flavor = "multi_thread")]
 async fn message_floods_are_bounded_while_the_ui_is_behind() {
-    let rect = |w: u8, enc: i32, data: &[u8]| [&[0, 0, 0, 0, 0, w, 0, 1][..], &enc.to_be_bytes(), data].concat();
-    let update = |rects: Vec<u8>, n: u16| [&[0, 0][..], &n.to_be_bytes(), &rects].concat();
-    let sizes = [rect(1, -223, &[]), rect(2, -223, &[])].concat();
+    let sizes = [rect(1, 1, DESKTOP_SIZE, &[]), rect(2, 1, DESKTOP_SIZE, &[])].concat();
     for (what, payload) in [
         ("bell", vec![2u8; 4096]),
-        ("desktop size", update(sizes.repeat(100), 200)),
-        ("1x1 pixels", update(rect(1, 0, &[1, 2, 3, 0]).repeat(200), 200)),
+        ("desktop size", update(200, &sizes.repeat(100))),
+        ("1x1 pixels", update(200, &rect(1, 1, RAW, &[1, 2, 3, 0]).repeat(200))),
     ] {
         let p = params(flood_server(payload).await, None);
         let (h, _) = connect(tcp_factory("127.0.0.1".into(), p.port), &p, &Ui::default()).await.expect("connect");
@@ -644,5 +722,354 @@ async fn message_floods_are_bounded_while_the_ui_is_behind() {
         let n = count.load(std::sync::atomic::Ordering::SeqCst);
         // Each size packet comes with one event.
         assert!(n <= 2 * remote_manager_lib::flow::MAX_MESSAGES + 8, "{what}: {n} messages without an acknowledgement");
+    }
+}
+
+// ----- servers that do not read -----------------------------------------------------------
+
+/// An update without rectangles: four bytes, no picture, nothing for the UI to acknowledge.
+const EMPTY_UPDATE: [u8; 4] = [0, 0, 0, 0];
+
+/// What RAK sends first (pixel format, encodings, request), and each further request.
+const START_BYTES: usize = 20 + 24 + 10;
+const REQUEST_BYTES: usize = 10;
+
+fn server_cut_text(text: &[u8]) -> Vec<u8> {
+    [&[3, 0, 0, 0][..], &(text.len() as u32).to_be_bytes(), text].concat()
+}
+
+fn contains(sent: &[u8], part: &[u8]) -> bool {
+    sent.windows(part.len()).any(|w| w == part)
+}
+
+/// RAK's end of a connection; its writes fail once `broken` is set, reading just waits.
+struct Pipe {
+    inner: DuplexStream,
+    broken: Arc<AtomicBool>,
+}
+
+impl AsyncRead for Pipe {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Pipe {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A session with a server the test plays itself. The connection holds `window` bytes per
+/// direction, so with a small one RAK's writes wait as soon as the test does not read.
+struct Played {
+    server: DuplexStream,
+    session: Session,
+    broken: Arc<AtomicBool>,
+}
+
+async fn play(window: usize, r: Run) -> Played {
+    let (inner, mut server) = tokio::io::duplex(window);
+    let broken = Arc::new(AtomicBool::new(false));
+    let (session, ()) = tokio::join!(attach(Pipe { inner, broken: broken.clone() }, r), greet(&mut server));
+    Played { server, session, broken }
+}
+
+impl Played {
+    /// Send updates and read nothing until RAK waits for the server to read.
+    async fn stall(&mut self) {
+        for _ in 0..100 {
+            self.server.write_all(&EMPTY_UPDATE).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    /// Everything RAK sends until it is quiet or closes.
+    async fn read_all(&mut self) -> Vec<u8> {
+        let mut sent = Vec::new();
+        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), self.server.read_buf(&mut sent)).await {
+            if n == 0 {
+                break;
+            }
+        }
+        sent
+    }
+}
+
+fn error(code: &str) -> VncEvent {
+    VncEvent::Error { code: code.into() }
+}
+
+#[tokio::test]
+async fn updates_do_not_pile_up_while_the_server_does_not_read() {
+    let mut p = play(64, Run::default()).await;
+    for _ in 0..1000 {
+        p.server.write_all(&EMPTY_UPDATE.repeat(100)).await.unwrap();
+    }
+    let requests = (p.read_all().await.len() - START_BYTES) / REQUEST_BYTES;
+    assert!((1..10).contains(&requests), "{requests} requests waited for the server");
+    // None is lost either: the next update is answered as usual.
+    p.server.write_all(&EMPTY_UPDATE).await.unwrap();
+    assert_eq!(p.read_all().await, [3, 1, 0, 0, 0, 0, 0, 64, 0, 48]);
+}
+
+#[tokio::test]
+async fn a_new_size_is_remembered_while_the_server_does_not_read() {
+    let mut p = play(64, Run::default()).await;
+    p.stall().await;
+    p.server.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 32, 0, 16, 0xff, 0xff, 0xff, 0x21]).await.unwrap();
+    p.stall().await;
+    let full = [3, 0, 0, 0, 0, 0, 0, 32, 0, 16];
+    assert!(contains(&p.read_all().await[START_BYTES..], &full), "the whole new picture is requested");
+}
+
+#[tokio::test]
+async fn closing_ends_a_session_whose_server_does_not_read() {
+    let mut p = play(64, Run::default()).await;
+    p.stall().await;
+    p.session.close();
+    assert_eq!(p.session.end_events().await, [VncEvent::Closed]);
+}
+
+#[tokio::test]
+async fn a_closed_session_takes_no_clipboard_text_while_the_server_does_not_read() {
+    let clip = FakeClip::default();
+    let mut p = play(64, with_clip(&clip)).await;
+    p.stall().await;
+    p.session.close();
+    let _ = p.server.write_all(&server_cut_text(b"late")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(clip.sets.lock().unwrap().is_empty(), "the closed session must not touch the clipboard");
+}
+
+/// Texts that have arrived before the tab is closed, but whose turn has not come yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_session_drops_the_clipboard_texts_it_has_received() {
+    let clip = FakeClip { slow: Duration::from_millis(10), ..Default::default() };
+    let mut p = play(4096, with_clip(&clip)).await;
+    p.server.write_all(&server_cut_text(b"x").repeat(400)).await.unwrap();
+    while clip.sets.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    p.session.close();
+    let before = clip.sets.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = clip.sets.lock().unwrap().len();
+    assert!(after <= before + 1, "{} texts reached the clipboard after closing", after - before);
+}
+
+#[tokio::test]
+async fn keys_sent_before_closing_still_arrive() {
+    let mut p = play(64, Run::default()).await;
+    p.stall().await;
+    p.session.conn.input(VncInput::Key { keysym: 0xffe3, scancode: 0x1d, down: true });
+    p.session.conn.input(VncInput::ReleaseAll);
+    p.session.close();
+    let sent = p.read_all().await;
+    assert!(sent.ends_with(&[4, 1, 0, 0, 0, 0, 0xff, 0xe3, 4, 0, 0, 0, 0, 0, 0xff, 0xe3]), "{sent:?}");
+    assert_eq!(p.session.end_events().await, [VncEvent::Closed]);
+}
+
+/// The poll was allowed because RAK had the focus and the vault was open. A server that
+/// lets it wait must not get what the user copies afterwards.
+#[tokio::test]
+async fn text_copied_after_a_clipboard_poll_is_not_sent() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("copied before".into());
+    let mut p = play(64, with_clip(&clip)).await;
+    p.stall().await;
+    p.session.conn.clipboard_poll();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    *clip.text.lock().unwrap() = Some("copied later".into());
+    let sent = p.read_all().await;
+    assert!(!contains(&sent, b"copied later"), "the server got text copied after the poll");
+    assert!(contains(&sent, b"copied before"));
+}
+
+#[tokio::test]
+async fn one_clipboard_text_at_a_time_waits_for_the_server() {
+    let clip = FakeClip::default();
+    let mut p = play(64, with_clip(&clip)).await;
+    p.stall().await;
+    for i in 0..50 {
+        *clip.text.lock().unwrap() = Some(format!("text {i:02}"));
+        p.session.conn.clipboard_poll();
+    }
+    let texts = |sent: &[u8]| sent.windows(5).filter(|w| w == b"text ").count();
+    assert_eq!(texts(&p.read_all().await), 1);
+    // The next poll offers what is on the clipboard by then.
+    p.session.conn.clipboard_poll();
+    assert!(contains(&p.read_all().await, b"text 49"));
+}
+
+#[tokio::test]
+async fn a_protocol_error_ends_a_session_whose_server_does_not_read() {
+    let mut p = play(64, Run::default()).await;
+    p.stall().await;
+    p.server.write_all(&[99]).await.unwrap();
+    assert_eq!(p.session.end_events().await, [error("vnc.protocol")]);
+}
+
+#[tokio::test]
+async fn a_failed_write_ends_the_session() {
+    let mut p = play(4096, Run::default()).await;
+    let _ = p.read_all().await;
+    p.broken.store(true, Ordering::SeqCst);
+    p.session.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
+    assert_eq!(p.session.end_events().await, [error("vnc.disconnected")]);
+}
+
+#[tokio::test]
+async fn acknowledgements_that_waited_are_dropped_when_the_tab_is_closed() {
+    // The UI has not drawn anything yet. So a new size waits with its picture, and after an
+    // empty update the next request waits.
+    for received in [update(1, &rect(32, 16, DESKTOP_SIZE, &[])), EMPTY_UPDATE.to_vec()] {
+        let mut p = play(64, Run { high_water: 1, ..Default::default() }).await;
+        p.server.write_all(&received).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..10 {
+            p.session.conn.input(VncInput::Button { button: 0, down: true });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        p.session.conn.ack(8);
+        p.session.close();
+        assert_eq!(p.session.event(|_| true).await, VncEvent::Closed);
+        let sent = p.read_all().await;
+        assert_eq!(sent.len(), START_BYTES + 10 * 6, "the clicks arrive, but no further request");
+        assert_eq!(p.session.end_events().await, []);
+    }
+}
+
+// ----- closing while the server floods --------------------------------------------------
+
+/// Sessions over TCP whose servers send `first`, then `flood` over and over, on threads of their
+/// own: they go on when the sessions take up the whole runtime. Each receiver answers once its
+/// connection is gone.
+async fn flooded(count: usize, first: Vec<u8>, flood: Vec<u8>, r: impl Fn() -> Run) -> Vec<(Session, Receiver<()>)> {
+    let mut sessions = Vec::new();
+    for _ in 0..count {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, server) = tokio::join!(tokio::net::TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let mut server = server.unwrap().0;
+        let (session, ()) = tokio::join!(attach(client.unwrap(), r()), greet(&mut server));
+        let server = server.into_std().unwrap();
+        server.set_nonblocking(false).unwrap();
+        sessions.push((session, server));
+    }
+    let start = |(session, mut wr): (Session, std::net::TcpStream)| {
+        let (first, flood, mut rd) = (first.clone(), flood.clone(), wr.try_clone().unwrap());
+        std::thread::spawn(move || while matches!(rd.read(&mut [0u8; 4096]), Ok(n) if n > 0) {});
+        let (gone_tx, gone) = channel();
+        std::thread::spawn(move || {
+            let mut sent = wr.write_all(&first);
+            while sent.is_ok() {
+                sent = wr.write_all(&flood);
+            }
+            let _ = gone_tx.send(());
+        });
+        (session, gone)
+    };
+    sessions.into_iter().map(start).collect()
+}
+
+/// Closes sessions in the middle of a flood, as many as the runtime has threads. The end takes
+/// milliseconds; the limit leaves room for a busy machine. The clock is the system's and not
+/// the runtime's, and a runtime that hangs is left behind.
+fn closes_during(first: Vec<u8>, flood: Vec<u8>) {
+    const SESSIONS: usize = 4;
+    const LIMIT: Duration = Duration::from_secs(10);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(SESSIONS).enable_all().build().unwrap();
+    let sessions = rt.block_on(flooded(SESSIONS, first, flood, Run::default));
+    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    sessions.iter().for_each(|(s, _)| s.close());
+    let deadline = start + LIMIT;
+    let (gone, open): (Vec<_>, Vec<_>) =
+        sessions.into_iter().partition(|(_, gone)| gone.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok());
+    println!("{} of {SESSIONS} connections still open {:?} after closing", open.len(), start.elapsed());
+    for (mut s, _) in gone {
+        assert_eq!(rt.block_on(s.end_events()).last(), Some(&VncEvent::Closed));
+    }
+    rt.shutdown_background();
+    assert!(open.is_empty(), "{} of {SESSIONS} connections still open {LIMIT:?} after closing", open.len());
+}
+
+#[test]
+fn closing_ends_a_flood_of_empty_updates() {
+    closes_during(Vec::new(), EMPTY_UPDATE.repeat(16 << 10));
+}
+
+/// The text makes the read buffer large, so that very many updates fit into it.
+#[test]
+fn closing_ends_a_flood_of_empty_updates_after_a_large_text() {
+    closes_during(server_cut_text(&vec![b'x'; 4 << 20]), EMPTY_UPDATE.repeat(16 << 10));
+}
+
+#[test]
+fn closing_ends_a_flood_of_bells() {
+    closes_during(Vec::new(), vec![2; 64 << 10]);
+}
+
+#[test]
+fn closing_ends_a_flood_of_rectangles_in_one_update() {
+    let two = [rect(0, 0, QEMU_KEYS, &[]), rect(200, 200, DESKTOP_SIZE, &[])].concat();
+    closes_during(Vec::new(), update(u16::MAX - 1, &two.repeat(usize::from(u16::MAX / 2))));
+}
+
+/// About 1 KB each, and RAK draws a million pixels for it: the runtime alone would interrupt
+/// the reader too rarely.
+#[test]
+fn closing_ends_a_flood_of_large_rectangles() {
+    let (w, h) = (1024, 1024);
+    // Each tile has one colour.
+    let tiles = [1, 9, 8, 7].repeat(256);
+    // A zlib block that is stored, not compressed.
+    let block = [&[0][..], &1024u16.to_le_bytes(), &(!1024u16).to_le_bytes(), &tiles].concat();
+    let zrle = |z: &[u8]| rect(w, h, ZRLE, &[&(z.len() as u32).to_be_bytes(), z].concat());
+    let with_zlib_header = zrle(&[&[0x78, 1], &block[..]].concat());
+    let first = update(2, &[rect(w, h, DESKTOP_SIZE, &[]), with_zlib_header].concat());
+    closes_during(first, update(100, &zrle(&block).repeat(100)));
+}
+
+/// All of it is received at once and there is only one thread: other tasks get their turn in
+/// between, such as the input of this session or another tab.
+#[tokio::test]
+async fn a_flood_leaves_time_for_other_tasks() {
+    let rects = update(60_000, &rect(0, 0, QEMU_KEYS, &[]).repeat(60_000));
+    for flood in [EMPTY_UPDATE.repeat(200_000), rects] {
+        let clip = FakeClip::default();
+        let mut p = play(1 << 20, with_clip(&clip)).await;
+        p.server.write_all(&[flood, server_cut_text(b"end")].concat()).await.unwrap();
+        let mut turns = 0;
+        while clip.sets.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+            turns += 1;
+        }
+        assert!(turns > 100, "only {turns} turns for other tasks");
+    }
+}
+
+/// The reader works on another thread than the task that tells the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_picture_or_size_follows_the_end() {
+    let rects = [rect(1, 1, DESKTOP_SIZE, &[]), rect(1, 1, RAW, &[1, 2, 3, 0])].concat().repeat(500);
+    for _ in 0..20 {
+        let (mut s, _gone) = flooded(1, Vec::new(), update(1000, &rects), Run::default).await.remove(0);
+        // The UI keeps up, so that the reader is never held back.
+        let until = tokio::time::Instant::now() + Duration::from_millis(30);
+        while let Ok(Some(f)) = tokio::time::timeout_at(until, s.frames.recv()).await {
+            s.conn.ack(f.len());
+        }
+        s.close();
+        assert!(s.end_events().await.contains(&VncEvent::Closed));
     }
 }

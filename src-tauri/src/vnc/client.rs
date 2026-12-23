@@ -4,6 +4,10 @@
 //! - the control task sends input, clipboard text and update requests. The next update is
 //!   only requested once the UI has caught up (flow control).
 //!
+//! A write waits for as long as the server does not read. So nothing the server sends may
+//! queue for the control task ([`Updates`]), and the end of the session does not wait for a
+//! write ([`Control::run`]), nor for the reader to run out of data ([`ReaderTask::pause`]).
+//!
 //! The stream is anything `AsyncRead + AsyncWrite` (TCP, SSH channel); a [`KeepAlive`]
 //! (e.g. the tunnel's SSH connection) lives as long as the session.
 
@@ -12,7 +16,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::ard::{ard_response, parse_params as parse_ard_params, SysRng};
@@ -38,6 +43,11 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_AUTH_FAILURES: u32 = 3;
 /// Largest compressed ZRLE rectangle.
 pub const MAX_ZRLE: usize = 64 << 20;
+/// The read buffer keeps at most this much room between messages.
+const KEPT_BUFFER: usize = 1 << 20;
+/// How long a closed session may still send what was typed before, and how long the reader
+/// may take to find out why a write failed.
+const END_GRACE: Duration = Duration::from_secs(1);
 
 /// Whatever must stay alive while the session runs (e.g. the SSH tunnel).
 pub type KeepAlive = Option<Box<dyn Any + Send>>;
@@ -129,10 +139,29 @@ impl std::fmt::Debug for Login {
 struct Reader<R> {
     r: R,
     buf: Vec<u8>,
+    /// The bytes of `buf` before this position are used up.
+    pos: usize,
 }
 
 impl<R: AsyncRead + Unpin> Reader<R> {
+    fn new(r: R) -> Self {
+        Reader { r, buf: Vec::new(), pos: 0 }
+    }
+
+    /// What was received and not used yet.
+    fn rest(&self) -> &[u8] {
+        &self.buf[self.pos..]
+    }
+
+    /// Receives more; called when the rest is only the beginning of a message. That beginning
+    /// moves to the front here, so a byte moves at most once however many messages were in
+    /// the buffer. Room that one large message needed is given back.
     async fn fill(&mut self) -> Result<(), VncError> {
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+            self.buf.shrink_to(KEPT_BUFFER);
+        }
         self.buf.reserve(64 << 10);
         if self.r.read_buf(&mut self.buf).await? == 0 {
             return Err(VncError::Disconnected);
@@ -142,8 +171,8 @@ impl<R: AsyncRead + Unpin> Reader<R> {
 
     async fn parse<T>(&mut self, f: impl Fn(&[u8]) -> Result<Option<(T, usize)>, ProtoError>) -> Result<T, VncError> {
         loop {
-            if let Some((t, n)) = f(&self.buf)? {
-                self.buf.drain(..n);
+            if let Some((t, n)) = f(self.rest())? {
+                self.pos += n;
                 return Ok(t);
             }
             self.fill().await?;
@@ -151,16 +180,18 @@ impl<R: AsyncRead + Unpin> Reader<R> {
     }
 
     async fn exact(&mut self, n: usize) -> Result<Vec<u8>, VncError> {
-        while self.buf.len() < n {
+        while self.rest().len() < n {
             self.fill().await?;
         }
-        Ok(self.buf.drain(..n).collect())
+        let data = self.rest()[..n].to_vec();
+        self.pos += n;
+        Ok(data)
     }
 
     async fn skip(&mut self, mut n: usize) -> Result<(), VncError> {
         loop {
-            let k = n.min(self.buf.len());
-            self.buf.drain(..k);
+            let k = n.min(self.rest().len());
+            self.pos += k;
             n -= k;
             if n == 0 {
                 return Ok(());
@@ -198,7 +229,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     pf: PixelFormat,
 ) -> Result<Attempt<S>, VncError> {
     let (r, mut w) = tokio::io::split(stream);
-    let mut rd = Reader { r, buf: Vec::new() };
+    let mut rd = Reader::new(r);
     let ver: [u8; 12] = rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
     let version = parse_version(&ver)?;
     w.write_all(version.reply()).await?;
@@ -262,7 +293,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
         let result = match rd.parse(|b| parse_security_result(b, version)).await {
             Ok(r) => r,
             // Some 3.8 servers send "failed" and close without the reason string.
-            Err(VncError::Disconnected) if rd.buf.len() >= 4 && rd.buf[..4] != [0; 4] => Err(String::new()),
+            Err(VncError::Disconnected) if rd.rest().len() >= 4 && rd.rest()[..4] != [0; 4] => Err(String::new()),
             Err(e) => return Err(e),
         };
         if let Err(reason) = result {
@@ -417,20 +448,25 @@ pub struct VncOpts {
     pub frame_high_water: usize,
 }
 
+/// What the control task does, in this order. The queue has no limit, so only the user may
+/// fill it, never the server: acknowledgements are limited by the frames on their way.
 enum Cmd {
     Input(VncInput),
     Ack(usize),
-    ClipboardPoll,
+    /// Local clipboard text (Latin-1); at most one waits ([`Clip::waiting`]).
+    CutText(Vec<u8>),
     Close,
-    UpdateDone { full: bool },
-    ReaderEnded,
 }
 
 /// Handle to a running session.
+#[derive(Clone)]
 pub struct VncConn {
     cmd: mpsc::UnboundedSender<Cmd>,
     mouse: Arc<Mutex<Option<(u16, u16)>>>,
     moved: Arc<Notify>,
+    /// `None`: view only, the local clipboard is never sent.
+    clip: Option<Arc<Mutex<Clip>>>,
+    closing: watch::Sender<bool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -455,20 +491,39 @@ impl VncConn {
         let _ = self.cmd.send(Cmd::Ack(bytes));
     }
 
-    /// Offer the local clipboard text to the server if it changed.
+    /// Offer the local clipboard text to the server if it changed. The text is read here and
+    /// not when its turn to be sent comes: the caller has checked that it may be shared now,
+    /// but the server decides how long a write waits. Skipped while the clipboard is in use or
+    /// an earlier text waits; the next poll comes a second later.
     pub fn clipboard_poll(&self) {
-        let _ = self.cmd.send(Cmd::ClipboardPoll);
+        let Some(clip) = &self.clip else { return };
+        let mut c = match clip.try_lock() {
+            Ok(c) => c,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if c.waiting {
+            return;
+        }
+        let text = c.local.as_mut().and_then(|l| l.get_text());
+        if let Some(latin1) = outgoing_clipboard(text, &mut c.last, crate::clipboard::is_pending_secret) {
+            c.waiting = true;
+            let _ = self.cmd.send(Cmd::CutText(latin1));
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn detached() -> VncConn {
         let (cmd, _) = mpsc::unbounded_channel();
-        VncConn { cmd, mouse: Arc::default(), moved: Arc::default() }
+        VncConn { cmd, mouse: Arc::default(), moved: Arc::default(), clip: None, closing: watch::Sender::new(false) }
     }
 }
 
 impl Closeable for VncConn {
     fn close(&self) {
+        // Seen at once, also while a write waits for the server; the command only marks the
+        // end of what is still to be sent.
+        self.closing.send_replace(true);
         let _ = self.cmd.send(Cmd::Close);
     }
 }
@@ -478,12 +533,24 @@ struct Picture {
     sink: FrameSink,
     frames: FrameOut,
     events: EventOut,
+    /// The UI was told the end of the session; it gets nothing after that.
+    ended: bool,
 }
 
 impl Picture {
+    /// The end event. The reader may still be busy with a rectangle on another thread, and
+    /// acknowledgements may still wait for the control task.
+    fn end(&mut self, e: VncEvent) {
+        self.ended = true;
+        (self.events)(e);
+    }
+
     /// New desktop size: clear the image, tell the UI (in order with the pixels) and forget
     /// areas remembered in the old coordinates; the whole new picture goes out when acked.
     fn resize(&mut self, w: u16, h: u16) {
+        if self.ended {
+            return;
+        }
         self.fb.resize(w, h);
         let Picture { sink, frames, events, .. } = self;
         if sink.resize_marker(w, h, frames) {
@@ -494,18 +561,28 @@ impl Picture {
 
     /// The UI drew `bytes`; a size it could not be told before goes out now.
     fn ack(&mut self, bytes: usize) {
-        let Picture { fb, sink, frames, events } = self;
+        if self.ended {
+            return;
+        }
+        let Picture { fb, sink, frames, events, .. } = self;
         if let Some((width, height)) = sink.ack(bytes, &fb.rgba, fb.width, frames) {
             events(VncEvent::Resized { width, height });
         }
     }
 
     fn changed(&mut self, r: &RectHeader) {
-        if r.w == 0 || r.h == 0 {
+        if self.ended || r.w == 0 || r.h == 0 {
             return;
         }
         let Picture { fb, sink, frames, .. } = self;
         sink.update(&fb.rgba, fb.width, Rect { x: r.x, y: r.y, w: r.w, h: r.h }, frames);
+    }
+
+    /// The server takes scan codes.
+    fn physical_keys(&self) {
+        if !self.ended {
+            (self.events)(VncEvent::Keyboard { physical: true });
+        }
     }
 }
 
@@ -513,6 +590,25 @@ struct Clip {
     local: Option<Box<dyn LocalClipboard>>,
     /// Hash of the text last sent to or received from the server (no echo, no repeats).
     last: Option<[u8; 32]>,
+    /// A local text is queued and not sent yet.
+    waiting: bool,
+}
+
+/// The updates the reader has finished since the control task last looked. A flag and not a
+/// queue: an update can be as small as 4 bytes, and a server can send any number of them.
+#[derive(Default)]
+struct Updates {
+    /// `Some`: at least one; `true`: the desktop size changed (a full update is needed).
+    done: Mutex<Option<bool>>,
+    changed: Notify,
+}
+
+impl Updates {
+    fn add(&self, full: bool) {
+        let mut done = lock(&self.done);
+        *done = Some(full || *done == Some(true));
+        self.changed.notify_one();
+    }
 }
 
 fn digest(t: &str) -> [u8; 32] {
@@ -596,7 +692,8 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         fb: Framebuffer::new(w, hgt),
         sink: FrameSink::with_high_water(opts.frame_high_water),
         frames,
-        events: events.clone(),
+        events,
+        ended: false,
     }));
     {
         let mut p = lock(&picture);
@@ -604,12 +701,19 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         sink.resize_marker(w, hgt, frames);
     }
     let physical = Arc::new(AtomicBool::new(false));
-    let closing = Arc::new(AtomicBool::new(false));
-    let clip = Arc::new(Mutex::new(Clip { local: opts.clipboard, last: None }));
+    let clip = Arc::new(Mutex::new(Clip { local: opts.clipboard, last: None, waiting: false }));
+    let updates = Arc::new(Updates::default());
     let (tx, rx) = mpsc::unbounded_channel();
+    let (closing_tx, closing) = watch::channel(false);
     let mouse = Arc::new(Mutex::new(None));
     let moved = Arc::new(Notify::new());
-    let conn = VncConn { cmd: tx.clone(), mouse: mouse.clone(), moved: moved.clone() };
+    let conn = VncConn {
+        cmd: tx,
+        mouse: mouse.clone(),
+        moved: moved.clone(),
+        clip: (!opts.view_only).then(|| clip.clone()),
+        closing: closing_tx,
+    };
 
     let reader_task = ReaderTask {
         rd: reader,
@@ -617,21 +721,10 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         picture: picture.clone(),
         physical: physical.clone(),
         clip: clip.clone(),
-        events: events.clone(),
-        tx,
+        updates: updates.clone(),
+        closing: closing.clone(),
     };
-    // Exactly one end event per session, from whoever ends it first.
-    let ended = Arc::new(AtomicBool::new(false));
-    let (closing_r, ended_r) = (closing.clone(), ended.clone());
-    let ev = events.clone();
-    let reader = tokio::spawn(async move {
-        let tx = reader_task.tx.clone();
-        let end = reader_task.run().await;
-        let _ = tx.send(Cmd::ReaderEnded);
-        if !ended_r.swap(true, Ordering::SeqCst) {
-            ev(if closing_r.load(Ordering::SeqCst) { VncEvent::Closed } else { VncEvent::Error { code: end.code().to_string() } });
-        }
-    });
+    let reader = tokio::spawn(reader_task.run());
 
     let control = Control {
         w: writer,
@@ -639,6 +732,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         picture,
         physical,
         clip,
+        updates,
         view_only: opts.view_only,
         mask: 0,
         pos: (0, 0),
@@ -647,7 +741,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         want: false,
         want_full: false,
     };
-    let end = SessionEnd { closing, ended, reader: reader.abort_handle(), events };
+    let end = SessionEnd { closing, reader };
     tokio::spawn(control.run(rx, mouse, moved, end, keep));
     conn
 }
@@ -658,8 +752,8 @@ struct ReaderTask<R> {
     picture: Arc<Mutex<Picture>>,
     physical: Arc<AtomicBool>,
     clip: Arc<Mutex<Clip>>,
-    events: EventOut,
-    tx: mpsc::UnboundedSender<Cmd>,
+    updates: Arc<Updates>,
+    closing: watch::Receiver<bool>,
 }
 
 impl<R: AsyncRead + Unpin> ReaderTask<R> {
@@ -671,14 +765,27 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
         }
     }
 
+    /// Before each message and each rectangle. What has been received is handled without
+    /// waiting, and a server can keep it coming. So let other tasks run now and then: the
+    /// control task may depend on this very thread, and only a task that waits can be aborted.
+    /// Over a hundred steps can lie between two such waits, and a step can be a copy of the
+    /// whole picture; once the tab is closed, the next step therefore only waits to be aborted.
+    async fn pause(&mut self) {
+        tokio::task::coop::consume_budget().await;
+        if *self.closing.borrow() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     async fn message(&mut self) -> Result<(), VncError> {
+        self.pause().await;
         match self.rd.parse(parse_server_msg).await? {
             ServerMsg::Update { rects } => {
                 let mut full = false;
                 for _ in 0..rects {
                     full |= self.rect().await?;
                 }
-                let _ = self.tx.send(Cmd::UpdateDone { full });
+                self.updates.add(full);
             }
             ServerMsg::ColourMap => {}
             // RAK has no bell. An event per bell would let a server queue one UI message per byte.
@@ -686,7 +793,8 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
             ServerMsg::CutText(latin1) => {
                 let text = incoming_clipboard(&latin1);
                 let mut c = lock(&self.clip);
-                if c.local.is_some() {
+                // Texts already received when the tab was closed are dropped.
+                if c.local.is_some() && !*self.closing.borrow() {
                     c.last = Some(digest(&text));
                     if let Some(l) = c.local.as_mut() {
                         l.set_text(&text);
@@ -700,6 +808,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
 
     /// One rectangle; `true` if the desktop size changed (a full update is needed).
     async fn rect(&mut self) -> Result<bool, VncError> {
+        self.pause().await;
         let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
         let r = parse_rect_header(&hdr);
         let (fw, fh) = {
@@ -742,7 +851,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
             }
             ENC_QEMU_EXTENDED_KEY => {
                 if !self.physical.swap(true, Ordering::SeqCst) {
-                    (self.events)(VncEvent::Keyboard { physical: true });
+                    lock(&self.picture).physical_keys();
                 }
             }
             _ => return Err(ProtoError::Unsupported("encoding").into()),
@@ -759,19 +868,19 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
     }
 }
 
-/// How a session ends: the close flag, the reader to stop, and the one end event.
+/// What ends a session: the closed tab, or the reader with its reason.
 struct SessionEnd {
-    closing: Arc<AtomicBool>,
-    ended: Arc<AtomicBool>,
-    reader: tokio::task::AbortHandle,
-    events: EventOut,
+    closing: watch::Receiver<bool>,
+    reader: JoinHandle<VncError>,
 }
+
 struct Control<W> {
     w: W,
     pf: PixelFormat,
     picture: Arc<Mutex<Picture>>,
     physical: Arc<AtomicBool>,
     clip: Arc<Mutex<Clip>>,
+    updates: Arc<Updates>,
     view_only: bool,
     mask: u8,
     pos: (u16, u16),
@@ -784,47 +893,78 @@ struct Control<W> {
 }
 
 impl<W: AsyncWrite + Unpin> Control<W> {
+    /// Runs the session to its end and sends the one end event. Sending is given up in the
+    /// middle of a message only here, when nothing follows it any more.
     async fn run(
         mut self,
-        mut rx: mpsc::UnboundedReceiver<Cmd>,
+        rx: mpsc::UnboundedReceiver<Cmd>,
         mouse: Arc<Mutex<Option<(u16, u16)>>>,
         moved: Arc<Notify>,
         end: SessionEnd,
         keep: KeepAlive,
     ) {
         let _keep = keep;
-        if self.start().await.is_err() {
-            return;
+        let SessionEnd { mut closing, mut reader } = end;
+        let picture = self.picture.clone();
+        let sending = async {
+            match self.send_all(rx, mouse, moved).await {
+                Ok(()) => None,
+                Err(_) => {
+                    // The reader usually notices as well and knows the reason.
+                    tokio::time::sleep(END_GRACE).await;
+                    Some(VncError::Disconnected)
+                }
+            }
+        };
+        tokio::pin!(sending);
+        // The error, `None` if the user closed the tab, and whether it may still send.
+        let (error, unsent) = tokio::select! {
+            biased;
+            _ = closing.changed() => (None, true),
+            e = &mut reader => (Some(e.unwrap_or(VncError::Disconnected)), false),
+            e = &mut sending => (e, false),
+        };
+        // Stop reading right away: a closed session must not touch the clipboard or the
+        // picture any more.
+        reader.abort();
+        lock(&picture).end(error.map_or(VncEvent::Closed, |e| VncEvent::Error { code: e.code().to_string() }));
+        if unsent {
+            let _ = tokio::time::timeout(END_GRACE, sending).await;
         }
+    }
+
+    /// Sends commands, mouse moves and update requests until the tab is closed or a write fails.
+    async fn send_all(
+        &mut self,
+        mut rx: mpsc::UnboundedReceiver<Cmd>,
+        mouse: Arc<Mutex<Option<(u16, u16)>>>,
+        moved: Arc<Notify>,
+    ) -> std::io::Result<()> {
+        self.start().await?;
         loop {
-            // biased: commands (close, keys) before mouse moves, in the order they came
-            let ok = tokio::select! {
+            // biased: commands (close, keys) before mouse moves, in the order they came; the
+            // server's updates last
+            tokio::select! {
                 biased;
                 cmd = rx.recv() => match cmd {
-                    None | Some(Cmd::Close) => {
-                        // Stop reading right away: a closed session must not touch the
-                        // clipboard or the picture any more.
-                        end.closing.store(true, Ordering::SeqCst);
-                        end.reader.abort();
-                        let _ = self.w.shutdown().await;
-                        if !end.ended.swap(true, Ordering::SeqCst) {
-                            (end.events)(VncEvent::Closed);
-                        }
-                        return;
-                    }
-                    Some(Cmd::ReaderEnded) => return,
-                    Some(cmd) => self.command(cmd).await,
+                    None | Some(Cmd::Close) => return self.w.shutdown().await,
+                    Some(cmd) => self.command(cmd).await?,
                 },
                 _ = moved.notified() => {
                     let pos = lock(&mouse).take();
-                    match pos {
-                        Some((x, y)) => self.input(VncInput::Move { x, y }).await,
-                        None => Ok(()),
+                    if let Some((x, y)) = pos {
+                        self.input(VncInput::Move { x, y }).await?;
                     }
                 }
-            };
-            if ok.is_err() {
-                return;
+                _ = self.updates.changed.notified() => {
+                    let done = lock(&self.updates.done).take();
+                    if let Some(full) = done {
+                        self.outstanding = false;
+                        self.want = true;
+                        self.want_full |= full;
+                        self.maybe_request().await?;
+                    }
+                }
             }
         }
     }
@@ -848,37 +988,20 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 lock(&self.picture).ack(n);
                 self.maybe_request().await
             }
-            Cmd::UpdateDone { full } => {
-                self.outstanding = false;
-                self.want = true;
-                self.want_full |= full;
-                self.maybe_request().await
+            Cmd::CutText(latin1) => {
+                lock(&self.clip).waiting = false;
+                self.w.write_all(&client_cut_text(&latin1)).await
             }
-            Cmd::ClipboardPoll => {
-                if self.view_only {
-                    return Ok(());
-                }
-                let out = {
-                    let mut c = lock(&self.clip);
-                    let text = c.local.as_mut().and_then(|l| l.get_text());
-                    if c.local.is_none() {
-                        None
-                    } else {
-                        outgoing_clipboard(text, &mut c.last, crate::clipboard::is_pending_secret)
-                    }
-                };
-                match out {
-                    Some(latin1) => self.w.write_all(&client_cut_text(&latin1)).await,
-                    None => Ok(()),
-                }
-            }
-            Cmd::Close | Cmd::ReaderEnded => Ok(()),
+            Cmd::Close => unreachable!("handled by the loop"),
         }
     }
 
     async fn maybe_request(&mut self) -> std::io::Result<()> {
-        let behind = lock(&self.picture).sink.behind();
-        if self.outstanding || !self.want || behind {
+        let ready = {
+            let p = lock(&self.picture);
+            !p.ended && !p.sink.behind()
+        };
+        if self.outstanding || !self.want || !ready {
             return Ok(());
         }
         let (w, h) = self.size();
@@ -976,6 +1099,53 @@ mod tests {
         crate::clipboard::set_pending_for_test(None);
         assert_eq!(out, None);
         assert_eq!(last, None, "not remembered either");
+    }
+
+    fn update(rects: u16) -> Option<ServerMsg> {
+        Some(ServerMsg::Update { rects })
+    }
+
+    /// The same messages, however the network cuts them into pieces.
+    #[tokio::test]
+    async fn the_reader_finds_every_message_at_any_cut() {
+        let sent = [
+            &[0, 0, 0, 1][..],                  // update with one rectangle,
+            &[7; 12],                           // its header,
+            &[2, 3, 0, 0, 0, 0, 0, 0, 2],       // bell, text
+            b"hi",                              //
+            &[3, 0, 0, 0, 0xff, 0, 0, 0, 0, 0], // text that is too large, the first bytes of it
+            &[0, 0, 0, 2],                      // update
+        ]
+        .concat();
+        for piece in 1..=sent.len() {
+            let (client, mut server) = tokio::io::duplex(piece);
+            let sent = sent.clone();
+            tokio::spawn(async move { server.write_all(&sent).await });
+            let mut rd = Reader::new(client);
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), update(1), "pieces of {piece}");
+            assert_eq!(rd.exact(12).await.unwrap(), [7; 12]);
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), Some(ServerMsg::Bell));
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), Some(ServerMsg::CutText(b"hi".to_vec())));
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), Some(ServerMsg::CutTextTooLarge(0xff00_0000)));
+            rd.skip(2).await.unwrap();
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), update(2));
+            assert!(rd.rest().is_empty());
+            assert_eq!(rd.parse(parse_server_msg).await.err(), Some(VncError::Disconnected));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_buffer_gives_back_the_room_of_a_large_message() {
+        let (client, mut server) = tokio::io::duplex(8 << 20);
+        let mut rd = Reader::new(client);
+        for _ in 0..2 {
+            server.write_all(&vec![1; 6 << 20]).await.unwrap();
+            assert_eq!(rd.exact(6 << 20).await.unwrap().len(), 6 << 20);
+            assert!(rd.buf.capacity() >= 6 << 20);
+            server.write_all(&[0; 4]).await.unwrap();
+            assert_eq!(rd.parse(parse_server_msg).await.ok(), update(0));
+            assert!(rd.buf.capacity() <= KEPT_BUFFER, "{} bytes kept", rd.buf.capacity());
+        }
     }
 
     /// RFB 3.8 server with VNC auth that answers "failed" and closes without a reason.
@@ -1282,6 +1452,7 @@ mod resize_tests {
             sink: FrameSink::with_high_water(100),
             frames: Box::new(move |pkt| s.lock().unwrap().push(pkt)),
             events: Arc::new(|_| {}),
+            ended: false,
         };
         let full = RectHeader { x: 0, y: 0, w: 64, h: 48, encoding: 0 };
         p.changed(&full); // sent, UI now behind

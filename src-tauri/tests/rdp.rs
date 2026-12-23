@@ -8,9 +8,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use remote_manager_lib::rdp::cert::{fingerprint, CertAsk};
 use remote_manager_lib::rdp::connect::{connect, ChannelSetup, KnownCert, LoginAnswer, RdpError, RdpUi};
+use remote_manager_lib::rdp::input::RdpInput;
+use remote_manager_lib::rdp::session::RdpEvent;
 use remote_manager_lib::rdp::RdpParams;
+use remote_manager_lib::ssh::manager::Closeable;
 use rm_vault::RdpResolution;
 use support::rdp_server::{self_signed, start, Select};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -232,8 +236,7 @@ async fn real_host_login() {
 #[tokio::test]
 #[ignore]
 async fn real_host_first_frame_and_close() {
-    use remote_manager_lib::rdp::session::{run, RdpEvent};
-    use remote_manager_lib::ssh::manager::Closeable;
+    use remote_manager_lib::rdp::session::run;
     let host = std::env::var("REAL_RDP_HOST").expect("REAL_RDP_HOST");
     let user = std::env::var("REAL_RDP_USER").expect("REAL_RDP_USER");
     let password = std::env::var("REAL_RDP_PASSWORD").expect("REAL_RDP_PASSWORD");
@@ -398,4 +401,219 @@ async fn rejected_cert_sends_no_credentials() {
     assert_eq!(kdc.connections(), 0, "no connection to the KDC");
     assert_eq!(server.tls_ok(), 0);
     assert_eq!(server.bytes_after_tls(), 0);
+}
+
+// ----- the running session, against a server that does not read or goes silent --------------
+
+use support::rdp_session::{key, play, server_text, FakeClip, Played, Sent, EMPTY_UPDATE};
+
+/// What RAK sent apart from the keys of [`Played::stall`].
+fn without_stall_keys(sent: Vec<Sent>) -> Vec<Sent> {
+    sent.into_iter().filter(|s| !matches!(s, Sent::Key(0x1e, _))).collect()
+}
+
+fn texts(sent: &[Sent]) -> Vec<&str> {
+    sent.iter().filter_map(|s| if let Sent::Text(Some(t)) = s { Some(t.as_str()) } else { None }).collect()
+}
+
+/// A session that shares `clip`, with the clipboard channel open.
+async fn play_with_clipboard(clip: &FakeClip) -> Played {
+    let mut p = play(Some(clip.clone())).await;
+    assert!(p.open_clipboard().await.contains(&Sent::Offer(false)), "nothing offered before the first poll");
+    p
+}
+
+#[tokio::test]
+async fn a_polled_text_is_offered_and_sent() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll();
+    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+    p.request_text().await;
+    assert_eq!(p.read_all().await, [Sent::Text(Some("copied".into()))]);
+    p.conn.clipboard_poll();
+    assert_eq!(p.read_all().await, [], "offered once");
+}
+
+/// The poll was allowed because RAK had the focus and the vault was open. A server that lets
+/// it wait must not get what the user copies afterwards.
+#[tokio::test]
+async fn text_copied_after_a_clipboard_poll_is_not_sent_by_a_waiting_session() {
+    let clip = FakeClip::with("copied before");
+    let mut p = play_with_clipboard(&clip).await;
+    p.stall().await;
+    p.conn.clipboard_poll();
+    clip.copy("password");
+    let _ = p.read_all().await;
+    p.request_text().await;
+    assert_eq!(p.read_all().await, [Sent::Text(None)]);
+    // Back in the tab: offered as usual.
+    p.conn.clipboard_poll();
+    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+}
+
+#[tokio::test]
+async fn text_copied_after_a_clipboard_poll_is_not_sent_after_a_reactivation() {
+    let clip = FakeClip::with("copied before");
+    let mut p = play_with_clipboard(&clip).await;
+    p.deactivate().await;
+    p.conn.clipboard_poll();
+    clip.copy("password");
+    p.reactivate().await;
+    let _ = p.read_all().await;
+    p.request_text().await;
+    assert_eq!(texts(&p.read_all().await), [""; 0]);
+}
+
+/// The text is still there when the server reads on: the poll was worth waiting for.
+#[tokio::test]
+async fn a_text_that_waited_for_the_server_is_offered() {
+    let clip = FakeClip::with("copied before");
+    let mut p = play_with_clipboard(&clip).await;
+    p.stall().await;
+    p.conn.clipboard_poll();
+    assert_eq!(without_stall_keys(p.read_all().await), [Sent::Offer(true)]);
+    p.request_text().await;
+    assert_eq!(p.read_all().await, [Sent::Text(Some("copied before".into()))]);
+}
+
+#[tokio::test]
+async fn one_clipboard_poll_at_a_time_waits_for_the_server() {
+    let clip = FakeClip::default();
+    let mut p = play_with_clipboard(&clip).await;
+    p.stall().await;
+    for i in 0..50 {
+        clip.copy(&format!("text {i}"));
+        p.conn.clipboard_poll();
+    }
+    let _ = p.read_all().await;
+    let reads = clip.reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(reads <= 2, "{reads} polls waited");
+}
+
+/// Another program may take its time to hand over its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_do_not_wait_for_a_slow_clipboard() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    let slow = clip.hold();
+    let conn = p.conn.clone();
+    let poll = std::thread::spawn(move || conn.clipboard_poll());
+    while clip.reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    p.conn.input(key(0x1f, true));
+    let sent = p.read_all().await;
+    drop(slow);
+    poll.join().unwrap();
+    assert_eq!(sent, [Sent::Key(0x1f, true)]);
+    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+}
+
+#[tokio::test]
+async fn closing_ends_a_session_whose_server_does_not_read() {
+    let mut p = play(None).await;
+    p.stall().await;
+    p.close();
+    assert_eq!(p.end_events().await, [RdpEvent::Closed]);
+}
+
+#[tokio::test]
+async fn closing_ends_a_session_whose_server_never_reactivates() {
+    let mut p = play(None).await;
+    p.deactivate().await;
+    p.close();
+    assert_eq!(p.end_events().await, [RdpEvent::Closed]);
+}
+
+/// The tab shows the end at once, and a new connection of the same tab hears nothing of the
+/// old one, whatever its server still does.
+#[tokio::test]
+async fn the_end_event_comes_at_once_and_is_the_last() {
+    let mut p = play(None).await;
+    p.deactivate().await;
+    p.close();
+    let first = tokio::time::timeout(std::time::Duration::from_millis(500), p.events.recv()).await;
+    assert_eq!(first, Ok(Some(RdpEvent::Closed)));
+    while p.frames.try_recv().is_ok() {}
+    p.reactivate().await;
+    assert_eq!(p.end_events().await, []);
+    assert!(p.frames.recv().await.is_none(), "a frame after the end");
+}
+
+#[tokio::test]
+async fn keys_sent_before_closing_still_arrive() {
+    let before_close = [Sent::Key(0x1d, true), Sent::Key(0x1d, false), Sent::ShutdownRequest];
+    for reactivating in [false, true] {
+        let mut p = play(None).await;
+        match reactivating {
+            true => p.deactivate().await,
+            false => p.stall().await,
+        }
+        p.conn.input(key(0x1d, true));
+        p.conn.input(RdpInput::ReleaseAll);
+        p.close();
+        if reactivating {
+            p.reactivate().await;
+        }
+        let sent = without_stall_keys(p.read_all().await);
+        assert!(sent.ends_with(&before_close), "reactivating: {reactivating}, {sent:?}");
+        assert_eq!(p.end_events().await, [RdpEvent::Closed]);
+    }
+}
+
+/// Text the server handed over just before the tab was closed, still unread behind a write.
+#[tokio::test]
+async fn a_closed_session_takes_no_clipboard_text() {
+    for close in [false, true] {
+        let clip = FakeClip::default();
+        let mut p = play_with_clipboard(&clip).await;
+        p.stall().await;
+        p.send(&server_text()).await;
+        if close {
+            p.close();
+        }
+        let _ = p.read_all().await;
+        assert_eq!(clip.text().is_none(), close, "{:?}", clip.text());
+    }
+}
+
+/// Messages that have already arrived cost the runtime nothing, so the session must let other
+/// tasks (other tabs) run in between by itself.
+#[tokio::test]
+async fn a_flood_leaves_time_for_other_tasks() {
+    let mut p = play(None).await;
+    let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let other = turns.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::task::yield_now().await;
+            other.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    p.send(&EMPTY_UPDATE.repeat(100_000)).await;
+    drop(p.server);
+    assert_eq!(p.events.recv().await, Some(RdpEvent::Error { code: "rdp.disconnected".into() }));
+    let turns = turns.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(turns > 500, "another task ran {turns} times during 100,000 messages");
+}
+
+/// The smallest messages there are, as fast as the server can send them.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_a_session_under_a_flood() {
+    for reactivating in [false, true] {
+        let mut p = play(None).await;
+        if reactivating {
+            p.deactivate().await;
+        }
+        let (mut rd, mut wr) = tokio::io::split(p.server);
+        tokio::spawn(async move { while matches!(rd.read(&mut [0u8; 4096]).await, Ok(n) if n > 0) {} });
+        tokio::spawn(async move { while wr.write_all(&EMPTY_UPDATE.repeat(8192)).await.is_ok() {} });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        p.conn.close();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        assert_eq!(end, Ok(Some(RdpEvent::Closed)), "reactivating: {reactivating}");
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        assert_eq!(gone, Ok(None), "reactivating: {reactivating}, the session goes on");
+    }
 }

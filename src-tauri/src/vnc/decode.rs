@@ -41,12 +41,11 @@ pub fn copy_rect(fb: &mut Framebuffer, r: &RectHeader, src_x: u16, src_y: u16) -
     check_rect(&RectHeader { x: src_x, y: src_y, ..*r }, fb.width, fb.height)?;
     let stride = usize::from(fb.width) * 4;
     let row = usize::from(r.w) * 4;
-    let src: Vec<u8> = (0..usize::from(r.h))
-        .flat_map(|dy| {
-            let s = (usize::from(src_y) + dy) * stride + usize::from(src_x) * 4;
-            fb.rgba[s..s + row].to_vec()
-        })
-        .collect();
+    let mut src = Vec::with_capacity(row * usize::from(r.h));
+    for dy in 0..usize::from(r.h) {
+        let s = (usize::from(src_y) + dy) * stride + usize::from(src_x) * 4;
+        src.extend_from_slice(&fb.rgba[s..s + row]);
+    }
     for dy in 0..usize::from(r.h) {
         let d = (usize::from(r.y) + dy) * stride + usize::from(r.x) * 4;
         fb.rgba[d..d + row].copy_from_slice(&src[dy * row..(dy + 1) * row]);

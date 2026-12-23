@@ -3,6 +3,10 @@
 //! clipboard (never through the UI). Local text is announced to the server when it changed
 //! and sent only when the server asks for it (delayed rendering).
 //!
+//! The server decides how long the session waits for it. So what may be shared is decided when
+//! the clipboard is polled ([`poll`]), not when the session gets to the poll: only the text
+//! found then is ever offered ([`ClipBridge::offer`]) and sent.
+//!
 //! IronRDP's backend callbacks are synchronous; they only queue messages that the session
 //! loop then sends on the channel.
 
@@ -13,6 +17,7 @@ use ironrdp_cliprdr::pdu::{
     ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
     FormatDataRequest, FormatDataResponse, LockDataId,
 };
+use ironrdp_cliprdr::CliprdrClient;
 use sha2::{Digest, Sha256};
 
 /// Largest clipboard text per direction, in UTF-16 bytes.
@@ -34,8 +39,30 @@ impl ClipQueue {
     }
 }
 
-fn digest(t: &str) -> [u8; 32] {
+/// The clipboard backend of a session.
+pub type SessionBridge = ClipBridge<Box<dyn LocalClipboard>>;
+
+/// The CLIPRDR channel of a session.
+pub fn channel(local: Box<dyn LocalClipboard>, queue: ClipQueue) -> CliprdrClient {
+    CliprdrClient::new(Box::new(SessionBridge::new(local, queue)))
+}
+
+/// Hash of a clipboard text. RAK keeps this, not the text.
+pub type TextHash = [u8; 32];
+
+fn digest(t: &str) -> TextHash {
     Sha256::digest(t.as_bytes()).into()
+}
+
+/// The local text that may be offered: not empty and not a vault secret.
+fn offerable_text(local: &mut impl LocalClipboard, is_secret: fn(&str) -> bool) -> Option<String> {
+    local.get_text().filter(|t| !t.is_empty() && !is_secret(t))
+}
+
+/// Look for local text to offer, for [`ClipBridge::offer`]. The UI has this done while the tab
+/// has focus, and the caller has just checked that the text may be shared.
+pub fn poll(local: &mut impl LocalClipboard) -> Option<TextHash> {
+    offerable_text(local, crate::clipboard::is_pending_secret).map(|t| digest(&t))
 }
 
 fn unicode_text() -> Vec<ClipboardFormat> {
@@ -47,9 +74,9 @@ pub struct ClipBridge<L: LocalClipboard> {
     local: L,
     queue: ClipQueue,
     /// Hash of the text last announced to or received from the server (no echo).
-    last: Option<[u8; 32]>,
+    last: Option<TextHash>,
     /// Hash of the text we announced: the only text the server may fetch.
-    announced: Option<[u8; 32]>,
+    announced: Option<TextHash>,
     /// A vault secret copied with "copy password" never leaves the machine (spec 9).
     is_secret: fn(&str) -> bool,
 }
@@ -78,10 +105,8 @@ impl<L: LocalClipboard> ClipBridge<L> {
         ClipBridge { local, queue, last: None, announced: None, is_secret }
     }
 
-    /// The local text that may be offered: not empty and not a vault secret.
     fn offerable_text(&mut self) -> Option<String> {
-        let secret = self.is_secret;
-        self.local.get_text().filter(|t| !t.is_empty() && !secret(t))
+        offerable_text(&mut self.local, self.is_secret)
     }
 
     #[cfg(test)]
@@ -94,17 +119,25 @@ impl<L: LocalClipboard> ClipBridge<L> {
         &mut self.local
     }
 
-    /// Offer the local text to the server if it changed since the last check. The only place
-    /// that reads the local clipboard for the server: the UI calls it while the tab has focus.
-    pub fn poll(&mut self) {
-        let Some(text) = self.offerable_text() else { return };
-        let d = digest(&text);
-        if self.last != Some(d) {
-            tracing::debug!(chars = text.chars().count(), "clipboard: announcing local text in a format list");
-            self.last = Some(d);
-            self.announced = Some(d);
-            self.queue.push(ClipboardMessage::SendInitiateCopy(unicode_text()));
+    /// A poll the session gets to at once.
+    #[cfg(test)]
+    fn poll(&mut self) {
+        if let Some(text) = self.offerable_text() {
+            self.offer(digest(&text));
         }
+    }
+
+    /// Offer the text a [`poll`] found to the server if it is new. Not if the clipboard has
+    /// changed since, by the user (perhaps to something the server must not get) or by the server.
+    pub fn offer(&mut self, polled: TextHash) {
+        if self.last == Some(polled) {
+            return;
+        }
+        let Some(text) = self.offerable_text().filter(|t| digest(t) == polled) else { return };
+        tracing::debug!(chars = text.chars().count(), "clipboard: announcing local text in a format list");
+        self.last = Some(polled);
+        self.announced = Some(polled);
+        self.queue.push(ClipboardMessage::SendInitiateCopy(unicode_text()));
     }
 }
 
@@ -419,6 +452,43 @@ mod tests {
         let _ = q.take();
         b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
         assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+    }
+
+    /// A poll the session gets to only later: it found "eins", and then `meanwhile` happened.
+    fn late_offer(meanwhile: impl FnOnce(&mut ClipBridge<FakeClip>)) -> (ClipBridge<FakeClip>, ClipQueue) {
+        let (mut b, q) = bridge(Some("eins"));
+        let polled = poll(b.local_mut()).unwrap();
+        meanwhile(&mut b);
+        b.offer(polled);
+        (b, q)
+    }
+
+    #[test]
+    fn a_late_poll_offers_the_text_it_found() {
+        let (mut b, q) = late_offer(|_| {});
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendInitiateCopy(f)] if f == &unicode()));
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.to_unicode_string().unwrap() == "eins"));
+    }
+
+    #[test]
+    fn a_late_poll_does_not_offer_text_copied_since() {
+        let (mut b, q) = late_offer(|b| b.local_mut().text = Some("Passwort".into()));
+        assert!(q.take().is_empty());
+        b.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::CF_UNICODETEXT });
+        assert!(matches!(q.take().as_slice(), [ClipboardMessage::SendFormatData(r)] if r.is_error()));
+    }
+
+    #[test]
+    fn a_late_poll_does_not_take_the_clipboard_back_from_the_server() {
+        let (_b, q) = late_offer(|b| b.on_format_data_response(FormatDataResponse::new_unicode_string("vom Server")));
+        assert!(q.take().is_empty());
+    }
+
+    #[test]
+    fn a_late_poll_does_not_offer_a_text_that_is_a_vault_secret_by_now() {
+        let (_b, q) = late_offer(|b| b.is_secret = |t| t == "eins");
+        assert!(q.take().is_empty());
     }
 
     #[test]
