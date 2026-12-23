@@ -24,7 +24,8 @@ const ALLOWED_WRITES = {
 const indentOf = (l) => l.length - l.trimStart().length;
 const isBlank = (l) => l.trim() === "" || l.trim().startsWith("#");
 const stripComment = (l) => l.replace(/\s+#.*$/, "").trimEnd();
-const PIN = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
+/** `actions/<repo>[/<folder>...]@<SHA>`; no segment of the path is empty, `.` or `..`. */
+const PIN = /^actions(?:\/(?!\.{1,2}[/@])[\w.-]+)+@[0-9a-f]{40}$/;
 /** `<os>-<version>`, optionally with a suffix (`ubuntu-26.04`, `windows-11-arm`), never `-latest`. */
 const RUNNER_LABEL = /^(?!.*-latest)[a-z]+-\d[\w.-]*$/;
 
@@ -50,6 +51,7 @@ export function checkWorkflow(text, file) {
   // Global grammar first: a file the reader cannot fully understand gets no further checks.
   const grammar = grammarViolations(lines).map(([i, rule]) => `${file}:${i + 1}: ${rule}`);
   if (grammar.length) return grammar;
+  const keys = readKeys(lines);
 
   let section = ""; // current top-level key
   let triggerIndent = -1; // indent of the trigger names under `on:`
@@ -141,8 +143,12 @@ export function checkWorkflow(text, file) {
     // runner image and the SHA-pinned actions.
     if (section === "jobs" && ind === jobKeyIndent && /^(container|services):/.test(body)) add(i, "job-container");
 
-    // A called workflow gets every secret of the caller; pass the ones it needs by name.
-    if (/^(- )?secrets:\s*inherit$/.test(body)) add(i, "secrets-inherit");
+    // With `secrets: inherit` a called workflow gets every secret of the caller; pass the ones it
+    // needs by name. Any value on the line is refused, `inherit` can be quoted or a block scalar.
+    if (keys[i]?.key === "secrets" && keys[i].value) add(i, "secrets-inherit");
+
+    // All inputs from one expression (`with: ${{ fromJSON(...) }}`): no rule sees their names.
+    if (keys[i]?.key === "with" && keys[i].value) add(i, "unsupported-format");
 
     // Runner images are pinned to a fixed label; `-latest` moves to a new OS without notice
     // in the workflow (how to bump: the comment in .github/dependabot.yml). The label is
@@ -157,20 +163,24 @@ export function checkWorkflow(text, file) {
     if (u) {
       const value = u[2];
       const flow = /[{[]/.test(body.slice(0, u.index));
-      if (u[1] || flow) add(i, "unsupported-format");
+      // text after the value belongs to it (`@<SHA>,x` is a branch or tag name)
+      const rest = body.slice(u.index + u[0].length);
+      if (u[1] || flow || rest) add(i, "unsupported-format");
       if (value.startsWith("./") || value.startsWith("docker:")) {
         add(i, "local-action");
       } else {
         const [action, ref = ""] = value.split("@");
         if (!/^[0-9a-f]{40}$/.test(ref)) add(i, "unpinned-uses");
         if (action.split("/")[0] !== "actions") add(i, "foreign-action");
+        else if (/^[0-9a-f]{40}$/.test(ref) && !PIN.test(value)) add(i, "unsupported-format");
         if (PIN.test(value) && !/#\s*v\d/.test(raw.slice(raw.indexOf("uses:")))) add(i, "missing-version-comment");
       }
-      if (/^actions\/checkout@/.test(value) && !persistCredentialsOff(lines, i)) add(i, "checkout-persists-credentials");
+      // GitHub ignores the case of a repository name
+      if (/^actions\/checkout[/@]/i.test(value) && !persistCredentialsOff(keys, i)) add(i, "checkout-persists-credentials");
     }
   }
 
-  for (const i of expressionsInScripts(lines)) add(i, "expression-in-script");
+  for (const i of expressionsInScripts(lines, keys)) add(i, "expression-in-script");
 
   if (!topPermsSeen || topPermEntries.length !== 1 || topPermEntries[0] !== "contents: read") {
     add(topPermsSeen ? topPermsLine : 0, "missing-top-permissions");
@@ -182,55 +192,59 @@ export function checkWorkflow(text, file) {
 const ALLOWED_TRIGGERS = new Set(["push", "pull_request", "workflow_dispatch", "schedule"]);
 
 /**
- * Lines where a `${{ }}` expression is part of a `run:` or `script:` value (inline or in a
- * block scalar, shell comments included: the runner expands it before the shell sees it).
+ * What the reader knows about each line of a file that passed `grammarViolations`:
+ * `{ col, item, key, value }` for a key line (`col`: column of the key, `item`: it starts a list
+ * item, `value`: without its comment), `{ scalarOf }` with the key for a line in the body of a
+ * block scalar, null for any other line (blank, comment, plain list item).
+ */
+function readKeys(lines) {
+  let scalar = null; // the key line of the block scalar being read
+  return lines.map((raw) => {
+    if (raw.trim() === "") return null;
+    if (scalar && indentOf(raw) > scalar.col) return { scalarOf: scalar.key };
+    scalar = null;
+    const m = isBlank(raw) ? null : KEY_LINE.exec(stripComment(raw));
+    if (!m) return null;
+    const line = { col: m[1].length + (m[2] ? 2 : 0), item: Boolean(m[2]), key: m[3], value: (m[4] ?? "").trim() };
+    if (BLOCK_SCALAR.test(line.value)) scalar = line;
+    return line;
+  });
+}
+
+/** Keys whose value is run as a command: `shell:` (also under `defaults: run:`) is a command line. */
+const SCRIPT_KEYS = new Set(["run", "script", "shell"]);
+
+/**
+ * Lines where a `${{ }}` expression is part of a `run:`, `script:` or `shell:` value (inline or in
+ * a block scalar, shell comments included: the runner expands it before the shell sees it).
  * An expression there is pasted into the script text, so a branch name or PR title could
  * inject commands; pass the value through `env:` instead.
  * @returns {number[]} indexes of offending lines
  */
-function expressionsInScripts(lines) {
-  const bad = [];
-  let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
-  let scalarIsScript = false;
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    if (raw.trim() === "") continue;
-    if (scalarCol >= 0) {
-      if (indentOf(raw) > scalarCol) {
-        if (scalarIsScript && raw.includes("${{")) bad.push(i);
-        continue;
-      }
-      scalarCol = -1;
-    }
-    if (raw.trim().startsWith("#")) continue;
-    const m = KEY_LINE.exec(stripComment(raw));
-    if (!m) continue;
-    const value = (m[4] ?? "").trim();
-    const script = m[3] === "run" || m[3] === "script";
-    if (BLOCK_SCALAR.test(value)) {
-      scalarCol = m[1].length + (m[2] ? 2 : 0);
-      scalarIsScript = script;
-    } else if (script && raw.slice(raw.indexOf(`${m[3]}:`)).includes("${{")) {
-      // the raw line, not the comment-stripped one: ` #` inside a quoted value is no comment
-      bad.push(i);
-    }
-  }
-  return bad;
+function expressionsInScripts(lines, keys) {
+  // the raw line, not the comment-stripped value: ` #` inside a quoted value is no comment
+  return [...lines.keys()].filter((i) => SCRIPT_KEYS.has(keys[i]?.scalarOf ?? keys[i]?.key) && lines[i].includes("${{"));
 }
 
 const TOP_LEVEL_KEYS = new Set(["name", "on", "permissions", "env", "concurrency", "jobs"]);
 const INLINE_TOP_LEVEL = new Set(["name"]);
 const KEY_LINE = /^( *)(- )?([A-Za-z0-9_.-]+):( .*)?$/;
 const BLOCK_SCALAR = /^[|>][+-]?[0-9]?[+-]?$/;
+/** Start of a value that is no plain or quoted text: flow, anchor, alias, tag, nested list, explicit key. */
+const INDICATOR = /^(?:[{[&*!|>%@`]|[?-](?:\s|$))/;
 
 /**
  * Strict grammar: every line is a plain `key: value`, a plain list item, a blank/comment line or
  * the body of a block scalar. Quoted or spaced keys, flow values (`{` `[`), anchors, aliases,
- * tags, merge keys, documents, tabs and unknown top-level keys are rejected.
+ * tags, merge keys, explicit keys (`? `), nested lists (`- - `), documents, tabs and unknown
+ * top-level keys are rejected, and so is a key that occurs twice in its map (`duplicate-key`).
+ * Input names under `with:` are lower case: the runner ignores their case, the rules do not.
  * A value spans exactly one line unless it is a block scalar (`|`, `>`): a quoted value closes
  * on its own line (`multi-line-quoted-value`), and the line after an inline value, comment lines
  * included, is not indented deeper than its key (`multi-line-plain-value`). Otherwise the
  * line-based rules would read the rest of a multi-line scalar as keys, list items or comments.
+ * A double-quoted value has no escapes but `\"`, `\\` and `\n` (`escape-in-quoted-value`): the
+ * rules read the raw text and would not see the `${{` in `"$\x7b{"`.
  * @returns {[number, string][]} indexes of offending lines with their rule
  */
 function grammarViolations(lines) {
@@ -238,6 +252,7 @@ function grammarViolations(lines) {
   const fail = (i, rule = "unsupported-format") => bad.push([i, rule]);
   let scalarCol = -1; // inside a block scalar: lines indented deeper than this are its body
   let valueCol = -1; // after an inline value: the next line must not be indented deeper than this
+  const maps = []; // the maps around the current line, outermost first: { col, names, last, inputs }
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     if (raw.includes("\t")) {
@@ -257,12 +272,22 @@ function grammarViolations(lines) {
     if (m) {
       const col = m[1].length + (m[2] ? 2 : 0);
       const value = (m[4] ?? "").trim();
-      if (/^[{[&*!]/.test(value)) fail(i);
-      else if (col === 0 && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) fail(i);
+      while (maps.length && maps.at(-1).col > m[1].length) maps.pop();
+      const parent = maps.at(-1);
+      if (m[2] || parent?.col !== col) maps.push({ col, names: new Set(), last: "", inputs: parent?.last === "with" });
+      const map = maps.at(-1);
+      const name = m[3].toLowerCase(); // GitHub compares keys without case when it looks for duplicates
+      if (map.names.has(name)) fail(i, "duplicate-key");
+      if (map.inputs && name !== m[3]) fail(i);
+      map.names.add(name);
+      map.last = m[3];
+      if (m[1] === "" && (m[2] || !TOP_LEVEL_KEYS.has(m[3]) || (value && !INLINE_TOP_LEVEL.has(m[3])))) fail(i);
       else if (BLOCK_SCALAR.test(value)) scalarCol = col;
+      else if (INDICATOR.test(value)) fail(i);
       else if (value) {
         // the raw line, not the comment-stripped one: ` #` inside a quoted value is no comment
-        if (!quotedValueEndsOnLine(raw.slice(col + m[3].length + 1))) fail(i, "multi-line-quoted-value");
+        const rule = quotedValueViolation(raw.slice(col + m[3].length + 1));
+        if (rule) fail(i, rule);
         else valueCol = col;
       }
       continue;
@@ -271,8 +296,9 @@ function grammarViolations(lines) {
     const item = /^( *)- +(\S.*)$/.exec(line);
     if (item && item[1].length > 0) {
       const rest = item[2];
-      if (/^[{[&*!]/.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) fail(i);
-      else if (!quotedValueEndsOnLine(raw.slice(item[1].length + 1))) fail(i, "multi-line-quoted-value");
+      const rule = quotedValueViolation(raw.slice(item[1].length + 1));
+      if (INDICATOR.test(rest) || /^(["'])(?:(?!\1).)*\1\s*:/.test(rest) || /:(\s|$)/.test(rest)) fail(i);
+      else if (rule) fail(i, rule);
       else valueCol = item[1].length;
       continue;
     }
@@ -283,37 +309,49 @@ function grammarViolations(lines) {
 
 /**
  * A value that starts with a quote must close with the same quote on the same line, followed
- * by nothing but spaces or a ` #` comment. Escapes: `\"` in double quotes, `''` in single quotes.
- * Unquoted values pass.
+ * by nothing but spaces or a ` #` comment. Escapes: `\"`, `\\` and `\n` in double quotes, `''` in
+ * single quotes. Unquoted values pass.
+ * @returns {string | null} the violated rule
  */
-function quotedValueEndsOnLine(text) {
+function quotedValueViolation(text) {
   const v = text.trim();
   const q = v[0];
-  if (q !== '"' && q !== "'") return true;
+  if (q !== '"' && q !== "'") return null;
   for (let k = 1; k < v.length; k++) {
-    if (q === '"' && v[k] === "\\") k++;
-    else if (v[k] === q && q === "'" && v[k + 1] === "'") k++;
-    else if (v[k] === q) return /^(\s+#.*)?$/.test(v.slice(k + 1));
+    if (q === '"' && v[k] === "\\") {
+      k++;
+      if (k < v.length && !'"\\n'.includes(v[k])) return "escape-in-quoted-value";
+    } else if (v[k] === q && q === "'" && v[k + 1] === "'") k++;
+    else if (v[k] === q) return /^(\s+#.*)?$/.test(v.slice(k + 1)) ? null : "multi-line-quoted-value";
   }
-  return false;
+  return "multi-line-quoted-value";
 }
 
-/** Does the step containing line `at` have `persist-credentials: false` directly under its `with:`? */
-function persistCredentialsOff(lines, at) {
-  let start = at;
-  while (start > 0 && !/^\s*-\s/.test(lines[start])) start--;
-  const dash = indentOf(lines[start]);
-  let withIndent = -1;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (isBlank(lines[i])) continue;
-    const ind = indentOf(lines[i]);
-    if (ind <= dash) break;
-    const body = stripComment(lines[i]).trim();
-    if (withIndent >= 0 && ind <= withIndent) withIndent = -1;
-    if (withIndent >= 0) {
-      if (/^persist-credentials:\s*false$/.test(body)) return true;
-    } else if (body === "with:") {
-      withIndent = ind;
+/**
+ * Does the step whose `uses:` is on line `at` have `persist-credentials: false` directly under its
+ * `with:`? Lines in the body of a block scalar (`sparse-checkout: |`) are text, not options.
+ */
+function persistCredentialsOff(keys, at) {
+  if (keys[at]?.key !== "uses") return false;
+  const { col } = keys[at];
+  let start = at; // the `- ` line of the step
+  while (!(keys[start]?.item && keys[start].col === col)) {
+    if (start === 0 || keys[start]?.col < col) return false;
+    start--;
+  }
+  let inWith = false;
+  let optionCol = -1; // indent of the first key under `with:`
+  for (let i = start; i < keys.length; i++) {
+    const k = keys[i];
+    if (!k || k.scalarOf) continue;
+    if (k.col < col || (k.col === col && k.item && i > start)) break; // the next step
+    if (k.col === col) {
+      inWith = k.key === "with";
+      optionCol = -1;
+    } else if (inWith) {
+      if (k.item) inWith = false; // a list, not a map
+      if (optionCol < 0) optionCol = k.col;
+      if (inWith && k.col === optionCol && k.key === "persist-credentials" && k.value === "false") return true;
     }
   }
   return false;
