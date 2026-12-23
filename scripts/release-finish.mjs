@@ -1,5 +1,9 @@
 // Finishes a release that GitHub Actions (release.yml) built, attested and left as a DRAFT.
-// Runs on the maintainer's Mac or Windows PC; the signing key never leaves it.
+// EMERGENCY PATH: normally release-publish.yml signs and publishes after the maintainer's
+// approval on GitHub (scripts/release-ci.mjs). This script does the same on the maintainer's
+// Mac or Windows PC, with the key file there, for when GitHub's way cannot be used.
+// It also holds the checks both ways share: checkDraft (steps 1 to 5), signDraft (sign and
+// upload) and publishDraft (compare once more, publish). finish() is the three in a row.
 //   1. origin is the GitHub repo, clean tree, HEAD at tag v<v>, the tag on origin is the
 //      same commit, and that commit is on origin/main
 //   2. the draft holds exactly the 24 expected files, all fully uploaded. A manifest (or
@@ -24,9 +28,9 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
-const REPO = "rensda/remote-army-knife";
+export const REPO = "rensda/remote-army-knife";
 const SIGNER_WORKFLOW = `${REPO}/.github/workflows/release.yml`;
-const MANIFEST_FILES = ["update-manifest.json", "update-manifest.json.sig"];
+export const MANIFEST_FILES = ["update-manifest.json", "update-manifest.json.sig"];
 const LANGS = ["en-US", "de-DE", "fr-FR", "es-ES", "it-IT"];
 
 export class FinishError extends Error {}
@@ -43,13 +47,15 @@ function sameSet(actual, expected) {
 }
 
 /** Runs a native tool; returns its exit code, stdout lines and stderr text. Never throws. */
-function runTool(cmd, args, cwd) {
+export function runTool(cmd, args, cwd) {
   const r = spawnSync(cmd[0], [...cmd.slice(1), ...args], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.error) return { code: -1, out: [], err: r.error.message, text: r.error.message };
   const out = (r.stdout ?? "").split(/\r?\n/).filter((l) => l !== "");
   const err = (r.stderr ?? "").trim();
   return { code: r.status ?? -1, out, err, text: `${out.join("\n")}\n${err}`.trim() };
 }
+
+const names = (draft) => (draft.assets ?? []).map((a) => String(a.name));
 
 const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
@@ -71,20 +77,29 @@ function signWithRakSign(root) {
   };
 }
 
-/**
- * options: { version, root?, gh? (command prefix), log?, ask? (async, gets the question),
- * sign? (gets the version, returns the exit code) }. Throws FinishError at the first problem.
- */
-export async function finish(options) {
-  const version = options.version;
+/** Refuses anything but a plain X.Y.Z. */
+export function checkVersion(version) {
   if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version ?? "")) {
     stop(`Version muss X.Y.Z sein, nicht '${version}'`);
   }
+}
+
+/**
+ * Checks where the draft comes from and every file in it; changes nothing on GitHub except
+ * deleting an old or half manifest (after a question).
+ * options: { version, root?, gh? (command prefix), log?, ask? (async, gets the question),
+ * withManifest? (the draft must already hold the manifest and its signature: 26 files, and
+ * nothing is deleted) }. Throws FinishError at the first problem.
+ * Returns the context signDraft and publishDraft need; its `verified` maps each file name to
+ * the SHA-256 checked here, `filePath(name)` is the downloaded copy.
+ */
+export async function checkDraft(options) {
+  const version = options.version;
+  checkVersion(version);
   const root = resolve(options.root ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
   const gh = options.gh ?? ["gh"];
   const log = options.log ?? ((line) => console.log(line));
   const ask = options.ask ?? askTerminal;
-  const sign = options.sign ?? signWithRakSign(root);
   const yes = async (question) => (await ask(question)) === "ja";
 
   const tool = (cmd, args) => runTool(cmd, args, root);
@@ -113,6 +128,7 @@ export async function finish(options) {
   const macFiles = [`RAK_${version}_arm64.dmg`, "sbom-rust-macos.cdx.json", "SHA256SUMS-macos.txt"];
   const linuxFiles = [`RAK_${version}_x64.AppImage`, `RAK_${version}_x64.deb`, "sbom-rust-linux.cdx.json", "SHA256SUMS-linux.txt"];
   const allFiles = [...winFiles, ...armFiles, ...macFiles, ...linuxFiles];
+  const draftFiles = options.withManifest ? [...allFiles, ...MANIFEST_FILES] : allFiles;
 
   // --- 1. provenance of the local checkout -----------------------------------------
   log(`==> Arbeitskopie und Tag ${tag}`);
@@ -189,7 +205,7 @@ export async function finish(options) {
   // A manifest asset may be half uploaded (an earlier upload failed): with allowHalfManifest
   // only those two names may be in any state; every release file must be fully uploaded.
   const getDraft = (allowHalfManifest = false) => {
-    const r = checked("gh release view", gh, ["release", "view", tag, "--repo", REPO, "--json", "tagName,isDraft,assets"]);
+    const r = checked("gh release view", gh, ["release", "view", tag, "--repo", REPO, "--json", "tagName,isDraft,url,assets"]);
     let d;
     try {
       d = JSON.parse(r.out.join("\n"));
@@ -204,13 +220,13 @@ export async function finish(options) {
     }
     return d;
   };
-  const names = (draft) => (draft.assets ?? []).map((a) => String(a.name));
 
   log(`==> Entwurf ${tag}`);
-  let draft = getDraft(true);
+  let draft = getDraft(!options.withManifest);
   let draftNames = names(draft);
   const oldManifest = draftNames.filter((n) => MANIFEST_FILES.includes(n));
   if (
+    !options.withManifest &&
     oldManifest.length > 0 &&
     sameSet(
       draftNames.filter((n) => !MANIFEST_FILES.includes(n)),
@@ -229,8 +245,8 @@ export async function finish(options) {
     draft = getDraft();
     draftNames = names(draft);
   }
-  if (!sameSet(draftNames, allFiles)) {
-    stop(`Der Entwurf hat nicht genau die 24 erwarteten Dateien:\n  ${[...draftNames].sort().join("\n  ")}`);
+  if (!sameSet(draftNames, draftFiles)) {
+    stop(`Der Entwurf hat nicht genau die ${draftFiles.length} erwarteten Dateien:\n  ${[...draftNames].sort().join("\n  ")}`);
   }
 
   // --- 4. download ------------------------------------------------------------------
@@ -244,11 +260,11 @@ export async function finish(options) {
     REPO,
     "--dir",
     winDir,
-    ...allFiles.flatMap((n) => ["--pattern", n]),
+    ...draftFiles.flatMap((n) => ["--pattern", n]),
   ]);
   const got = readdirSync(winDir);
-  if (got.some((n) => statSync(join(winDir, n)).isDirectory()) || !sameSet(got, allFiles)) {
-    stop(`Heruntergeladen wurde nicht genau die 24 erwarteten Dateien:\n  ${[...got].sort().join("\n  ")}`);
+  if (got.some((n) => statSync(join(winDir, n)).isDirectory()) || !sameSet(got, draftFiles)) {
+    stop(`Heruntergeladen wurde nicht genau die ${draftFiles.length} erwarteten Dateien:\n  ${[...got].sort().join("\n  ")}`);
   }
   for (const n of armFiles) renameSync(join(winDir, n), join(armDir, n));
   for (const n of macFiles) renameSync(join(winDir, n), join(macDir, n));
@@ -311,8 +327,62 @@ export async function finish(options) {
     }
   }
   log("    alle 20 Dateien passen");
+  // Not attested (made after the build): the caller checks the signature.
+  if (options.withManifest) for (const n of MANIFEST_FILES) verified.set(n, sha256File(filePath(n)));
 
-  // --- 7. sign ----------------------------------------------------------------------
+  return { version, tag, commit, root, url: String(draft.url ?? ""), gh, log, tool, checked, getDraft, allFiles, filePath, verified };
+}
+
+/** The draft must hold exactly the 26 files checked here: same names, sizes and SHA-256. */
+function assertDraftAsChecked({ getDraft, allFiles, filePath, verified }) {
+  const d = getDraft();
+  const n = names(d);
+  if (!sameSet(n, [...allFiles, ...MANIFEST_FILES])) {
+    stop(`Der Entwurf hat sich verändert, nicht veröffentlicht:\n  ${[...n].sort().join("\n  ")}`);
+  }
+  for (const a of d.assets) {
+    if (Number(a.size) !== statSync(filePath(a.name)).size) {
+      stop(`${a.name} im Entwurf hat eine andere Größe als geprüft, nicht veröffentlicht`);
+    }
+    if (String(a.digest) !== `sha256:${verified.get(a.name)}`) {
+      stop(`${a.name} im Entwurf hat eine andere SHA-256 als geprüft ('${a.digest}'), nicht veröffentlicht`);
+    }
+  }
+}
+
+/**
+ * Signs and uploads the manifest. sign gets the version, writes update-manifest.json(.sig)
+ * next to the x64 files and returns an exit code (0 = signed).
+ */
+export async function signDraft(ctx, sign) {
+  const { version, tag, gh, log, tool, filePath, verified } = ctx;
+  const signCode = await sign(version);
+  const [manifest, sig] = MANIFEST_FILES.map(filePath);
+  if (signCode !== 0) stop(`Signieren fehlgeschlagen (exit ${signCode})`);
+  if (!existsSync(manifest) || !existsSync(sig)) stop("Signieren hat kein update-manifest.json(.sig) erzeugt");
+  for (const n of MANIFEST_FILES) verified.set(n, sha256File(filePath(n)));
+
+  log("==> Manifest in den Entwurf hochladen");
+  const up = tool(gh, ["release", "upload", tag, manifest, sig, "--repo", REPO]);
+  if (up.code !== 0) {
+    stop(
+      `Hochladen des Manifests fehlgeschlagen. Erneut starten (auf GitHub: Re-run failed jobs); ein halbes Manifest wird dabei gelöscht. Nie von Hand veröffentlichen.\n${up.text}`,
+    );
+  }
+  assertDraftAsChecked(ctx);
+}
+
+/** Publishes the draft if it still is what was checked. */
+export function publishDraft(ctx) {
+  const { tag, gh, log, checked } = ctx;
+  // Checked again right before publishing: the time since the first check includes signing.
+  assertDraftAsChecked(ctx);
+  checked("gh release edit", gh, ["release", "edit", tag, "--draft=false", "--latest", "--repo", REPO]);
+  log(`${tag} veröffentlicht.`);
+}
+
+/** Shows the release run and the hashes rak-sign asks about. */
+function showHashes({ version, tag, commit, gh, log, tool, verified }) {
   const runs = tool(gh, [
     "run",
     "list",
@@ -356,50 +426,24 @@ export async function finish(options) {
   log(`    ${verified.get(`RAK_${version}_x64.deb`)}  RAK_${version}_x64.deb`);
   log("rak-sign fragt danach; mit den Zeilen „AppImage SHA-256“ und „deb SHA-256“ im Log des Jobs build-linux vergleichen.");
   log("");
+}
 
-  const signCode = await sign(version);
-  const manifest = join(winDir, MANIFEST_FILES[0]);
-  const sig = join(winDir, MANIFEST_FILES[1]);
-  if (signCode !== 0) stop(`Signieren fehlgeschlagen (exit ${signCode})`);
-  if (!existsSync(manifest) || !existsSync(sig)) stop("Signieren hat kein update-manifest.json(.sig) erzeugt");
-  for (const n of MANIFEST_FILES) verified.set(n, sha256File(join(winDir, n)));
-
-  // --- 8. upload and publish --------------------------------------------------------
-  log("==> Manifest in den Entwurf hochladen");
-  const up = tool(gh, ["release", "upload", tag, manifest, sig, "--repo", REPO]);
-  if (up.code !== 0) {
-    stop(
-      `Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.\n${up.text}`,
-    );
-  }
-
-  // The draft must hold exactly the 26 files checked here: same names, sizes and SHA-256.
-  const assertDraftAsChecked = () => {
-    const d = getDraft();
-    const n = names(d);
-    if (!sameSet(n, [...allFiles, ...MANIFEST_FILES])) {
-      stop(`Der Entwurf hat sich verändert, nicht veröffentlicht:\n  ${[...n].sort().join("\n  ")}`);
-    }
-    for (const a of d.assets) {
-      const p = MANIFEST_FILES.includes(a.name) ? join(winDir, a.name) : filePath(a.name);
-      if (Number(a.size) !== statSync(p).size) stop(`${a.name} im Entwurf hat eine andere Größe als geprüft, nicht veröffentlicht`);
-      if (String(a.digest) !== `sha256:${verified.get(a.name)}`) {
-        stop(`${a.name} im Entwurf hat eine andere SHA-256 als geprüft ('${a.digest}'), nicht veröffentlicht`);
-      }
-    }
-  };
-  assertDraftAsChecked();
-
-  if (!(await yes("Veröffentlichen? (ja/nein)"))) {
-    log(
-      `Nicht veröffentlicht. Der Entwurf ${tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`,
+/**
+ * options: { version, root?, gh? (command prefix), log?, ask? (async, gets the question),
+ * sign? (gets the version, returns the exit code) }. Throws FinishError at the first problem.
+ */
+export async function finish(options) {
+  const ask = options.ask ?? askTerminal;
+  const ctx = await checkDraft({ ...options, ask });
+  showHashes(ctx);
+  await signDraft(ctx, options.sign ?? signWithRakSign(ctx.root));
+  if ((await ask("Veröffentlichen? (ja/nein)")) !== "ja") {
+    ctx.log(
+      `Nicht veröffentlicht. Der Entwurf ${ctx.tag} bleibt mit Manifest liegen. Zum Fertigstellen dieses Skript erneut starten; nie von Hand veröffentlichen.`,
     );
     return;
   }
-  // Checked again right before publishing: the time since the first check includes signing.
-  assertDraftAsChecked();
-  checked("gh release edit", gh, ["release", "edit", tag, "--draft=false", "--latest", "--repo", REPO]);
-  log(`${tag} veröffentlicht.`);
+  publishDraft(ctx);
 }
 
 // Started as a program (not imported by the test): Node 24.2+ sets import.meta.main.

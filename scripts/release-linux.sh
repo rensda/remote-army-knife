@@ -93,7 +93,7 @@ echo "==> verify"
 bash scripts/verify-release-linux.sh "$out"
 echo "done:"
 ls -l "$out"
-# For the comparison before signing on the Windows PC (rak-sign shows the same hashes).
+# For the comparison before signing on the maintainer's computer (emergency path, rak-sign shows the same hashes).
 echo
 echo "AppImage SHA-256: $(sha256sum "$out/RAK_${version}_x64.AppImage" | cut -d' ' -f1)  RAK_${version}_x64.AppImage"
 echo "deb SHA-256: $(sha256sum "$out/RAK_${version}_x64.deb" | cut -d' ' -f1)  RAK_${version}_x64.deb"

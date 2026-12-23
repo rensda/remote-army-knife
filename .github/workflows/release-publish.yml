@@ -1,0 +1,258 @@
+name: Release publish
+
+# Signs and publishes the draft that release.yml created. release.yml starts it on main; it can
+# also be started by hand for a draft that is still waiting.
+#   check    checks the protection of the environment and the draft, writes the summary the
+#            maintainer reads before approving. sign and publish work on the commit it names.
+#   sign     waits for the approval (environment release-signing), checks the draft again, signs
+#            the update manifest and uploads it to the draft
+#   verify   checks manifest and signature with the code of the updater, without the key and
+#            without write permission
+#   publish  checks all 26 files again and publishes the draft
+# With rehearsal (the default) check looks only at the environment and sign signs a fixed text:
+# no draft, no upload, no publication.
+#
+# The signing key is a secret of the environment and readable in job sign only, after the
+# approval. That job runs no action, no npm and no cargo, so no third-party package code gets
+# near the key: only git, gh and Node from the runner image and scripts/release-ci.mjs with the
+# two scripts it imports. Their SHA-256 are written in that job, so a change of the scripts alone
+# never runs next to the key; it takes a change of this file too.
+# scripts/check-workflows.mjs refuses secrets anywhere else and an action in that job.
+#
+# Untrusted text (inputs) only reaches scripts through env:, never through an expression
+# inside run:. The version format is checked before anything uses it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version of the draft (X.Y.Z), not needed for a rehearsal"
+        type: string
+        required: false
+      rehearsal:
+        description: "Rehearsal: approve and sign a test text only, publish nothing"
+        type: boolean
+        default: true
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish-${{ inputs.rehearsal && 'rehearsal' || inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 30
+    permissions:
+      contents: write # drafts are invisible without it
+      actions: read
+      attestations: read
+    outputs:
+      rehearsal: ${{ steps.mode.outputs.rehearsal }}
+      version: ${{ steps.mode.outputs.version }}
+      tag: ${{ steps.mode.outputs.tag }}
+      commit: ${{ steps.draft.outputs.commit }}
+    steps:
+      - name: Check branch, mode and version
+        id: mode
+        env:
+          INPUT_REHEARSAL: ${{ inputs.rehearsal }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "this workflow runs on main only, this run is for $GITHUB_REF" >&2
+            exit 1
+          fi
+          case "$INPUT_REHEARSAL" in
+            true)
+              version=""
+              tag=""
+              # Read before approving, like the summary of a real run: German.
+              {
+                echo "Probe: Die Freigabe signiert nur einen festen Text. Kein Upload, kein Release."
+                echo
+                echo "Auch die Probe liest den echten Signatur-Key. **Nur freigeben, wenn du sie erwartest.**"
+              } >> "$GITHUB_STEP_SUMMARY" ;;
+            false)
+              if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "version must be X.Y.Z when rehearsal is off" >&2
+                exit 1
+              fi
+              version="$INPUT_VERSION"
+              tag="v$INPUT_VERSION" ;;
+            *) echo "unexpected value for rehearsal: $INPUT_REHEARSAL" >&2; exit 1 ;;
+          esac
+          {
+            echo "rehearsal=$INPUT_REHEARSAL"
+            echo "version=$version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      # A run that names a missing environment creates it without any protection, so this comes
+      # before job sign, which is the first to name it.
+      - name: The environment is protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-ci.mjs guard
+      # GitHub sometimes does not find a draft right after its creation.
+      - name: Wait until the draft is visible
+        if: steps.mode.outputs.rehearsal == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for try in 1 2 3 4 5; do
+            if gh release view "$TAG" --json tagName --jq .tagName; then exit 0; fi
+            if [ "$try" -lt 5 ]; then sleep 10; fi
+          done
+          echo "no draft for $TAG" >&2
+          exit 1
+      - name: Check the draft
+        id: draft
+        if: steps.mode.outputs.rehearsal == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.mode.outputs.tag }}
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/tag" "refs/tags/$TAG"
+          node scripts/release-ci.mjs check "$VERSION" --root "$RUNNER_TEMP/tag"
+
+  # The only job that can read the signing key. No action, no npm, no cargo (see above), and no
+  # condition that would let it run after a failed check or a cancelled run.
+  sign:
+    name: ${{ needs.check.outputs.rehearsal == 'false' && format('Sign RAK {0}', needs.check.outputs.version) || 'Rehearsal, sign a test text' }}
+    needs:
+      - check
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 30
+    environment: release-signing
+    permissions:
+      contents: write
+      attestations: read
+    # Base64, because the runner drops an output that contains a line of a secret, and the key
+    # file has lines such as `{`.
+    outputs:
+      manifest: ${{ steps.sign.outputs.manifest }}
+      signature: ${{ steps.sign.outputs.signature }}
+    steps:
+      - name: Get the repository
+        env:
+          REHEARSAL: ${{ needs.check.outputs.rehearsal }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        # The commit that was approved, not the tag: release-ci.mjs refuses it if the tag is on
+        # another commit by now.
+        run: |
+          set -euo pipefail
+          git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --quiet --detach "$GITHUB_SHA"
+          if [ "$REHEARSAL" = "false" ]; then
+            git worktree add --detach "$RUNNER_TEMP/tag" "$COMMIT"
+          fi
+      # After a change of a script `node scripts/test-release-ci.mjs` fails and shows the new lines.
+      - name: The signing scripts are the ones named here
+        run: |
+          set -euo pipefail
+          sha256sum -c --strict <<'EOF'
+          7bde12be9ef48a27a845f8275455f2d73c462ef9d37260d22116e8f25b29a614  scripts/ci-sign.mjs
+          37aad110c80668b9095e179cde15b14e7a978e4d11537333cf25ad087217b8fd  scripts/release-ci.mjs
+          d7731e4e4a86da8155f48e1de0434251184ebf31cce6cb626d5ab96953f128f9  scripts/release-finish.mjs
+          EOF
+      - name: Node can read the key file
+        run: |
+          set -euo pipefail
+          # Argon2id is in node:crypto since 24.7
+          if ! node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || (a === 24 && b >= 7) ? 0 : 1)'; then
+            echo "the runner image has no Node 24.7 or later" >&2
+            exit 1
+          fi
+      - name: Sign
+        id: sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ needs.check.outputs.rehearsal }}
+          VERSION: ${{ needs.check.outputs.version }}
+          RAK_SIGNING_KEY: ${{ secrets.RAK_SIGNING_KEY }}
+          RAK_SIGNING_PASSWORD: ${{ secrets.RAK_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "$REHEARSAL" = "false" ]; then
+            node scripts/release-ci.mjs sign "$VERSION" --root "$RUNNER_TEMP/tag"
+          else
+            node scripts/release-ci.mjs rehearse
+          fi
+
+  verify:
+    needs:
+      - check
+      - sign
+    if: needs.check.outputs.rehearsal == 'false'
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the signed manifest to a folder
+        env:
+          MANIFEST: ${{ needs.sign.outputs.manifest }}
+          SIGNATURE: ${{ needs.sign.outputs.signature }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MANIFEST" ] || [ -z "$SIGNATURE" ]; then
+            echo "job sign handed over no manifest or no signature" >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/signed"
+          base64 -d <<< "$MANIFEST" > "$RUNNER_TEMP/signed/update-manifest.json"
+          base64 -d <<< "$SIGNATURE" > "$RUNNER_TEMP/signed/update-manifest.json.sig"
+      - name: Verify it with the code of the updater
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: cargo run --release --locked -p rak-sign -- verify "$RUNNER_TEMP/signed" --tag "$TAG"
+
+  publish:
+    needs:
+      - check
+      - sign
+      - verify
+    if: needs.check.outputs.rehearsal == 'false'
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Check the draft again and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/tag" "$COMMIT"
+          node scripts/release-ci.mjs publish "$VERSION" --root "$RUNNER_TEMP/tag"

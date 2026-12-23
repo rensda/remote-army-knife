@@ -1,8 +1,11 @@
 name: Release
 
 # Builds the Windows (x64 and ARM64), macOS and Linux release files from a v* tag on main, attests every file
-# (build provenance, Sigstore) and creates a DRAFT release. Publishing and the update
-# signature happen locally (scripts/release-finish.mjs, rak-sign); no key reaches GitHub.
+# (build provenance, Sigstore) and creates a DRAFT release. release-tag.yml sets the tag and
+# starts this workflow on it. The last job starts release-publish.yml, which signs the update
+# manifest and publishes the draft, but only after the maintainer's approval; no job here can
+# read the signing key. Emergency path for signing and publishing: scripts/release-finish.mjs on
+# the maintainer's PC.
 # workflow_dispatch with dry_run (the default) builds all four platforms and runs the MSI
 # install acceptance, but attests nothing and creates no draft.
 #
@@ -93,6 +96,7 @@ jobs:
           node scripts/release-guard.mjs "$tag"
           # The CHANGELOG section must exist before any build: after the attestations the tag cannot move.
           node scripts/release-notes.mjs "${tag#v}" > /dev/null
+          node scripts/release-ci.mjs changelog "${tag#v}"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "tag has an unexpected format" >&2
             exit 1
@@ -146,7 +150,7 @@ jobs:
           set -euo pipefail
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
             exit 1
           fi
 
@@ -155,6 +159,9 @@ jobs:
       - guard
     runs-on: windows-2025 # pinned image, see .github/dependabot.yml
     timeout-minutes: 150
+    # The attest job compares this before it attests the uploaded files.
+    outputs:
+      sums_sha256: ${{ steps.files.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,6 +178,7 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1
       - name: Check the files and list their SHA-256
+        id: files
         shell: bash
         env:
           VERSION: ${{ needs.guard.outputs.version }}
@@ -186,6 +194,8 @@ jobs:
           fi
           (cd "$dir" && sha256sum -c --strict SHA256SUMS.txt)
           [ "$(wc -l < "$dir/SHA256SUMS.txt")" -eq 8 ]
+          sums_sha256="$(sha256sum < "$dir/SHA256SUMS.txt" | cut -d " " -f 1)"
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### Windows release files $VERSION (SHA-256)"
             echo
@@ -207,6 +217,8 @@ jobs:
       - guard
     runs-on: windows-11-arm
     timeout-minutes: 240
+    outputs:
+      sums_sha256: ${{ steps.files.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,6 +242,7 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64
       - name: Check the files and list their SHA-256
+        id: files
         shell: bash
         env:
           VERSION: ${{ needs.guard.outputs.version }}
@@ -245,6 +258,8 @@ jobs:
           fi
           (cd "$dir" && sha256sum -c --strict SHA256SUMS-arm64.txt)
           [ "$(wc -l < "$dir/SHA256SUMS-arm64.txt")" -eq 7 ]
+          sums_sha256="$(sha256sum < "$dir/SHA256SUMS-arm64.txt" | cut -d " " -f 1)"
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### Windows ARM64 release files $VERSION (SHA-256)"
             echo
@@ -314,6 +329,8 @@ jobs:
       - guard
     runs-on: macos-26 # pinned image, see .github/dependabot.yml
     timeout-minutes: 150
+    outputs:
+      sums_sha256: ${{ steps.files.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -328,6 +345,7 @@ jobs:
       - name: Build the release
         run: bash scripts/release-macos.sh
       - name: Check the files and list their SHA-256
+        id: files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
@@ -342,6 +360,8 @@ jobs:
           fi
           (cd "$dir" && shasum -a 256 -c SHA256SUMS-macos.txt)
           [ "$(wc -l < "$dir/SHA256SUMS-macos.txt")" -eq 2 ]
+          sums_sha256="$(shasum -a 256 < "$dir/SHA256SUMS-macos.txt" | cut -d " " -f 1)"
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### macOS release files $VERSION (SHA-256)"
             echo
@@ -364,6 +384,8 @@ jobs:
       - guard
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    outputs:
+      sums_sha256: ${{ steps.files.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -380,6 +402,7 @@ jobs:
       - name: Build the release
         run: bash scripts/release-linux.sh
       - name: Check the files and list their SHA-256
+        id: files
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           LINUX_FILES: ${{ needs.guard.outputs.linux_files }}
@@ -394,6 +417,8 @@ jobs:
           fi
           (cd "$dir" && sha256sum -c --strict SHA256SUMS-linux.txt)
           [ "$(wc -l < "$dir/SHA256SUMS-linux.txt")" -eq 3 ]
+          sums_sha256="$(sha256sum < "$dir/SHA256SUMS-linux.txt" | cut -d " " -f 1)"
+          echo "sums_sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### Linux release files $VERSION (SHA-256)"
             echo
@@ -411,7 +436,9 @@ jobs:
           retention-days: 14
 
   # The attest jobs are separate from the builds so that build code (npm, cargo) never runs
-  # in a job that can get an OIDC token.
+  # in a job that can get an OIDC token. Each one compares its SHA256SUMS file with the SHA-256
+  # that came from the build job as a job output, so a file swapped in the artifact between the
+  # two jobs is not attested.
   attest-windows:
     needs:
       - guard
@@ -432,6 +459,7 @@ jobs:
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           WINDOWS_FILES: ${{ needs.guard.outputs.windows_files }}
+          SUMS_SHA256: ${{ needs.build-windows.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           dir="release-windows"
@@ -441,6 +469,7 @@ jobs:
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
             exit 1
           fi
+          echo "$SUMS_SHA256  $dir/SHA256SUMS.txt" | sha256sum -c --strict
           (cd "$dir" && sha256sum -c --strict SHA256SUMS.txt)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -466,6 +495,7 @@ jobs:
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           WINDOWS_ARM64_FILES: ${{ needs.guard.outputs.windows_arm64_files }}
+          SUMS_SHA256: ${{ needs.build-windows-arm64.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           dir="release-windows-arm64"
@@ -475,6 +505,7 @@ jobs:
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
             exit 1
           fi
+          echo "$SUMS_SHA256  $dir/SHA256SUMS-arm64.txt" | sha256sum -c --strict
           (cd "$dir" && sha256sum -c --strict SHA256SUMS-arm64.txt)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -500,6 +531,7 @@ jobs:
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           MACOS_FILES: ${{ needs.guard.outputs.macos_files }}
+          SUMS_SHA256: ${{ needs.build-macos.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           dir="release-macos"
@@ -509,6 +541,7 @@ jobs:
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
             exit 1
           fi
+          echo "$SUMS_SHA256  $dir/SHA256SUMS-macos.txt" | sha256sum -c --strict
           (cd "$dir" && sha256sum -c --strict SHA256SUMS-macos.txt)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -534,6 +567,7 @@ jobs:
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           LINUX_FILES: ${{ needs.guard.outputs.linux_files }}
+          SUMS_SHA256: ${{ needs.build-linux.outputs.sums_sha256 }}
         run: |
           set -euo pipefail
           dir="release-linux"
@@ -543,6 +577,7 @@ jobs:
             printf 'unexpected files in %s:\n%s\n' "$dir" "$actual" >&2
             exit 1
           fi
+          echo "$SUMS_SHA256  $dir/SHA256SUMS-linux.txt" | sha256sum -c --strict
           (cd "$dir" && sha256sum -c --strict SHA256SUMS-linux.txt)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -627,7 +662,7 @@ jobs:
           set -euo pipefail
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
             exit 1
           fi
       - name: Write the release notes
@@ -644,4 +679,26 @@ jobs:
           set -euo pipefail
           gh release create "$TAG" --draft --verify-tag --title "RAK $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" release/windows/* release/windows-arm64/* release/macos/* release/linux/*
           echo "### Draft release $TAG created" >> "$GITHUB_STEP_SUMMARY"
-          echo "Run npm run release:finish locally to verify, sign and publish." >> "$GITHUB_STEP_SUMMARY"
+          echo "Not published yet: release-publish.yml signs and publishes it after the maintainer's approval." >> "$GITHUB_STEP_SUMMARY"
+
+  # On main, not on the tag: the environment with the signing key accepts runs for main only. A
+  # job of its own, so that a failed start can be repeated without the draft job.
+  request-approval:
+    needs:
+      - guard
+      - draft
+    if: needs.guard.outputs.dry_run == 'false'
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start release-publish.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$GH_REPO/actions/workflows/release-publish.yml/dispatches" -f ref=main -f "inputs[version]=$VERSION" -f "inputs[rehearsal]=false" -F return_run_details=true --jq .html_url)"
+          echo "RAK $VERSION waits for approval: $run" >> "$GITHUB_STEP_SUMMARY"

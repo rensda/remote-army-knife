@@ -16,11 +16,13 @@ From version 1.4 RAK can update itself.
   download servers), with the user agent `RAK-Updater/<version>`. No cookie, no login, no user or computer
   name, nothing from your vault or settings. Like any website, GitHub sees your IP address.
 - **Verification:** RAK only offers a release whose file list (`update-manifest.json`) is signed with
-  the release key, whose public half is built into RAK. The secret key is never on GitHub, so a
-  taken-over GitHub account cannot ship an update that RAK installs. The version in the signed list must be newer
+  the release key, whose public half is built into RAK. The version in the signed list must be newer
   than the running one (no downgrade), and every downloaded file must match its size and SHA-256
   from the list, otherwise it is deleted and nothing is started. A release that cannot be verified
   is reported as "The new version could not be verified." and never installed.
+- **Who signs:** GitHub Actions signs the list. The release key is stored on GitHub in a protected
+  environment that only the signing job can read, and only after the maintainer has approved that
+  release. So the signature is only as safe as the maintainer's GitHub account, see "Limits".
 - **Your CPU:** the signed list names each file with its platform (Windows x64, Windows ARM64,
   macOS arm64), and RAK picks the file for the native CPU of the PC, not for the CPU it is running
   as. An x64 RAK 1.7 or newer on a Windows 11 ARM64 PC therefore switches to the native ARM64
@@ -45,10 +47,13 @@ From version 1.4 RAK can update itself.
 - **Limits:**
   - Portable users follow the release page and download a zip that RAK does not verify itself.
     The update dialog shows its signed SHA-256 for a manual comparison.
-  - A taken-over GitHub account can withhold or delete releases, or mark an older one as latest
-    ("freeze"), but it cannot make RAK install anything.
+  - Someone who takes over the maintainer's GitHub account, or steals an access token with the
+    maintainer's rights, could approve a release and so ship an update that RAK installs. RAK cannot
+    tell it from a real one. They could also withhold or delete releases, or mark an older one as
+    latest ("freeze"). A stolen access token without the maintainer's rights cannot approve a release.
   - Between starting the installer (`msiexec` on Windows, `open` on macOS) and the installer reading
     the file there is a short window in which another program running as the same user could swap
     the file. On macOS there is no file lock and no quarantine flag.
-  - Anyone who steals the release key file and its password can sign updates. The reserve key is
-    for replacing the release key.
+  - Anyone who gets hold of the release key can sign updates. Besides the one on GitHub, the
+    maintainer keeps a password-protected key file for emergencies. The reserve key is for replacing
+    the release key; it is not on GitHub.

@@ -1,0 +1,132 @@
+name: Release tag
+
+# Starts a release: checks version, CHANGELOG and CI, sets the tag v<version> on the main
+# commit this run was started for, and starts release.yml on that tag. Only started by hand
+# ("Run workflow" or the API), never by a merge: a merge does not say that the version is
+# complete. Nothing is signed or published here, that waits for the maintainer's approval in
+# release-publish.yml.
+#
+# GITHUB_TOKEN may set the tag because the ruleset for v* tags allows creation; moving and
+# deleting a tag stay forbidden. A tag set with this token starts no workflow by itself, so the
+# last step starts release.yml through the API.
+#
+# Untrusted text (the input) only reaches scripts through env:, never through an expression
+# inside run:. The version format is checked before anything uses it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (X.Y.Z), the same as in the repository"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-26.04 # pinned image, see .github/dependabot.yml
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+    steps:
+      - name: The run is for main
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "a release is started on main, this run is for $GITHUB_REF" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        # No npm cache restored from another run into a release job, also if package.json
+        # gets a packageManager field later (setup-node would then cache automatically).
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      # release-guard.mjs also checks the format, so later steps never see a bad value.
+      - name: Check the version and its CHANGELOG section
+        run: |
+          set -euo pipefail
+          node scripts/release-guard.mjs "$TAG"
+          node scripts/release-notes.mjs "$VERSION" > /dev/null
+          node scripts/release-ci.mjs changelog "$VERSION"
+      # The same query as in release.yml, before the tag: it cannot move afterwards.
+      - name: ci.yml is green for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          count="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --status success --limit 20 --json databaseId --jq length)"
+          if [ "$count" -lt 1 ]; then
+            echo "no successful ci.yml push run on main for $GITHUB_SHA; start this workflow again when CI is green" >&2
+            exit 1
+          fi
+          echo "successful ci.yml runs for $GITHUB_SHA: $count"
+      - name: No release exists for the tag and the version is the highest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
+            exit 1
+          fi
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          if ! [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "the latest release has an unexpected tag: $latest" >&2
+            exit 1
+          fi
+          if [ "$(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
+            echo "$TAG is not higher than the latest release $latest" >&2
+            exit 1
+          fi
+      # A tag at this commit is left over from a start that failed later; go on with it.
+      - name: Set the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          refs="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          if [ -n "$refs" ]; then
+            # an annotated tag has a second line with its commit
+            tagged="$(tail -n 1 <<< "$refs" | cut -f 1)"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "tag $TAG already exists at $tagged, this run is for $GITHUB_SHA. A release tag never moves. If release.yml did not start for it, re-run the run of this workflow that set the tag." >&2
+              exit 1
+            fi
+            echo "tag $TAG already exists at $GITHUB_SHA"
+            exit 0
+          fi
+          if ! gh api --silent "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA"; then
+            echo "tag $TAG was not created. The tag ruleset for v* must allow creation: Settings > Rules > Rulesets, \"Restrict creations\" off (keep the rules against updates and deletions)." >&2
+            exit 1
+          fi
+          echo "tag $TAG created at $GITHUB_SHA"
+      - name: Start release.yml on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! run="$(gh api "repos/$GH_REPO/actions/workflows/release.yml/dispatches" -f "ref=$TAG" -f "inputs[dry_run]=false" -F return_run_details=true --jq .html_url)"; then
+            echo "tag $TAG is set, but release.yml did not start; re-run this job" >&2
+            exit 1
+          fi
+          echo "Tag $TAG is set at $GITHUB_SHA. Release run: $run" >> "$GITHUB_STEP_SUMMARY"

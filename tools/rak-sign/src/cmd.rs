@@ -296,6 +296,40 @@ mod tests {
         assert!(verify(&f.out(), "v9.9.9").is_err());
     }
 
+    /// Signs the synthetic release with the CHANGELOG in `testdata/golden/` and the committed
+    /// test key. `scripts/ci-sign.mjs` builds the same release in its test.
+    fn golden() -> (PathBuf, Fx) {
+        let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let f = fixture(true);
+        fs::copy(testdata.join("golden/CHANGELOG.md"), f.root.join("CHANGELOG.md")).unwrap();
+        let mut o = f.opts(false);
+        o.key = testdata.join("test-release.key.json");
+        sign(&o, &mut Scripted::new(&["test-only-not-secret"], true)).unwrap();
+        (testdata.join("golden"), f)
+    }
+
+    /// GitHub signs with `scripts/ci-sign.mjs`, the emergency path with rak-sign: both must
+    /// make the same manifest and signature, byte for byte.
+    #[test]
+    fn golden_manifest_and_signature_match() {
+        let (dir, f) = golden();
+        for name in [MANIFEST_NAME, SIG_NAME] {
+            let (got, want) = (fs::read(f.out().join(name)).unwrap(), fs::read(dir.join(name)).unwrap());
+            assert_eq!(String::from_utf8(got).unwrap(), String::from_utf8(want).unwrap(), "{name}");
+        }
+    }
+
+    /// Writes the golden files again after a wanted change of the manifest:
+    /// `cargo test -p rak-sign -- --ignored write_golden_files`
+    #[test]
+    #[ignore = "generator for the committed golden files"]
+    fn write_golden_files() {
+        let (dir, f) = golden();
+        for name in [MANIFEST_NAME, SIG_NAME] {
+            fs::copy(f.out().join(name), dir.join(name)).unwrap();
+        }
+    }
+
     #[test]
     fn wrong_password_signs_nothing() {
         let f = fixture(true);

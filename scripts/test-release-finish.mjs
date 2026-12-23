@@ -312,7 +312,7 @@ check(
     r.code !== 0 &&
     r.signed &&
     r.out.includes(
-      "Hochladen des Manifests fehlgeschlagen. Skript erneut starten; es bietet an, das halbe Manifest zu löschen. Nie von Hand veröffentlichen.",
+      "Hochladen des Manifests fehlgeschlagen. Erneut starten (auf GitHub: Re-run failed jobs); ein halbes Manifest wird dabei gelöscht. Nie von Hand veröffentlichen.",
     ) &&
     r.out.includes("upload boom") &&
     findCall(r, "release edit") < 0 &&

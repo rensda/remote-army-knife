@@ -1,4 +1,5 @@
-// Workflow policy check (plan 15). Line-based reader, no YAML dependency.
+// Workflow policy check (plan 15, and docs/superpowers/specs/2026-12-23-release-without-pc-design.md
+// for the job that holds the update signing key). Line-based reader, no YAML dependency.
 // Fails closed: a form the reader does not fully understand is reported, not skipped.
 // Usage: node scripts/check-workflows.mjs [dir]   (default .github/workflows)
 // Prints one line per violation `<file>:<line>: <rule>` and exits 1 if there is any
@@ -15,6 +16,16 @@ const ALLOWED_WRITES = {
     "attest-windows-arm64": ["id-token: write", "attestations: write"],
     "attest-macos": ["id-token: write", "attestations: write"],
     "attest-linux": ["id-token: write", "attestations: write"],
+    "request-approval": ["actions: write"],
+  },
+  "release-tag.yml": {
+    tag: ["contents: write", "actions: write"],
+  },
+  // contents: write also to see the draft
+  "release-publish.yml": {
+    check: ["contents: write"],
+    sign: ["contents: write"],
+    publish: ["contents: write"],
   },
   "audit.yml": {
     report: ["issues: write"],
@@ -181,6 +192,7 @@ export function checkWorkflow(text, file) {
   }
 
   for (const i of expressionsInScripts(lines, keys)) add(i, "expression-in-script");
+  for (const [i, rule] of signJobViolations(lines, keys, name)) add(i, rule);
 
   if (!topPermsSeen || topPermEntries.length !== 1 || topPermEntries[0] !== "contents: read") {
     add(topPermsSeen ? topPermsLine : 0, "missing-top-permissions");
@@ -224,6 +236,53 @@ const SCRIPT_KEYS = new Set(["run", "script", "shell"]);
 function expressionsInScripts(lines, keys) {
   // the raw line, not the comment-stripped value: ` #` inside a quoted value is no comment
   return [...lines.keys()].filter((i) => SCRIPT_KEYS.has(keys[i]?.scalarOf ?? keys[i]?.key) && lines[i].includes("${{"));
+}
+
+/**
+ * The update signing key is a secret of the environment `release-signing`, which gives it out only
+ * after the maintainer's approval. One job may read secrets: `sign` in release-publish.yml. It has
+ * `environment: release-signing` directly under the job (without it, GitHub asks nobody) and no
+ * `uses:`, so no action runs next to the key. It needs job `check` and has no `if:` of its own,
+ * so it is never offered for approval after a failed check; `continue-on-error` is refused in the
+ * whole file, because it would hide that failure.
+ * Anywhere else a line with the word `secrets` is refused, in any case and any expression
+ * (`toJSON(Secrets)`), in the body of a block scalar, and also as plain text: `if:` needs no
+ * `${{ }}`, and an expression can span lines, also as `\n` in a double-quoted value. Not read: comment lines, the key of the line
+ * (`secrets:`, see `secrets-inherit`) and scripts, where every expression is refused already.
+ * @returns {[number, string][]} indexes of offending lines with their rule
+ */
+function signJobViolations(lines, keys, file) {
+  const bad = [];
+  let section = "";
+  let job = "";
+  let signLine = -1;
+  let signCol = -1; // column of the keys directly under job sign
+  let gated = false;
+  let checked = false;
+  lines.forEach((raw, i) => {
+    const k = keys[i];
+    if (k?.col === 0) [section, job] = [k.key, ""];
+    else if (k?.col === 2 && section === "jobs") job = k.key;
+
+    if (file === "release-publish.yml" && k?.key === "continue-on-error") bad.push([i, "continue-on-error-in-release"]);
+    if (file === "release-publish.yml" && job === "sign") {
+      if (signLine < 0) signLine = i;
+      else if (signCol < 0 && k) signCol = k.col;
+      if (k?.key === "uses") bad.push([i, "action-in-sign-job"]);
+      if (k?.col === signCol && k.key === "environment" && k.value === "release-signing") gated = true;
+      if (k?.col === signCol && k.key === "needs" && lines[i + 1]?.trim() === "- check") checked = true;
+      if (k?.col === signCol && k.key === "if") bad.push([i, "condition-on-sign-job"]);
+      return;
+    }
+    const comment = !k && raw.trim().startsWith("#");
+    const script = SCRIPT_KEYS.has(k?.scalarOf ?? k?.key);
+    // the raw line, not the comment-stripped value: ` #` inside a quoted value is no comment
+    const text = k?.key ? raw.slice(k.col + k.key.length) : raw;
+    if (!comment && !script && /\bsecrets\b/i.test(text.replaceAll("\\n", " "))) bad.push([i, "secrets-outside-sign-job"]);
+  });
+  if (signLine >= 0 && !gated) bad.push([signLine, "sign-without-environment"]);
+  if (signLine >= 0 && !checked) bad.push([signLine, "sign-without-check"]);
+  return bad;
 }
 
 const TOP_LEVEL_KEYS = new Set(["name", "on", "permissions", "env", "concurrency", "jobs"]);

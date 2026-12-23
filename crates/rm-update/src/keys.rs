@@ -2,10 +2,12 @@
 //!
 //! Release builds embed the two real Ed25519 public keys made with
 //! `rak-sign keygen` (2026-12-01). Their secret halves never enter the
-//! repository: the release key lives encrypted on the release PC, the reserve
-//! key encrypted offline with its own password. A manifest is accepted if
-//! either key signed it. The `update-test` feature swaps in the throw-away
-//! test keys below; release scripts refuse that feature.
+//! repository: the release key is a secret of the GitHub environment
+//! `release-signing`, with an encrypted copy on the maintainer's computer for
+//! emergencies; the reserve key lives encrypted offline with its own password
+//! and never on GitHub. A manifest is accepted if either key signed it. The
+//! `update-test` feature swaps in the throw-away test keys below; release
+//! scripts refuse that feature.
 
 /// Primary release signing key (public half).
 /// Base64: `ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=`

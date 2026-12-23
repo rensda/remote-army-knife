@@ -67,9 +67,10 @@ update it may ask again.
 
 ## Verify a download
 
-Releases built by GitHub Actions carry a **build provenance attestation** for every file. It is a
-statement signed through Sigstore that the file was built by the workflow `release.yml` of this
-repository from one tagged commit. With the [GitHub CLI](https://cli.github.com/) (`gh`):
+Releases built by GitHub Actions carry a **build provenance attestation** for every built file (not
+for `update-manifest.json` and its signature, which RAK checks itself). It is a statement signed
+through Sigstore that the file was built by the workflow `release.yml` of this repository from one
+tagged commit. With the [GitHub CLI](https://cli.github.com/) (`gh`):
 
 ```powershell
 gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>

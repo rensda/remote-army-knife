@@ -58,10 +58,15 @@
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
   on every push and pull request (Windows x64, Windows ARM64, macOS and Linux), and once a day
   even without changes; the daily check also covers the npm build tools. Dependabot proposes
-  updates, which are merged only by hand.
-- Updates are installed only with a valid Ed25519 signature from a key that never leaves the
-  maintainer's PC. From the first CI-built release on, every file also carries a build provenance
-  attestation, see [Verify a download](install.md#verify-a-download).
+  updates; its pull requests are merged only by hand.
+- Updates are installed only with a valid Ed25519 signature. GitHub Actions makes it with a key in a
+  protected GitHub environment, which only the signing job can read, and only after the maintainer
+  has approved that release. Someone who takes over the maintainer's GitHub account, or steals an
+  access token with the maintainer's rights, could approve one and so ship an update that RAK
+  installs; a stolen token without those rights cannot approve one. The reserve key, for replacing the
+  release key, is not on GitHub. See [Updates](updates.md).
+- From the first CI-built release on, every built file also carries a build provenance attestation,
+  see [Verify a download](install.md#verify-a-download).
 - To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 - Details: [`docs/superpowers/specs/2026-11-28-remote-manager-design.md`](../superpowers/specs/2026-11-28-remote-manager-design.md),
   review: [`docs/superpowers/security/2026-11-29-review.md`](../superpowers/security/2026-11-29-review.md).
