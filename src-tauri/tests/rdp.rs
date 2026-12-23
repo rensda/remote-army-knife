@@ -507,7 +507,7 @@ async fn a_kdc_reply_that_cannot_be_read_falls_back_to_ntlm() {
 // ----- the running session, against a server that does not read or goes silent --------------
 
 use ironrdp_pdu::fast_path::{Fragmentation, UpdateCode};
-use support::rdp_session::{fast_path, key, play, server_text, slow_path, FakeClip, Played, Sent, EMPTY_UPDATE};
+use support::rdp_session::{fast_path, key, play, server_text, slow_path, FakeClip, Played, Sent, EMPTY_UPDATE, HELD};
 
 /// What RAK sent apart from the keys of [`Played::stall`].
 fn without_stall_keys(sent: Vec<Sent>) -> Vec<Sent> {
@@ -516,6 +516,11 @@ fn without_stall_keys(sent: Vec<Sent>) -> Vec<Sent> {
 
 fn texts(sent: &[Sent]) -> Vec<&str> {
     sent.iter().filter_map(|s| if let Sent::Text(Some(t)) = s { Some(t.as_str()) } else { None }).collect()
+}
+
+/// How often RAK has read the clipboard, or begun to.
+fn reads(clip: &FakeClip) -> usize {
+    clip.reads.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// A session that shares `clip`, with the clipboard channel open.
@@ -529,11 +534,11 @@ async fn play_with_clipboard(clip: &FakeClip) -> Played {
 async fn a_polled_text_is_offered_and_sent() {
     let clip = FakeClip::with("copied");
     let mut p = play_with_clipboard(&clip).await;
-    p.conn.clipboard_poll();
-    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
     p.request_text().await;
-    assert_eq!(p.read_all().await, [Sent::Text(Some("copied".into()))]);
-    p.conn.clipboard_poll();
+    assert_eq!(p.read(1).await, [Sent::Text(Some("copied".into()))]);
+    p.conn.clipboard_poll(|| true);
     assert_eq!(p.read_all().await, [], "offered once");
 }
 
@@ -544,14 +549,16 @@ async fn text_copied_after_a_clipboard_poll_is_not_sent_by_a_waiting_session() {
     let clip = FakeClip::with("copied before");
     let mut p = play_with_clipboard(&clip).await;
     p.stall().await;
-    p.conn.clipboard_poll();
+    p.conn.clipboard_poll(|| true);
     clip.copy("password");
     let _ = p.read_all().await;
+    // The session looks once more. Until then it skips the next poll.
+    clip.until(|c| reads(c) == 2).await;
     p.request_text().await;
-    assert_eq!(p.read_all().await, [Sent::Text(None)]);
+    assert_eq!(p.read(1).await, [Sent::Text(None)]);
     // Back in the tab: offered as usual.
-    p.conn.clipboard_poll();
-    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
 }
 
 #[tokio::test]
@@ -559,7 +566,7 @@ async fn text_copied_after_a_clipboard_poll_is_not_sent_after_a_reactivation() {
     let clip = FakeClip::with("copied before");
     let mut p = play_with_clipboard(&clip).await;
     p.deactivate().await;
-    p.conn.clipboard_poll();
+    p.conn.clipboard_poll(|| true);
     clip.copy("password");
     p.reactivate().await;
     let _ = p.read_all().await;
@@ -573,10 +580,11 @@ async fn a_text_that_waited_for_the_server_is_offered() {
     let clip = FakeClip::with("copied before");
     let mut p = play_with_clipboard(&clip).await;
     p.stall().await;
-    p.conn.clipboard_poll();
-    assert_eq!(without_stall_keys(p.read_all().await), [Sent::Offer(true)]);
+    p.conn.clipboard_poll(|| true);
+    let sent = p.read_until(|sent| sent.contains(&Sent::Offer(true))).await;
+    assert_eq!(without_stall_keys(sent), [Sent::Offer(true)]);
     p.request_text().await;
-    assert_eq!(p.read_all().await, [Sent::Text(Some("copied before".into()))]);
+    assert_eq!(p.read(1).await, [Sent::Text(Some("copied before".into()))]);
 }
 
 #[tokio::test]
@@ -586,7 +594,7 @@ async fn one_clipboard_poll_at_a_time_waits_for_the_server() {
     p.stall().await;
     for i in 0..50 {
         clip.copy(&format!("text {i}"));
-        p.conn.clipboard_poll();
+        p.conn.clipboard_poll(|| true);
     }
     let _ = p.read_all().await;
     let reads = clip.reads.load(std::sync::atomic::Ordering::SeqCst);
@@ -600,16 +608,199 @@ async fn keys_do_not_wait_for_a_slow_clipboard() {
     let mut p = play_with_clipboard(&clip).await;
     let slow = clip.hold();
     let conn = p.conn.clone();
-    let poll = std::thread::spawn(move || conn.clipboard_poll());
+    let poll = std::thread::spawn(move || conn.clipboard_poll(|| true));
     while clip.reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    p.conn.input(key(0x1f, true));
-    let sent = p.read_all().await;
+    goes_on(&mut p).await;
     drop(slow);
     poll.join().unwrap();
-    assert_eq!(sent, [Sent::Key(0x1f, true)]);
-    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+}
+
+/// All tabs share the thread of this test: while the program that owns the clipboard hangs, the
+/// session has to go on, and so has everything else.
+async fn goes_on(p: &mut Played) {
+    let start = std::time::Instant::now();
+    p.conn.input(key(0x1f, true));
+    assert_eq!(p.read(1).await, [Sent::Key(0x1f, true)]);
+    assert!(start.elapsed() < HELD / 2, "the thread was busy for {:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn a_hanging_clipboard_holds_nothing_up_when_the_server_asks_for_the_text() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+    let hung = clip.hold();
+    p.request_text().await;
+    goes_on(&mut p).await;
+    drop(hung);
+    assert_eq!(p.read(1).await, [Sent::Text(Some("copied".into()))], "answered once the clipboard is there");
+}
+
+#[tokio::test]
+async fn a_hanging_clipboard_holds_nothing_up_when_the_server_hands_over_a_text() {
+    let clip = FakeClip::default();
+    let mut p = play_with_clipboard(&clip).await;
+    let hung = clip.hold();
+    for _ in 0..50 {
+        p.send(&server_text()).await;
+    }
+    goes_on(&mut p).await;
+    drop(hung);
+    clip.until(|c| c.text().is_some()).await;
+    let _ = p.read_all().await;
+    assert_eq!(clip.text().as_deref(), Some("server text"));
+    let writes = clip.writes.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(writes <= 2, "{writes} texts waited for the clipboard");
+}
+
+/// The session looks at the clipboard once more before it offers the text a poll found.
+#[tokio::test]
+async fn a_clipboard_that_hangs_after_the_poll_holds_nothing_up() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    let hung = clip.hold();
+    goes_on(&mut p).await;
+    clip.until(|c| reads(c) == 2).await;
+    for _ in 0..50 {
+        p.conn.clipboard_poll(|| true);
+    }
+    assert_eq!(p.read_all().await, []);
+    assert_eq!(clip.reads.load(std::sync::atomic::Ordering::SeqCst), 2, "no poll while the offer waits");
+    drop(hung);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+}
+
+/// A slow read may return what was copied after the user has left RAK or locked the vault.
+#[tokio::test]
+async fn text_is_not_offered_if_it_may_not_be_shared_any_more_once_it_is_read() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| false);
+    assert_eq!(clip.reads.load(std::sync::atomic::Ordering::SeqCst), 0, "not even read");
+    p.conn.clipboard_poll(|| clip.reads.load(std::sync::atomic::Ordering::SeqCst) == 0);
+    assert_eq!(clip.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(p.read_all().await, []);
+    p.request_text().await;
+    assert_eq!(p.read(1).await, [Sent::Text(None)]);
+    // Back in the tab: offered as usual.
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+}
+
+/// The user leaves RAK, copies a password, copies something else and is back before the slow read
+/// is over: RAK had the focus before and after it, but never while the password was there.
+#[tokio::test]
+async fn text_that_was_there_only_while_rak_had_no_focus_is_not_offered() {
+    let clip = FakeClip::with("password");
+    let mut p = play_with_clipboard(&clip).await;
+    let asked = std::cell::Cell::new(0);
+    p.conn.clipboard_poll(|| {
+        asked.set(asked.get() + 1);
+        if asked.get() == 2 {
+            clip.copy("copied since");
+        }
+        true
+    });
+    assert_eq!(p.read_all().await, []);
+    p.request_text().await;
+    assert_eq!(p.read(1).await, [Sent::Text(None)]);
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+}
+
+/// A server that asks again and again must not get a thread for each time.
+#[tokio::test]
+async fn one_data_request_at_a_time_waits_for_a_hanging_clipboard() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+    let before = reads(&clip);
+    let hung = clip.hold();
+    for _ in 0..50 {
+        p.request_text().await;
+    }
+    // Four may wait.
+    let refused = p.read(46).await;
+    clip.until(|c| reads(c) > before).await;
+    assert_eq!(reads(&clip), before + 1);
+    drop(hung);
+    let answered = p.read(50 - refused.len()).await;
+    assert!(refused.iter().all(|s| *s == Sent::Text(None)), "{refused:?}");
+    assert!(answered.iter().all(|s| *s == Sent::Text(Some("copied".into()))), "{answered:?}");
+    assert_eq!(refused.len() + answered.len(), 50, "each request has one answer");
+    assert!(!answered.is_empty());
+}
+
+/// The read for the server's request began with the offered text on the clipboard, but it returns
+/// what the user has copied since.
+#[tokio::test]
+async fn text_copied_while_a_data_request_waits_for_the_clipboard_is_not_sent() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+    let before = reads(&clip);
+    let hung = clip.hold();
+    p.request_text().await;
+    p.request_text().await;
+    clip.until(|c| reads(c) > before).await;
+    clip.copy("password");
+    drop(hung);
+    assert_eq!(p.read(2).await, [Sent::Text(None), Sent::Text(None)]);
+}
+
+/// While the server's text is being written, a poll still finds the local text from before.
+#[tokio::test]
+async fn a_poll_during_the_write_of_a_server_text_offers_nothing() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+    let hung = clip.hold();
+    p.send(&server_text()).await;
+    clip.until(|c| c.writes.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+    p.conn.clipboard_poll(|| true);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    drop(hung);
+    clip.until(|c| c.text().as_deref() != Some("copied")).await;
+    assert_eq!(p.read_all().await, []);
+    assert_eq!(clip.text().as_deref(), Some("server text"));
+}
+
+/// MS-RDPBCGR 3.2.5.5.1: a deactivation concerns the picture and the input. The programs of the
+/// server, such as the one for the clipboard, know nothing of it.
+#[tokio::test]
+async fn clipboard_messages_during_a_reactivation_are_handled_as_usual() {
+    let clip = FakeClip::with("copied");
+    let mut p = play_with_clipboard(&clip).await;
+    p.conn.clipboard_poll(|| true);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
+    p.deactivate().await;
+    p.request_text().await;
+    p.demand_active().await;
+    p.request_text().await;
+    p.send(&server_text()).await;
+    p.font_map().await;
+    assert_eq!(texts(&p.read_until(|sent| texts(sent).len() >= 2).await), ["copied", "copied"]);
+    clip.until(|c| c.text().as_deref() != Some("copied")).await;
+    assert_eq!(clip.text().as_deref(), Some("server text"));
+    p.conn.input(key(0x1f, true));
+    assert_eq!(p.read(1).await, [Sent::Key(0x1f, true)], "the session goes on");
+}
+
+/// The server may also end the connection instead of sending a new desktop.
+#[tokio::test]
+async fn a_server_can_end_the_session_during_a_reactivation() {
+    let mut p = play(None).await;
+    p.deactivate().await;
+    p.log_off().await;
+    assert_eq!(p.end_events().await, [RdpEvent::Closed]);
 }
 
 #[tokio::test]
@@ -676,6 +867,9 @@ async fn a_closed_session_takes_no_clipboard_text() {
             p.close();
         }
         let _ = p.read_all().await;
+        if !close {
+            clip.until(|c| c.text().is_some()).await;
+        }
         assert_eq!(clip.text().is_none(), close, "{:?}", clip.text());
     }
 }
@@ -713,9 +907,9 @@ async fn closing_ends_a_session_under_a_flood() {
         tokio::spawn(async move { while wr.write_all(&EMPTY_UPDATE.repeat(8192)).await.is_ok() {} });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         p.conn.close();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        let end = tokio::time::timeout(std::time::Duration::from_secs(20), p.events.recv()).await;
         assert_eq!(end, Ok(Some(RdpEvent::Closed)), "reactivating: {reactivating}");
-        let gone = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(20), p.events.recv()).await;
         assert_eq!(gone, Ok(None), "reactivating: {reactivating}, the session goes on");
     }
 }

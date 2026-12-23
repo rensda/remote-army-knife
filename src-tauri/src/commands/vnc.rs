@@ -2,19 +2,26 @@
 
 use super::*;
 
-/// Connect over any stream (TCP or SSH tunnel) and start the session.
+/// Connect over any stream (TCP or SSH tunnel), tell the tab and start the session. In this
+/// order: a session may end at once, and its end has to be the last thing the tab hears.
 async fn vnc_open<S, F>(
     factory: F,
     params: &crate::vnc::VncParams,
     ui: Arc<TauriVncUi>,
     frames: Channel<InvokeResponseBody>,
-) -> Result<(crate::vnc::client::VncConn, crate::vnc::client::Login, crate::vnc::proto::ServerInit), crate::vnc::client::VncError>
+) -> Result<(crate::vnc::client::VncConn, crate::vnc::client::Login), crate::vnc::client::VncError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
     F: FnMut() -> crate::vnc::client::BoxFut<Result<(S, crate::vnc::client::KeepAlive), crate::vnc::client::VncError>>,
 {
     let (h, login) = crate::vnc::client::connect(factory, params, ui.as_ref()).await?;
-    let init = h.init.clone();
+    ui.send(VncEvent::Connected {
+        width: h.init.width,
+        height: h.init.height,
+        name: h.init.name.clone(),
+        encrypted: params.tunnel.is_some(),
+        tunnel: params.tunnel_name.clone(),
+    });
     let clipboard = params
         .clipboard
         .then(|| Box::new(crate::desktop::clipboard::SystemClipboard) as Box<dyn crate::desktop::clipboard::LocalClipboard>);
@@ -31,7 +38,7 @@ where
             frame_high_water: crate::desktop::frames::FRAME_HIGH_WATER,
         },
     );
-    Ok((conn, login, init))
+    Ok((conn, login))
 }
 
 /// Open (or re-open) the VNC connection of a tab, directly or through the session's SSH
@@ -95,6 +102,7 @@ pub fn vnc_connect(
                         data: None,
                         timed_out: Default::default(),
                     });
+                    let tunnel_ui = ssh_ui.clone();
                     let known_app = app.clone();
                     let known: crate::vnc::tunnel::KnownHosts =
                         Arc::new(move || known_app.state::<AppState>().svc().known_hosts_raw().unwrap_or_default());
@@ -106,10 +114,16 @@ pub fn vnc_connect(
                         params.port,
                         crate::vnc::client::TCP_TIMEOUT,
                     );
-                    vnc_open(factory, &params, ui.clone(), frames).await
+                    let opened = vnc_open(factory, &params, ui.clone(), frames).await;
+                    // Like an SSH tab: which key, and whether a colleague changed it in the vault.
+                    if let Err(VncError::TunnelLogin(e @ SshError::HostKeyChanged { .. })) = &opened {
+                        let (host, port) = &tunnel_ui.target;
+                        tunnel_ui.report_error(host, *port, e);
+                    }
+                    opened
                 }
             };
-            let (conn, login, init) = match opened {
+            let (conn, login) = match opened {
                 Ok(v) => v,
                 Err(e) => {
                     ui.send(VncEvent::Error { code: e.code().to_string() });
@@ -125,13 +139,6 @@ pub fn vnc_connect(
                 Some(pw) => TabCreds::new(&params.host, params.port, &route, pw),
                 None => TabCreds::default(),
             };
-            ui.send(VncEvent::Connected {
-                width: init.width,
-                height: init.height,
-                name: init.name,
-                encrypted: params.tunnel.is_some(),
-                tunnel: params.tunnel_name.clone(),
-            });
             Ok(VncTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
         },
         |_| {},
@@ -156,21 +163,69 @@ pub fn vnc_ack(state: State<'_, AppState>, tab_id: String, bytes: usize) {
     state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.ack(bytes)));
 }
 
-/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`].
+/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`]. Another
+/// program may take its time to hand over its text, so this holds up neither a thread of the
+/// runtime nor the lock of `vnc`, which every input needs.
 #[tauri::command(async)]
-pub fn vnc_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab_id: String) {
-    if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
-        return;
-    }
-    // Not under the lock of `vnc`, which every input needs: another program may take its time
-    // to hand over its clipboard text.
-    if let Some(conn) = state.vnc.with(&tab_id, |t| t.conn.clone()).flatten() {
-        conn.clipboard_poll();
-    }
+pub fn vnc_clipboard_poll(app: AppHandle, window: tauri::Window, tab_id: String) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if let Some(conn) = state.vnc.with(&tab_id, |t| t.conn.clone()).flatten() {
+            conn.clipboard_poll(|| state.may_share_clipboard(crate::platform::window_focused(&window)));
+        }
+    });
 }
 
 /// Tab closed: end the session (and its tunnel), cancel questions, drop the password.
 #[tauri::command(async)]
 pub fn vnc_close(state: State<'_, AppState>, tab_id: String) {
     state.vnc.close(&tab_id);
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+    use crate::vnc::client::KeepAlive;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+    /// A server without a password that hangs up right after the handshake.
+    fn short_lived_server() -> DuplexStream {
+        let (client, mut server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let init = [&[0, 8, 0, 8][..], &[0; 16], &4u32.to_be_bytes(), b"test"].concat();
+            server.write_all(&[b"RFB 003.008\n", &[1, 1, 0, 0, 0, 0][..], &init].concat()).await.unwrap();
+            // version, security type, shared flag
+            server.read_exact(&mut [0; 14]).await.unwrap();
+        });
+        client
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn connected_comes_before_the_end() {
+        let params = crate::vnc::VncParams {
+            host: "h".into(),
+            port: 5900,
+            session_id: None,
+            username: None,
+            password: None,
+            view_only: true,
+            quality: rm_vault::VncQuality::High,
+            clipboard: false,
+            tunnel: None,
+            tunnel_session_id: None,
+            tunnel_name: None,
+        };
+        for _ in 0..1000 {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let events = Channel::new(move |e| {
+                let InvokeResponseBody::Json(e) = e else { panic!("events are JSON") };
+                let _ = tx.send(serde_json::from_str::<serde_json::Value>(&e).unwrap()["type"].as_str().unwrap().to_string());
+                Ok(())
+            });
+            let ui = Arc::new(TauriVncUi { tab: "t".into(), prompts: Prompts::default(), events });
+            let factory = || -> crate::vnc::client::BoxFut<_> { Box::pin(async { Ok((short_lived_server(), None as KeepAlive)) }) };
+            let _conn = vnc_open(factory, &params, ui, Channel::new(|_| Ok(()))).await.unwrap();
+            assert_eq!([rx.recv().await.unwrap(), rx.recv().await.unwrap()], ["connected", "error"]);
+        }
+    }
 }

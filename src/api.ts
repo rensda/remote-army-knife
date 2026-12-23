@@ -9,6 +9,7 @@ import type {
   ImportMode,
   ImportPreview,
   ImportResult,
+  LogLine,
   LogTarget,
   PortInfo,
   CredentialDto,
@@ -201,7 +202,7 @@ export const api = {
   /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
   terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
     call<string>("terminal_log_start", { tabId, target, chooseFolder }),
-  terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
+  terminalLogWrite: (tabId: string, lines: LogLine[]) => call<void>("terminal_log_write", { tabId, lines }),
   terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") => call<void>("terminal_log_stop", { tabId, reason }),
   /** Open a window that shows only this tab (the core creates it). */
   openTabWindow: (spec: TabWindowSpec) => call<void>("open_tab_window", { spec }),
@@ -255,7 +256,8 @@ export const api = {
   /** An empty port forgets it. */
   /** This PC's port for a serial session, also while unplugged; `null`: not chosen yet. */
   serialGetPort: (sessionId: string) => call<string | null>("serial_get_port", { sessionId }),
-  serialSetPort: (sessionId: string, port: string) => call<void>("serial_set_port", { sessionId, port }),
+  /** `false`: the user said no to the core's question about a port the system does not list. */
+  serialSetPort: (sessionId: string, port: string) => call<boolean>("serial_set_port", { sessionId, port }),
   /** `serial.port_needed`: no port for this PC yet, the UI asks for one. */
   serialConnect: (args: {
     tabId: string;

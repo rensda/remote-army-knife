@@ -27,6 +27,10 @@ test("on mac links open with Command-click, not Ctrl-click", () => {
 
 // Plain links against the real xterm.js buffer and the real WebLinksAddon link detection.
 
+// Only this clock stands still: xterm.js needs the timers.
+beforeEach(() => void vi.useFakeTimers({ toFake: ["performance"] }));
+afterEach(() => void vi.useRealTimers());
+
 const DARK = xtermTheme("dark");
 const SHOWN = "https://bank.example.evil.example/login";
 
@@ -35,12 +39,32 @@ function setup(
 ) {
   const term = new Terminal({ cols: opts.cols ?? 80, rows: 5, theme: opts.theme ?? DARK, allowProposedApi: true });
   if (opts.drawBoldTextInBrightColors !== undefined) term.options.drawBoldTextInBrightColors = opts.drawBoldTextInBrightColors;
-  Object.defineProperty(term, "element", { configurable: true, get: () => drawScreen(term, opts.place) });
+  // One element for good, like xterm's; what it shows is always up to date.
+  const element = document.createElement("div");
+  const show = () => element.replaceChildren(...drawScreen(term, opts.place).children);
+  Object.defineProperty(term, "element", { configurable: true, get: () => (show(), element) });
+  const drawn: ((rows: { start: number; end: number }) => void)[] = [];
+  Object.defineProperty(term, "onRender", { value: (listener: (typeof drawn)[0]) => drawn.push(listener) });
   const opened: [TerminalLinkKind, string][] = [];
   const register = vi.spyOn(term, "registerLinkProvider");
   term.loadAddon(plainLinksAddon(term, (kind, uri) => opened.push([kind, uri]), false));
   const provider = register.mock.calls[0][0] as ILinkProvider;
-  const write = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
+  const parse = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
+  /** xterm has drawn the rows (all of them, or `start` to `end`). */
+  const draw = (start = 0, end = term.rows - 1) => drawn.forEach((listener) => listener({ start, end }));
+  /** Output that is on screen when this ends. */
+  const write = async (data: string) => {
+    await parse(data);
+    draw();
+  };
+  /** The mouse button goes down, `ms` after the last output. */
+  const press = (ms = 1000, late = 0, timeStamp?: number) => {
+    vi.advanceTimersByTime(ms);
+    const event = new MouseEvent("mousedown");
+    Object.defineProperty(event, "timeStamp", { value: timeStamp ?? performance.now() });
+    vi.advanceTimersByTime(late); // the page was busy: its handler runs this much later
+    element.dispatchEvent(event);
+  };
   /** The links the addon finds on buffer line `y` (1-based), as xterm asks for them. */
   const links = (y = 1) => new Promise<ILink[]>((resolve) => provider.provideLinks(y, (l) => resolve(l ?? [])));
   /** Hidden text in the first link on line 1, read with that link's own range. */
@@ -48,7 +72,7 @@ function setup(
     const [link] = await links();
     return linkHasHiddenText(term.buffer.active, link.range, link.text, term.options);
   };
-  return { term, opened, write, links, hidden };
+  return { term, opened, parse, draw, write, press, links, hidden };
 }
 
 const click = { ctrlKey: true } as MouseEvent;
@@ -57,6 +81,7 @@ const click = { ctrlKey: true } as MouseEvent;
 async function hoverAndClick(s: ReturnType<typeof setup>) {
   const [link] = await s.links();
   link.hover?.(click, link.text);
+  s.press();
   link.activate(click, link.text);
   return link.text;
 }
@@ -229,6 +254,7 @@ test("a click without a hover on that link asks first", async () => {
   const s = setup();
   await s.write(`${SHOWN} https://other.example/`);
   const [first, second] = await s.links();
+  s.press();
   // No hover at all.
   first.activate(click, first.text);
   // Hovered, then left.
@@ -256,6 +282,7 @@ test("text concealed after the hover is caught at the click", async () => {
   link.hover?.(click, link.text);
   // Rewrite the tail in place, concealed: same text, now hidden.
   await s.write("\x1b[1;21H\x1b[8m.evil.example/login\x1b[0m");
+  s.press();
   link.activate(click, link.text);
   expect(s.opened).toEqual([["terminal_osc8", SHOWN]]);
 });
@@ -278,15 +305,17 @@ async function kindOf(
   const s = setup({ cols: opts.cols, place: opts.place });
   await s.write(output);
   opts.after?.(s);
+  s.draw();
   const [link] = await s.links(opts.y);
   link.hover?.(click, link.text);
+  s.press();
   link.activate(click, link.text);
   return s.opened[0]?.[0];
 }
 
 test("a link that is partly scrolled out of view asks first", async () => {
-  // The first row holds the real host, the second starts like a link of its own.
-  const long = (EVIL + "?").padEnd(80, "a") + "bank.example/login";
+  // The first row holds the real host, the second could be the end of any link.
+  const long = (EVIL + "?").padEnd(80, "a") + "bank/login";
   expect(await kindOf(`${long}\r\n\n`)).toBe("terminal");
   expect(await kindOf(`${long}\r\n\n\n\n`, { y: 2 })).toBe("terminal_osc8");
   // Scrolled back: in view again.
@@ -314,6 +343,188 @@ test("a link with a second address in it asks first", async () => {
   expect(await kindOf(`${EVIL}?Http:bank.example/login`)).toBe("terminal_osc8");
   // An encoded address, as in most sign-in links, is none.
   expect(await kindOf(`${EVIL}?redirect_uri=https%3A%2F%2Fbank.example&scope=urn:x:http`)).toBe("terminal");
+});
+
+test("a wrapped link with a row that reads like another host asks first", async () => {
+  // In full view, but the second row reads like a link of its own; many people leave out https://.
+  const second = async (text: string) => [text, await kindOf(EVIL.padEnd(80, "a") + text)];
+  for (const text of [
+    "bank.example/login",
+    "bank.example",
+    "www.bank.example:8443/login",
+    "BANK.example?login",
+    "bank.example./login",
+    "/bank.example/login",
+    "bank.md/login",
+    "192.168.1.10/admin",
+    "10.0.0.1:8443",
+    "localhost:8080/login",
+  ]) {
+    expect(await second(text)).toEqual([text, "terminal_osc8"]);
+  }
+  // The third row as well.
+  expect(await kindOf(`${EVIL.padEnd(160, "a")}bank.example/login`)).toBe("terminal_osc8");
+  // The host itself is split: the real one is evil-bank.example.
+  expect(await kindOf(`${"see ".padStart(67)}https://evil-bank.example/login`)).toBe("terminal_osc8");
+  // Also in its last part, which has no dot: the first row ends like https://bank.com.
+  const split = async (first: string, rest: string) => [first, await kindOf(first.padStart(80) + rest)];
+  for (const [first, rest] of [
+    ["https://bank.com", "munity/login"],
+    ["https://bank.com", "munity"],
+    ["https://bank.com", "munity:8443/"],
+    ["https://www.bank", ".evil/login"],
+    ["https://10.0.0.1", "23/admin"],
+  ]) {
+    expect(await split(first, rest)).toEqual([first, "terminal_osc8"]);
+  }
+  // Nobody takes these for a whole host, or it is the real one.
+  for (const [first, rest] of [
+    ["https://bank", ".example/login"],
+    ["https://bank.e", "xample/login"],
+    ["https://bank.example", "/login"],
+    ["https://bank.example:84", "43/login"],
+  ]) {
+    expect(await split(first, rest)).toEqual([first, "terminal"]);
+  }
+  // The second row starts with the real host.
+  expect(await kindOf(`${"see ".padStart(72)}https://bank.example/login`)).toBe("terminal");
+  expect(await kindOf(`${"see ".padStart(74)}https://bank.example/login`)).toBe("terminal");
+  // What rows of ordinary links start with.
+  for (const text of [
+    "guide/getting-started/index.html#install",
+    "README.md",
+    "in.rs#L10-L20",
+    "v1.94.2/remote-army-knife_1.9.4_amd64.deb",
+    "4.18.2/lib/express.js?v=2",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    "client.apps.googleusercontent.com&scope=openid&state=x",
+    "login.example.com%2Fcallback&code_challenge=x",
+    "userinfo.email+openid&state=x",
+    "T10:32:45Z",
+    "module.function_name",
+  ]) {
+    expect(await second(text)).toEqual([text, "terminal"]);
+  }
+});
+
+test("a link that changed just before the click asks first", async () => {
+  /** The kind sent when `change` happens `ms` before the press, the mouse already over the line. */
+  const changed = async (change: string, ms: number, before = `\x1b[2J\x1b[H${BANK}\x1b[4;1H`) => {
+    const s = setup();
+    await s.write(before);
+    vi.advanceTimersByTime(5000);
+    await s.write(change);
+    // xterm looks for the link again whenever its line is drawn.
+    const [link] = await s.links();
+    link.hover?.(click, link.text);
+    s.press(ms);
+    link.activate(click, link.text);
+    return s.opened[0];
+  };
+  const swap = `\x1b[1;1H${EVIL}\x1b[K\x1b[4;1H`;
+  expect(await changed(swap, 0)).toEqual(["terminal_osc8", EVIL]);
+  expect(await changed(swap, 999)).toEqual(["terminal_osc8", EVIL]);
+  expect(await changed(swap, 1000)).toEqual(["terminal", EVIL]);
+  // The same text, but part of it was hidden until now.
+  const hidden = "https://bank.example\x1b[8m.evil.example/login\x1b[0m\x1b[4;1H";
+  expect(await changed(`\x1b[1;1H${SHOWN}\x1b[4;1H`, 500, hidden)).toEqual(["terminal_osc8", SHOWN]);
+  const black = hidden.replace("[8m", "[38;2;15;17;21m");
+  expect(await changed(`\x1b[1;1H${SHOWN}\x1b[4;1H`, 500, black)).toEqual(["terminal_osc8", SHOWN]);
+  // The cursor stood on a character of it.
+  expect(await changed("\x1b[4;1H", 500, `${SHOWN}\x1b[1;21H`)).toEqual(["terminal_osc8", SHOWN]);
+  // Other text of the line, which can move the picture of the link.
+  expect(await changed("\x1b[1;60Hx\x1b[4;1H", 500)).toEqual(["terminal_osc8", BANK]);
+  // Drawn again as it was, or another line: nothing changed for the user.
+  expect(await changed(`\x1b[1;1H\x1b[K${BANK}\x1b[4;1H`, 0)).toEqual(["terminal", BANK]);
+  expect(await changed("\x1b[2;1Hdownloading 12%\x1b[4;1H", 0)).toEqual(["terminal", BANK]);
+});
+
+test("time in which the page was busy after the press does not count", async () => {
+  const kind = async (ms: number, late: number, timeStamp?: number) => {
+    const s = setup();
+    await s.write(EVIL);
+    const [link] = await s.links();
+    link.hover?.(click, link.text);
+    s.press(ms, late, timeStamp);
+    link.activate(click, link.text);
+    return s.opened[0][0];
+  };
+  expect(await kind(100, 5000)).toBe("terminal_osc8");
+  expect(await kind(1000, 5000)).toBe("terminal");
+  // A system clock that cannot be right: the time of the handler counts.
+  for (const wrong of [-4_000_000_000, 4_000_000_000]) {
+    expect(await kind(100, 0, wrong)).toBe("terminal_osc8");
+    expect(await kind(1000, 0, wrong)).toBe("terminal");
+  }
+});
+
+test("a link that seemed to go on in the next line until just now asks first", async () => {
+  const full = "https://bank.co".padStart(80, ".");
+  const kind = async (ms: number) => {
+    const s = setup();
+    await s.write(`${full}\r\nm/login\x1b[4;1H`);
+    vi.advanceTimersByTime(5000);
+    await s.write("\x1b[2;1H\x1b[K\x1b[4;1H");
+    const [link] = await s.links();
+    link.hover?.(click, link.text);
+    s.press(ms);
+    link.activate(click, link.text);
+    return s.opened[0][0];
+  };
+  expect(await kind(500)).toBe("terminal_osc8");
+  expect(await kind(1000)).toBe("terminal");
+});
+
+test("a link that changes while the button is down asks first", async () => {
+  const s = setup();
+  await s.write(BANK);
+  s.press(5000);
+  await s.write(`\r${EVIL}\x1b[K`);
+  vi.advanceTimersByTime(5000);
+  const [link] = await s.links();
+  link.hover?.(click, link.text);
+  link.activate(click, link.text);
+  // The other one, not drawn by xterm yet.
+  await s.write(`\r${BANK}\x1b[K`);
+  s.press(5000);
+  await s.parse(`\r${EVIL}\x1b[K`);
+  link.activate(click, link.text);
+  expect(s.opened).toEqual([
+    ["terminal_osc8", EVIL],
+    ["terminal_osc8", EVIL],
+  ]);
+});
+
+test("time while the server holds the screen back does not count", async () => {
+  // The new line is in the buffer for long, but the user sees it only when the hold ends.
+  const s = setup();
+  await s.write(BANK);
+  await s.parse(`\r\x1b[?2026h${EVIL}\x1b[K`);
+  const [link] = await s.links();
+  link.hover?.(click, link.text);
+  vi.advanceTimersByTime(5000);
+  await s.write("\x1b[?2026l");
+  s.press(100);
+  link.activate(click, link.text);
+  expect(s.opened).toEqual([["terminal_osc8", EVIL]]);
+});
+
+test("a link that comes under the mouse by scrolling asks first", async () => {
+  const s = setup();
+  await s.write(`${BANK}\r\n${EVIL}\r\n\n\n`);
+  vi.advanceTimersByTime(5000);
+  // One more line: what stood in the second row is in the first now.
+  await s.write("\r\n");
+  const [link] = await s.links(s.term.buffer.active.viewportY + 1);
+  link.hover?.(click, link.text);
+  s.press(100);
+  link.activate(click, link.text);
+  s.press();
+  link.activate(click, link.text);
+  expect(s.opened).toEqual([
+    ["terminal_osc8", EVIL],
+    ["terminal", EVIL],
+  ]);
 });
 
 test("a bidi control before the link asks first", async () => {
@@ -497,6 +708,7 @@ test("plain links still need Ctrl+click and http(s)", async () => {
   await s.write(SHOWN);
   const [link] = await s.links();
   link.hover?.(click, link.text);
+  s.press();
   link.activate({ ctrlKey: false } as MouseEvent, link.text);
   expect(s.opened).toEqual([]);
 });

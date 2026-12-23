@@ -47,7 +47,14 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
   };
 
   return (
-    <div className="context-menu" role="menu" ref={ref} style={style}>
+    <div
+      className="context-menu"
+      role="menu"
+      ref={ref}
+      style={style}
+      // The Enter that opened the menu, held down a little longer, must not choose its first item.
+      onKeyDown={(e) => e.key === "Enter" && e.repeat && e.preventDefault()}
+    >
       {items.map((it, i) => (
         <div key={i}>
           {it.separatorBefore && <div className="menu-sep" role="separator" />}

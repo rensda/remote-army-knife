@@ -46,8 +46,9 @@ export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts
           event={prompt}
           onDone={() => useSshPrompts.getState().dismissChanged(tab.id)}
           onOpenKnownHosts={onOpenKnownHosts ?? (() => {})}
-          // A key a colleague put in the vault can be trusted here for SSH and SFTP only.
-          trustSessionId={tab.protocol === "ssh" || tab.protocol === "sftp" ? tab.sessionId : null}
+          // A key a colleague put in the vault can be trusted here: for the session the key
+          // belongs to (SSH, SFTP), or for the SSH session a VNC tab tunnels through.
+          trustSessionId={prompt.tunnelSessionId ?? (tab.protocol === "ssh" || tab.protocol === "sftp" ? tab.sessionId : null)}
           onTrusted={() => tabCommands.send(tab.id, "reconnect")}
         />
       );

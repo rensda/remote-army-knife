@@ -175,7 +175,7 @@ Abbildung auf die Windows-KLID: de 0x0407, ch 0x0807 (ch+fr 0x100C), at 0x0C07, 
 - WebKitGTK mit manchen NVIDIA-Treibern zeigt ein leeres Fenster (DMA-BUF). Abhilfe von Hand: `WEBKIT_DISABLE_DMABUF_RENDERER=1`. RAK setzt das nicht selbst **(meine Wahl)**, weil es auf allen anderen Systemen die Grafik verlangsamt.
 - GNOME/Wayland ohne Data-Control: die Zwischenablage läuft über XWayland. Ohne XWayland kann RAK nicht kopieren; der Kopier-Befehl meldet dann `clipboard.unavailable`.
 - Das Tastaturlayout für RDP wird beim Verbinden gelesen, nicht bei jedem Wechsel.
-- Die AppImage braucht FUSE 2; ohne geht `--appimage-extract-and-run`.
+- Die AppImage braucht FUSE 2. `--appimage-extract-and-run` ist kein Ersatz auf Rechnern, die mehrere Personen benutzen (siehe `docs/user/platforms.md`): dort das `.deb` nehmen.
 
 ## Abnahme von Hand
 

@@ -646,6 +646,61 @@ fn reopen_with_a_conflicting_change_is_resolved_by_save_with() {
     assert_eq!(find(&on_disk(&p, "neu"), s1).name, "from-b", "written with the new key");
 }
 
+/// After a reopen without an own change nothing waits to be saved: the poll goes on taking
+/// over what colleagues save.
+#[test]
+fn refresh_from_goes_on_after_a_reopen_with_the_new_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    // Two entries for one host, as another program may write them: a merge keeps one of them.
+    let mut a = opened_by(&p, "a@pc1");
+    a.data.known_hosts = vec![known_host("sw1.example"), known_host("SW1.example")];
+    a.save().unwrap();
+    let mut b = opened_by(&p, "b@pc2");
+    find_mut(&mut a, s1).name = "with-the-old-password".into();
+    a.save().unwrap();
+    a.change_password("neu", kdf()).unwrap();
+    let (bytes, stamp) = probe(&p);
+    assert!(matches!(b.refresh_from(&bytes, stamp), Err(VaultError::PasswordChanged)));
+
+    b.reopen("neu").unwrap();
+    assert_eq!(find(&b.data, s1).name, "with-the-old-password");
+    assert_eq!(b.data, on_disk(&p, "neu"), "the file's state, its last writer included");
+    assert!(!b.has_own_change());
+
+    find_mut(&mut a, s2).name = "with-the-new-password".into();
+    a.save().unwrap();
+    let (bytes, stamp) = probe(&p);
+    match b.refresh_from(&bytes, stamp).unwrap() {
+        Refreshed::Updated { by: Some(w) } => assert_eq!(w.who, "a@pc1"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(find(&b.data, s2).name, "with-the-new-password");
+}
+
+/// The own change waiting at the reopen is the same as the colleague's: nothing is left to save.
+#[test]
+fn reopen_with_the_same_change_as_the_colleague_leaves_no_own_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, s1, s2) = team_vault(dir.path());
+    let mut a = opened_by(&p, "a@pc1");
+    let mut b = opened_by(&p, "b@pc2");
+    for v in [&mut a, &mut b] {
+        find_mut(v, s1).name = "same".into();
+    }
+    a.save().unwrap();
+    a.change_password("neu", kdf()).unwrap();
+    b.reopen("neu").unwrap();
+    assert!(!b.has_own_change());
+
+    // A change of its own still waits, and the poll keeps it.
+    find_mut(&mut b, s2).name = "own".into();
+    a.save().unwrap();
+    let (bytes, stamp) = probe(&p);
+    assert_eq!(b.refresh_from(&bytes, stamp).unwrap(), Refreshed::Unchanged);
+    assert_eq!(find(&b.data, s2).name, "own");
+}
+
 /// What the background poll does: stamp, then read.
 fn probe(p: &Path) -> (Vec<u8>, FileStamp) {
     let stamp = file_stamp(p).unwrap();

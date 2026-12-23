@@ -4,6 +4,7 @@
 pub mod fake_kdc;
 pub mod rdp_server;
 pub mod rdp_session;
+pub mod relay;
 pub mod scp_shell;
 pub mod sftp_server;
 pub mod telnet_server;
@@ -60,11 +61,24 @@ pub struct ServerOptions {
     pub vfs: Option<SharedVfs>,
     /// The password the server accepts for USER.
     pub password: &'static str,
+    /// How many bytes RAK may send on a channel before the server has read them.
+    pub window: u32,
+    /// The server starts another key exchange this long after the last one.
+    pub rekey_after: std::time::Duration,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { methods: Methods::Password, legacy_only: false, echo: true, sftp: true, vfs: None, password: PASSWORD }
+        ServerOptions {
+            methods: Methods::Password,
+            legacy_only: false,
+            echo: true,
+            sftp: true,
+            vfs: None,
+            password: PASSWORD,
+            window: 2 << 20,
+            rekey_after: std::time::Duration::from_secs(3600),
+        }
     }
 }
 
@@ -75,10 +89,14 @@ pub struct Shared {
     pub received: std::sync::atomic::AtomicUsize,
     /// Every client session, for `disconnect_all`.
     pub sessions: Mutex<Vec<russh::server::Handle>>,
+    /// The session channel opened last.
+    pub last_channel: Mutex<Option<ChannelId>>,
     /// direct-tcpip channels that have ended (tunnel tests).
     pub tunnels_closed: std::sync::atomic::AtomicUsize,
     /// SSH client connections accepted (tunnel tests).
     pub clients: std::sync::atomic::AtomicUsize,
+    /// Set: a shell ends as soon as it starts (exit status 3), like `bye`.
+    pub shell_ends: std::sync::atomic::AtomicBool,
 }
 
 pub struct TestServer {
@@ -198,6 +216,7 @@ impl russh::server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.shared.sessions.lock().unwrap().push(session.handle());
+        *self.shared.last_channel.lock().unwrap() = Some(channel.id());
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
@@ -268,10 +287,15 @@ impl russh::server::Handler for Handler {
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         // The shell is served through the `data` callback; nobody reads the channel object.
         self.channels.remove(&channel);
         self.shells.insert(channel);
+        if self.shared.shell_ends.load(std::sync::atomic::Ordering::SeqCst) {
+            session.exit_status_request(channel, 3)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        }
         Ok(())
     }
 
@@ -412,6 +436,8 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         auth_rejection_time: std::time::Duration::from_millis(10),
         auth_rejection_time_initial: Some(std::time::Duration::from_millis(0)),
         inactivity_timeout: Some(std::time::Duration::from_secs(60)),
+        window_size: opts.window,
+        limits: russh::Limits { rekey_time_limit: opts.rekey_after, ..Default::default() },
         ..Default::default()
     });
     let shared = Arc::new(Shared::default());

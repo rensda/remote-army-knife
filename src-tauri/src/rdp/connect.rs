@@ -27,6 +27,7 @@ use super::config::{build_config, split_account};
 use super::kerberos::{self, plan_auth, AuthPlan, CredsspFailure};
 use super::RdpParams;
 pub use crate::hostkeys::KnownCert;
+use crate::tcp::Tcp;
 use rm_vault::Protocol;
 
 /// TCP connect (spec: 15 s).
@@ -42,7 +43,7 @@ pub const MAX_AUTH_FAILURES: u32 = 3;
 /// pass them on as a signed message of the user (CVE-2018-0886). Windows refuses it as well.
 pub const MIN_CREDSSP_VERSION: u32 = 5;
 
-pub type UpgradedFramed = ironrdp_tokio::TokioFramed<ironrdp_tls::TlsStream<TcpStream>>;
+pub type UpgradedFramed = ironrdp_tokio::TokioFramed<ironrdp_tls::TlsStream<Tcp>>;
 
 /// Adds the static channels (DisplayControl, clipboard) to a fresh connector.
 pub type ChannelSetup = Arc<dyn Fn(ClientConnector) -> ClientConnector + Send + Sync>;
@@ -389,7 +390,7 @@ enum Conn {
 }
 
 /// SHA-256 fingerprint of the certificate the server showed in this TLS session.
-fn peer_fingerprint(tls: &ironrdp_tls::TlsStream<TcpStream>) -> Option<String> {
+fn peer_fingerprint(tls: &ironrdp_tls::TlsStream<Tcp>) -> Option<String> {
     let der = tls.get_ref().1.peer_certificates()?.first()?;
     Some(super::cert::fingerprint(der.as_ref()))
 }
@@ -413,7 +414,7 @@ async fn attempt_inner(
         Ok(Ok(t)) => t,
     };
     let _ = tcp.set_nodelay(true);
-    let mut tcp = tcp;
+    let mut tcp = Tcp::new(tcp);
     if let Some(vm) = &p.vm_id {
         // Hyper-V names the VM in a Preconnection PDU that precedes the X.224 request.
         use tokio::io::AsyncWriteExt;

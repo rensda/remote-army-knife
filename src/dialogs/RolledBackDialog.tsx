@@ -37,8 +37,11 @@ export default function RolledBackDialog() {
       <p>{t("rollback.text", { file: rollback?.file ?? "?", mark: rollback?.mark ?? "?" })}</p>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
-        <button onClick={dismissProblem}>{t("rollback.later")}</button>
-        <button className="primary" onClick={writeBack} disabled={busy} autoFocus>
+        {/* the safe answer has the focus: an Enter typed for something else never writes back */}
+        <button onClick={dismissProblem} autoFocus>
+          {t("rollback.later")}
+        </button>
+        <button className="primary" onClick={writeBack} disabled={busy}>
           {t("rollback.write_back")}
         </button>
       </div>

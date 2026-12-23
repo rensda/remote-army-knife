@@ -47,6 +47,8 @@ impl Fx {
             options: SessionOptionsDto::default(),
             base_modified_ms: None,
             overwrite: false,
+            shown: None,
+            picked_jump: None,
         };
         self.svc.session_save(input).unwrap()
     }
@@ -579,6 +581,8 @@ fn editor_input(name: &str, host: &str) -> SessionInput {
         options: SessionOptionsDto::default(),
         base_modified_ms: None,
         overwrite: false,
+        shown: None,
+        picked_jump: None,
     }
 }
 

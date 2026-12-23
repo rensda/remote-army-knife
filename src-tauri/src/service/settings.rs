@@ -22,6 +22,9 @@ impl VaultService {
         settings.audit_acks = self.settings.audit_acks.clone();
         // What this PC confirmed (M5) is the core's alone, as are the targets in `personal`.
         settings.binding_baseline = self.settings.binding_baseline.clone();
+        // So are the serial ports it may open: the core asks natively first.
+        settings.approved_serial_ports = self.settings.approved_serial_ports.clone();
+        settings.key_pins = self.settings.key_pins.clone();
         // When the core last asked GitHub; the UI only switches the start check on or off.
         settings.update_last_check_ms = self.settings.update_last_check_ms;
         // The collapsed folders change through their own command; a UI copy is only as new as its load.
@@ -101,6 +104,20 @@ mod tests {
     }
 
     #[test]
+    fn the_trusted_keys_belong_to_the_core() {
+        let mut f = team();
+        let stale = f.svc.settings_get();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:a").unwrap();
+        f.svc.settings_set(Settings { favorites_collapsed: true, ..stale }).unwrap();
+        let mine = |svc: &VaultService| svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        assert_eq!(mine(&f.svc).as_deref(), Some("SHA256:a"), "a UI copy does not make it forget them");
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        next_run.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(mine(&next_run).as_deref(), Some("SHA256:a"));
+    }
+
+    #[test]
     fn the_collapsed_folders_belong_to_the_core() {
         let mut f = team();
         let f1 = f.svc.folder_save(None, None, "F1".into(), None, None).unwrap();
@@ -119,8 +136,14 @@ mod tests {
         f.svc.session_set_favorite(&id, true).unwrap();
         let baseline = f.svc.settings_get().binding_baseline;
         assert_eq!(baseline.len(), 1, "M5: taken over when it was created");
-        let from_ui = Settings { personal: Default::default(), binding_baseline: Default::default(), ..f.svc.settings_get() };
+        let from_ui = Settings {
+            personal: Default::default(),
+            binding_baseline: Default::default(),
+            approved_serial_ports: ["/dev/pts/3".to_string()].into(),
+            ..f.svc.settings_get()
+        };
         f.svc.settings_set(from_ui).unwrap();
+        assert!(f.svc.settings_get().approved_serial_ports.is_empty(), "the UI approves no serial port");
         assert!(f.svc.tree().unwrap().sessions[0].favorite);
         assert_eq!(Settings::load(&f.data_dir).personal, f.svc.settings_get().personal);
         assert_eq!(Settings::load(&f.data_dir).binding_baseline, baseline, "only the core changes it");

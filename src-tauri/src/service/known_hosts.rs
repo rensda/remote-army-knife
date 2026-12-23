@@ -92,14 +92,31 @@ impl VaultService {
         Ok((k.host.clone(), k.port))
     }
 
+    /// Deletes a known host. The user takes back their trust in exactly this key: this PC
+    /// forgets it, for sessions with and without a stored secret, so the next connection asks as
+    /// at a first contact. Another key it trusted there stays: the entry may be one that a
+    /// colleague put in its place.
     pub fn known_host_delete(&mut self, id: &str) -> Res<()> {
         let id = parse_id(id)?;
-        if !self.vault()?.data.known_hosts.iter().any(|k| k.id == id) {
+        let Some(entry) = self.vault()?.data.known_hosts.iter().find(|k| k.id == id).cloned() else {
             return Err(CommandError::invalid());
-        }
+        };
         let before = self.snapshot()?;
         self.vault_mut()?.data.known_hosts.retain(|k| k.id != id);
-        self.commit(before)
+        let result = self.commit(before);
+        // Only if it is gone in memory (saved, or waiting).
+        let gone = !self.vault()?.data.known_hosts.iter().any(|k| k.id == id);
+        let mut changed = false;
+        if let (true, Some(path)) = (gone, &self.mark_path) {
+            // Also where the vault lay before, or under an id it had: it may go back there.
+            for scope in self.settings.pin_scopes_of(self.vault()?.data.vault_id, path) {
+                changed |= self.settings.drop_key_pin(&scope, entry.kind, &entry.host, entry.port, &entry.fingerprint_sha256);
+            }
+        }
+        if changed {
+            let _ = self.settings.save(&self.data_dir);
+        }
+        result
     }
 }
 

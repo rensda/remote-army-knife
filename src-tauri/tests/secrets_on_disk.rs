@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use remote_manager_lib::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
 use remote_manager_lib::service::VaultService;
 use remote_manager_lib::ssh::client::{connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi};
-use remote_manager_lib::terminal_log::{LocalTime, LogTarget, TerminalLogs};
+use remote_manager_lib::terminal_log::{LocalTime, LogLine, LogTarget, TerminalLogs};
 use rm_vault::{KdfParams, Protocol};
 use support::*;
 
@@ -158,6 +158,8 @@ fn canary_session(port: u16) -> SessionInput {
         options: SessionOptionsDto::default(),
         base_modified_ms: None,
         overwrite: false,
+        shown: None,
+        picked_jump: None,
     }
 }
 
@@ -225,7 +227,7 @@ async fn no_secret_reaches_the_disk() {
     let screen = String::from_utf8_lossy(&ui.output.lock().unwrap()).into_owned();
     assert!(screen.contains(SESSION_PW), "the server echoed the password onto the screen");
     // What the UI would send as screen lines.
-    let lines: Vec<String> = screen.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    let lines: Vec<LogLine> = screen.split('\n').map(|l| l.trim_end_matches('\r').into()).collect();
     logs.write("t1", &lines).unwrap();
     logs.stop("t1", "disconnected", at);
     svc.known_host_trust("127.0.0.1", server.port, "ssh-ed25519", "SHA256:canary-test").unwrap();

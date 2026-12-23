@@ -11,6 +11,8 @@ export interface HostKeyChangedEvent {
   newFingerprint: string;
   /** The vault trusts the new key, put there by this colleague (`?`: the entry was deleted). */
   changedBy?: string | null;
+  /** VNC over SSH: the tunnel's session, whose key this is (set by the VNC tab). */
+  tunnelSessionId?: string | null;
 }
 
 export interface CredentialsEvent {

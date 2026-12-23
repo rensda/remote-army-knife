@@ -1,6 +1,6 @@
 //! Trust-on-first-use for SSH host keys. Known keys live in the vault.
 
-use rm_vault::{KnownHost, TrustKind};
+use rm_vault::{KnownHost, Protocol, TrustKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,6 +25,15 @@ pub fn normalize_host(host: &str) -> String {
     let h = host.trim();
     let h = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
     h.to_lowercase()
+}
+
+/// What a server of `protocol` proves its identity with; `None`: nothing RAK could check.
+pub fn trust_kind(protocol: Protocol) -> Option<TrustKind> {
+    match protocol {
+        Protocol::Ssh | Protocol::Sftp => Some(TrustKind::SshHostKey),
+        Protocol::Rdp | Protocol::HyperV => Some(TrustKind::RdpCert),
+        Protocol::Telnet | Protocol::Vnc | Protocol::Serial => None,
+    }
 }
 
 /// OpenSSH style `SHA256:<base64 without padding>`.

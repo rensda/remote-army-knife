@@ -23,11 +23,24 @@ pub fn credential_reveal(state: State<'_, AppState>, id: String) -> Res<String> 
     Ok(state.svc().credential_reveal(&id)?.expose().to_string())
 }
 
-#[tauri::command(async)]
-pub fn credential_copy(state: State<'_, AppState>, id: String) -> Res<()> {
-    let secret = state.svc().credential_reveal(&id)?;
-    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
-        .map_err(|_| CommandError::new("clipboard.unavailable"))
+#[tauri::command]
+pub async fn credential_copy(state: State<'_, AppState>, id: String) -> Res<()> {
+    let since = state.locks_so_far();
+    let text = Zeroizing::new(state.svc().credential_reveal(&id)?.expose().to_string());
+    copy(&state, since, text).await
+}
+
+/// `since`: [`AppState::locks_so_far`] before the password was revealed.
+async fn copy(state: &AppState, since: u64, text: Zeroizing<String>) -> Res<()> {
+    let copied = clipboard::copy_off_runtime(text).await;
+    // A lock clears the clipboard, but this password may have got there only afterwards.
+    if state.locks_so_far() != since {
+        clipboard::clear_pending();
+    }
+    match copied {
+        true => Ok(()),
+        false => Err(CommandError::new("clipboard.unavailable")),
+    }
 }
 
 #[tauri::command(async)]
@@ -40,18 +53,17 @@ pub fn credential_merge(app: AppHandle, state: State<'_, AppState>, session_ids:
     saving(&app, &state, |svc| svc.credential_merge(session_ids, name))
 }
 
-#[tauri::command(async)]
-pub fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<()> {
-    let secret = state.svc().reveal_secret(&id, field)?;
-    clipboard::copy_with_autoclear(Zeroizing::new(secret.expose().to_string()), clipboard::AUTOCLEAR_AFTER)
-        .map_err(|_| CommandError::new("clipboard.unavailable"))
+#[tauri::command]
+pub async fn copy_secret(state: State<'_, AppState>, id: String, field: SecretField) -> Res<()> {
+    let since = state.locks_so_far();
+    let text = Zeroizing::new(state.svc().reveal_secret(&id, field)?.expose().to_string());
+    copy(&state, since, text).await
 }
 
 /// Text for pasting into a terminal. Read here and not with `navigator.clipboard.readText()`:
 /// WKWebView (macOS) answers that with a "Paste" bubble the user must click on every paste.
-/// Empty when the clipboard holds no text.
-#[tauri::command(async)]
-pub fn clipboard_read_text() -> String {
-    use crate::desktop::clipboard::{LocalClipboard, SystemClipboard};
-    SystemClipboard.get_text().unwrap_or_default()
+/// Empty when the clipboard holds no text, or when the program that owns it hangs.
+#[tauri::command]
+pub async fn clipboard_read_text() -> String {
+    crate::desktop::clipboard::read_text().await.unwrap_or_default()
 }

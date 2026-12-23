@@ -11,8 +11,8 @@ interface Props {
   onDone: () => void;
   onOpenKnownHosts: () => void;
   /**
-   * SSH and SFTP tabs only: the session whose key may be trusted here. With `changedBy` set,
-   * the dialog offers "Vertrauen" (the core asks natively). Never for the VNC tunnel.
+   * The SSH or SFTP session whose key may be trusted here (for VNC the one it tunnels
+   * through). With `changedBy` set, the dialog offers "Vertrauen" (the core asks natively).
    */
   trustSessionId?: string | null;
   /** The key was trusted: connect again. */

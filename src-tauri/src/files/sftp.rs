@@ -14,6 +14,7 @@ use tokio::sync::OnceCell;
 use super::fs::{remove_walking, Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::path;
 use crate::ssh::client::{ClientHandler, Established};
+use crate::ssh::link::{Link, Released};
 
 pub struct SftpFs {
     session: SftpSession,
@@ -22,6 +23,7 @@ pub struct SftpFs {
     /// the raw protocol a listing stops after [`MAX_LIST_ENTRIES`].
     lister: OnceCell<RawSftpSession>,
     handle: Arc<Handle<ClientHandler>>,
+    released: Released,
 }
 
 fn map_err(e: SftpError) -> FsError {
@@ -41,8 +43,9 @@ fn entry(name: String, a: &FileAttributes) -> Entry {
     Entry { name, kind, size: a.size.unwrap_or(0), modified: a.mtime.map(i64::from), mode: a.permissions, link_target_kind: None }
 }
 
-/// A channel running the `sftp` subsystem; `None` if the server refuses it.
-async fn subsystem(handle: &Handle<ClientHandler>) -> Result<Option<ChannelStream<Msg>>, FsError> {
+/// A channel running the `sftp` subsystem; `None` if the server refuses it. A [`Link`], because
+/// the library's writing task would wait for the server's permission to send for ever.
+async fn subsystem(handle: &Handle<ClientHandler>, released: &Released) -> Result<Option<Link<ChannelStream<Msg>>>, FsError> {
     let mut ch = handle.channel_open_session().await.map_err(|e| FsError::Io(e.to_string()))?;
     ch.request_subsystem(true, "sftp").await.map_err(|e| FsError::Io(e.to_string()))?;
     loop {
@@ -52,7 +55,7 @@ async fn subsystem(handle: &Handle<ClientHandler>) -> Result<Option<ChannelStrea
             Some(_) => {}
         }
     }
-    Ok(Some(ch.into_stream()))
+    Ok(Some(Link::channel(ch.into_stream(), released)))
 }
 
 /// READDIR until EOF, without `.` and `..`. More than [`MAX_LIST_ENTRIES`] entries (or
@@ -84,15 +87,16 @@ async fn read_entries(raw: &RawSftpSession, handle: &SftpHandle) -> Result<Vec<(
 impl SftpFs {
     /// Open the `sftp` subsystem. `Ok(None)` if the server refuses it (→ SCP fallback).
     pub async fn open(est: &Established) -> Result<Option<SftpFs>, FsError> {
-        let Some(stream) = subsystem(&est.handle).await? else { return Ok(None) };
+        let released = est.hold.released();
+        let Some(stream) = subsystem(&est.handle, &released).await? else { return Ok(None) };
         let session = SftpSession::new(stream).await.map_err(map_err)?;
-        Ok(Some(SftpFs { session, lister: OnceCell::new(), handle: est.handle.clone() }))
+        Ok(Some(SftpFs { session, lister: OnceCell::new(), handle: est.handle.clone(), released }))
     }
 
     async fn lister(&self) -> Result<&RawSftpSession, FsError> {
         self.lister
             .get_or_try_init(|| async {
-                let stream = subsystem(&self.handle).await?.ok_or(FsError::Unsupported)?;
+                let stream = subsystem(&self.handle, &self.released).await?.ok_or(FsError::Unsupported)?;
                 let raw = RawSftpSession::new(stream);
                 raw.init().await.map_err(map_err)?;
                 Ok(raw)

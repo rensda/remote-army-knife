@@ -389,8 +389,9 @@ pub fn merge(base: &VaultData, mine: &VaultData, theirs: &VaultData, picks: &Pic
         known_hosts,
         credentials,
         vault_id: theirs.vault_id.or(mine.vault_id),
-        last_writer: mine.last_writer.clone(),
-        // The file's log stays as it is; the writer appends its own entries after the merge.
+        // The file's, like its log; a save puts its own writer and entries on top. With the one
+        // from before, a merge of no own change would still look like a change to save.
+        last_writer: theirs.last_writer.clone(),
         audit: theirs.audit.clone(),
         audit_policy,
     };

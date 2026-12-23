@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
-use super::fs::{Entry, EntryKind, FsError, RemoteFs, MAX_DEPTH};
+use super::fs::{Entry, EntryKind, FsError, RemoteFs, TreeRoom, MAX_DEPTH};
 use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name};
 
 const BUF: usize = 256 * 1024;
@@ -217,6 +217,7 @@ async fn worker(
                 files: 0,
                 skipped: 0,
                 last: None,
+                room: TreeRoom::default(),
                 sticky_dir: None,
                 sticky_file: None,
                 file: String::new(),
@@ -278,6 +279,8 @@ struct Run<'a> {
     files: u32,
     skipped: u32,
     last: Option<Instant>,
+    /// For the trees of a download, which are read completely before the first file.
+    room: TreeRoom,
     /// "Apply to all" answers, kept apart: merging folders must not mean overwriting files.
     sticky_dir: Option<ConflictChoice>,
     sticky_file: Option<ConflictChoice>,
@@ -456,6 +459,8 @@ impl<'a> Run<'a> {
                         return Err(io_stop("files.too_deep", &e.name));
                     }
                     let list = self.fs.list(&remote).await.map_err(remote_err(&e.name))?;
+                    // The whole tree is too large, not this folder of it.
+                    self.room = self.room.with(&remote, &list).map_err(remote_err(&self.file))?;
                     let mut children = Vec::new();
                     for c in list {
                         if !valid_remote_name(&c.name) {
@@ -482,7 +487,8 @@ impl<'a> Run<'a> {
     async fn download(&mut self, sources: Vec<String>, local_dir: PathBuf) -> R<()> {
         let mut nodes = Vec::new();
         for s in sources {
-            let e = self.fs.lstat(&s).await.map_err(remote_err(path::file_name(&s)))?;
+            self.file = path::file_name(&s).to_string();
+            let e = self.fs.lstat(&s).await.map_err(remote_err(&self.file))?;
             if let Some(n) = self.scan_remote(s, e, 0).await? {
                 nodes.push(n);
             }
@@ -1161,6 +1167,27 @@ mod tests {
         let q = queue(&fs, &ui);
         let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
         assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.too_deep"));
+        assert!(all_files(local.path()).is_empty(), "fails during the scan, before writing");
+    }
+
+    /// Every folder within the limits of a listing, but never an end of folders.
+    #[tokio::test]
+    async fn download_refuses_a_tree_that_would_fill_the_memory() {
+        let fs = MemFs::new();
+        fs.v().mkdir_all("/d");
+        fs.knobs.lock().unwrap().made_up = Some(|dir| {
+            let (kind, count) = if dir == "/d" { (EntryKind::Dir, 100) } else { (EntryKind::File, 20_000) };
+            let entry = |i| Entry { name: format!("{i}"), kind, size: 1, modified: None, mode: None, link_target_kind: None };
+            (0..count).map(entry).collect()
+        });
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        // Names the folder the user chose, not the one of the tree where the room ran out.
+        let end = ui.wait_end(id).await;
+        assert_eq!(end, TransferEvent::Failed { id, code: "files.tree_too_large".into(), file: Some("d".into()) });
+        assert!(fs.knobs.lock().unwrap().listed <= 1 + 1_000_000 / 20_000);
         assert!(all_files(local.path()).is_empty(), "fails during the scan, before writing");
     }
 

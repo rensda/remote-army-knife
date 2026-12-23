@@ -120,7 +120,12 @@ test("path field navigates on Enter and shows error code on failure", async () =
   await connected();
   const input = screen.getByLabelText("Path");
   await userEvent.clear(input);
-  await userEvent.type(input, "/nope{Enter}");
+  await userEvent.type(input, "/nope");
+  // Enter that only confirms a word of an input method
+  vi.mocked(api.filesList).mockClear();
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  expect(api.filesList).not.toHaveBeenCalled();
+  await userEvent.type(input, "{Enter}");
   expect(await screen.findByText("The file or folder does not exist.")).toBeInTheDocument();
   // the old listing stays
   expect(screen.getByText("a.txt")).toBeInTheDocument();

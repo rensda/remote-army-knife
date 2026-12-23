@@ -12,6 +12,11 @@ export default function MenuBar({ menus }: { menus: MenuDef[] }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState<{ key: string; x: number; y: number } | null>(null);
 
+  const toggle = (key: string, button: HTMLElement) => {
+    const r = button.getBoundingClientRect();
+    setOpen(open?.key === key ? null : { key, x: r.left, y: r.bottom });
+  };
+
   return (
     <nav className="menubar" role="menubar">
       {menus.map((m) => (
@@ -23,9 +28,10 @@ export default function MenuBar({ menus }: { menus: MenuDef[] }) {
           className={open?.key === m.key ? "open" : undefined}
           onMouseDown={(e) => {
             e.stopPropagation();
-            const r = e.currentTarget.getBoundingClientRect();
-            setOpen(open?.key === m.key ? null : { key: m.key, x: r.left, y: r.bottom });
+            toggle(m.key, e.currentTarget);
           }}
+          // Enter, Space or a screen reader; the mouse has opened it on the press already.
+          onClick={(e) => e.detail === 0 && toggle(m.key, e.currentTarget)}
           onMouseEnter={(e) => {
             if (open && open.key !== m.key) {
               const r = e.currentTarget.getBoundingClientRect();

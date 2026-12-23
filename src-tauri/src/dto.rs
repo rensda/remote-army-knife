@@ -447,6 +447,30 @@ pub struct SessionInput {
     pub base_modified_ms: Option<i64>,
     #[serde(default)]
     pub overwrite: bool,
+    /// The session as the editor got it when it opened; `None`: a new one. What the user set in
+    /// the form is told by this and not by what the vault holds when it is saved.
+    #[serde(default)]
+    pub shown: Option<ShownSession>,
+    /// Where the SSH session picked as VNC tunnel in this form logged in when it was picked, as
+    /// the list showed it; `None`: none was picked.
+    #[serde(default)]
+    pub picked_jump: Option<crate::settings::Jump>,
+}
+
+/// What a session's form showed of its target and recording folder: these parts of the
+/// [`SessionDetail`] it was opened with, which the page sends back as it got it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownSession {
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub auth_kind: AuthKind,
+    pub credential_id: Option<String>,
+    pub has_password: bool,
+    pub has_private_key: bool,
+    pub options: SessionOptionsDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -72,6 +72,25 @@ test("a folder cannot be dropped into itself", () => {
   expect(p.onMoveFolder).not.toHaveBeenCalled();
 });
 
+test("Enter held down in the search field connects once", async () => {
+  const p = setup();
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "ssh web01{Enter>5/}");
+  expect(p.onQuickConnect).toHaveBeenCalledTimes(1);
+  await userEvent.clear(search);
+  await userEvent.type(search, "db01{Enter>5/}");
+  expect(p.onConnect).toHaveBeenCalledTimes(1);
+});
+
+test("Enter that only confirms a word of an input method does not connect", async () => {
+  const p = setup();
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "db01");
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+  expect(p.onConnect).not.toHaveBeenCalled();
+});
+
 test("double click still connects", () => {
   const p = setup();
   fireEvent.doubleClick(screen.getByText("db01"));

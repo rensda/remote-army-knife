@@ -90,8 +90,9 @@ pub fn files_connect(
             let fs = open_remote_fs(&conn).await.map_err(|e| SshError::Protocol(e.code().to_string()))?;
             let tui = Arc::new(TauriTransferUi { tab, prompts, channel: transfers });
             let queue = TransferQueue::new(fs.clone(), tui);
-            let watcher = watch_connection(conn.handle.clone(), conn.net_error.clone(), ui.clone());
+            // Before the watcher, which reports the end.
             ui.send(SshEvent::Connected { legacy: params.legacy, mode: Some(fs.mode().as_str()) });
+            let watcher = watch_connection(conn.handle.clone(), conn.net_error.clone(), ui.clone());
             Ok(FileSession { fs, queue, conn, watcher })
         },
         move |e| {

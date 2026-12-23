@@ -47,21 +47,11 @@ pub fn ssh_connect(
     let ui2 = ui.clone();
     let prompts = state.ssh.prompts().clone();
     let tab_for_error = tab_id.clone();
-    state.ssh.start(
-        tab_id,
-        async move {
-            let r = connect(params, known, ui.clone()).await;
-            if let Ok(c) = &r {
-                ui.send(SshEvent::Connected { legacy: c.info().legacy, mode: None });
-            }
-            r
-        },
-        move |e| {
-            // A failed connect must never leave a question open.
-            prompts.cancel_tab(&tab_for_error);
-            ui2.report_error(&host, port, &e);
-        },
-    );
+    state.ssh.start(tab_id, connect(params, known, ui), move |e| {
+        // A failed connect must never leave a question open.
+        prompts.cancel_tab(&tab_for_error);
+        ui2.report_error(&host, port, &e);
+    });
     Ok(())
 }
 

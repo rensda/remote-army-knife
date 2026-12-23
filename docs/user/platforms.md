@@ -47,6 +47,12 @@ Debian 12 or newer), GNOME or KDE, X11 or Wayland.
 - Other distributions: `chmod +x RAK_<version>_x64.AppImage` and start it. It needs FUSE 2
   (`libfuse2`, on Ubuntu 24.04 `libfuse2t64`) and carries its own WebKitGTK until the next RAK
   release.
+- On a computer you share with other people, do not start the AppImage with
+  `--appimage-extract-and-run` or `APPIMAGE_EXTRACT_AND_RUN` set. It then unpacks RAK into the
+  temporary folder all accounts share (`/tmp`), where another account could interfere with the
+  files. This is a limit of the AppImage start program, not of RAK. Use the `.deb`, or install FUSE 2
+  and start the AppImage normally. If neither is possible, set `TMPDIR` to an existing folder that
+  only you can open: the AppImage unpacks RAK there instead.
 - Settings live in `~/.config/RAK` (created with mode 0700). Recordings go to
   `~/Documents/RAK/Logs` (the localized documents folder).
 - Verify: `sha256sum -c --ignore-missing SHA256SUMS-linux.txt` in the download folder, and

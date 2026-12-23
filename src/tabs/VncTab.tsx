@@ -137,7 +137,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
           update(tab.id, { info: { size: `${e.width}×${e.height}` } });
           break;
         case "error":
-          useSshPrompts.getState().clearTab(tab.id);
+          // The tunnel's changed key has a dialog of its own (below), which stays.
+          if (e.code !== "ssh.host_key_changed") useSshPrompts.getState().clearTab(tab.id);
           update(tab.id, { state: "disconnected" });
           setFailure(e.code);
           break;
@@ -154,7 +155,8 @@ export default function VncTab({ tab }: { tab: Tab }) {
     // host key is asked by the core itself).
     const tunnelEvents = new Channel<SshEvent>();
     tunnelEvents.onmessage = (e) => {
-      if (e.type === "credentials" || e.type === "hostKeyChanged") prompts.push(tab.id, e);
+      if (e.type === "credentials") prompts.push(tab.id, e);
+      if (e.type === "hostKeyChanged") prompts.push(tab.id, { ...e, tunnelSessionId: current.current.vncTunnel });
     };
     api
       .vncConnect({

@@ -77,6 +77,8 @@ pub(super) fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionI
         options: SessionOptionsDto::default(),
         base_modified_ms: None,
         overwrite: false,
+        shown: None,
+        picked_jump: None,
     }
 }
 
@@ -84,6 +86,11 @@ pub(super) fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionI
 pub(super) fn edited(mut i: SessionInput, id: &str) -> SessionInput {
     i.id = Some(id.into());
     i
+}
+
+/// What the editor shows of session `id` when it opens now, as the page sends it back.
+pub(super) fn shown_now(svc: &VaultService, id: &str) -> Option<ShownSession> {
+    Some(serde_json::from_value(serde_json::to_value(svc.session_get(id).unwrap()).unwrap()).unwrap())
 }
 
 pub(super) fn ssh(name: &str) -> SessionInput {

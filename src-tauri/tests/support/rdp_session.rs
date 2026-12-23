@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ironrdp_cliprdr::pdu::{Capabilities, ClipboardFormatId, ClipboardGeneralCapabilityFlags, ClipboardPdu, FormatDataRequest};
 use ironrdp_cliprdr::pdu::{ClipboardProtocolVersion, FormatDataResponse, FormatListResponse};
@@ -15,7 +15,7 @@ use ironrdp_connector::{ConnectionResult, DesktopSize};
 use ironrdp_core::{decode, encode_vec, Encode};
 use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
 use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
-use ironrdp_pdu::mcs::{McsMessage, SendDataIndication};
+use ironrdp_pdu::mcs::{DisconnectProviderUltimatum, DisconnectReason, McsMessage, SendDataIndication};
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_pdu::rdp::capability_sets::{Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, InputFlags, ServerDemandActive};
 use ironrdp_pdu::rdp::finalization_messages::FontPdu;
@@ -31,6 +31,7 @@ use remote_manager_lib::rdp::input::RdpInput;
 use remote_manager_lib::rdp::session::{run, ClipOpts, RdpConn, RdpEvent, SessionOpts};
 use remote_manager_lib::rdp::RdpParams;
 use remote_manager_lib::ssh::manager::Closeable;
+use remote_manager_lib::tcp::Tcp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
@@ -50,8 +51,16 @@ pub const EMPTY_UPDATE: [u8; 2] = [0, 2];
 pub struct FakeClip {
     text: Arc<Mutex<Option<String>>>,
     pub reads: Arc<AtomicUsize>,
+    pub writes: Arc<AtomicUsize>,
     held: Arc<Mutex<Option<Receiver<()>>>>,
 }
+
+/// Longest wait for something that is to come, on a busy machine.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Longest wait of a held access, so a session that waits for it fails its test instead of
+/// hanging it.
+pub const HELD: Duration = Duration::from_secs(8);
 
 impl FakeClip {
     pub fn with(text: &str) -> Self {
@@ -65,7 +74,7 @@ impl FakeClip {
         *self.text.lock().unwrap() = Some(text.into());
     }
 
-    /// The next read waits until the returned end is dropped.
+    /// The next access waits until the returned end is dropped, at most [`HELD`].
     pub fn hold(&self) -> Sender<()> {
         let (release, held) = std::sync::mpsc::channel();
         *self.held.lock().unwrap() = Some(held);
@@ -75,18 +84,32 @@ impl FakeClip {
     pub fn text(&self) -> Option<String> {
         self.text.lock().unwrap().clone()
     }
+
+    /// Wait until `done`: a session uses the clipboard on another thread.
+    pub async fn until(&self, done: impl Fn(&FakeClip) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < PATIENCE, "{:?}, {:?} reads, {:?} writes", self.text(), self.reads, self.writes);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    fn access(&self, count: &AtomicUsize) {
+        count.fetch_add(1, Ordering::SeqCst);
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.recv_timeout(HELD);
+        }
+    }
 }
 
 impl LocalClipboard for FakeClip {
     fn get_text(&mut self) -> Option<String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let held = self.held.lock().unwrap().take();
-        if let Some(held) = held {
-            let _ = held.recv();
-        }
+        self.access(&self.reads);
         self.text()
     }
     fn set_text(&mut self, t: &str) {
+        self.access(&self.writes);
         self.copy(t);
     }
 }
@@ -153,7 +176,7 @@ async fn connection() -> (UpgradedFramed, tokio_rustls::server::TlsStream<TcpStr
     let acceptor = tls_acceptor(&self_signed());
     let accept_all: ironrdp_tls::CertificateValidationCallback = Arc::new(|_, _, _| true);
     let (tls, server) = tokio::join!(
-        ironrdp_tls::upgrade_with_certificate_validation_callback(tcp.unwrap(), "localhost", accept_all),
+        ironrdp_tls::upgrade_with_certificate_validation_callback(Tcp::new(tcp.unwrap()), "localhost", accept_all),
         acceptor.accept(accepted.unwrap().0)
     );
     (UpgradedFramed::new(tls.unwrap().0), server.unwrap())
@@ -298,13 +321,26 @@ impl Played {
 
     /// Everything RAK sends until it is quiet or closes.
     pub async fn read_all(&mut self) -> Vec<Sent> {
+        self.read_until(|_| true).await
+    }
+
+    /// Everything RAK sends until it is quiet, but at least `count` messages.
+    pub async fn read(&mut self, count: usize) -> Vec<Sent> {
+        self.read_until(|sent| sent.len() >= count).await
+    }
+
+    /// Everything RAK sends until it is quiet and has sent what `enough` looks for. A message that
+    /// waits for the clipboard thread may come later than a moment of quiet.
+    pub async fn read_until(&mut self, enough: impl Fn(&[Sent]) -> bool) -> Vec<Sent> {
+        let start = Instant::now();
         let mut sent = Vec::new();
-        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), self.server.read_buf(&mut sent)).await {
-            if n == 0 {
-                break;
+        loop {
+            match tokio::time::timeout(Duration::from_millis(300), self.server.read_buf(&mut sent)).await {
+                Ok(Ok(1..)) => {}
+                Err(_) if start.elapsed() < PATIENCE && !enough(&read_messages(&sent)) => {}
+                _ => return read_messages(&sent),
             }
         }
-        read_messages(&sent)
     }
 
     /// Open the clipboard channel. RAK answers with a format list.
@@ -313,7 +349,7 @@ impl Played {
         self.send(&clip_message(&ClipboardPdu::Capabilities(caps))).await;
         self.send(&clip_message(&ClipboardPdu::MonitorReady)).await;
         self.send(&clip_message(&ClipboardPdu::FormatListResponse(FormatListResponse::Ok))).await;
-        self.read_all().await
+        self.read_until(|sent| sent.iter().any(|s| matches!(s, Sent::Offer(_)))).await
     }
 
     pub async fn request_text(&mut self) {
@@ -337,6 +373,12 @@ impl Played {
     }
 
     pub async fn reactivate(&mut self) {
+        self.demand_active().await;
+        self.font_map().await;
+    }
+
+    /// First half of a reactivation. RAK answers and then waits for [`Self::font_map`].
+    pub async fn demand_active(&mut self) {
         let bitmap = Bitmap {
             pref_bits_per_pix: 32,
             desktop_width: 80,
@@ -346,7 +388,16 @@ impl Played {
         };
         let pdu = DemandActive { source_descriptor: "RDP".into(), capability_sets: vec![CapabilitySet::Bitmap(bitmap)] };
         self.send(&share_control(ShareControlPdu::ServerDemandActive(ServerDemandActive { pdu }))).await;
+    }
+
+    pub async fn font_map(&mut self) {
         self.send(&share_data(ShareDataPdu::FontMap(FontPdu::default()))).await;
+    }
+
+    /// The server ends the connection because the user has signed out there.
+    pub async fn log_off(&mut self) {
+        let end = DisconnectProviderUltimatum::from_reason(DisconnectReason::UserRequested);
+        self.send(&encode_vec(&X224(McsMessage::DisconnectProviderUltimatum(end))).unwrap()).await;
     }
 
     pub fn close(&self) {

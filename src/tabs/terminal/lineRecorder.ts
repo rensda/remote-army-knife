@@ -1,4 +1,5 @@
-import type { IDisposable, IMarker, Terminal } from "@xterm/xterm";
+import type { IBuffer, IDisposable, IMarker, Terminal } from "@xterm/xterm";
+import type { LogLine } from "../../types";
 
 interface Options {
   /** "hh:mm:ss" for the full-screen marker. */
@@ -19,6 +20,57 @@ const clock = () => {
 const ALT_MODES = [47, 1047, 1049];
 
 /**
+ * Rows for this many characters go with a line on each side of it, a started one in full. A
+ * password with more than that on one side of a cut is not masked whole.
+ */
+const CONTEXT = 1024;
+
+const rowText = (b: IBuffer, y: number) => b.getLine(y)?.translateToString(true) ?? "";
+
+/**
+ * Whether the text of row `y` goes on in the next one: xterm wrapped it there, or the row is full.
+ * A line feed into a wrapped line ends the wrapping, and a full-screen program wraps on its own.
+ */
+function goesOn(b: IBuffer, y: number): boolean {
+  if (y < 0 || y + 1 >= b.length) return false;
+  if (b.getLine(y + 1)?.isWrapped) return true;
+  const row = b.getLine(y);
+  const last = row?.getCell(row.length - 1);
+  // The second cell of a wide character has no text, and no width either.
+  return last !== undefined && (last.getChars() !== "" || last.getWidth() === 0);
+}
+
+/** What stands around a line: the rows from `y` on, up or down, as far as the text goes on. Whole rows: no character is cut. */
+function around(b: IBuffer, y: number, step: -1 | 1): string {
+  let text = "";
+  // By cells: a server can blank thousands of wrapped rows, and each line feed would go through them.
+  for (let cells = 0; cells < CONTEXT && goesOn(b, step < 0 ? y : y - 1); y += step) {
+    text = step < 0 ? rowText(b, y) + text : text + rowText(b, y);
+    cells += b.getLine(y)?.length ?? CONTEXT;
+  }
+  return text;
+}
+
+/** Rows `from..=to` as logical lines (wrapped rows joined). */
+function linesOf(b: IBuffer, from: number, to: number): LogLine[] {
+  const lines: LogLine[] = [];
+  for (let y = from; y <= to; y++) {
+    const first = y;
+    let text = rowText(b, y);
+    while (y < to && b.getLine(y + 1)?.isWrapped) text += rowText(b, ++y);
+    const [before, after] = text.trim() ? [around(b, first - 1, -1), around(b, y + 1, 1)] : ["", ""];
+    lines.push(before || after ? { before, text, after } : text);
+  }
+  return lines;
+}
+
+/** Characters kept for a recording whose file is not open yet. */
+export const MAX_WAITING = 10_000_000;
+
+export const logSize = (lines: LogLine[]) =>
+  lines.reduce((n, l) => n + (typeof l === "string" ? l.length : l.before.length + l.text.length + l.after.length), 0);
+
+/**
  * Turns the terminal screen into the lines of a readable log (design 5.3):
  * - a line is taken when the cursor leaves it, as it then stands on the screen (after
  *   backspaces and overwrites); soft-wrapped rows are joined;
@@ -29,7 +81,9 @@ const ALT_MODES = [47, 1047, 1049];
  */
 export class LineRecorder {
   private mark: IMarker | undefined;
-  private pending: string[] = [];
+  /** The last row above the screen when a line was logged: it is in the log and cannot change any more. */
+  private logged: IMarker | undefined;
+  private pending: LogLine[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
   private readonly subs: IDisposable[];
@@ -39,7 +93,7 @@ export class LineRecorder {
 
   constructor(
     private readonly term: Terminal,
-    private readonly sink: (lines: string[]) => void,
+    private readonly sink: (lines: LogLine[]) => void,
     opts: Options = {},
   ) {
     this.now = opts.now ?? clock;
@@ -78,18 +132,15 @@ export class LineRecorder {
   }
 
   /** Rows `from..=to` of the normal buffer as logical lines (wrapped rows joined). */
-  private rows(from: number, to: number): string[] {
+  private rows(from: number, to: number): LogLine[] {
     const b = this.term.buffer.normal;
-    // never start inside a wrapped continuation row
-    while (from > 0 && b.getLine(from)?.isWrapped) from--;
-    const lines: string[] = [];
-    for (let y = from; y <= to; y++) {
-      const row = b.getLine(y);
-      const text = row?.translateToString(true) ?? "";
-      if (row?.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
-      else lines.push(text);
-    }
-    return lines;
+    // Never start inside a wrapped continuation row. What is logged above the screen stays out: a
+    // server that moves the cursor inside a very long line would have all of it logged each time.
+    // (A higher window brings such rows back on the screen, where they can change.)
+    const logged = this.logged?.line ?? -1;
+    const top = logged < b.baseY ? logged + 1 : 0;
+    while (from > top && b.getLine(from)?.isWrapped) from--;
+    return linesOf(b, from, to);
   }
 
   /** Log the finished lines up to row `last`, then mark the cursor's line. */
@@ -101,22 +152,20 @@ export class LineRecorder {
     const start = marked < 0 || marked > last ? last : marked;
     this.emit(this.rows(start, last));
     this.reanchor();
+    this.logged?.dispose();
+    const b = this.term.buffer.normal;
+    this.logged = b.baseY > 0 ? this.term.registerMarker(-b.cursorY - 1) : undefined;
   }
 
   private snapshot() {
     const b = this.term.buffer.active;
-    const rows: string[] = [];
-    for (let y = 0; y < b.length; y++) {
-      const row = b.getLine(y);
-      const text = row?.translateToString(true) ?? "";
-      if (row?.isWrapped && rows.length > 0) rows[rows.length - 1] += text;
-      else rows.push(text);
-    }
-    while (rows.length > 0 && rows[rows.length - 1].trim() === "") rows.pop();
+    const rows = linesOf(b, 0, b.length - 1);
+    const blank = (line: LogLine) => typeof line === "string" && line.trim() === "";
+    while (rows.length > 0 && blank(rows[rows.length - 1])) rows.pop();
     this.emit([`[full-screen view ${this.now()}]`, ...rows, "[end of full-screen view]"]);
   }
 
-  private emit(lines: string[]) {
+  private emit(lines: LogLine[]) {
     if (this.stopped || lines.length === 0) return;
     this.pending.push(...lines);
     if (this.pending.length >= this.batchLines) this.flush();
@@ -148,6 +197,7 @@ export class LineRecorder {
     this.flush();
     this.stopped = true;
     this.mark?.dispose();
+    this.logged?.dispose();
     this.subs.forEach((s) => s.dispose());
   }
 }

@@ -152,6 +152,12 @@ export interface LogTarget {
   user: string | null;
 }
 
+/**
+ * A line of a recording. One that is cut out of a longer text comes with what stands around it
+ * there: not written, but a stored password that goes over the cut is masked.
+ */
+export type LogLine = string | { before: string; text: string; after: string };
+
 export const DEFAULT_OPTIONS: SessionOptions = {
   legacyAlgorithms: false,
   fontSize: 14,
@@ -263,6 +269,13 @@ export interface SessionInput {
   baseModifiedMs?: number | null;
   /** Save even though it was changed elsewhere (after asking). */
   overwrite?: boolean;
+  /**
+   * The session as the editor got it when it opened, unchanged; null: a new one. The core tells by
+   * it what the user set in the form: only that target and recording folder count as confirmed.
+   */
+  shown?: SessionDetail | null;
+  /** Where the SSH session picked as VNC tunnel logged in when it was picked: as the list showed it. */
+  pickedJump?: TargetDto["tunnelTarget"];
 }
 
 // ----- shared vault (src-tauri/src/dto.rs, rm-vault merge.rs) ------------------------------

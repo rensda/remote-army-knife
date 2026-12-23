@@ -1,9 +1,16 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Modal from "../components/Modal";
 import PromptLayer from "./PromptLayer";
-import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
+import { api } from "../api";
+import { useSshPrompts, type CredentialsEvent, type HostKeyChangedEvent } from "../stores/sshPrompts";
+import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
+
+vi.mock("../api", async (orig) => {
+  const real = await orig<typeof import("../api")>();
+  return { ...real, api: { ...real.api, sessionTrustKey: vi.fn() } };
+});
 
 const tab = (protocol: Tab["protocol"]): Tab => ({ id: "t1", sessionId: "s1", protocol, title: "x", state: "disconnected" });
 
@@ -30,7 +37,19 @@ test.each(["ssh", "sftp"] as const)("%s tab: the colleague's key can be trusted"
   expect(screen.getByRole("button", { name: "Trust" })).toBeInTheDocument();
 });
 
-test("vnc tab (the tunnel's key): named, but never trusted from here", () => {
+test("vnc tab: the tunnel's key can be trusted, for the session the tunnel uses", async () => {
+  vi.mocked(api.sessionTrustKey).mockResolvedValue(true);
+  const [event] = useSshPrompts.getState().forTab("t1") as HostKeyChangedEvent[];
+  useSshPrompts.setState({ byTab: { t1: [{ ...event, tunnelSessionId: "ssh-1" }] } });
+  const reconnect = vi.spyOn(tabCommands, "send");
+  render(<PromptLayer tab={tab("vnc")} locked={false} />);
+  await userEvent.click(screen.getByRole("button", { name: "Trust" }));
+  expect(api.sessionTrustKey).toHaveBeenCalledWith("ssh-1", "SHA256:new");
+  await waitFor(() => expect(reconnect).toHaveBeenCalledWith("t1", "reconnect"));
+  expect(useSshPrompts.getState().forTab("t1")).toEqual([]);
+});
+
+test("vnc tab without a tunnel session: named, but never trusted from here", () => {
   render(<PromptLayer tab={tab("vnc")} locked={false} />);
   expect(screen.getByText("Changed in the vault by kollege@pc2.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Trust" })).not.toBeInTheDocument();

@@ -16,7 +16,8 @@ use tokio::sync::oneshot;
 
 use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::{ls, path};
-use crate::ssh::client::ClientHandler;
+use crate::ssh::client::{ClientHandler, Established};
+use crate::ssh::link::Released;
 
 /// Buffer between the caller and the channel task.
 const PIPE: usize = 256 * 1024;
@@ -136,22 +137,39 @@ impl ChanIn {
     }
 }
 
-type Out = ChannelWriteHalf<Msg>;
+/// Writing side of an exec channel.
+struct ChanOut {
+    write: ChannelWriteHalf<Msg>,
+    released: Released,
+}
+
+impl ChanOut {
+    /// Waits for the server's permission to send, but not longer than the connection lasts.
+    async fn data(&self, bytes: &[u8]) -> Result<(), FsError> {
+        let mut released = self.released.clone();
+        tokio::select! {
+            sent = self.write.data(bytes) => sent.map_err(ssh_err),
+            _ = released.over() => Err(ssh_err(russh::Error::Disconnect)),
+        }
+    }
+}
 
 pub struct ScpFs {
     handle: Arc<Handle<ClientHandler>>,
+    released: Released,
 }
 
 impl ScpFs {
-    pub fn new(handle: Arc<Handle<ClientHandler>>) -> ScpFs {
-        ScpFs { handle }
+    pub fn new(est: &Established) -> ScpFs {
+        ScpFs { handle: est.handle.clone(), released: est.hold.released() }
     }
 
-    async fn open(&self, cmd: &str) -> Result<(ChanIn, Out), FsError> {
+    async fn open(&self, cmd: &str) -> Result<(ChanIn, ChanOut), FsError> {
         let ch = self.handle.channel_open_session().await.map_err(ssh_err)?;
         ch.exec(true, cmd).await.map_err(ssh_err)?;
         let (read, write) = ch.split();
-        Ok((ChanIn { read, buf: VecDeque::new(), stderr: Vec::new(), status: None }, write))
+        let out = ChanOut { write, released: self.released.clone() };
+        Ok((ChanIn { read, buf: VecDeque::new(), stderr: Vec::new(), status: None }, out))
     }
 
     /// Run a command to completion; stdout on exit status 0, else the mapped error. More
@@ -160,7 +178,7 @@ impl ScpFs {
         let (mut input, out) = self.open(cmd).await?;
         while input.fill().await {
             if input.buf.len() > MAX_LIST_BYTES {
-                let _ = out.close().await;
+                let _ = out.write.close().await;
                 return Err(FsError::TooMany);
             }
         }
@@ -274,14 +292,14 @@ impl RemoteFs for ScpFs {
 
     async fn open_read(&self, p: &str) -> Result<Reader, FsError> {
         let (mut input, out) = self.open(&format!("scp -f {}", scp_path(p)?)).await?;
-        out.data(&[0u8][..]).await.map_err(ssh_err)?;
+        out.data(&[0u8]).await?;
         let size = match input.byte().await {
             Some(b'C') => parse_c_header(&format!("C{}", input.line().await?))?.0,
             Some(1) | Some(2) => return Err(map_failure(&input.line().await.unwrap_or_default())),
             Some(_) => return Err(protocol_error()),
             None => return Err(map_failure(&input.stderr_text())),
         };
-        out.data(&[0u8][..]).await.map_err(ssh_err)?;
+        out.data(&[0u8]).await?;
 
         let (caller, mut pipe) = tokio::io::duplex(PIPE);
         let (tx, rx) = oneshot::channel();
@@ -298,12 +316,14 @@ impl RemoteFs for ScpFs {
                     left -= n as u64;
                 }
                 input.ack().await.map_err(io_err)?;
-                out.data(&[0u8][..]).await.map_err(|e| io::Error::other(e.to_string()))?;
+                out.data(&[0u8]).await.map_err(io_err)?;
                 Ok(())
             }
             .await;
-            let _ = out.eof().await;
-            let _ = out.close().await;
+            // russh does nothing else while a message waits for room in here.
+            drop(input);
+            let _ = out.write.eof().await;
+            let _ = out.write.close().await;
             let _ = tx.send(r);
             drop(pipe);
         });
@@ -317,7 +337,7 @@ impl RemoteFs for ScpFs {
         }
         let (mut input, out) = self.open(&format!("scp -t {}", scp_path(&path::parent(p))?)).await?;
         input.ack().await?;
-        out.data(format!("C0644 {size} {name}\n").as_bytes()).await.map_err(ssh_err)?;
+        out.data(format!("C0644 {size} {name}\n").as_bytes()).await?;
         input.ack().await?;
 
         let (caller, mut pipe) = tokio::io::duplex(PIPE);
@@ -335,18 +355,20 @@ impl RemoteFs for ScpFs {
                     if sent > size {
                         return Err(io::Error::new(io::ErrorKind::InvalidInput, "scp: more data than announced"));
                     }
-                    out.data(&buf[..n]).await.map_err(|e| io::Error::other(e.to_string()))?;
+                    out.data(&buf[..n]).await.map_err(io_err)?;
                 }
                 if sent != size {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "scp: size mismatch"));
                 }
-                out.data(&[0u8][..]).await.map_err(|e| io::Error::other(e.to_string()))?;
+                out.data(&[0u8]).await.map_err(io_err)?;
                 input.ack().await.map_err(io_err)?;
                 Ok(())
             }
             .await;
-            let _ = out.eof().await;
-            let _ = out.close().await;
+            // russh does nothing else while a message waits for room in here.
+            drop(input);
+            let _ = out.write.eof().await;
+            let _ = out.write.close().await;
             let _ = tx.send(r);
         });
         Ok(Box::new(ScpWriter { pipe: caller, done: Some(rx) }))

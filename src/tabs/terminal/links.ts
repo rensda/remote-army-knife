@@ -26,6 +26,8 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
  * such a link is sent as "terminal_osc8" and the core asks first.
  * The colours are read from the theme. Once the server changes the terminal's own colours (OSC 4,
  * 10, 11), the theme no longer says what is on screen, so from then on every plain link asks.
+ * All this is about the moment of the click; what the user aimed at was on screen before it, so
+ * the lines of the link must also have stood still for a while (`steadyRows`).
  *
  * The addon gives `activate` no range. xterm activates only the link under the mouse, and it
  * always calls `hover` (with the range) when that link becomes the current one and `leave` when
@@ -33,7 +35,7 @@ export type TerminalLinkKind = "terminal" | "terminal_osc8";
  * link counts as hidden (asks first).
  */
 export function plainLinksAddon(
-  term: TerminalView & Pick<Terminal, "parser">,
+  term: TerminalView & Pick<Terminal, "parser" | "onRender">,
   open: (kind: TerminalLinkKind, uri: string) => void,
   mac = isMac(),
 ): WebLinksAddon {
@@ -47,10 +49,11 @@ export function plainLinksAddon(
     });
   watch(4, (parts) => parts.some((p, i) => i % 2 === 1 && p !== "?")); // index;colour;index;colour…
   for (const id of [10, 11]) watch(id, (parts) => parts.some((p) => p !== "?"));
+  const steady = steadyRows(term);
   return new WebLinksAddon(
     (event, uri) => {
       const range = hovered?.text === uri ? hovered.range : undefined;
-      const ask = recoloured || linkHasHiddenText(term.buffer.active, range, uri, term.options) || linkMisleads(term, range, uri);
+      const ask = recoloured || linkHasHiddenText(term.buffer.active, range, uri, term.options) || linkMisleads(term, range, uri, steady);
       activateLink(event, uri, (u) => open(ask ? "terminal_osc8" : "terminal", u), mac);
     },
     {
@@ -67,6 +70,60 @@ export function plainLinksAddon(
 /** The parts of the terminal the checks at a click read. */
 type TerminalView = Pick<Terminal, "buffer" | "options" | "modes" | "cols" | "rows" | "element">;
 
+/** The rows of a link must have looked the same for this long before the press. */
+const STEADY_MS = 1000;
+
+/**
+ * Tells whether a row of the screen (from 0) looked the same at the last press of a mouse button,
+ * and for `STEADY_MS` before it, as it does now. The server can swap the text under the mouse just
+ * before the click: the user aims at one link and opens the other. What counts is what xterm has
+ * drawn, not when the mouse came: a link that stood there already opens however quick the click.
+ */
+function steadyRows(term: TerminalView & Pick<Terminal, "onRender">): (y: number) => boolean {
+  const rows: { look: string; since: number }[] = [];
+  let pressed = -Infinity;
+  let element: HTMLElement | undefined;
+  term.onRender(({ start, end }) => {
+    // Only an open terminal has one, and the addons are loaded before that.
+    if (!element) (element = term.element)?.addEventListener("mousedown", (e) => (pressed = pressTime(e)), true);
+    for (let y = start; y <= end; y++) {
+      const look = rowLook(term, y);
+      if (look !== rows[y]?.look) rows[y] = { look, since: performance.now() };
+    }
+  });
+  return (y) => rows[y]?.look === rowLook(term, y) && pressed - rows[y].since >= STEADY_MS;
+}
+
+/**
+ * When the button went down, not when RAK hears of it: output that keeps the page busy right after
+ * the swap would make up the time. The time comes from the system's clock. One before the page was
+ * loaded is wrong (on X11 it starts again after 49 days), then the time of the handler has to do.
+ */
+function pressTime({ timeStamp }: MouseEvent): number {
+  const now = performance.now();
+  return timeStamp > 0 ? Math.min(timeStamp, now) : now;
+}
+
+/** All that makes a row of the screen look as it does, to compare: text, colours, cursor, line break. */
+function rowLook(term: TerminalView, y: number): string {
+  const buffer = term.buffer.active;
+  const line = buffer.getLine(buffer.viewportY + y);
+  if (!line) return "";
+  let look = `${line.isWrapped} ${buffer.viewportY + y === buffer.baseY + buffer.cursorY ? buffer.cursorX : ""}`;
+  let fg, bg, style: number | undefined;
+  let cell: IBufferCell | undefined;
+  for (let x = 0; x < line.length; x++) {
+    cell = line.getCell(x, cell)!;
+    const f = cell.getFgColorMode() | cell.getFgColor();
+    const b = cell.getBgColorMode() | cell.getBgColor();
+    const s = (cell.isInvisible() && 1) | (cell.isInverse() && 2) | (cell.isBold() && 4) | (cell.isDim() && 8);
+    // Text has no escape character in it, so none can pass for a change of style.
+    if (f !== fg || b !== bg || s !== style) look += `\x1b${(fg = f)},${(bg = b)},${(style = s)};`;
+    look += cell.getChars() || " ";
+  }
+  return look;
+}
+
 /** Characters that change the reading order of the text after them. */
 const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
@@ -76,8 +133,11 @@ const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
  * - The screen is held back (synchronized output): it still shows an older line.
  * - Characters outside printable ASCII: some draw nothing (the rest looks like a second link),
  *   some look like others. A second address inside, also with one slash or none: at the start of
- *   a wrapped line it reads like a link of its own.
+ *   a wrapped line it reads like a link of its own. There a host alone does too (`startsLikeHost`).
+ * - The line break is in the host, and the line before it ends like a whole one (`HOST_ENDS`).
  * - A row of the link is scrolled out of view.
+ * - A row of the link changed just before the press or since (`steadyRows`), or the row after it
+ *   if that decides whether the link seems to go on.
  * - The cursor stands on a character: in the colour of the background it hides it.
  * - A bidi control before the link. It has to be looked for in the text: once the mouse is over
  *   the link, xterm draws the link on its own and the control no longer reaches it.
@@ -85,7 +145,7 @@ const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
  *   after a hard line break: together they read like one longer address.
  * - The link is not drawn in its own cells, or other text can cover it (`drawnInPlace`).
  */
-function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: string): boolean {
+function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: string, steady: (y: number) => boolean): boolean {
   if (!range || term.modes.synchronizedOutputMode) return true;
   // The core has this rule too (links.rs).
   if (!/^[!-~]+$/.test(uri) || /.https?:|:\/\/.*:\/\//i.test(uri)) return true;
@@ -93,6 +153,12 @@ function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: 
   const { start, end } = range;
   const last = lastRow(range);
   if (start.y <= buffer.viewportY || last > buffer.viewportY + term.rows) return true;
+  // All of it is ASCII, so each character has a cell. A row that starts with the real host is fine.
+  const host = uri.indexOf("://") + 3;
+  const hostEnd = host + uri.slice(host).search(/[:/?#]|$/);
+  for (let i = term.cols - start.x + 1; i < uri.length; i += term.cols) {
+    if (i > host && (startsLikeHost(uri.slice(i)) || (i < hostEnd && HOST_ENDS.test(uri.slice(host, i))))) return true;
+  }
   const at = (x: number, y: number) => y * term.cols + x;
   // After text up to the last column the cursor waits on that column.
   const cursor = at(Math.min(buffer.cursorX, term.cols - 1) + 1, buffer.baseY + buffer.cursorY + 1);
@@ -106,8 +172,32 @@ function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: 
   let after = end.x || term.cols;
   while (after < term.cols && text(after, last).trim()) after++;
   const next = text(0, last + 1) + text(1, last + 1);
-  if (after >= term.cols - MAX_FREE && !buffer.getLine(last)?.isWrapped && next.trim()) return true;
+  const full = after >= term.cols - MAX_FREE;
+  if (full && !buffer.getLine(last)?.isWrapped && next.trim()) return true;
+  const until = Math.min(full ? last + 1 : last, buffer.viewportY + term.rows);
+  for (let y = start.y; y <= until; y++) if (!steady(y - 1 - buffer.viewportY)) return true;
   return !drawnInPlace(term, range);
+}
+
+/**
+ * A host name or IPv4 address at the start of `text`, maybe after a slash or the like, with a path,
+ * a port or nothing after it; a name without a dot only with a port (`localhost:8080`). Encoded
+ * ones (`login.example%2F`) and values in the middle of a query (`client.example&scope=`,
+ * `user.email+openid`) do not read like an address, and sign-in links are full of them.
+ */
+const HOST_START =
+  /^[^a-z\d]*((?:[a-z\d-]{1,63}\.)+[a-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3}|[a-z][a-z\d-]{0,62}(?=:\d{2,5}(?:[/?#]|$)))\.?(?![\w.&%+-])/i;
+/** Such a name without a path or port behind it is more likely a file. */
+const FILE_NAME =
+  /\.(?:[sx]?html?|md|rst|txt|pdf|csv|log|json|xml|xsd|ya?ml|toml|css|svg|png|jpe?g|gif|ico|[cm]?js|ts|php|aspx?|jsp|cgi|py|rs|go|cpp|hpp|java|sh|git|diff|patch|zip|t?gz|xz|exe|msi|dmg|deb|rpm|iso)$/i;
+
+/** The part of a host before a line break that can be read as all of it: `bank.com|munity`, `10.0.0.1|23`. */
+const HOST_ENDS = /\.(?:[a-z]{2,}|\d+)$/i;
+
+/** True if a row of a wrapped link that starts with `text` reads like the address of another host. */
+function startsLikeHost(text: string): boolean {
+  const host = HOST_START.exec(text);
+  return !!host && (/[/:]/.test(text.charAt(host[0].length)) || !FILE_NAME.test(host[1]));
 }
 
 /** A row with at most this many free columns at its end still looks full. */

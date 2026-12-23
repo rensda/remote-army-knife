@@ -7,7 +7,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::client::{CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi};
+use super::client::{
+    ConnectionInfo, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
+};
 use crate::commands::{save_in_background, AppState};
 use crate::hostkeys::{ask_trust_in_core, first_key_question};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
@@ -74,6 +76,19 @@ pub struct TauriSshUi {
     /// A question went unanswered for [`PROMPT_TIMEOUT`]: the resulting "cancelled" is
     /// reported as `ssh.prompt_timeout`.
     pub timed_out: std::sync::atomic::AtomicBool,
+}
+
+/// Output for the terminal. Empty output is not sent, that would be [`send_end`].
+pub fn send_output(data: &Channel<InvokeResponseBody>, utf8: Vec<u8>) {
+    if !utf8.is_empty() {
+        let _ = data.send(InvokeResponseBody::Raw(utf8));
+    }
+}
+
+/// The end of the output, an empty message: a recording stops there. The `Closed` event does not
+/// tell it, because Tauri keeps the order only within a channel, and larger output takes longer.
+pub fn send_end(data: &Channel<InvokeResponseBody>) {
+    let _ = data.send(InvokeResponseBody::Raw(Vec::new()));
 }
 
 /// The error code for the UI; a cancel caused by an unanswered question says so.
@@ -162,13 +177,20 @@ impl SshUi for TauriSshUi {
         }
     }
 
+    fn connected(&self, info: ConnectionInfo) {
+        self.send(SshEvent::Connected { legacy: info.legacy, mode: None });
+    }
+
     fn output(&self, utf8: Vec<u8>) {
         if let Some(d) = &self.data {
-            let _ = d.send(InvokeResponseBody::Raw(utf8));
+            send_output(d, utf8);
         }
     }
 
     fn closed(&self, reason: DisconnectReason) {
+        if let Some(d) = &self.data {
+            send_end(d);
+        }
         let (reason, exit_status, message) = match reason {
             DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
             DisconnectReason::Network(m) => ("network", None, Some(m)),

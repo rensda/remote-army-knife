@@ -12,7 +12,7 @@ vi.mock("../api", async (orig) => {
     ...real,
     api: {
       ...real.api,
-      sessionGet: vi.fn(),
+      sessionGet: vi.fn(async (): Promise<SessionDetail> => Promise.reject(new Error("no session given"))),
       sessionSave: vi.fn(async () => "new-id"),
       revealSecret: vi.fn(async () => "s3cret"),
       copySecret: vi.fn(async () => {}),
@@ -23,7 +23,7 @@ vi.mock("../api", async (orig) => {
       ]),
       serialListPorts: vi.fn(async () => []),
       serialGetPort: vi.fn(async () => null),
-      serialSetPort: vi.fn(async () => {}),
+      serialSetPort: vi.fn(async () => true),
     },
   };
 });
@@ -65,6 +65,15 @@ test("changed_elsewhere_asks_then_overwrites", async () => {
   expect(api.sessionSave).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "s1", baseModifiedMs: 1000, overwrite: false }));
   expect(api.sessionSave).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "s1", baseModifiedMs: 1000, overwrite: true }));
   expect(onClose).toHaveBeenCalled();
+});
+
+test("a save says what the editor showed when it opened, whatever was typed", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(detail);
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(await screen.findByDisplayValue("web01.example"), ".net");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(expect.objectContaining({ host: "web01.example.net", shown: detail }));
 });
 
 test("a_change_the_core_keeps_closes_the_editor_without_resending", async () => {
@@ -279,6 +288,19 @@ test("tunnel_picker_shows_where_each_ssh_session_logs_in", async () => {
     .getAllByRole("option")
     .map((o) => o.textContent);
   expect(names.slice(1)).toEqual(["unraid-ssh (root@192.168.1.17:22)", "jump (CORP\\admin@10.0.0.5:2222)", "ab (evil.example:2222)"]);
+});
+
+test("a save says where the tunnel logged in when it was picked", async () => {
+  const user = await vncAdvanced();
+  await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
+  // A colleague points it elsewhere before the save; the list shows that now.
+  act(() => useVault.setState({ tree: { folders: [], sessions: [{ ...sessions[0], host: "evil.example" }] } as never }));
+  await user.click(screen.getByLabelText("View only"));
+  expect(screen.getByLabelText("SSH tunnel")).toHaveTextContent("evil.example");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ pickedJump: { host: "192.168.1.17", port: 22, username: "root" } }),
+  );
 });
 
 test("vnc_options_are_saved", async () => {
@@ -602,6 +624,78 @@ test("a failed port write keeps the editor open, and saving again only retries t
   expect(api.sessionSave).toHaveBeenCalledTimes(1);
   expect(api.serialSetPort).toHaveBeenCalledTimes(2);
   expect(onClose).toHaveBeenCalled();
+});
+
+test("a port declined in the core's question keeps the editor open without an error", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([
+    { name: "COM3", label: null },
+    { name: "COM4", label: null },
+  ]);
+  vi.mocked(api.serialSetPort).mockResolvedValueOnce(false);
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await screen.findByRole("option", { name: "COM3" });
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM4");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledTimes(1);
+  expect(api.serialSetPort).toHaveBeenLastCalledWith(expect.anything(), "COM4");
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("a further change after a declined port is saved too", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([
+    { name: "COM3", label: null },
+    { name: "COM4", label: null },
+  ]);
+  vi.mocked(api.serialSetPort).mockResolvedValueOnce(false);
+  vi.mocked(api.sessionGet).mockResolvedValueOnce({ ...serialDetail, modifiedMs: 77 });
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={onClose} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await screen.findByRole("option", { name: "COM3" });
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(onClose).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Name"), " 2");
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM4");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledTimes(2);
+  // Based on what was just saved: not a change from elsewhere.
+  expect(api.sessionSave).toHaveBeenLastCalledWith(expect.objectContaining({ name: "console 2", baseModifiedMs: 77 }));
+  const [first, second] = vi.mocked(api.sessionSave).mock.calls.map(([i]) => i.id);
+  expect(second).toBe(first);
+  expect(onClose).toHaveBeenCalled();
+});
+
+test("a colleague's change while the core asks about the port is not taken for the own save", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([{ name: "COM3", label: null }]);
+  let modifiedMs = 77;
+  vi.mocked(api.sessionGet).mockImplementationOnce(async () => ({ ...serialDetail, modifiedMs }));
+  // The question stays open for a while: the colleague saves, then the user says no.
+  vi.mocked(api.serialSetPort).mockImplementationOnce(async () => {
+    modifiedMs = 99;
+    return false;
+  });
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await screen.findByRole("option", { name: "COM3" });
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.type(screen.getByLabelText("Name"), " 2");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  // The core compares it with 99 and asks before it saves over the colleague's change.
+  expect(api.sessionSave).toHaveBeenLastCalledWith(expect.objectContaining({ name: "console 2", baseModifiedMs: 77, overwrite: false }));
 });
 
 const VM = "0a1b2c3d-0000-4000-8000-000000000001";

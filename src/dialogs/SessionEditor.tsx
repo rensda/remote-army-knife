@@ -15,8 +15,10 @@ import {
   type Protocol,
   type SecretField,
   type SerialLine,
+  type SessionDetail,
   type SessionOptions,
   type SessionSummary,
+  type TargetDto,
 } from "../types";
 import CredentialsDialog from "./CredentialsDialog";
 
@@ -95,6 +97,10 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
   /** `modifiedMs` of the session as it was opened: a colleague's change since is asked about. */
   const [baseModifiedMs, setBaseModifiedMs] = useState<number | null>(null);
+  /** The session as it was opened: the core tells by it what was set in the form. */
+  const [shown, setShown] = useState<SessionDetail | null>(null);
+  /** Where the SSH session picked as tunnel logged in then: a colleague may move it before the save. */
+  const [pickedJump, setPickedJump] = useState<TargetDto["tunnelTarget"]>(null);
   /** Changed elsewhere since it was opened: who, while the question is open. */
   const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null } | null>(null);
   /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
@@ -104,8 +110,11 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [port, setPort] = useState("");
   /** The port as stored on this PC: only a change is written. */
   const [storedPort, setStoredPort] = useState("");
-  /** The session is saved but writing this PC's port failed: saving again only retries the port. */
-  const [savedId, setSavedId] = useState<string | null>(null);
+  /**
+   * The session is saved but this PC's port is not (failed or declined): saving again only
+   * retries the port, unless the form was changed since.
+   */
+  const [saved, setSaved] = useState<{ id: string; form: FormState } | null>(null);
 
   const loadCredentials = () =>
     api
@@ -123,6 +132,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       .then((d) => {
         setForm(fromDetail(d));
         setBaseModifiedMs(d.modifiedMs);
+        setShown(d);
         setStored({ password: d.hasPassword, privateKey: d.hasPrivateKey, passphrase: d.hasPassphrase });
         if (d.protocol === "serial") {
           api
@@ -165,14 +175,16 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const line = serialOptions(form.options);
   const setLine = <K extends keyof SerialLine>(k: K, v: SerialLine[K]) => setOpt("serial", { ...line, [k]: v });
   const sshSessions = useVault.getState().tree.sessions.filter((s) => s.protocol === "ssh");
+  /** Where an SSH session logs in. A central entry's user name goes before the session's own. */
+  const jumpTarget = (s: SessionSummary) => {
+    const entry = s.authKind === "credential" ? credentials.find((c) => c.id === s.credentialId) : undefined;
+    return { host: s.host, port: s.port, username: entry?.username || s.username || undefined };
+  };
   /**
    * An SSH session in the tunnel list, with where it logs in: a colleague may have pointed it
-   * elsewhere under the same name. A central entry's user name goes before the session's own.
+   * elsewhere under the same name.
    */
-  const jumpLabel = (s: SessionSummary) => {
-    const entry = s.authKind === "credential" ? credentials.find((c) => c.id === s.credentialId) : undefined;
-    return `${dialogText(s.name)} (${addressText({ ...s, username: entry?.username || s.username })})`;
-  };
+  const jumpLabel = (s: SessionSummary) => `${dialogText(s.name)} (${addressText({ ...s, ...jumpTarget(s) })})`;
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
@@ -190,16 +202,27 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     }
     setSaving(true);
     try {
-      // After a failed port write the session is already saved: saving it again would
-      // look like a change from elsewhere (its modifiedMs moved on).
+      // After a failed or declined port the session is already saved as it is here.
+      const before = saved?.form === form ? saved : null;
       const id =
-        savedId ?? (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite })));
+        before?.id ??
+        (await useVault
+          .getState()
+          .mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite, shown, pickedJump })));
       // This PC's port goes to its settings, never into the vault, once the session exists.
       if (serial && port !== storedPort) {
+        // Should the port not be written, the editor stays open, and a further change builds on
+        // what was just saved. Asked for now: the core's question about the port can stay open
+        // for long, and what a colleague saves meanwhile is a change from elsewhere.
+        if (!before) {
+          setSaved({ id, form });
+          const now = await api.sessionGet(id).catch(() => null);
+          if (now) setBaseModifiedMs(now.modifiedMs);
+        }
         try {
-          await api.serialSetPort(id, port);
+          // Declined in the core's question: another port can be picked here.
+          if (!(await api.serialSetPort(id, port))) return;
         } catch (err) {
-          setSavedId(id);
           setError(err instanceof ApiError ? err.code : "unknown");
           return;
         }
@@ -586,7 +609,11 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
               <select
                 aria-label={t("editor.vnc_tunnel")}
                 value={vnc.tunnel ?? ""}
-                onChange={(e) => setOpt("vncTunnel", e.target.value || null)}
+                onChange={(e) => {
+                  const jump = sshSessions.find((s) => s.id === e.target.value);
+                  setPickedJump(jump ? jumpTarget(jump) : null);
+                  setOpt("vncTunnel", e.target.value || null);
+                }}
               >
                 <option value="">{t("editor.vnc_no_tunnel")}</option>
                 {vnc.tunnel && !sshSessions.some((s) => s.id === vnc.tunnel) && (

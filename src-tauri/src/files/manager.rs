@@ -23,6 +23,8 @@ impl Closeable for FileSession {
     fn close(&self) {
         self.queue.shutdown();
         self.watcher.abort();
+        // The goodbye waits as long as the server does not read or stays in a key exchange.
+        self.conn.hold.release();
         let handle = self.conn.handle.clone();
         tauri::async_runtime::spawn(async move {
             let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;

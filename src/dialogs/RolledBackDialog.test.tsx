@@ -83,3 +83,11 @@ test("rolled_back_on_open_other_key_cannot_be_opened", async () => {
   await user.click(screen.getByRole("button", { name: "Forget the stored state of this file" }));
   expect(onForget).toHaveBeenCalledTimes(1);
 });
+
+// The background check of the file opens this dialog: the user can be typing in a terminal.
+test("an_enter_meant_for_something_else_writes_nothing_back", async () => {
+  render(<RolledBackDialog />);
+  expect(screen.getByRole("button", { name: "Decide later" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(api.vaultWriteBack).not.toHaveBeenCalled();
+});

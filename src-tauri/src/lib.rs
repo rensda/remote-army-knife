@@ -34,6 +34,7 @@ pub mod service;
 pub mod sessions_xml;
 pub mod settings;
 pub mod ssh;
+pub mod tcp;
 pub mod telnet;
 pub mod terminal_log;
 pub mod text;
@@ -433,6 +434,8 @@ pub fn run() {
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending_before_exit();
+            #[cfg(target_os = "linux")]
+            desktop::clipboard::hand_over();
         }
     });
 }
