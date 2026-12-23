@@ -80,7 +80,13 @@ jobs:
             echo "| Target | Result |"
             echo "|--------|--------|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for target in $(cargo "+$NIGHTLY" fuzz list); do
+          # Read first: a failing command inside `for ... in $(...)` would go unnoticed.
+          targets="$(cargo "+$NIGHTLY" fuzz list)"
+          if [ -z "$targets" ]; then
+            echo "no fuzz targets found" >&2
+            exit 1
+          fi
+          for target in $targets; do
             echo "::group::$target"
             if cargo "+$NIGHTLY" fuzz run "$target" -- -max_total_time="$seconds" -timeout=60 -rss_limit_mb=4096 -print_final_stats=1 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/$target.log" | tail -n 40; then
               echo "| \`$target\` | ok |" >> "$GITHUB_STEP_SUMMARY"
