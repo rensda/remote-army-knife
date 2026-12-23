@@ -40,11 +40,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # webkit2gtk and GTK: the fuzz crate links the app library, which builds Tauri for Linux.
-      - name: Install the Tauri Linux libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      # The fuzz crate links the app library, so it needs the same packages as the app itself
+      # (a separate list here lacked libudev, and the build failed).
+      - name: Install the system libraries
+        run: bash scripts/install-linux-deps.sh
       - name: Install the pinned nightly toolchain
         run: rustup toolchain install "$NIGHTLY" --profile minimal
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
