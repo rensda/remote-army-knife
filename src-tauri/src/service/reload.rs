@@ -560,6 +560,7 @@ mod tests {
     /// Two PCs on the shared file; the file is put back below both marks.
     fn rolled_back_for_both(f: &mut Fixture, b: &mut VaultService, older: &[u8]) {
         let p = f.path();
+        next_file_time();
         fs::write(&p, older).unwrap();
         assert!(matches!(poll(b, &p), RefreshOutcome::RolledBack { .. }));
         assert!(matches!(poll(&mut f.svc, &p), RefreshOutcome::RolledBack { .. }));
@@ -696,6 +697,7 @@ mod tests {
             let mark = rm_vault::peek(&newer).unwrap().revision;
             let mut forged = fs::read(&p).unwrap();
             forged[127..135].copy_from_slice(&(if own_change { mark + 5 } else { mark }).to_le_bytes());
+            next_file_time();
             fs::write(&p, &forged).unwrap();
             for _ in 0..REFUSED_READS {
                 assert!(poll_reads(&mut b, &p), "own_change={own_change}");
@@ -718,6 +720,7 @@ mod tests {
         let p = f.path();
         let mut b = colleague(&f);
         waiting_after_a_rollback(&mut f, &mut b, true);
+        next_file_time();
         f.svc.vault_write_back().unwrap();
         // The backup cannot be written: `vault.io`.
         let bak = rm_vault::store::bak_path(&p);

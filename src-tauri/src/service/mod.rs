@@ -41,7 +41,7 @@ mod sessions;
 mod settings;
 mod targets;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 type Res<T> = Result<T, CommandError>;
 

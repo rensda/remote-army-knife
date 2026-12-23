@@ -133,6 +133,7 @@ fn notices(svc: &Mutex<VaultService>) -> (Vec<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::test_support::next_file_time;
     use rm_vault::KdfParams;
     use std::fs;
 
@@ -289,9 +290,11 @@ mod tests {
 
         fs::write(&path, &good).unwrap();
         assert!(reads(&f));
+        next_file_time();
         f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         assert!(!reads(&f), "taken over");
+        next_file_time();
         f.theirs.folder_save(None, None, "Neuer".into(), None, None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })), "the poll goes on as before");
     }
@@ -302,10 +305,12 @@ mod tests {
             let mut f = fixture();
             let mut seen = None;
             let path = vault_path(&f);
+            next_file_time();
             if put_back {
                 let older = fs::read(&path).unwrap();
                 f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
                 assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+                next_file_time();
                 fs::write(&path, &older).unwrap();
             } else {
                 f.theirs.vault_change_password("master", "neu").unwrap();
@@ -316,6 +321,7 @@ mod tests {
             }
             assert!(!reads(&f), "put_back={put_back}");
             // The user goes on, and the poll with the next change of the file.
+            next_file_time();
             if put_back {
                 f.mine.lock().unwrap().vault_write_back().unwrap();
             } else {
@@ -324,6 +330,7 @@ mod tests {
             assert_eq!(tick(&f.mine, &mut seen), None);
             assert!(!reads(&f), "the own state");
             f.theirs.vault_reload(if put_back { "master" } else { "neu" }).unwrap();
+            next_file_time();
             f.theirs.folder_save(None, None, "Neuer".into(), None, None).unwrap();
             assert!(reads(&f), "put_back={put_back}");
         }
@@ -340,6 +347,7 @@ mod tests {
             fs::write(&path, &older.0).unwrap();
             fs::File::options().write(true).open(&path).unwrap().set_modified(older.1).unwrap();
         };
+        next_file_time();
         f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         put_back();
@@ -378,6 +386,7 @@ mod tests {
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         let mark = rm_vault::peek(&fs::read(&path).unwrap()).unwrap().revision;
 
+        next_file_time();
         fs::write(&path, &older).unwrap();
         let file = rm_vault::peek(&older).unwrap().revision;
 
@@ -401,6 +410,7 @@ mod tests {
         let older = fs::read(&path).unwrap();
         f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        next_file_time();
         fs::write(&path, &older).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::RolledBack { .. })));
         let stamp = file_stamp(&path).unwrap();
