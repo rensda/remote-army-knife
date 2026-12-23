@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.4 – 2026-12-23
 
 ### Security
 
