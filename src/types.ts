@@ -152,6 +152,12 @@ export interface LogTarget {
   user: string | null;
 }
 
+/**
+ * A line of a recording. One that is cut out of a longer text comes with what stands around it
+ * there: not written, but a stored password that goes over the cut is masked.
+ */
+export type LogLine = string | { before: string; text: string; after: string };
+
 export const DEFAULT_OPTIONS: SessionOptions = {
   legacyAlgorithms: false,
   fontSize: 14,

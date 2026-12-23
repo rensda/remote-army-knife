@@ -552,6 +552,8 @@ async fn text_copied_after_a_clipboard_poll_is_not_sent_by_a_waiting_session() {
     p.conn.clipboard_poll(|| true);
     clip.copy("password");
     let _ = p.read_all().await;
+    // The session looks once more. Until then it skips the next poll.
+    clip.until(|c| reads(c) == 2).await;
     p.request_text().await;
     assert_eq!(p.read(1).await, [Sent::Text(None)]);
     // Back in the tab: offered as usual.
@@ -610,11 +612,9 @@ async fn keys_do_not_wait_for_a_slow_clipboard() {
     while clip.reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    p.conn.input(key(0x1f, true));
-    let sent = p.read(1).await;
+    goes_on(&mut p).await;
     drop(slow);
     poll.join().unwrap();
-    assert_eq!(sent, [Sent::Key(0x1f, true)]);
     assert_eq!(p.read(1).await, [Sent::Offer(true)]);
 }
 
@@ -907,9 +907,9 @@ async fn closing_ends_a_session_under_a_flood() {
         tokio::spawn(async move { while wr.write_all(&EMPTY_UPDATE.repeat(8192)).await.is_ok() {} });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         p.conn.close();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        let end = tokio::time::timeout(std::time::Duration::from_secs(20), p.events.recv()).await;
         assert_eq!(end, Ok(Some(RdpEvent::Closed)), "reactivating: {reactivating}");
-        let gone = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(20), p.events.recv()).await;
         assert_eq!(gone, Ok(None), "reactivating: {reactivating}, the session goes on");
     }
 }

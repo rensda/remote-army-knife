@@ -9,6 +9,7 @@ import type {
   ImportMode,
   ImportPreview,
   ImportResult,
+  LogLine,
   LogTarget,
   PortInfo,
   CredentialDto,
@@ -201,7 +202,7 @@ export const api = {
   /** `chooseFolder`: the core asks for the folder (native dialog); cancel → "log.cancelled". */
   terminalLogStart: (tabId: string, target: LogTarget, chooseFolder: boolean) =>
     call<string>("terminal_log_start", { tabId, target, chooseFolder }),
-  terminalLogWrite: (tabId: string, lines: string[]) => call<void>("terminal_log_write", { tabId, lines }),
+  terminalLogWrite: (tabId: string, lines: LogLine[]) => call<void>("terminal_log_write", { tabId, lines }),
   terminalLogStop: (tabId: string, reason: "disconnected" | "closed" | "stopped") => call<void>("terminal_log_stop", { tabId, reason }),
   /** Open a window that shows only this tab (the core creates it). */
   openTabWindow: (spec: TabWindowSpec) => call<void>("open_tab_window", { spec }),

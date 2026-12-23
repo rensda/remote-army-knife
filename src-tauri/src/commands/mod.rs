@@ -328,7 +328,7 @@ impl AppState {
 
     /// Write recorded lines; the session's current secrets are read first, so a password
     /// changed during the recording is masked as well (when the vault is unlocked).
-    pub fn log_write(&self, tab: &str, lines: &[String]) -> std::io::Result<()> {
+    pub fn log_write(&self, tab: &str, lines: &[crate::terminal_log::LogLine]) -> std::io::Result<()> {
         if let Some(id) = self.logs.session_of(tab) {
             if let Ok(secrets) = self.svc().session_log_secrets(&id) {
                 self.logs.add_secrets(tab, secrets);

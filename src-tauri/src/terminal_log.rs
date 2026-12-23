@@ -46,6 +46,26 @@ pub struct LogTarget {
     pub user: Option<String>,
 }
 
+/// A line from the UI.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum LogLine {
+    Whole(String),
+    /// A line cut out of a longer text: what stands around it there is only looked at, for a
+    /// secret that goes over the cut ([`mask`]).
+    Cut {
+        before: String,
+        text: String,
+        after: String,
+    },
+}
+
+impl<T: Into<String>> From<T> for LogLine {
+    fn from(text: T) -> Self {
+        LogLine::Whole(text.into())
+    }
+}
+
 /// `<host>_<YYYY-MM-DD_hh-mm-ss>.txt`, with the host made safe for a file name.
 pub fn log_file_name(host: &str, at: LocalTime) -> String {
     let host = crate::files::path::sanitize_local_name(host.trim()).unwrap_or_else(|| "host".to_string());
@@ -62,13 +82,37 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     (2u32..).map(|n| dir.join(format!("{stem}-{n}{ext}"))).find(|p| !p.exists()).expect("one of 2^32 numbered names is unused")
 }
 
-/// Every occurrence of a stored secret replaced by `********`.
-pub fn mask(line: &str, secrets: &[Zeroizing<String>]) -> String {
-    let mut out = line.to_string();
+/// `text` with every occurrence of a stored secret replaced by `********`, also one that begins
+/// in `before` or ends in `after`, the text around it on the screen. Overlapping ones become one.
+pub fn mask(before: &str, text: &str, after: &str, secrets: &[Zeroizing<String>]) -> String {
+    let all = [before, text, after].concat();
+    let mut found = Vec::new();
     for s in secrets.iter().filter(|s| !s.is_empty()) {
-        if out.contains(s.as_str()) {
-            out = out.replace(s.as_str(), "********");
+        // `match_indices` would leave out one that begins inside another. As bytes: a match in
+        // UTF-8 always begins and ends between two characters.
+        let starts = (0..all.len()).filter(|&i| all.as_bytes()[i..].starts_with(s.as_bytes()));
+        found.extend(starts.map(|i| (i, i + s.len())));
+    }
+    found.sort_unstable();
+    let mut out = String::new();
+    // Everything up to here is written or masked.
+    let mut at = before.len();
+    let end = at + text.len();
+    for (start, stop) in found {
+        if stop <= at || start >= end {
+            continue;
         }
+        if start > at {
+            out.push_str(&all[at..start]);
+        }
+        // Else it overlaps the one before, or begins before the text.
+        if start >= at || out.is_empty() {
+            out.push_str("********");
+        }
+        at = stop;
+    }
+    if at < end {
+        out.push_str(&all[at..end]);
     }
     out
 }
@@ -98,7 +142,11 @@ struct Recorder {
 
 impl Recorder {
     fn line(&mut self, text: &str) -> io::Result<()> {
-        let masked = mask(text, &self.secrets);
+        self.cut("", text, "")
+    }
+
+    fn cut(&mut self, before: &str, text: &str, after: &str) -> io::Result<()> {
+        let masked = mask(before, text, after, &self.secrets);
         self.file.write_all(masked.as_bytes())?;
         self.file.write_all(b"\r\n")
     }
@@ -183,10 +231,14 @@ impl TerminalLogs {
 
     /// Append lines. No recording for the tab: nothing happens. A write error ends the
     /// recording (the file keeps what was written) and is returned.
-    pub fn write(&self, tab: &str, lines: &[String]) -> io::Result<()> {
+    pub fn write(&self, tab: &str, lines: &[LogLine]) -> io::Result<()> {
         let mut map = self.lock();
         let Some(r) = map.get_mut(tab) else { return Ok(()) };
-        let result = lines.iter().try_for_each(|l| r.line(l)).and_then(|()| r.file.flush());
+        let written = lines.iter().try_for_each(|l| match l {
+            LogLine::Whole(text) => r.line(text),
+            LogLine::Cut { before, text, after } => r.cut(before, text, after),
+        });
+        let result = written.and_then(|()| r.file.flush());
         if result.is_err() {
             map.remove(tab);
         }
@@ -317,7 +369,7 @@ mod tests {
         let logs = TerminalLogs::default();
         let secret = "Kanarienvogel-Log!";
         let path = logs.start("t1", &target(), dir.path(), vec![Zeroizing::new(secret.into())], AT, "1.1.0").unwrap();
-        logs.write("t1", &[format!("Password: {secret}"), format!("{secret}{secret}")]).unwrap();
+        logs.write("t1", &[format!("Password: {secret}").into(), format!("{secret}{secret}").into()]).unwrap();
         logs.stop("t1", "disconnected", AT);
         let bytes = fs::read(&path).unwrap();
         let utf16: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -328,9 +380,50 @@ mod tests {
         assert!(text.contains("****************\r\n"));
     }
 
+    fn masked(before: &str, text: &str, after: &str, secrets: &[&str]) -> String {
+        mask(before, text, after, &secrets.iter().map(|s| Zeroizing::new(s.to_string())).collect::<Vec<_>>())
+    }
+
     #[test]
     fn mask_ignores_empty_secrets() {
-        assert_eq!(mask("abc", &[Zeroizing::new(String::new())]), "abc");
+        assert_eq!(masked("", "abc", "", &[""]), "abc");
+    }
+
+    #[test]
+    fn a_secret_that_goes_over_a_cut_is_masked_and_the_rest_is_kept() {
+        let s = &["Grün€Vogel"][..];
+        assert_eq!(masked("ü -pGrün", "€Vogel ü", "", s), "******** ü");
+        assert_eq!(masked("", "ü -pGrün", "€Vogel ü", s), "ü -p********");
+        assert_eq!(masked("Grü", "n€Vog", "el", s), "********");
+        // In full on both sides, and next to the cuts.
+        assert_eq!(masked("Grün€Vogel", "a", "Grün€Vogel", s), "a");
+        assert_eq!(masked("Grün€", "VogelGrün€VogelGrün", "€Vogel", s), "************************");
+        // Not the secret: only a part of it is there.
+        assert_eq!(masked("Grün€", "Vogler", "", s), "Vogler");
+    }
+
+    #[test]
+    fn nothing_is_left_of_secrets_that_overlap() {
+        // An old and a new password, one a part of the other, or the end of one the start of another.
+        for order in [["Winter26", "Winter26!x"], ["Winter26!x", "Winter26"]] {
+            assert_eq!(masked("", "a Winter26!x b Winter26 c", "", &order), "a ******** b ******** c");
+        }
+        assert_eq!(masked("", "a geheimnis-x b", "", &["geheimnis", "nis-x"]), "a ******** b");
+        assert_eq!(masked("", "abcabcabc", "", &["abcabc"]), "********");
+        assert_eq!(masked("geheim", "nis-x b", "", &["geheimnis", "nis-x"]), "******** b");
+    }
+
+    #[test]
+    fn a_cut_line_is_written_without_what_stands_around_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let path = logs.start("t1", &target(), dir.path(), vec![Zeroizing::new("GEHEIM-PASS".into())], AT, "1.1.0").unwrap();
+        // As the UI sends them.
+        let json = r#"["$ mysql", {"before": "$ mysql -pGEH", "text": "EIM-PASS db", "after": "next"}]"#;
+        logs.write("t1", &serde_json::from_str::<Vec<LogLine>>(json).unwrap()).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("\r\n\r\n$ mysql\r\n******** db\r\n\r\nEnded:"), "{text}");
     }
 
     #[test]
@@ -439,7 +532,7 @@ mod tests {
         let logs = TerminalLogs::default();
         let mut path = logs.start("t1", &target(), &a, Vec::new(), AT, "1.1.0").unwrap();
         std::thread::scope(|s| {
-            s.spawn(|| (0..2000).for_each(|n| logs.write("t1", &[format!("line {n}.")]).unwrap()));
+            s.spawn(|| (0..2000).for_each(|n| logs.write("t1", &[format!("line {n}.").into()]).unwrap()));
             for to in [&b, &a].into_iter().cycle().take(10) {
                 logs.move_to("t1", &path, to).unwrap();
                 path = to.join(path.file_name().unwrap());

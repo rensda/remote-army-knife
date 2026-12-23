@@ -126,7 +126,7 @@ pub async fn terminal_log_start(
 }
 
 #[tauri::command(async)]
-pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<String>) -> Res<()> {
+pub fn terminal_log_write(state: State<'_, AppState>, tab_id: String, lines: Vec<crate::terminal_log::LogLine>) -> Res<()> {
     state.log_write(&tab_id, &lines).map_err(|_| CommandError::new("log.write_failed"))
 }
 

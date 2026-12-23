@@ -83,9 +83,13 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
 
   // ----- recording (design 5.3): lines from the screen, file written by the core -----
   const recorder = useRef<LineRecorder | null>(null);
-  const recordFailed = useRef(false);
-  /** Writes and the final stop go to the core one after another. */
+  /**
+   * Start, writes and stop go to the core one after another. It has one recording per tab: what is
+   * left of the last one must not get into the next one, or end it.
+   */
   const logChain = useRef<Promise<void>>(Promise.resolve());
+  /** Output of the current connection. The end of an older one must not stop a new recording. */
+  const output = useRef<Channel<ArrayBuffer> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const optionsRef = useRef<SessionOptions | null>(options);
   optionsRef.current = options;
@@ -99,62 +103,60 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     );
   }, []);
 
-  const writeFailed = useCallback(() => {
-    if (recordFailed.current) return;
-    recordFailed.current = true;
-    const r = recorder.current;
-    recorder.current = null;
-    r?.stop();
-    setNotice(t("errors.log.write_failed"));
-    update(tab.id, { info: { recording: null } });
-    api.terminalLogStop(tab.id, "stopped").catch(() => {});
-  }, [tab.id, t, update]);
-
-  const startRecording = useCallback(
-    async (chooseFolder: boolean) => {
-      const tm = term.current;
-      if (!tm || recorder.current) return;
-      recordFailed.current = false;
-      const d = detailRef.current;
-      try {
-        const path = await api.terminalLogStart(
-          tab.id,
-          {
-            sessionId: tab.sessionId,
-            sessionName: d?.name ?? null,
-            protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
-            host: d?.host ?? tab.target?.host ?? "",
-            port: d?.port ?? tab.target?.port ?? 0,
-            user: d?.username ?? tab.target?.user ?? null,
-          },
-          chooseFolder,
-        );
-        if (recorder.current) return;
-        recorder.current = new LineRecorder(tm, (lines) => {
-          if (recordFailed.current) return;
-          queueLog(() => api.terminalLogWrite(tab.id, lines).catch(writeFailed));
-        });
-        setNotice(null);
-        update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
-      } catch (e) {
-        const code = e instanceof ApiError ? e.code : "unknown";
-        // the user closed the folder dialog: nothing to report
-        if (code !== "log.cancelled") setNotice(t(errorKey(code)));
-      }
-    },
-    [tab.id, tab.sessionId, tab.target, isTelnet, isSerial, queueLog, writeFailed, update, t],
-  );
-
   const stopRecording = useCallback(
     (reason: "disconnected" | "closed" | "stopped") => {
       const r = recorder.current;
       if (!r) return;
       recorder.current = null;
       r.stop();
-      queueLog(() => (recordFailed.current ? Promise.resolve() : api.terminalLogStop(tab.id, reason)));
+      queueLog(() => api.terminalLogStop(tab.id, reason));
       update(tab.id, { info: { recording: null } });
     },
     [tab.id, queueLog, update],
+  );
+
+  const startRecording = useCallback(
+    (chooseFolder: boolean) => {
+      const tm = term.current;
+      if (!tm || recorder.current) return;
+      // Takes the lines from now on, and they wait until the core has opened the file: the first
+      // ones are not lost, and a session that ends before that ends its recording as well.
+      const r: LineRecorder = new LineRecorder(tm, (lines) =>
+        queueLog(() =>
+          api.terminalLogWrite(tab.id, lines).catch(() => {
+            if (recorder.current === r) stopRecording("stopped");
+            setNotice(t("errors.log.write_failed"));
+          }),
+        ),
+      );
+      recorder.current = r;
+      queueLog(async () => {
+        const d = detailRef.current;
+        try {
+          const path = await api.terminalLogStart(
+            tab.id,
+            {
+              sessionId: tab.sessionId,
+              sessionName: d?.name ?? null,
+              protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
+              host: d?.host ?? tab.target?.host ?? "",
+              port: d?.port ?? tab.target?.port ?? 0,
+              user: d?.username ?? tab.target?.user ?? null,
+            },
+            chooseFolder,
+          );
+          setNotice(null);
+          if (recorder.current === r) update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
+        } catch (e) {
+          // The core records nothing and drops the lines.
+          if (recorder.current === r) stopRecording("stopped");
+          const code = e instanceof ApiError ? e.code : "unknown";
+          // the user closed the folder dialog: nothing to report
+          if (code !== "log.cancelled") setNotice(t(errorKey(code)));
+        }
+      });
+    },
+    [tab.id, tab.sessionId, tab.target, isTelnet, isSerial, queueLog, stopRecording, update, t],
   );
   const stopRecordingRef = useRef(stopRecording);
   stopRecordingRef.current = stopRecording;
@@ -201,11 +203,22 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (!tm) return;
     endedByUser.current = false;
     setFailure(null);
+    // Still running if the end of the old connection is on its way.
+    stopRecordingRef.current("disconnected");
     const data = new Channel<ArrayBuffer>();
+    output.current = data;
     // Flow control: acknowledge output once xterm has processed it; the core pauses
     // reading from the server while too much is unacknowledged.
     data.onmessage = (buf) => {
       const bytes = new Uint8Array(buf);
+      // Empty: the end of the output. "closed" comes on another channel, which can overtake this one,
+      // and xterm has the last lines on the screen only once it has worked through all before.
+      if (bytes.length === 0) {
+        tm.write("", () => {
+          if (output.current === data) stopRecordingRef.current("disconnected");
+        });
+        return;
+      }
       writeOutput(tm, bytes, () => {
         backend.ack(tab.id, bytes.length).catch(() => {});
       });
@@ -229,10 +242,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           pickedJustNow.current = false;
           update(tab.id, { state: "connected", info: { legacy: e.legacy } });
           focusTab(tab.id, () => term.current?.focus());
-          if (optionsRef.current?.logEnabled) void startRecordingRef.current(false);
+          if (optionsRef.current?.logEnabled) startRecordingRef.current(false);
           break;
         case "closed": {
-          stopRecordingRef.current("disconnected");
           useSshPrompts.getState().clearTab(tab.id);
           const message = endedByUser.current
             ? t("tabmenu.ended")
@@ -494,11 +506,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     } else if (cmd === "sendPassword" && isSerial) {
       serialCommand(() => api.serialSendPassword(tab.id));
     } else if (cmd === "recordStart" && tab.state === "connected") {
-      void startRecording(true);
+      startRecording(true);
     } else if (cmd === "recordStop") {
       stopRecording("stopped");
     } else if (cmd === "disconnect") {
-      stopRecording("disconnected");
+      // A recording stops at the end of the output, see connect().
       endedByUser.current = true;
       backend.close(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);

@@ -1,6 +1,6 @@
 import type { Terminal as RealTerminal } from "@xterm/xterm";
 import { tabCommands } from "../stores/tabCommands";
-import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, act, cleanup, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TerminalTab from "./TerminalTab";
 import { api, ApiError } from "../api";
@@ -30,6 +30,13 @@ const screenState = vi.hoisted(() => ({
   /** The sequences whose count is limited, the sizes of the writes, and the listener for what the terminal sends. */
   limited: [] as string[],
   writes: [] as number[],
+  /** Set: the terminal is behind, and what waits for its writes runs in {@link catchUp}. */
+  behind: null as (() => void)[] | null,
+  catchUp() {
+    const done = this.behind ?? [];
+    this.behind = null;
+    done.forEach((d) => d());
+  },
   data: null as unknown as (data: string) => void,
   textarea: null as HTMLTextAreaElement | null,
   /** The handler the web-links addon got (plain URLs found in the text). */
@@ -92,7 +99,8 @@ vi.mock("@xterm/xterm", () => ({
         get cursorY() {
           return screenState.cursorY;
         },
-        getLine: (y: number) => ({ translateToString: () => screenState.rows[y] ?? "", isWrapped: false }),
+        length: 24,
+        getLine: (y: number) => ({ translateToString: () => screenState.rows[y] ?? "", isWrapped: false, getCell: () => undefined }),
       },
       alternate: { length: 0, getLine: () => undefined },
       onBufferChange: () => ({ dispose() {} }),
@@ -147,9 +155,10 @@ vi.mock("@xterm/xterm", () => ({
     getSelection() {
       return screenState.selection;
     }
-    write(data: Uint8Array, done?: () => void) {
+    write(data: Uint8Array | string, done: () => void = () => {}) {
       screenState.writes.push(data.length);
-      done?.();
+      if (screenState.behind) screenState.behind.push(done);
+      else done();
     }
     focus() {
       screenState.textarea?.focus();
@@ -463,10 +472,25 @@ function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
   screenState.rows = [];
   screenState.cursorY = 0;
   screenState.feeds = [];
+  screenState.behind = null;
   vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, ...options } }));
   connectsAndReportsConnected(api.sshConnect);
   open({ protocol: "ssh" });
 }
+
+/** The two channels of the nth connection. The core sends an empty message as the end of the output. */
+function channels(connection: number) {
+  const args = vi.mocked(api.sshConnect).mock.calls[connection][0] as unknown as {
+    data: { onmessage: (buf: ArrayBuffer) => void };
+    events: { onmessage: (e: SshEvent) => void };
+  };
+  return {
+    output: (bytes: number) => act(() => args.data.onmessage(new ArrayBuffer(bytes))),
+    end: () => act(() => args.data.onmessage(new ArrayBuffer(0))),
+    closed: () => act(() => args.events.onmessage({ type: "closed", reason: "server", exitStatus: null, message: null })),
+  };
+}
+const recording = () => useTabs.getState().tabs[0].info?.recording ?? null;
 
 test("session_with_log_enabled_starts_recording_on_connect", async () => {
   recordingTab({ logEnabled: true });
@@ -494,9 +518,98 @@ test("record_commands_start_and_stop", async () => {
 
 test("disconnect_and_close_stop_recording_with_the_reason", async () => {
   recordingTab({ logEnabled: true });
-  await waitFor(() => expect(useTabs.getState().tabs[0].info?.recording).toBeTruthy());
+  await waitFor(() => expect(recording()).toBeTruthy());
   act(() => tabCommands.send("t1", "disconnect"));
+  // What is on its way still comes on the screen, and into the recording.
+  expect(recording()).toBeTruthy();
+  channels(0).end();
   await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(recording()).toBeTruthy());
+  cleanup();
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "closed"));
+});
+
+test("the_recording_ends_only_after_the_last_output", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(recording()).toBeTruthy());
+  const { output, end, closed } = channels(0);
+  // "closed" comes on another channel and overtakes the output; the terminal is behind as well.
+  closed();
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  screenState.behind = [];
+  output(3);
+  end();
+  expect(recording()).toBeTruthy();
+  screenState.rows[0] = "logout";
+  act(() => screenState.lineFeed());
+  act(() => screenState.catchUp());
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+  expect(vi.mocked(api.terminalLogWrite).mock.calls).toEqual([["t1", ["logout"]]]);
+  expect(recording()).toBeNull();
+  // The end is no output: there is nothing to acknowledge.
+  expect(vi.mocked(api.sshAck).mock.calls).toEqual([["t1", 3]]);
+});
+
+test("a_reconnect_ends_the_old_recording_first_and_keeps_the_new_one", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(recording()).toBeTruthy());
+  const old = channels(0);
+  old.closed();
+  let stopped = () => {};
+  vi.mocked(api.terminalLogStop).mockImplementationOnce(() => new Promise<void>((done) => (stopped = done)));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+  // In the core both are the recording of this tab: the stop must not meet the new one.
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+  await act(async () => {});
+  expect(api.terminalLogStart).toHaveBeenCalledTimes(1);
+  await act(async () => stopped());
+  await waitFor(() => expect(recording()).toBeTruthy());
+  expect(api.terminalLogStart).toHaveBeenCalledTimes(2);
+  // The end of the old connection comes late.
+  old.end();
+  expect(recording()).toBeTruthy();
+  channels(1).end();
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledTimes(2));
+  expect(recording()).toBeNull();
+});
+
+test("a_session_that_ends_before_the_file_is_open_is_recorded_too", async () => {
+  let opened: (path: string) => void = () => {};
+  vi.mocked(api.terminalLogStart).mockImplementationOnce(() => new Promise<string>((done) => (opened = done)));
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
+  screenState.rows[0] = "This account is not available.";
+  act(() => screenState.lineFeed());
+  channels(0).end();
+  await act(async () => {});
+  expect(api.terminalLogWrite).not.toHaveBeenCalled();
+  await act(async () => opened("/logs/h.txt"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "disconnected"));
+  expect(vi.mocked(api.terminalLogWrite).mock.calls).toEqual([["t1", ["This account is not available."]]]);
+  expect(recording()).toBeNull();
+});
+
+test("a_recording_that_cannot_be_written_does_not_stop_the_next_one", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(recording()).toBeTruthy());
+  let failed = () => {};
+  vi.mocked(api.terminalLogWrite).mockImplementationOnce(
+    () => new Promise<void>((_, fail) => (failed = () => fail(new ApiError("log.write_failed")))),
+  );
+  screenState.rows[0] = "logout";
+  act(() => screenState.lineFeed());
+  channels(0).end();
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(2));
+  await act(async () => failed());
+  await waitFor(() => expect(recording()).toBeTruthy());
+  expect(api.terminalLogStart).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.terminalLogStop).mock.invocationCallOrder.at(-1)).toBeLessThan(
+    vi.mocked(api.terminalLogStart).mock.invocationCallOrder[1],
+  );
 });
 
 test("write_failed_stops_recording_with_a_notice", async () => {
@@ -609,6 +722,10 @@ test("cancelling_the_folder_choice_starts_nothing", async () => {
   await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
   expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  // Asked again.
+  await act(async () => {});
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(recording()).toBeTruthy());
 });
 
 test("personal_font_size_wins", async () => {

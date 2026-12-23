@@ -211,7 +211,8 @@ async fn read_request(tls: &mut Tls) -> Option<Vec<u8>> {
         if TsRequest::read_length(&got[..]).is_ok_and(|len| got.len() >= len) {
             return Some(got);
         }
-        match tokio::time::timeout(Duration::from_millis(1500), tls.read_buf(&mut got)).await {
+        // A client that wants no more hangs up. One on a busy machine may take a while to answer.
+        match tokio::time::timeout(Duration::from_secs(20), tls.read_buf(&mut got)).await {
             Ok(Ok(n)) if n > 0 => {}
             _ => return None,
         }

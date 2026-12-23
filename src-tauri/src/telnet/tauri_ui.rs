@@ -6,7 +6,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use super::client::{TelnetConnection, TermUi};
 use crate::ssh::client::DisconnectReason;
 use crate::ssh::manager::Closeable;
-use crate::ssh::tauri_ui::SshEvent;
+use crate::ssh::tauri_ui::{send_end, send_output, SshEvent};
 
 pub struct TauriTermUi {
     pub events: Channel<SshEvent>,
@@ -25,10 +25,11 @@ impl TermUi for TauriTermUi {
     }
 
     fn output(&self, utf8: Vec<u8>) {
-        let _ = self.data.send(InvokeResponseBody::Raw(utf8));
+        send_output(&self.data, utf8);
     }
 
     fn closed(&self, reason: DisconnectReason) {
+        send_end(&self.data);
         let (reason, exit_status, message) = match reason {
             DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
             DisconnectReason::Network(m) => ("network", None, Some(m)),
@@ -50,5 +51,36 @@ pub struct TelnetTab {
 impl Closeable for TelnetTab {
     fn close(&self) {
         self.conn.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn an_empty_message_is_the_end_of_the_output_and_nothing_else() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (d, e) = (sent.clone(), sent.clone());
+        let ui = TauriTermUi {
+            data: Channel::new(move |body| {
+                let InvokeResponseBody::Raw(bytes) = body else { panic!("output is raw") };
+                d.lock().unwrap().push(String::from_utf8(bytes).unwrap());
+                Ok(())
+            }),
+            events: Channel::new(move |body| {
+                let InvokeResponseBody::Json(json) = body else { panic!("events are JSON") };
+                e.lock().unwrap().push(json);
+                Ok(())
+            }),
+        };
+        for output in ["log", "", "out"] {
+            ui.output(output.into());
+        }
+        ui.closed(DisconnectReason::UserClosed);
+        let closed = r#"{"type":"closed","reason":"user","exitStatus":null,"message":null}"#;
+        assert_eq!(*sent.lock().unwrap(), ["log", "out", "", closed]);
     }
 }

@@ -401,9 +401,10 @@ async fn output_pauses_without_acks_and_resumes() {
     let ui = TestUi::trusting();
     let conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
     conn.input(b"big".to_vec());
+    // Not much less before it pauses.
+    wait_for(&ui, |o| o.len() >= FLOW_HIGH_WATER / 2).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let stalled = ui.out().len();
-    assert!(stalled >= FLOW_HIGH_WATER / 2, "too little output before pausing: {stalled}");
     assert!(stalled <= FLOW_HIGH_WATER + 64 * 1024, "did not pause: {stalled} bytes without acks");
     let expected = big_payload();
     wait_acking(&conn, &ui, |o| o.len() >= expected.len()).await;
