@@ -19,7 +19,8 @@ npm run lint    # ESLint and prettier --check
 npm run check   # everything CI runs, see below
 ```
 
-`npm run check` runs `cargo fmt --all --check` and `npm run lint` first, then clippy with
+`npm run check` first checks where the npm lock files point (`scripts/check-lockfiles.mjs`), then runs
+`cargo fmt --all --check`, `npm run lint` and clippy with
 `-D warnings`, all Rust tests, the fuzz smoke test, the updater tests, `cargo deny`,
 `cargo audit`, `npm audit`, the Vitest tests, the TypeScript type check and the script tests (`npm run test:scripts`, which also checks the workflow files). CI runs it on
 every pull request on Windows x64, Windows ARM64 and macOS. Run it before you open a pull request;
@@ -67,6 +68,8 @@ test(telnet): wait for the server in quiet_server_still_works
   into `.git-blame-ignore-revs`.
 - **Secrets:** the vault is the only place where secrets are stored. Never log, print or write a
   password, key or passphrase anywhere else; `src-tauri/tests/secrets_on_disk.rs` checks this.
+- **Lock files:** commit them together with the change that needs them. npm packages come only from
+  the npm registry, under their own name; a new `npm:` alias goes into `scripts/check-lockfiles.mjs`.
 - **Workflows:** files in `.github/workflows/` pin actions to full commit SHAs, ask for the least
   permissions, run only on `push`, `pull_request`, `workflow_dispatch` and `schedule`, and are
   plain ASCII block YAML (`npm run check:workflows`).
