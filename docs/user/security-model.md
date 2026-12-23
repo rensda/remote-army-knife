@@ -20,9 +20,10 @@
   text open directly, unless the link may not be what you see: part of it is hidden (concealed, in
   about the colour of its background, scrolled out of view, or under the text cursor), it contains
   characters outside ASCII or a second address, a bidi control stands before it on the line, it is
-  not drawn in its place in the line, other text of the line is drawn over it, it ends a full or
-  almost full line and the next one goes on after a line break, the server holds the screen back,
-  or the server has changed the terminal's colours. Then RAK asks first as well.
+  not drawn in its place in the line, other text of the line covers it or could cover it
+  (combining marks right next to it or piled up on a character), it ends a full or almost full
+  line and the next one goes on after a line break, the server holds the screen back, or the
+  server has changed the terminal's colours. Then RAK asks first as well.
 - While a dialog is open, a server cannot take the keyboard: its login prompts wait. A terminal
   whose login finishes meanwhile gets the keyboard after the last dialog is closed, an RDP or VNC
   tab only when you click it.

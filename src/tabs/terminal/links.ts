@@ -83,7 +83,7 @@ const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
  *   the link, xterm draws the link on its own and the control no longer reaches it.
  * - The row is full, or almost (`MAX_FREE`), and the next one starts at once, or after one blank,
  *   after a hard line break: together they read like one longer address.
- * - The link is not drawn in its own cells, or other text is drawn over it (`drawnInPlace`).
+ * - The link is not drawn in its own cells, or other text can cover it (`drawnInPlace`).
  */
 function linkMisleads(term: TerminalView, range: IBufferRange | undefined, uri: string): boolean {
   if (!range || term.modes.synchronizedOutputMode) return true;
@@ -123,8 +123,8 @@ const ROUNDING_PX = 1 / 64;
  * some characters narrower or wider than their cells (soft hyphens, marks without a letter,
  * concealed emoji, some joining scripts and symbols; it depends on the fonts), and all text after
  * them on the line moves along: the mouse is then over the cells of one link and the picture of
- * another. Text after the link can even be drawn over it: in the colour of the background it
- * hides the end. So each row of the link is measured. What cannot be measured counts as moved.
+ * another. Other text can even run into the link and hide the start or the end of it. So each row
+ * of the link is measured. What cannot be measured counts as moved.
  */
 function drawnInPlace(term: TerminalView, range: IBufferRange): boolean {
   const { start, end } = range;
@@ -135,23 +135,23 @@ function drawnInPlace(term: TerminalView, range: IBufferRange): boolean {
     const row = rows?.[y - 1 - buffer.viewportY];
     const line = buffer.getLine(y - 1);
     if (!row || !line) return false;
-    // A cell can hold any number of marks: measuring them all would stop the window for seconds.
-    if (row.textContent.length > 8 * term.cols) return false;
     const from = y === start.y ? start.x - 1 : 0;
     const to = y === end.y ? end.x : term.cols;
-    const cells = drawnCells(row, line);
+    const box = row.getBoundingClientRect();
+    const cell = box.width / term.cols;
+    const cells = drawnCells(row, line, cell);
     for (let x = from; x < to; x++) if (cells[x]?.text !== line.getCell(x)?.getChars()) return false;
     const { left } = cells[from];
     const { right } = cells[to - 1];
-    const box = row.getBoundingClientRect();
-    const cell = box.width / term.cols;
     const slack = MAX_SHIFT * cell;
     // Less than a cell in any case: the next link can start after one blank. Written so that a
     // size of 0 (NaN) is not in place.
     const near = (px: number, x: number) => Math.abs(px - box.left - x * cell) < Math.min(slack + x * ROUNDING_PX, cell);
     if (!near(left, from) || !near(right, to)) return false;
-    // Rows are clipped, so only text of the same row can cover the link.
-    const covers = (c: DrawnCell, x: number) => (x < from ? c.right > left + slack : x >= to && c.inkLeft < right - slack);
+    // Rows are clipped, so only text of the same row can cover the link: text after it lies on
+    // top, text before it below, where it hides letters of its own colour. Two cells there are
+    // only the "ht" of the address.
+    const covers = (c: DrawnCell, x: number) => (x < from ? c.inkRight > left + 2 * cell : x >= to && c.inkLeft < right - slack);
     if (cells.some(covers)) return false;
   }
   return true;
@@ -162,12 +162,26 @@ interface DrawnCell {
   /** The room the text takes. */
   left: number;
   right: number;
-  /** As far left as its picture can go. */
+  /** As far as its picture may go. */
   inkLeft: number;
+  inkRight: number;
 }
 
-/** The cells of a row, by column, as the screen shows them. The right half of a wide one is left out. */
-function drawnCells(row: Element, line: IBufferLine): DrawnCell[] {
+/**
+ * Marks (what xterm puts into the cell of the character before) can paint outside the room their
+ * text takes, and nothing tells how far. So there are limits. Usual text and emoji need no more
+ * than three in a cell. U+070F, a line over a whole word, is not allowed in the row of a link. The
+ * marks of Latin, Greek, Cyrillic, Hebrew, Arabic, Thai, Lao and Japanese stay within a cell of
+ * their letter; others get three.
+ */
+const MAX_MARKS = 3;
+const NEAR_MARK = /^[\u0300-\u0333\u0591-\u05c7\u064b-\u0655\u0670\u0e31-\u0e3a\u0e47-\u0e4e\u0eb1-\u0ebc\u0ec8-\u0ecd\u3099\u309a]$/;
+
+/**
+ * The cells of a row, by column, as the screen shows them; the right half of a wide one is left
+ * out. Empty if the row is not drawn yet, or has marks beyond the limits.
+ */
+function drawnCells(row: Element, line: IBufferLine, cellWidth: number): DrawnCell[] {
   const cells: DrawnCell[] = [];
   const range = document.createRange();
   const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
@@ -182,14 +196,17 @@ function drawnCells(row: Element, line: IBufferLine): DrawnCell[] {
       if (!cell?.getWidth()) continue;
       // A blank is written for an empty or concealed cell.
       const next = i + (cell.isInvisible() ? 1 : cell.getChars().length || 1);
-      if (next > node.length) return []; // the screen still shows an older line
+      const text = node.data.slice(i, next);
+      if (next > node.length || [...text].length > 1 + MAX_MARKS || text.includes("\u070f")) return [];
       range.setStart(node, i);
       range.setEnd(node, next);
       const { left, right } = range.getBoundingClientRect();
-      const text = node.data.slice(i, next);
       i = next;
-      const marks = [...text.replace(/\u200d|\ufe0f/g, "")].length; // these two draw nothing
-      cells[x] = { text, left, right, inkLeft: left - marks * squeeze };
+      // Emoji style and joiner draw nothing, a keycap is one emoji.
+      const [first, ...marks] = text.replace(/\ufe0f|\u200d/g, "").replace(/^[\d#*]\u20e3$/, "#");
+      if (/\p{M}/u.test(first)) marks.push(first); // xterm does not know every mark
+      const reach = marks.length && cellWidth * (marks.every((m) => NEAR_MARK.test(m)) ? 1 : 3);
+      cells[x] = { text, left, right, inkLeft: left - marks.length * squeeze - reach, inkRight: right + squeeze + reach };
     }
   }
   return cells;

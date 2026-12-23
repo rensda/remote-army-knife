@@ -353,7 +353,7 @@ test("rounding far right in a wide terminal is not a shift", async () => {
 
 test("a link with other text drawn over it asks first", async () => {
   // Text after the link that goes to the left: in the colour of the background it hides the end.
-  const blocks = "\u2588\u1161".repeat(9);
+  const blocks = "\u2588".repeat(9);
   const line = `${SHOWN} \x1b[38;2;15;17;21m${blocks}`;
   const end = SHOWN.length;
   expect(await kindOf(line)).toBe("terminal");
@@ -361,31 +361,70 @@ test("a link with other text drawn over it asks first", async () => {
   // One cell of it is enough, but not the gap between them.
   expect(await kindOf(line, { place: (x) => (x === end + 3 ? end - 1 : x) })).toBe("terminal_osc8");
   expect(await kindOf(line, { place: (x) => (x === end + 3 ? end : x) })).toBe("terminal");
-  // Text before the link that goes to the right.
+  // Text before the link that goes to the right, further than over the "ht".
   expect(await kindOf(`${blocks} ${SHOWN}`, { place: (x) => (x === 8 ? 12 : x) })).toBe("terminal_osc8");
+  expect(await kindOf(`${blocks} ${SHOWN}`, { place: (x) => (x === 8 ? 11 : x) })).toBe("terminal");
 });
 
-test("marks that xterm moves over the link ask first", async () => {
-  // Squeezed into one cell, each mark is drawn further left than the room the text takes.
-  const squeezed = (s: ReturnType<typeof setup>) => {
-    const element = () => {
-      const screen = drawScreen(s.term);
-      const spans = [...screen.querySelectorAll("span")];
-      spans.find((e) => /[^ -~]/.test(e.textContent))!.style.letterSpacing = "-20px";
-      document.body.replaceChildren(screen); // only there styles are computed
-      return screen;
-    };
-    Object.defineProperty(s.term, "element", { get: element });
-  };
-  expect(await kindOf(`${BANK}  \u2b1b${"\u070f".repeat(2)}`)).toBe("terminal");
-  expect(await kindOf(`${BANK}  \u2b1b${"\u070f".repeat(2)}`, { after: squeezed })).toBe("terminal_osc8");
-  // An emoji wider than its cell: its picture ends at the link. The variation selector is no mark.
-  expect(await kindOf(`${BANK}  \u26a0\ufe0f`, { after: squeezed })).toBe("terminal");
+test("a picture that goes over the link asks first", async () => {
+  // xterm squeezes wide text into its cells by letter spacing, the pictures keep their size.
+  const squeezed = (px: number) => ({
+    after: (s: ReturnType<typeof setup>) => {
+      const element = () => {
+        const screen = drawScreen(s.term);
+        const spans = [...screen.querySelectorAll("span")];
+        spans.find((e) => /[^ -~]/.test(e.textContent))!.style.letterSpacing = `${-px}px`;
+        document.body.replaceChildren(screen); // only there styles are computed
+        return screen;
+      };
+      Object.defineProperty(s.term, "element", { get: element });
+    },
+  });
+  // Before the link, five cells wide: in the colour of the link it hides the first letters.
+  expect(await kindOf(`      \u2e3b ${EVIL}`, squeezed(40))).toBe("terminal_osc8");
+  // As wide as an emoji.
+  expect(await kindOf(`      \u{1f680} ${EVIL}`, squeezed(10))).toBe("terminal");
+  // After it: each mark is drawn further left.
+  expect(await kindOf(`${BANK}  \u2b1b\u0301\u0301`)).toBe("terminal");
+  expect(await kindOf(`${BANK}  \u2b1b\u0301\u0301`, squeezed(20))).toBe("terminal_osc8");
+  expect(await kindOf(`${BANK}  \u26a0\ufe0f`, squeezed(20))).toBe("terminal");
 });
 
-test("a row with too many marks to measure asks first", async () => {
-  expect(await kindOf(`${BANK} a${"\u0301".repeat(9)}`)).toBe("terminal");
-  expect(await kindOf(`${BANK} a${"\u0301".repeat(900)}`)).toBe("terminal_osc8");
+test("marks that can paint over the link ask first", async () => {
+  const lines = (list: string[]) => Promise.all(list.map(async (line) => [line, await kindOf(line)]));
+  const all = (list: string[], kind: TerminalLinkKind) => list.map((line) => [line, kind]);
+  const ask = [
+    // Many in one cell, wherever it is: a bar over the start of the link in its colour.
+    `a${"\u20dd".repeat(12)}          ${EVIL}?${"bank.example/login"}`,
+    `${"\u2588\u094d\u094d\u094d\u094d".repeat(18)}     ${EVIL}`,
+    `${BANK}                    a${"\u0301".repeat(900)}`,
+    // On the blank or quote after the link, or close to it: they erase its last letter.
+    `${BANK} \u0fac\u0fac\u0fac`,
+    `${BANK}'\u1030`,
+    `${BANK} \u0301`,
+    `${BANK} \u05d0\u0fac`,
+    `${BANK} ab\u0f9b`,
+    // A mark that xterm gives a cell of its own.
+    `${BANK} \u1ab0`,
+    // Directly before the link.
+    `a\u094d${EVIL}`,
+    // A line over all of the word it is in.
+    `${BANK}                    a\u070f`,
+  ];
+  expect(await lines(ask)).toEqual(all(ask, "terminal_osc8"));
+  // Accents as macOS writes them in file names, Vietnamese, Thai, Hebrew, Arabic, emoji.
+  const open = [
+    `caf\u0065\u0301 ${BANK} \u0065\u0301t\u0065\u0301`,
+    `\u0065\u0302\u0301 ${BANK} \u0065\u0302\u0301`,
+    `\u0e17\u0e35\u0e48 ${BANK} \u0e17\u0e35\u0e48`,
+    `\u05e9\u05c1\u05bc\u05b8 ${BANK} \u05e9\u05c1\u05bc\u05b8`,
+    `\u0628\u0651\u064e ${BANK} \u0628\u0651\u064e`,
+    `\u26a0\ufe0f ${BANK} \u{1f468}\u200d\u{1f4bb}`,
+    `1\ufe0f\u20e3 ${BANK} 1\ufe0f\u20e3`,
+    // Others a little away from the link.
+    `${BANK} abc\u0f9b`,
+  ];
+  expect(await lines(open)).toEqual(all(open, "terminal"));
 });
 
 test("a link that cannot be measured, or is not drawn yet, asks first", async () => {
