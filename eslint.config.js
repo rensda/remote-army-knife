@@ -6,7 +6,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist/", "coverage/", "target/", "src-tauri/", "crates/", "tools/", "third_party/", "fuzz/", "e2e/node_modules/"] },
+  { ignores: ["dist/", "coverage/", "target/", "src-tauri/", "crates/", "tools/", "fuzz/", "e2e/node_modules/"] },
   js.configs.recommended,
   tseslint.configs.recommended,
   {

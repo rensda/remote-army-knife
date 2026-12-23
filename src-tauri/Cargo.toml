@@ -37,26 +37,27 @@ russh = { version = "0.66.1", default-features = false, features = [
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tauri-plugin-opener = "2.7.3"
 russh-sftp = { version = "4.0.0", default-features = false }
-ironrdp-connector = "0.12"
-# Pinned to the patched copy (third_party/patched); 0.23.1 needs a picky release that
-# ironrdp-connector 0.12 does not accept. No features of our own.
-sspi = { version = "=0.23.0", default-features = false }
-ironrdp-session = "0.13"
-ironrdp-graphics = "0.11"
-ironrdp-input = "0.9"
-ironrdp-pdu = "0.11"
+ironrdp-connector = "0.14"
+# The version ironrdp-connector uses: RAK reads the sspi errors in its results, and with a second
+# version that does not compile. No features of our own. Both pin `picky` to the same release
+# candidate, so only versions of the two that agree on it resolve; russh shares `rsa` with them.
+sspi = { version = "0.24", default-features = false }
+ironrdp-session = "0.15"
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-pdu = "0.12"
 ironrdp-core = "0.3"
-ironrdp-svc = "0.10"
-ironrdp-dvc = "0.10"
+ironrdp-svc = "0.11"
+ironrdp-dvc = "0.11"
 # The version ironrdp-session uses (deny.toml refuses two versions). RAK wraps its client to
 # limit the message size (rdp/config.rs) and finds the channel by that wrapper type.
-ironrdp-displaycontrol = "0.10"
-ironrdp-cliprdr = "0.9"
-ironrdp-tokio = "0.12"
+ironrdp-displaycontrol = "0.12"
+ironrdp-cliprdr = "0.10"
+ironrdp-tokio = "0.14"
 ironrdp-tls = { version = "0.3", features = ["rustls-ring"] }
 # Kerberos (plan 14): reading KRB-ERROR replies of the KDC and its URL; all three already come
 # with sspi, no new crates. picky-krb stays on the version sspi uses (deny.toml).
-picky-krb = "0.12"
+picky-krb = "0.13"
 picky-asn1-der = "0.5"
 url = "2"
 idna = "1"

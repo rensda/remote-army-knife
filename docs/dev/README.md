@@ -11,5 +11,4 @@
   [README](../../README.md#architecture).
 - Plans and design notes: [`docs/superpowers/`](../superpowers/).
 - Fuzzing: [`fuzz/README.md`](../../fuzz/README.md).
-- Patched third-party crates: [`third_party/patched/README.md`](../../third_party/patched/README.md).
 - User documentation: [`docs/user/`](../user/README.md).

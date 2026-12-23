@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- RDP: the session no longer ends when the server sends a beep, an input method status or a status message while it prepares the session. RAK ignores them.
+- RDP: a server message for the resizing of the desktop that is over the size limit now closes only that channel, so the desktop size stays as it is. Before, it ended the session.
+- Kerberos: without a server in the settings, RAK now follows the priority, weight and (on Windows, where it always used 88) the port of the Kerberos servers in DNS.
+
+### Libraries
+
+- New versions of IronRDP (connector 0.14, session 0.15 and the releases of its other parts that belong to them), sspi 0.24 (NTLM and Kerberos sign-in for RDP and the Hyper-V console) and picky-krb 0.13. RAK uses the published releases of sspi, picky and winscard again instead of its own patched copies.
+
 ## 1.9.3 – 2026-12-22
 
 ### Security
