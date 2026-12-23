@@ -115,6 +115,19 @@ fn connection_confirm(select: Select) -> Vec<u8> {
     v
 }
 
+pub fn tls_acceptor(cert: &TestCert) -> tokio_rustls::TlsAcceptor {
+    // ring, like the app (see update/net.rs); rustls 0.23.48 deprecates it for lacking PQ key exchange.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der.clone()], PrivateKeyDer::Pkcs8(cert.key.as_ref().clone_key()))
+        .unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
 async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counters>) {
     let mut header = [0u8; 4];
     if tcp.read_exact(&mut header).await.is_err() {
@@ -128,17 +141,7 @@ async fn serve(mut tcp: TcpStream, select: Select, cert: TestCert, c: Arc<Counte
     if tcp.write_all(&connection_confirm(select)).await.is_err() || !matches!(select, Select::Hybrid | Select::HybridKerberos) {
         return;
     }
-    // ring, like the app (see update/net.rs); rustls 0.23.48 deprecates it for lacking PQ key exchange.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.der.clone()], PrivateKeyDer::Pkcs8(cert.key.as_ref().clone_key()))
-        .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+    let Ok(mut tls) = tls_acceptor(&cert).accept(tcp).await else { return };
     c.tls_ok.fetch_add(1, Ordering::SeqCst);
     if matches!(select, Select::HybridKerberos) {
         return kerberos_round(tls, c).await;

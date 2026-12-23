@@ -161,7 +161,11 @@ pub fn vnc_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab
     if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
         return;
     }
-    state.vnc.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
+    // Not under the lock of `vnc`, which every input needs: another program may take its time
+    // to hand over its clipboard text.
+    if let Some(conn) = state.vnc.with(&tab_id, |t| t.conn.clone()).flatten() {
+        conn.clipboard_poll();
+    }
 }
 
 /// Tab closed: end the session (and its tunnel), cancel questions, drop the password.

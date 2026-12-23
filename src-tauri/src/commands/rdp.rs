@@ -97,6 +97,7 @@ pub fn rdp_connect(
                 let _ = frames.send(InvokeResponseBody::Raw(p));
             });
             let ev = ui.clone();
+            let clip = clip.map(|queue| rdp_session::ClipOpts { queue, local: Box::new(crate::rdp::clipboard::SystemClipboard) });
             let conn = rdp_session::run(c, out, Arc::new(move |e| ev.send(e)), rdp_session::SessionOpts { fit, clip });
             Ok(RdpTab { conn: Some(conn), session_id: params.session_id.clone(), creds })
         },
@@ -139,7 +140,11 @@ pub fn rdp_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab
     if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
         return;
     }
-    state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.clipboard_poll()));
+    // Not under the lock of `rdp`, which every input needs: another program may take its time
+    // to hand over its clipboard text.
+    if let Some(conn) = state.rdp.with(&tab_id, |t| t.conn.clone()).flatten() {
+        conn.clipboard_poll();
+    }
 }
 
 /// Tab closed: end the session, cancel its questions, drop its credentials.

@@ -116,10 +116,7 @@ pub fn channel_setup(clip: Option<crate::rdp::clipboard::ClipQueue>) -> crate::r
             ironrdp_dvc::DrdynvcClient::new().with_max_transport_message_size(MAX_DYNAMIC_MESSAGE).with_dynamic_channel(display),
         );
         match &clip {
-            Some(q) => c.with_static_channel(ironrdp_cliprdr::CliprdrClient::new(Box::new(crate::rdp::clipboard::ClipBridge::new(
-                crate::rdp::clipboard::SystemClipboard,
-                q.clone(),
-            )))),
+            Some(q) => c.with_static_channel(super::clipboard::channel(Box::new(super::clipboard::SystemClipboard), q.clone())),
             None => c,
         }
     })

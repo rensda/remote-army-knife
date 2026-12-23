@@ -6,6 +6,15 @@ pub trait LocalClipboard: Send {
     fn set_text(&mut self, t: &str);
 }
 
+impl<L: LocalClipboard + ?Sized> LocalClipboard for Box<L> {
+    fn get_text(&mut self) -> Option<String> {
+        (**self).get_text()
+    }
+    fn set_text(&mut self, t: &str) {
+        (**self).set_text(t)
+    }
+}
+
 /// The system clipboard through `arboard`; opened per operation.
 pub struct SystemClipboard;
 
