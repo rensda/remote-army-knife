@@ -64,6 +64,12 @@ function linesOf(b: IBuffer, from: number, to: number): LogLine[] {
   return lines;
 }
 
+/** Characters kept for a recording whose file is not open yet. */
+export const MAX_WAITING = 10_000_000;
+
+export const logSize = (lines: LogLine[]) =>
+  lines.reduce((n, l) => n + (typeof l === "string" ? l.length : l.before.length + l.text.length + l.after.length), 0);
+
 /**
  * Turns the terminal screen into the lines of a readable log (design 5.3):
  * - a line is taken when the cursor leaves it, as it then stands on the screen (after

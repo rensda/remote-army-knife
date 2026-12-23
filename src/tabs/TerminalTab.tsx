@@ -17,7 +17,7 @@ import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import SerialPortDialog from "../dialogs/SerialPortDialog";
 import { terminalBackend } from "./terminal/backend";
-import { LineRecorder } from "./terminal/lineRecorder";
+import { LineRecorder, logSize, MAX_WAITING } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isInputMethodKey } from "../lib/inputMethod";
@@ -121,14 +121,23 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       if (!tm || recorder.current) return;
       // Takes the lines from now on, and they wait until the core has opened the file: the first
       // ones are not lost, and a session that ends before that ends its recording as well.
-      const r: LineRecorder = new LineRecorder(tm, (lines) =>
-        queueLog(() =>
-          api.terminalLogWrite(tab.id, lines).catch(() => {
+      let file: "opening" | "open" | "none" = "opening";
+      let waiting = 0;
+      const r: LineRecorder = new LineRecorder(tm, (lines) => {
+        if (file === "opening") {
+          // As long as the user takes to choose a folder, and a server can send a lot meanwhile.
+          if (waiting > MAX_WAITING) return;
+          waiting += logSize(lines);
+          if (waiting > MAX_WAITING) lines = ["[lines left out]"];
+        }
+        queueLog(async () => {
+          if (file === "none") return;
+          await api.terminalLogWrite(tab.id, lines).catch(() => {
             if (recorder.current === r) stopRecording("stopped");
             setNotice(t("errors.log.write_failed"));
-          }),
-        ),
-      );
+          });
+        });
+      });
       recorder.current = r;
       queueLog(async () => {
         const d = detailRef.current;
@@ -145,10 +154,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
             },
             chooseFolder,
           );
+          file = "open";
           setNotice(null);
           if (recorder.current === r) update(tab.id, { info: { recording: path.split(/[\\/]/).pop() ?? path } });
         } catch (e) {
-          // The core records nothing and drops the lines.
+          file = "none";
           if (recorder.current === r) stopRecording("stopped");
           const code = e instanceof ApiError ? e.code : "unknown";
           // the user closed the folder dialog: nothing to report

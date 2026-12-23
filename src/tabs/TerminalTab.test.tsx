@@ -591,6 +591,31 @@ test("a_session_that_ends_before_the_file_is_open_is_recorded_too", async () => 
   expect(recording()).toBeNull();
 });
 
+test("what_waits_for_the_folder_question_of_a_recording_is_limited", async () => {
+  let opened: (path: string) => void = () => {};
+  vi.mocked(api.terminalLogStart).mockImplementationOnce(() => new Promise<string>((done) => (opened = done)));
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
+  // The recorder hands over 64 lines at a time: two of these are within the limit.
+  const lines = Array<string>(64).fill("x".repeat(70_000));
+  const line = (text: string) => {
+    screenState.rows[0] = text;
+    screenState.cursorY = 0;
+    screenState.lineFeed();
+  };
+  act(() => Array(5).fill(lines).flat().forEach(line));
+  await act(async () => opened("/logs/h.txt"));
+  act(() => line("later"));
+  act(() => tabCommands.send("t1", "recordStop"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
+  const written = vi.mocked(api.terminalLogWrite).mock.calls.map((c) => c[1]);
+  expect(written).toHaveLength(4);
+  expect(written[0]).toEqual(lines);
+  expect(written.slice(2)).toEqual([["[lines left out]"], ["later"]]);
+});
+
 test("a_recording_that_cannot_be_written_does_not_stop_the_next_one", async () => {
   recordingTab({ logEnabled: true });
   await waitFor(() => expect(recording()).toBeTruthy());
@@ -719,7 +744,11 @@ test("cancelling_the_folder_choice_starts_nothing", async () => {
   recordingTab();
   await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
   act(() => tabCommands.send("t1", "recordStart"));
+  screenState.rows[0] = "not recorded";
+  act(() => screenState.lineFeed());
   await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalled());
+  expect(api.terminalLogWrite).not.toHaveBeenCalled();
   expect(useTabs.getState().tabs[0].info?.recording ?? null).toBeNull();
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
   // Asked again.
