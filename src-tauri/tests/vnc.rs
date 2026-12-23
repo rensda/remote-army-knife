@@ -1258,7 +1258,21 @@ async fn large_rectangles_leave_time_for_other_tasks() {
     }
 }
 
-/// It has only one thread and is in the middle of a picture when the tab is closed.
+/// Like an end by the user, only without `close()`.
+#[tokio::test]
+async fn a_session_whose_handle_is_gone_leaves_the_clipboard_alone() {
+    let clip = FakeClip::default();
+    let mut p = play(64, with_clip(&clip)).await;
+    p.stall().await;
+    let Session { conn, mut events, .. } = p.session;
+    drop(conn);
+    while events.recv().await.unwrap() != VncEvent::Closed {}
+    let _ = p.server.write_all(&server_cut_text(b"late")).await;
+    while events.recv().await.is_some() {}
+    assert!(clip.sets.lock().unwrap().is_empty());
+}
+
+/// It has only one thread and sends its picture to the end before it reads.
 #[tokio::test]
 async fn a_server_that_still_sends_gets_the_last_input() {
     let clip = FakeClip::default();

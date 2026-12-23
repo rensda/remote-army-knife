@@ -971,9 +971,10 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         };
         // The connection stays usable for END_GRACE and is cut then: the same second as below.
         drop(keep);
-        // A closed session must not touch the clipboard or the picture any more: the reader only
-        // drops what still comes, see `pause`.
-        if !unsent {
+        // The clipboard and the picture on the screen are out of reach for a closed session: the
+        // reader finishes its step at most and drops the rest, see `pause`. It does so only after
+        // `close()`, not when all handles are gone without it.
+        if !unsent || !*closing.borrow() {
             reader.abort();
         }
         lock(&picture).end(error.map_or(VncEvent::Closed, |e| VncEvent::Error { code: e.code().to_string() }));
