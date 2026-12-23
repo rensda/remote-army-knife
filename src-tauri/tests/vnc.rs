@@ -1042,13 +1042,16 @@ async fn text_is_not_sent_if_it_may_not_be_shared_any_more_once_it_is_read() {
     let mut p = play(4096, with_clip(&clip)).await;
     let _ = p.read_all().await;
     p.session.conn.clipboard_poll(|| false);
-    let asked = std::cell::Cell::new(0);
-    p.session.conn.clipboard_poll(|| {
-        asked.set(asked.get() + 1);
-        asked.get() == 1
-    });
-    assert_eq!(asked.get(), 2);
-    assert!(!contains(&p.read_all().await, b"local"));
+    // It reads the clipboard twice, and each time can be the slow one.
+    for reads in [1, 2] {
+        let asked = std::cell::Cell::new(0);
+        p.session.conn.clipboard_poll(|| {
+            asked.set(asked.get() + 1);
+            asked.get() <= reads
+        });
+        assert!(!contains(&p.read_all().await, b"local"), "sent after read {reads}");
+        assert_eq!(asked.get(), reads + 1);
+    }
     // Back in the tab: sent as usual.
     p.session.conn.clipboard_poll(|| true);
     assert!(contains(&p.read_all().await, b"local"));

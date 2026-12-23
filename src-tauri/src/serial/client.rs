@@ -446,7 +446,7 @@ mod tests {
         ui.conn.set(conn).unwrap();
         // The timeout only covers the wait for room. macOS then has room for less than one write,
         // which would wait inside the system for RAK to read, for ever.
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&master);
+        let fd = master.as_raw_fd();
         assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
         // The device asks on and on and reads nothing, until RAK takes nothing more.
         let (mut master, sent) = tokio::task::spawn_blocking(move || {

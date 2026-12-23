@@ -501,7 +501,7 @@ impl VncConn {
     /// earlier text waits; the next poll comes a second later.
     ///
     /// Another program decides how long the read takes, so never call this on a thread of the
-    /// runtime. `may_share` has to hold after the read as well: a slow one may have got a text
+    /// runtime. `may_share` has to hold after each read as well: a slow one may have got a text
     /// copied since.
     pub fn clipboard_poll(&self, may_share: impl Fn() -> bool) {
         let Some(clip) = &self.clip else { return };
@@ -518,8 +518,9 @@ impl VncConn {
             }
             let text = crate::clipboard::read_other_than_secret(|| local.get_text()).filter(|_| may_share());
             // New text has to be there still: a slow read may return what was on the clipboard only
-            // while another program had the focus, although RAK has it back by now.
-            let text = text.filter(|t| last == Some(digest(t)) || local.get_text().as_ref() == Some(t));
+            // while another program had the focus, although RAK has it back by now. This read can be
+            // slow as well.
+            let text = text.filter(|t| last == Some(digest(t)) || (local.get_text().as_ref() == Some(t) && may_share()));
             let mut c = lock(clip);
             // Not if the server has sent a text meanwhile.
             if c.last != last {
