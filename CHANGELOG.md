@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Updates: GitHub Actions now signs the list of release files that RAK checks before it installs an update. Before, it was signed on the maintainer's own PC, and the release key was never on GitHub. Now the key is stored there in a protected environment that only the signing job can read, and only after the maintainer has approved that release. The consequence: someone who takes over the maintainer's GitHub account, or steals an access token with the maintainer's rights, could now ship an update that RAK installs; before, that alone was not enough. A stolen token without those rights cannot approve a release, and the reserve key stays off GitHub. What RAK checks before it installs an update has not changed.
+
 ## 1.9.4 – 2026-12-23
 
 ### Security

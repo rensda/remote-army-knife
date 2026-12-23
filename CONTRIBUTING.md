@@ -74,7 +74,7 @@ test(telnet): wait for the server in quiet_server_still_works
 - **Workflows:** files in `.github/workflows/` pin actions to full commit SHAs, ask for the least
   permissions, run only on `push`, `pull_request`, `workflow_dispatch` and `schedule`, and are
   plain ASCII block YAML (`npm run check:workflows`).
-- **Dependencies:** Dependabot proposes updates; they are merged by hand. Update the `ironrdp-*`
+- **Dependencies:** Dependabot's pull requests are merged by hand. Update the `ironrdp-*`
   crates, `sspi` and `picky-krb` together: they share types (see `src-tauri/Cargo.toml`).
 
 ## Issues

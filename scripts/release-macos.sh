@@ -73,6 +73,6 @@ echo "==> verify"
 bash scripts/verify-release-macos.sh "$out"
 echo "done:"
 ls -l "$out"
-# For the comparison before signing on the Windows PC (rak-sign shows the same hash).
+# For the comparison before signing on the maintainer's computer (emergency path, rak-sign shows the same hash).
 echo
 echo "DMG SHA-256: $(shasum -a 256 "$out/RAK_${version}_arm64.dmg" | cut -d' ' -f1)  RAK_${version}_arm64.dmg"

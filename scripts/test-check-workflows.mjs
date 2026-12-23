@@ -25,6 +25,9 @@ jobs:
       - run: echo hi
 `;
 
+/** What job sign in release-publish.yml has to have besides its environment. */
+const NEEDS = "    needs:\n      - check\n";
+
 const rules = (text, file = "ci.yml") => checkWorkflow(text, file).map((v) => v.split(": ")[1]);
 
 const tests = {
@@ -74,6 +77,26 @@ const tests = {
     assert.ok(rules(attest, "ci.yml").includes("write-outside-allowed-job"));
     // the build job itself never gets an OIDC token
     assert.ok(rules(attest.replace("attest-linux:", "build-linux:"), "release.yml").includes("write-outside-allowed-job"));
+  },
+  workflow_policy_allows_the_writes_of_the_release_jobs() {
+    const job = (id, ...perms) =>
+      COMPLIANT.replace(
+        "    runs-on: ubuntu-26.04\n",
+        `    needs:\n      - check\n    runs-on: ubuntu-26.04\n    environment: release-signing\n    permissions:\n${perms.map((p) => `      ${p}\n`).join("")}`,
+      )
+        .replace("  build:", `  ${id}:`)
+        .replace(/ {6}- uses: [^]*(?= {6}- run)/, "");
+    const refused = ["write-outside-allowed-job"];
+    assert.deepEqual(rules(job("tag", "contents: write", "actions: write"), "release-tag.yml"), []);
+    assert.deepEqual(rules(job("tag", "contents: write", "id-token: write"), "release-tag.yml"), refused);
+    assert.deepEqual(rules(job("request-approval", "actions: write"), "release.yml"), []);
+    assert.deepEqual(rules(job("request-approval", "contents: write"), "release.yml"), refused);
+    for (const id of ["check", "sign", "publish"]) {
+      assert.deepEqual(rules(job(id, "contents: write", "attestations: read"), "release-publish.yml"), [], id);
+      assert.deepEqual(rules(job(id, "actions: write"), "release-publish.yml"), refused, id);
+      assert.deepEqual(rules(job(id, "contents: write"), "release.yml"), refused, id);
+    }
+    assert.deepEqual(rules(job("verify", "contents: write"), "release-publish.yml"), refused);
   },
   workflow_policy_rejects_latest_runner_images() {
     for (const label of ["ubuntu-latest", "windows-latest", "macos-latest", "macos-latest-large"]) {
@@ -266,9 +289,140 @@ const tests = {
     bad("secrets: *a", "unsupported-format");
     bad('"secrets": inherit', "unsupported-format");
     bad("? secrets\n    : inherit", "unsupported-format");
-    // the secrets it needs by name; a line of a script is no key
-    assert.deepEqual(rules(call("secrets:\n      TOKEN: ${{ secrets.TOKEN }}")), []);
+    // a map passes this rule (a secret in it is refused by the next one); a line of a script is no key
+    assert.deepEqual(rules(call("secrets:\n      TOKEN: ${{ github.token }}")), []);
+    assert.deepEqual(rules(call("secrets:\n      TOKEN: ${{ secrets.TOKEN }}")), ["secrets-outside-sign-job"]);
     assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", "- run: |\n          secrets: inherit")), []);
+  },
+  workflow_policy_allows_secrets_only_in_the_sign_job() {
+    const file = "release-publish.yml";
+    const refused = ["secrets-outside-sign-job"];
+    const env = (value) => `      - run: echo hi\n        env:\n          KEY: ${value}\n`;
+    const sign = (value) => `  sign:\n${NEEDS}    runs-on: ubuntu-26.04\n    environment: release-signing\n    steps:\n${env(value)}`;
+    const KEY = "${{ secrets.RAK_SIGNING_KEY }}";
+    // every way to write it that the grammar accepts
+    const forms = [
+      KEY,
+      `"${KEY}"`,
+      `'a #${KEY}'`,
+      "${{ Secrets.KEY }}",
+      "${{ SECRETS['KEY'] }}",
+      "${{ secrets }}",
+      "${{ toJSON(secrets) }}",
+      "${{ inputs.rehearsal && 'x' || secrets.KEY }}",
+      `|\n            ${KEY}`,
+      `>-\n            # ${KEY}`,
+      "|\n            ${{\n              secrets.KEY\n            }}",
+      "|\n\n            a: ${{ toJson( SECRETS ) }}",
+    ];
+    assert.deepEqual(rules(COMPLIANT + sign("x"), file), []);
+    for (const form of forms) {
+      assert.deepEqual(rules(COMPLIANT + sign(form), file), [], form);
+      // the same job in another file, also one whose name differs only in the extension
+      for (const other of ["ci.yml", "release.yml", "release-publish.yaml"]) {
+        assert.deepEqual(rules(COMPLIANT + sign(form), other), refused, `${other}: ${form}`);
+      }
+      // another job, before and after job sign; the case of a job id counts
+      assert.deepEqual(rules(COMPLIANT + env(form) + sign("x"), file), refused, form);
+      assert.deepEqual(rules(COMPLIANT + sign("x") + sign(form).replace("  sign:", "  publish:"), file), refused, form);
+      assert.deepEqual(rules(COMPLIANT + sign(form).replace("  sign:", "  Sign:"), file), refused, form);
+      // `env:` of the whole workflow, before and after `jobs:`
+      const topEnv = `env:\n  KEY: ${form}\n`;
+      assert.deepEqual(rules(COMPLIANT.replace("jobs:\n", `${topEnv}jobs:\n`) + sign("x"), file), refused, form);
+      assert.deepEqual(rules(COMPLIANT + sign("x") + topEnv, file), refused, form);
+    }
+    // `if:` is an expression without `${{ }}`, a list item can hold one, and so can an action input
+    assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", "- if: secrets.KEY != ''\n        run: echo hi")), refused);
+    assert.deepEqual(rules(COMPLIANT.replace("    branches:\n      - main\n", `    branches:\n      - ${KEY}\n`)), refused);
+    assert.deepEqual(
+      rules(COMPLIANT.replace("persist-credentials: false", `persist-credentials: false\n          token: ${KEY}`)),
+      refused,
+    );
+    // in a script the rule for expressions refuses it, also in job sign
+    for (const body of [`echo ${KEY}`, `|\n          # ${KEY}`]) {
+      assert.deepEqual(rules(COMPLIANT.replace("- run: echo hi", `- run: ${body}`)), ["expression-in-script"], body);
+      assert.deepEqual(rules(COMPLIANT + sign("x").replace("- run: echo hi", `- run: ${body}`), file), ["expression-in-script"], body);
+    }
+    // the word in a comment line, in a script or as part of a longer name
+    const prose = COMPLIANT.replace(
+      "- run: echo hi",
+      "# no secrets here\n      - run: echo secrets\n        env:\n          NO_SECRETS: my_secrets",
+    );
+    assert.deepEqual(rules(prose), []);
+  },
+  workflow_policy_requires_the_environment_in_the_sign_job() {
+    const file = "release-publish.yml";
+    const refused = ["sign-without-environment"];
+    const sign = (...lines) =>
+      rules(
+        `${COMPLIANT}  sign:\n${NEEDS}${["runs-on: ubuntu-26.04", ...lines].map((l) => `    ${l}\n`).join("")}` +
+          "    steps:\n      - run: echo hi\n        env:\n          KEY: ${{ secrets.KEY }}\n",
+        file,
+      );
+    assert.deepEqual(sign("environment: release-signing"), []);
+    assert.deepEqual(sign("environment: release-signing # comment"), []);
+    assert.deepEqual(sign(), refused);
+    for (const name of [
+      "release",
+      "release-signing-2",
+      "Release-Signing",
+      '"release-signing"',
+      "${{ inputs.environment }}",
+      "x # release-signing",
+    ]) {
+      assert.deepEqual(sign(`environment: ${name}`), refused, name);
+    }
+    // the name is not on the line of the key
+    assert.deepEqual(sign("environment:", "  name: release-signing"), refused);
+    assert.deepEqual(sign("environment: >-", "  release-signing"), refused);
+    // not a key of the job itself
+    assert.deepEqual(sign("# environment: release-signing"), refused);
+    assert.deepEqual(sign("env:", "  environment: release-signing"), refused);
+    assert.deepEqual(sign("name: |", "  environment: release-signing"), refused);
+    // the environment of another job does not count
+    const other = COMPLIANT.replace("    steps:\n", "    environment: release-signing\n    steps:\n");
+    assert.deepEqual(rules(`${other}  sign:\n${NEEDS}    runs-on: ubuntu-26.04\n    steps:\n      - run: echo hi\n`, file), refused);
+    assert.deepEqual(rules(other.replace("  build:\n", `  sign:\n${NEEDS}`).replace(/ {6}- uses: [^]*(?= {6}- run)/, ""), file), []);
+    // two environments
+    assert.deepEqual(sign("environment: release-signing", "environment: x"), ["duplicate-key"]);
+    // the rule is for this file only
+    assert.deepEqual(rules(COMPLIANT.replace("  build:", "  sign:")), []);
+  },
+  workflow_policy_rejects_actions_in_the_sign_job() {
+    const file = "release-publish.yml";
+    const sign = COMPLIANT.replace("  build:\n", `  sign:\n${NEEDS}`).replace(
+      "    steps:\n",
+      "    environment: release-signing\n    steps:\n",
+    );
+    assert.deepEqual(rules(sign, file), ["action-in-sign-job"]);
+    assert.deepEqual(rules(sign), []);
+    const later = sign.replace(/ {6}- uses: [^]*(?= {6}- run)/, "");
+    assert.deepEqual(rules(later, file), []);
+    assert.deepEqual(rules(`${later}      - name: x\n        uses: actions/cache@${SHA} # v6.1.0\n`, file), ["action-in-sign-job"]);
+    // a reusable workflow
+    const call = COMPLIANT.replace(
+      / {2}build:[^]*$/,
+      `  sign:\n${NEEDS}    environment: release-signing\n    uses: actions/x/.github/workflows/x.yml@${SHA} # v1\n`,
+    );
+    assert.deepEqual(rules(call, file), ["action-in-sign-job"]);
+  },
+  workflow_policy_runs_the_sign_job_only_after_job_check() {
+    const file = "release-publish.yml";
+    const job = (needs, steps = "      - run: echo hi\n") =>
+      `${COMPLIANT}  sign:\n${needs}    runs-on: ubuntu-26.04\n    environment: release-signing\n    steps:\n${steps}`;
+    assert.deepEqual(rules(job(NEEDS), file), []);
+    assert.deepEqual(rules(job("    needs:\n      - check\n      - build\n"), file), []);
+    for (const needs of ["", "    needs:\n      - build\n", "    needs:\n      - checks\n", "    # needs:\n    #   - check\n"]) {
+      assert.deepEqual(rules(job(needs), file), ["sign-without-check"], needs);
+    }
+    // not a key of the job itself
+    assert.deepEqual(rules(job("    env:\n      needs: x\n"), file), ["sign-without-check"]);
+    // with a condition of its own GitHub offers the job for approval also after a failed check
+    for (const condition of ["always()", "'!cancelled()'", "failure()"]) {
+      assert.deepEqual(rules(job(`${NEEDS}    if: ${condition}\n`), file), ["condition-on-sign-job"], condition);
+    }
+    assert.deepEqual(rules(job(NEEDS, "      - if: failure()\n        run: echo hi\n"), file), []);
+    assert.deepEqual(rules(job("    if: always()\n")), []);
   },
   workflow_policy_requires_checkout_without_credentials() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");

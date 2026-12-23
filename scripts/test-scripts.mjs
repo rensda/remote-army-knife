@@ -1,6 +1,6 @@
 // Runs the release-script tests.
 // - verify-release: win32 PowerShell test, darwin and Linux bash tests.
-// - release-finish: on every platform (Node only).
+// - release-finish, release-ci: on every platform (Node only).
 // - release guards: release.ps1 (win32), release-macos.sh and release-linux.sh (darwin,
 //   Linux, Git Bash on Windows) must refuse an update-test build before doing anything.
 // - update-test-server: on every platform (Node only).
@@ -139,6 +139,10 @@ for (const [file, cmd] of [
 // --- release-finish ----------------------------------------------------------
 // Fake gh, fake sign step, throwaway git repos.
 run(process.execPath, ["scripts/test-release-finish.mjs"]);
+
+// --- release-ci --------------------------------------------------------------
+// The commands of release-publish.yml: fake gh, the committed test key, throwaway git repos.
+run(process.execPath, ["scripts/test-release-ci.mjs"]);
 
 // --- update-test-server ------------------------------------------------------
 run(process.execPath, ["scripts/test-update-test-server.mjs"]);

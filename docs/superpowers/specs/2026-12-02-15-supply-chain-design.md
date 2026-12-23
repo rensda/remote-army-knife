@@ -1,5 +1,7 @@
 # Plan 15: Lieferkette – Releases bei GitHub bauen, frühe Warnungen
 
+> **Nachtrag 23.12.2026:** Für den Normalfall ersetzt durch [Release ohne PC](2026-12-23-release-without-pc-design.md): Signiert wird in GitHub Actions nach Freigabe durch den Auftraggeber. Das betrifft die Abschnitte 4 und 5, das Ziel „Der Signierschlüssel bleibt beim Auftraggeber“, das Nicht-Ziel „Signieren in CI“, die beiden Anti-Ziele zum Schlüssel in GitHub und zur lokalen Signatur, die Verwerfung von Ansatz B und in der Tag-Schutzregel das Verbot, `v*`-Tags anzulegen. Ändern und Löschen der Tags bleibt gesperrt, und ohne OK des Auftraggebers wird weiterhin nichts veröffentlicht.
+
 **Status:** vom Auftraggeber freigegeben am 2.12.2026 („approved“). Ansatz A und die Tag-Schutzregel vom Auftraggeber gewählt (2.12.2026). Plan 16 (aufgeschobene Härtungen) folgt nach dem Merge von Plan 14.
 
 ## Warum
