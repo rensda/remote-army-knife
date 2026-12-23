@@ -90,6 +90,9 @@ jobs:
       - run: npm ci
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
       - run: npm run check
+      # Asks github.com, so it is not part of `npm run check`. One platform is enough.
+      - name: Compare the pinned actions with their tags
+        run: npm run check:action-pins
 
   check-windows-arm64:
     runs-on: windows-11-arm

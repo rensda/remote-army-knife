@@ -146,6 +146,13 @@ run(process.execPath, ["scripts/test-update-test-server.mjs"]);
 // --- workflow policy check ---------------------------------------------------
 run(process.execPath, ["scripts/test-check-workflows.mjs"]);
 
+// --- npm lock file check -----------------------------------------------------
+run(process.execPath, ["scripts/test-check-lockfiles.mjs"]);
+
+// --- pinned actions against their tags ---------------------------------------
+// Offline: the output of git ls-remote is made up. The real check is `npm run check:action-pins`.
+run(process.execPath, ["scripts/test-check-action-pins.mjs"]);
+
 // --- release guard and release notes -----------------------------------------
 run(process.execPath, ["scripts/test-release-helpers.mjs"]);
 
