@@ -19,7 +19,8 @@
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
   on every push and pull request (Windows x64, Windows ARM64 and macOS), and once a week
-  even without changes; Dependabot proposes updates, which are merged only by hand.
+  even without changes; the weekly check also covers the npm build tools. Dependabot proposes
+  updates, which are merged only by hand.
 - Updates are installed only with a valid Ed25519 signature from a key that never leaves the
   maintainer's PC. From the first CI-built release on, every file also carries a build provenance
   attestation, see [Verify a download](install.md#verify-a-download).
