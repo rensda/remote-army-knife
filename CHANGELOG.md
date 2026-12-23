@@ -77,7 +77,7 @@
 - Holding Enter in the search field opens one connection, no longer a new one with every repeat of the key.
 - All dialogs can be used with the keyboard alone. The keyboard is in the dialog as soon as it opens, Tab stays in it, and Escape closes it. Before, some dialogs (settings, credentials, known hosts, change log, serial port, session list export) could open with the keyboard still in the terminal behind them: Tab and Escape went to the server or the device, and the serial port dialog could not be reached at all. A terminal that had the keyboard when such a dialog opened gets it back.
 - Escape closes only the dialog on top, and no longer cancels a dialog that waits in another tab.
-- Input methods (Chinese, Japanese and Korean, for example): Escape and Enter that only end or confirm a word no longer close the dialog, open a connection from the search field or go to the path typed in the file tab.
+- Input methods (Chinese, Japanese and Korean, for example): Escape and Enter that only end or confirm a word no longer close the dialog or the search bar of the terminal, open a connection from the search field or go to the path typed in the file tab.
 - Windows and Linux: the menus of the menu bar open with Enter, Space and the click of a screen reader.
 - "Copy password": every password you copy stays on the clipboard for its full 30 seconds. Before, RAK cleared a second one already when the 30 seconds of the first were over.
 - Linux: text you copy on an RDP or VNC server can now also be pasted on a desktop without a clipboard manager that takes over texts (X11 and XWayland). Before, it was gone from the clipboard right away.

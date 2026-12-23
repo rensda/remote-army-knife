@@ -31,6 +31,7 @@ use remote_manager_lib::rdp::input::RdpInput;
 use remote_manager_lib::rdp::session::{run, ClipOpts, RdpConn, RdpEvent, SessionOpts};
 use remote_manager_lib::rdp::RdpParams;
 use remote_manager_lib::ssh::manager::Closeable;
+use remote_manager_lib::tcp::Tcp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
@@ -175,7 +176,7 @@ async fn connection() -> (UpgradedFramed, tokio_rustls::server::TlsStream<TcpStr
     let acceptor = tls_acceptor(&self_signed());
     let accept_all: ironrdp_tls::CertificateValidationCallback = Arc::new(|_, _, _| true);
     let (tls, server) = tokio::join!(
-        ironrdp_tls::upgrade_with_certificate_validation_callback(tcp.unwrap(), "localhost", accept_all),
+        ironrdp_tls::upgrade_with_certificate_validation_callback(Tcp::new(tcp.unwrap()), "localhost", accept_all),
         acceptor.accept(accepted.unwrap().0)
     );
     (UpgradedFramed::new(tls.unwrap().0), server.unwrap())

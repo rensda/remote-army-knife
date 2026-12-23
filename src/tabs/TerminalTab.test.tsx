@@ -354,6 +354,19 @@ test("output_cannot_keep_the_page_busy_and_answers_go_out_in_one_call", async ()
   await waitFor(() => expect(vi.mocked(api.sshInput).mock.calls).toEqual([["t1", "\x1b[?1;2c".repeat(3)]]));
 });
 
+test("escape_that_only_ends_a_word_of_an_input_method_leaves_the_search_bar_open", async () => {
+  screenState.key = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh" }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(screenState.key).not.toBeNull());
+  act(() => void screenState.key!(new KeyboardEvent("keydown", { key: "F", ctrlKey: true, shiftKey: true })));
+  const field = screen.getByPlaceholderText("Search…");
+  fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+  expect(field).toBeInTheDocument();
+  fireEvent.keyDown(field, { key: "Escape", keyCode: 27 });
+  expect(field).not.toBeInTheDocument();
+});
+
 test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
   vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
   connectsAndReportsConnected(api.sshConnect);

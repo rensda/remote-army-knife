@@ -20,6 +20,7 @@ import { terminalBackend } from "./terminal/backend";
 import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
+import { isInputMethodKey } from "../lib/inputMethod";
 import { isMac, primaryMod } from "../lib/platform";
 import { limitWork, onTerminalData, writeOutput } from "./terminal/limits";
 import { activateLink, plainLinksAddon } from "./terminal/links";
@@ -529,6 +530,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
               search.current?.findNext(e.target.value, { incremental: true });
             }}
             onKeyDown={(e) => {
+              if (isInputMethodKey(e.nativeEvent)) return;
               if (e.key === "Enter") {
                 if (e.shiftKey) search.current?.findPrevious(query);
                 else search.current?.findNext(query);

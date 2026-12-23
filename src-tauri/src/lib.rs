@@ -34,6 +34,7 @@ pub mod service;
 pub mod sessions_xml;
 pub mod settings;
 pub mod ssh;
+pub mod tcp;
 pub mod telnet;
 pub mod terminal_log;
 pub mod text;

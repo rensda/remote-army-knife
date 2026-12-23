@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use rm_vault::Charset;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
-use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::proto::Telnet;
@@ -19,6 +17,7 @@ use crate::flow::Unacked;
 use crate::ssh::charset::{self, Decoder};
 use crate::ssh::client::{DisconnectReason, FLOW_HIGH_WATER, FLOW_LOW_WATER};
 use crate::ssh::manager::Closeable;
+use crate::tcp::{Tcp, END_GRACE};
 
 /// Time allowed for the TCP connect.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -27,15 +26,10 @@ const READ_BUF: usize = 32 * 1024;
 /// Unwritten bytes (input + protocol answers) above which we stop reading from the server.
 const MAX_QUEUED: usize = 256 * 1024;
 /// What one input counts towards [`MAX_QUEUED`] at most. The answers the terminal gives on its
-/// own, which a server can cause without end, are far shorter. More is a paste of the user, and
-/// that must not stop the reading: a server that echoes takes the rest of it only once RAK has
-/// read the echo of the beginning.
+/// own, which a server can cause without end, come in inputs no longer than that (`ANSWERS` in
+/// limits.ts). More is a paste of the user, and that must not stop the reading: a server that
+/// echoes takes the rest of it only once RAK has read the echo of the beginning.
 const MAX_ANSWER: usize = 4 * 1024;
-/// How long a closed session may still send what was typed before, and wait for the server to
-/// end the connection as well.
-const END_GRACE: Duration = Duration::from_secs(1);
-/// Windows: how long nothing may have come from the server before RAK hangs up, see [`hang_up`].
-const QUIET: Duration = Duration::from_millis(200);
 
 /// Where a terminal connection sends its output.
 pub trait TermUi: Send + Sync + 'static {
@@ -166,8 +160,9 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
         Ok(Ok(s)) => s,
     };
     let _ = stream.set_nodelay(true);
-    let (mut rd, wr) = stream.into_split();
-    let mut wr = Sender(Some(wr));
+    let stream = Tcp::new(stream);
+    let end = stream.end();
+    let (mut rd, mut wr) = tokio::io::split(stream);
 
     let mut tn = Telnet::new(TERM);
     tn.resize(p.cols, p.rows);
@@ -184,18 +179,17 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
     let queue = Queue { tx: wtx, counted: Arc::default() };
     let drained = Arc::new(Notify::new());
     let (counted, d2) = (queue.counted.clone(), drained.clone());
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(Unwritten { bytes, counts }) = wrx.recv().await {
-            let ok = wr.write_all(&bytes).await;
+            let ok = wr.write_all(&bytes).await.is_ok();
             counted.fetch_sub(counts, Ordering::SeqCst);
             if !ok {
                 drop(wrx);
                 d2.notify_one();
-                return None;
+                return;
             }
             d2.notify_one();
         }
-        wr.finish().await
     });
     queue.reply(initial);
 
@@ -264,76 +258,21 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
         };
         drop(queue); // closes the writer's queue: it finishes
         ui.closed(reason);
-        hang_up(rd, writer).await;
+        // The server can still take what was typed before, see [`Tcp`]. Its output is read
+        // meanwhile: one that echoes takes the rest only then.
+        end.soon();
+        let read_on = async {
+            while matches!(rd.read(&mut buf).await, Ok(1..)) {}
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            _ = &mut writer => {}
+            _ = read_on => {}
+            _ = tokio::time::sleep(END_GRACE) => writer.abort(),
+        }
     });
 
     Ok(TelnetConnection { tx })
-}
-
-/// The sending half. tokio shuts the sending side down when it drops its own, and Windows does not
-/// reset a connection after that any more.
-struct Sender(Option<OwnedWriteHalf>);
-
-impl Sender {
-    async fn write_all(&mut self, bytes: &[u8]) -> bool {
-        match &mut self.0 {
-            Some(wr) => wr.write_all(bytes).await.is_ok(),
-            None => false,
-        }
-    }
-
-    /// Everything is written: tells the server so, on Windows only when RAK hangs up.
-    async fn finish(mut self) -> Option<OwnedWriteHalf> {
-        let mut wr = self.0.take()?;
-        if !cfg!(windows) {
-            let _ = wr.shutdown().await;
-        }
-        Some(wr)
-    }
-}
-
-impl Drop for Sender {
-    fn drop(&mut self) {
-        if let Some(wr) = self.0.take() {
-            wr.forget();
-        }
-    }
-}
-
-/// Ends the connection of a session that is over. The server can still take what was typed before
-/// and then ends its side as well. One that does not read would keep the connection and the input,
-/// in the writer or, if it fits there, in the buffers of the system: a reset drops both. The
-/// server's output is read until then because the system answers a close with unread output by a
-/// reset of its own.
-async fn hang_up(mut rd: OwnedReadHalf, mut writer: JoinHandle<Option<OwnedWriteHalf>>) {
-    let mut buf = vec![0u8; READ_BUF];
-    let mut wr = None;
-    let (mut written, mut ended) = (false, false);
-    let end = async {
-        while !(written && ended) {
-            tokio::select! {
-                half = &mut writer, if !written => (written, wr) = (true, half.ok().flatten()),
-                n = rd.read(&mut buf), if !ended => ended = !matches!(n, Ok(1..)),
-                _ = tokio::time::sleep(QUIET), if written && cfg!(windows) => break,
-            }
-        }
-    };
-    if tokio::time::timeout(END_GRACE, end).await.is_err() {
-        let _ = rd.as_ref().set_zero_linger();
-        drop(Sender(wr));
-        writer.abort();
-        return;
-    }
-    if let (true, Some(Ok(tcp))) = (cfg!(windows), wr.map(|wr| rd.reunite(wr))) {
-        // Windows closes in the order asked for: the input, the end, and after a second a reset.
-        // The call waits for that, so not on a runtime worker.
-        #[allow(deprecated)] // because it can block the thread, as wanted here
-        let _ = tcp.set_linger(Some(END_GRACE));
-        if let Ok(tcp) = tcp.into_std() {
-            let _ = tcp.set_nonblocking(false);
-            let _ = tokio::task::spawn_blocking(move || drop(tcp)).await;
-        }
-    }
 }
 
 /// What the terminal shows for typed input when the server does not echo: the text

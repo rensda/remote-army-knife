@@ -14,6 +14,8 @@ const DIALOG = "[role=dialog]";
 const CONTROLS = "button, input, select, textarea, a[href]";
 
 const focusedDialog = () => document.activeElement?.closest(DIALOG) ?? null;
+/** The dialog with the focus. A button that is disabled or goes away loses it: then the last one on screen. */
+const topDialog = () => focusedDialog() ?? [...document.querySelectorAll(DIALOG)].filter((d) => !d.closest("[hidden]")).at(-1);
 
 /** Focus a text field or terminal again; the rest of the key press that closed the dialog does not count there. */
 function giveBackFocus(field: HTMLElement) {
@@ -77,13 +79,14 @@ export default function Modal({ title, children, onClose, width = 440 }: Props) 
       if (control.tabIndex >= 0) control.focus(); // no effect on a disabled or hidden one
       if (document.activeElement === control) return;
     }
+    dialog.current?.focus(); // all of them are disabled while it works
   };
   useEffect(() => {
     if (!onClose || !paneActive) return;
     const onKey = (e: KeyboardEvent) => {
       // One press closes one dialog, the one on top.
       if (e.key !== "Escape" || e.repeat || isInputMethodKey(e)) return;
-      if ((focusedDialog() ?? dialog.current) !== dialog.current || dialog.current?.querySelector(DIALOG)) return;
+      if (topDialog() !== dialog.current || dialog.current?.querySelector(DIALOG)) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
@@ -101,7 +104,14 @@ export default function Modal({ title, children, onClose, width = 440 }: Props) 
     else if (e.target !== pressedOn.current || (e.repeat && e.target instanceof HTMLButtonElement)) e.preventDefault();
   };
   return (
-    <div className="modal-backdrop" onKeyDownCapture={ownPressOnly} onKeyPressCapture={ownPressOnly} onKeyUpCapture={ownPressOnly}>
+    <div
+      className="modal-backdrop"
+      // A click beside the dialog leaves the focus in it.
+      onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}
+      onKeyDownCapture={ownPressOnly}
+      onKeyPressCapture={ownPressOnly}
+      onKeyUpCapture={ownPressOnly}
+    >
       <span tabIndex={0} onFocus={() => focusEdge(true)} />
       <div ref={dialog} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} style={{ width }}>
         <h2 id={titleId}>{title}</h2>

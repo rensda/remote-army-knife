@@ -42,8 +42,9 @@ test.each([
 });
 
 test("a repeated character: any count up to a screen shows what xterm.js alone shows", async () => {
-  for (const before of ["x", "\u4e00", "e\u0301", "\x1b[?7lx", "\x1b[4hx", "\x1b[3;20Hx", "x\x1b[m"])
+  for (const before of ["x", "\u4e00", "e\u0301", "\x1b[?7lx", "\x1b[4hx", "\x1b[4he\u0301", "\x1b[3;20Hx", "x\x1b[m"])
     for (const count of ["", 0, 1, 7, COLS - 1, COLS, COLS + 1, (COLS * ROWS) / 2]) {
+      if (before.startsWith("\x1b[4h") && Number(count) > COLS) continue; // insert mode: a line at most, see below
       const [own, plain] = [terminal(true), terminal(false)];
       for (const term of [own, plain]) await write(term, `${FILL}${before}\x1b[${count}bafter`);
       expect(state(own), `${JSON.stringify(before)} ${count}`).toEqual(state(plain));
@@ -56,10 +57,27 @@ test("a character is repeated for one screen at most, like in xterm", async () =
   expect(term.buffer.active.length).toBe(ROWS + 1);
 });
 
+test("in insert mode, where each character moves the rest of its line, it is repeated for one line at most", async () => {
+  const term = terminal(true);
+  await write(term, `\x1b[4hx\x1b[${COLS * ROWS}b`);
+  expect(state(term).rows.join("").match(/x/g)).toHaveLength(1 + COLS);
+});
+
 test("a character with a pile of marks is repeated only as often as its text fits on a screen", async () => {
   const term = terminal(true);
   await write(term, `x${"\u0301".repeat(COLS - 1)}\x1b[100b.`);
   expect(term.buffer.active.getLine(0)!.translateToString(true)).toHaveLength(COLS * (1 + ROWS) + 1);
+});
+
+test("a pile of marks counts in full also when the last character is not in the cell before the cursor", async () => {
+  const term = terminal(true);
+  type Input = { print(data: Uint32Array, start: number, end: number): void };
+  const print = vi.spyOn((term as unknown as { _core: { _inputHandler: Input } })._core._inputHandler, "print");
+  const pile = `x${"\u0301".repeat(COLS * 3 - 1)}`;
+  // Without line wrap a wide character is left out in the last column, and xterm.js repeats a cell further left.
+  await write(term, `\x1b[1;${COLS - 2}H${pile}\x1b[?7l\x1b[1;${COLS}H\u4e00\x1b[500b`);
+  const [, start, end] = print.mock.lastCall!;
+  expect(end - start).toBe(COLS * ROWS);
 });
 
 // Counts that take xterm.js alone some seconds; the highest is two billion.
@@ -165,4 +183,18 @@ test("answers to one output go to the core in one call, in order; typing goes at
   term.input("b");
   await Promise.resolve();
   expect(sent.slice(1)).toEqual(["ab"]);
+});
+
+test("answers never go to the core as one long input, which would count as a paste", async () => {
+  const term = terminal(true);
+  const sent: string[] = [];
+  onTerminalData(term, (data) => sent.push(data));
+  await write(term, "\x1b[5n".repeat(5000));
+  const paste = "x".repeat(10_000);
+  term.input("a");
+  term.input(paste);
+  await Promise.resolve();
+  expect(sent.join("")).toBe("\x1b[0n".repeat(5000) + "a" + paste);
+  expect(sent.pop()).toBe(paste);
+  expect(Math.max(...sent.map((data) => data.length))).toBeLessThanOrEqual(4096);
 });

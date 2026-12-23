@@ -11,17 +11,15 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::task::{ready, Context, Poll};
-use std::time::Duration;
+use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-/// How long a connection may go on after its tab let go of it, to send what was typed last and
-/// a proper goodbye.
-pub const END_GRACE: Duration = Duration::from_secs(1);
+pub use crate::tcp::END_GRACE;
+use crate::tcp::{End, Tcp};
 
 /// Keeps a connection. Released when dropped, whoever else still has a handle of the session.
 pub struct Hold(watch::Sender<Option<Instant>>);
@@ -71,8 +69,8 @@ impl Released {
         tokio::time::sleep_until(self.wait().await).await;
     }
 
-    fn already(&self) -> bool {
-        self.0.borrow().is_some()
+    fn end(&self) -> Option<Instant> {
+        *self.0.borrow()
     }
 }
 
@@ -82,37 +80,35 @@ type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct Link<S> {
     stream: S,
     released: Released,
-    /// `Some` for the TCP connection: what the cut does to it.
-    reset: Option<fn(&S)>,
+    /// `Some` for the TCP connection: hears of the time as well, to be reset by then.
+    tcp: Option<End>,
     /// The same moment twice: a waiting read and a waiting write are both woken.
     cut_read: Wait,
     cut_write: Wait,
     is_cut: bool,
 }
 
-impl Link<TcpStream> {
+impl Link<Tcp> {
     /// The TCP connection of a session.
     pub fn new(tcp: TcpStream, released: &Released) -> Self {
-        // The system would go on for minutes to offer the unsent rest to the server.
-        let reset = |tcp: &TcpStream| {
-            let _ = tcp.set_zero_linger();
-        };
-        Link::with_reset(tcp, released, Some(reset))
+        let tcp = Tcp::new(tcp);
+        let end = tcp.end();
+        Link::with(tcp, released, Some(end))
     }
 }
 
 impl<S> Link<S> {
     /// A channel for a library whose tasks RAK cannot stop.
     pub fn channel(stream: S, released: &Released) -> Self {
-        Link::with_reset(stream, released, None)
+        Link::with(stream, released, None)
     }
 
-    fn with_reset(stream: S, released: &Released, reset: Option<fn(&S)>) -> Self {
+    fn with(stream: S, released: &Released, tcp: Option<End>) -> Self {
         let cut = || -> Wait {
             let mut released = released.clone();
             Box::pin(async move { released.over().await })
         };
-        Link { stream, released: released.clone(), reset, cut_read: cut(), cut_write: cut(), is_cut: false }
+        Link { stream, released: released.clone(), tcp, cut_read: cut(), cut_write: cut(), is_cut: false }
     }
 
     /// Checked before each read and write, so also a server that floods RAK is cut off.
@@ -120,14 +116,18 @@ impl<S> Link<S> {
         if !self.is_cut {
             let cut = if writing { &mut self.cut_write } else { &mut self.cut_read };
             self.is_cut = cut.as_mut().poll(cx).is_ready();
-            if let (true, Some(reset)) = (self.is_cut, self.reset) {
-                reset(&self.stream);
-            }
         }
         if self.is_cut {
+            self.tell_end();
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         Ok(())
+    }
+
+    fn tell_end(&self) {
+        if let (Some(tcp), Some(end)) = (&self.tcp, self.released.end()) {
+            tcp.by(end);
+        }
     }
 }
 
@@ -149,27 +149,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Link<S> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 
-    /// The end of the session. After the release the TCP connection waits for the server to hang
-    /// up, until it is cut. Without that the system would keep the connection open while the server
-    /// does not read, or throw away the last input if some of the server's output is still unread.
-    /// Only then comes the shutdown: Windows no longer resets a connection after its own, and a
-    /// server hangs up when it gets the goodbye of SSH.
+    /// The end of the session: the library drops the stream now.
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.check(cx, true)?;
-        while self.reset.is_some() && self.released.already() {
-            let mut unread = [0; 4096];
-            let mut unread = ReadBuf::new(&mut unread);
-            ready!(Pin::new(&mut self.stream).poll_read(cx, &mut unread))?;
-            if unread.filled().is_empty() {
-                break;
-            }
-        }
+        self.tell_end();
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[tokio::test]

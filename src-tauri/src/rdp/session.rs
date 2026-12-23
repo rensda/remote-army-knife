@@ -31,6 +31,7 @@ use super::input::{to_operations, RdpInput};
 use super::updates::Updates;
 use crate::desktop::frames::{FrameSink, Rect, Turn};
 use crate::ssh::manager::Closeable;
+use crate::tcp::END_GRACE;
 
 /// Events for the UI (camelCase, tag `type`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,9 +81,6 @@ pub(crate) enum Cmd {
     ClipboardOffer(TextHash, OwnedMutexGuard<Box<dyn LocalClipboard>>),
     Close,
 }
-
-/// How long a closed session may still send what was typed before.
-const END_GRACE: Duration = Duration::from_secs(1);
 
 /// Handle to a running session, which ends with [`Closeable::close`].
 #[derive(Clone)]
@@ -212,6 +210,7 @@ pub fn run(c: Connected, mut frames: FrameOut, events: EventOut, opts: SessionOp
         clip_queue: queue.clone(),
         closing: closing_tx,
     };
+    let tcp = c.framed.get_inner().0.get_ref().0.end();
     tokio::spawn(async move {
         // The UI hears nothing of a closed session, although it may still go on for a moment.
         let (closed, tell) = (closing.clone(), events.clone());
@@ -236,6 +235,7 @@ pub fn run(c: Connected, mut frames: FrameOut, events: EventOut, opts: SessionOp
         let closed = end.is_none();
         events(end.unwrap_or(RdpEvent::Closed));
         if closed {
+            tcp.soon();
             let _ = tokio::time::timeout(END_GRACE, session).await;
         }
     });

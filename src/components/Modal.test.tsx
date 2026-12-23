@@ -170,6 +170,58 @@ test("Escape closes the dialog on top, and the one below it has the focus again"
   expect(closed).toEqual(["credentials", "editor"]);
 });
 
+test("Escape closes only the dialog on top also when nothing has the focus any more", async () => {
+  const closed: string[] = [];
+  function Top() {
+    const [asks, setAsks] = useState(true);
+    return (
+      <Modal title="Settings" onClose={() => closed.push("settings")}>
+        {asks && <button onClick={() => setAsks(false)}>remove</button>}
+      </Modal>
+    );
+  }
+  render(
+    <>
+      <Modal title="Question of the tab" onClose={() => closed.push("question")}>
+        text
+      </Modal>
+      <Top />
+      <div hidden>
+        <PaneActive.Provider value={false}>
+          <Modal title="Question of another tab" onClose={() => closed.push("hidden")}>
+            text
+          </Modal>
+        </PaneActive.Provider>
+      </div>
+    </>,
+  );
+  await userEvent.click(screen.getByText("remove"));
+  expect(document.body).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  expect(closed).toEqual(["settings"]);
+});
+
+test("the focus stays in the dialog while all its buttons are disabled, and when the user clicks beside it", async () => {
+  const page = (busy: boolean) => (
+    <>
+      <Terminal />
+      <Modal title="Export">
+        <button disabled={busy}>Export</button>
+      </Modal>
+    </>
+  );
+  const { rerender } = render(page(true));
+  const user = userEvent.setup();
+  for (const shift of [false, false, true, true]) {
+    await user.tab({ shift });
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  }
+  rerender(page(false));
+  await user.tab();
+  await user.click(document.querySelector(".modal-backdrop")!);
+  expect(screen.getByText("Export", { selector: "button" })).toHaveFocus();
+});
+
 test("a dialog that opens below another one leaves the keyboard to it", () => {
   const App = ({ question }: { question: boolean }) => (
     <>

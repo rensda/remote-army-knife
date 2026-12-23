@@ -7,6 +7,8 @@ interface Internals {
       _parser: {
         /** Unlike the public one, the handler gets the parameters the next handler works with. */
         registerCsiHandler(id: { final: string }, handler: (sequence: { params: Int32Array }) => boolean): void;
+        /** The last character, for the next one to join: bits 1 and 2 are the cells it takes. 0 after a sequence. */
+        precedingJoinState: number;
       };
     };
     _oscLinkService: LinkStore;
@@ -31,9 +33,10 @@ interface Hyperlink {
  */
 export function limitWork(term: Terminal): void {
   const core = (term as unknown as Internals)._core;
+  const parser = core._inputHandler._parser;
   /** `false`: xterm.js goes on with the lower count. */
   const limitCount = (final: string, max: () => number) =>
-    core._inputHandler._parser.registerCsiHandler({ final }, ({ params }) => {
+    parser.registerCsiHandler({ final }, ({ params }) => {
       params[0] = Math.min(params[0], max());
       return false;
     });
@@ -42,7 +45,11 @@ export function limitWork(term: Terminal): void {
   // Insert and delete lines, scroll up and down: after a screen of them all is blank.
   for (const final of ["L", "M", "S", "T"]) limitCount(final, () => term.rows);
   // Repeat the last character: a screen full, like xterm. Marks in its cell are repeated with it.
-  limitCount("b", () => Math.ceil((term.cols * term.rows) / charsBeforeCursor(term)));
+  // In insert mode each one moves the rest of its line, so there a line of them has to do.
+  limitCount("b", () => {
+    const times = Math.ceil((term.cols * term.rows) / repeatedChars(term, (parser.precedingJoinState >> 1) & 3));
+    return term.modes.insertMode ? Math.min(times, term.cols) : times;
+  });
 
   // Colours of the palette, set (index;colour;…) and reset (index;…): each entry rebuilds all styles.
   const limitList = (id: number, max: number) => term.parser.registerOscHandler(id, (data) => data.split(";", max + 1).length > max);
@@ -52,13 +59,14 @@ export function limitWork(term: Terminal): void {
   Object.assign(core._oscLinkService, linkStore());
 }
 
-/** Length of the text in the cell before the cursor. */
-function charsBeforeCursor(term: Terminal): number {
+/**
+ * Length of the text xterm.js repeats. It takes the cell `width` columns before the cursor, also
+ * when the last character is not there (a wide one that did not fit in the last column).
+ */
+function repeatedChars(term: Terminal, width: number): number {
   const buffer = term.buffer.active;
-  const line = buffer.getLine(buffer.baseY + buffer.cursorY);
-  const cell = line?.getCell(buffer.cursorX - 1);
-  // The right half of a wide character is empty.
-  return (cell?.getWidth() === 0 ? line?.getCell(buffer.cursorX - 2) : cell)?.getChars().length || 1;
+  const cell = buffer.getLine(buffer.baseY + buffer.cursorY)?.getCell(buffer.cursorX - width);
+  return cell?.getChars().length || 1;
 }
 
 /** Memory for the hyperlinks of a terminal, in characters, and what a link takes beside its text. */
@@ -108,20 +116,24 @@ export function writeOutput(term: Pick<Terminal, "write">, output: Uint8Array, d
   term.write(output.subarray(at), done);
 }
 
+/** Answers sent in one go, in characters. The core counts a longer input as a paste (MAX_ANSWER in telnet/client.rs). */
+const ANSWERS = 4096;
+
 /**
  * What the terminal sends: input of the user, and its answers when the server asks for its type,
  * the cursor or colours. Thousands of those fit in a few KB of output, and a call of the core for
- * each one would hold up the page, so what comes in one go is sent in one.
+ * each one would hold up the page, so what comes in one go is sent together.
  */
 export function onTerminalData(term: Pick<Terminal, "onData">, send: (data: string) => void): void {
   let waiting = "";
+  const flush = () => {
+    const all = waiting;
+    waiting = "";
+    if (all) send(all);
+  };
   term.onData((data) => {
-    if (!waiting)
-      queueMicrotask(() => {
-        const all = waiting;
-        waiting = "";
-        send(all);
-      });
+    if (waiting.length + data.length > ANSWERS) flush();
+    if (!waiting) queueMicrotask(flush);
     waiting += data;
   });
 }

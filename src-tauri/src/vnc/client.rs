@@ -37,6 +37,7 @@ use crate::desktop::clipboard::{ClipboardThread, LocalClipboard};
 use crate::desktop::frames::{FrameSink, Rect, Turn};
 use crate::ssh::client::SshError;
 use crate::ssh::manager::Closeable;
+use crate::tcp::{End, Tcp, END_GRACE};
 
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Version, security and ServerInit, without the time the user needs for a password.
@@ -46,9 +47,6 @@ pub const MAX_AUTH_FAILURES: u32 = 3;
 pub const MAX_ZRLE: usize = 64 << 20;
 /// The read buffer keeps at most this much room between messages.
 const KEPT_BUFFER: usize = 1 << 20;
-/// How long a closed session may still send what was typed before, and how long the reader
-/// may take to find out why a write failed.
-const END_GRACE: Duration = Duration::from_secs(1);
 
 /// Whatever must stay alive while the session runs (e.g. the SSH tunnel).
 pub type KeepAlive = Option<Box<dyn Any + Send>>;
@@ -361,8 +359,17 @@ where
     }
 }
 
+/// Lets go of a TCP connection when dropped.
+struct EndSoon(End);
+
+impl Drop for EndSoon {
+    fn drop(&mut self) {
+        self.0.soon();
+    }
+}
+
 /// Plain TCP streams for [`connect`].
-pub fn tcp_factory(host: String, port: u16) -> impl FnMut() -> BoxFut<Result<(TcpStream, KeepAlive), VncError>> {
+pub fn tcp_factory(host: String, port: u16) -> impl FnMut() -> BoxFut<Result<(Tcp, KeepAlive), VncError>> {
     move || {
         let host = host.clone();
         Box::pin(async move {
@@ -371,7 +378,9 @@ pub fn tcp_factory(host: String, port: u16) -> impl FnMut() -> BoxFut<Result<(Tc
                 Ok(Err(_)) => Err(VncError::Unreachable),
                 Ok(Ok(s)) => {
                     let _ = s.set_nodelay(true);
-                    Ok((s, None))
+                    let s = Tcp::new(s);
+                    let keep = EndSoon(s.end());
+                    Ok((s, Some(Box::new(keep) as Box<dyn Any + Send>)))
                 }
             }
         })
@@ -933,7 +942,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             match self.send_all(rx, mouse, moved).await {
                 Ok(()) => None,
                 Err(_) => {
-                    // The reader usually notices as well and knows the reason.
+                    // The reader usually notices as well, soon after, and knows the reason.
                     tokio::time::sleep(END_GRACE).await;
                     Some(VncError::Disconnected)
                 }
@@ -947,7 +956,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             e = &mut reader => (Some(e.unwrap_or(VncError::Disconnected)), false),
             e = &mut sending => (e, false),
         };
-        // An SSH tunnel stays usable for END_GRACE and is cut then: the same second as below.
+        // The connection stays usable for END_GRACE and is cut then: the same second as below.
         drop(keep);
         // Stop reading right away: a closed session must not touch the clipboard or the
         // picture any more.
