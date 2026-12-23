@@ -147,6 +147,11 @@ button.link {
   gap: 12px;
 }
 
+/* It has the focus only until Tab moves on to its first field or button. */
+.modal:focus {
+  outline: none;
+}
+
 /* Windows 11: the buttons sit in a footer band on --bg, edge to edge. */
 :root:not([data-os="mac"]) .modal > .actions:not(.secondary):not(.column),
 :root:not([data-os="mac"]) .modal > .dialog-form > .actions {

@@ -517,6 +517,9 @@ impl VncConn {
                 return;
             }
             let text = crate::clipboard::read_other_than_secret(|| local.get_text()).filter(|_| may_share());
+            // New text has to be there still: a slow read may return what was on the clipboard only
+            // while another program had the focus, although RAK has it back by now.
+            let text = text.filter(|t| last == Some(digest(t)) || local.get_text().as_ref() == Some(t));
             let mut c = lock(clip);
             // Not if the server has sent a text meanwhile.
             if c.last != last {
@@ -1114,12 +1117,12 @@ mod tests {
 
     #[test]
     fn vault_secret_on_clipboard_is_not_sent() {
-        crate::clipboard::set_pending_for_test(Some("Tresor-Geheimnis"));
-        let mut last = None;
-        let out = outgoing_clipboard(Some("Tresor-Geheimnis".into()), &mut last, crate::clipboard::is_pending_secret);
-        crate::clipboard::set_pending_for_test(None);
-        assert_eq!(out, None);
-        assert_eq!(last, None, "not remembered either");
+        crate::clipboard::with_secret_for_test("Tresor-Geheimnis", || {
+            let mut last = None;
+            let out = outgoing_clipboard(Some("Tresor-Geheimnis".into()), &mut last, crate::clipboard::is_pending_secret);
+            assert_eq!(out, None);
+            assert_eq!(last, None, "not remembered either");
+        });
     }
 
     fn update(rects: u16) -> Option<ServerMsg> {

@@ -55,6 +55,7 @@ fn input(name: &str, host: &str) -> SessionInput {
         base_modified_ms: None,
         overwrite: false,
         shown: None,
+        picked_jump: None,
     }
 }
 

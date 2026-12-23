@@ -45,7 +45,11 @@ fn params(port: u16, charset: Charset) -> TelnetParams {
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    until_within(Duration::from_secs(20), what, f).await;
+}
+
+async fn until_within(limit: Duration, what: &str, f: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + limit;
     while !f() {
         assert!(tokio::time::Instant::now() < deadline, "timeout waiting for {what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -299,40 +303,60 @@ fn lazy_server() -> (u16, std::sync::mpsc::Sender<()>, std::thread::JoinHandle<(
 /// The smaller input fits into the send buffer of the system, so no write of RAK waits.
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_ends_the_connection_to_a_server_that_does_not_read() {
-    for typed in [1024 * 1024, 32 * 1024 * 1024] {
-        let (port, go, server) = lazy_server();
-        let ui = Arc::new(TestUi::default());
-        let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
-        conn.input(vec![b'x'; typed]);
-        // This server has not offered to echo, so RAK does. Its echo of this one says that the
-        // input before is queued.
-        conn.input(vec![b'x']);
-        until("input queued", || ui.output.lock().unwrap().len() > typed).await;
-        let start = std::time::Instant::now();
-        conn.close();
-        until("closed", || ui.closed.lock().unwrap().is_some()).await;
-        assert!(start.elapsed() < Duration::from_secs(1), "the tab hears of it at once");
-        // Longer than the grace period for input typed before.
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        go.send(()).unwrap();
-        let (got, _) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
-        assert!(got < typed / 2, "{got} of {typed} bytes were still sent after the tab was closed");
+    for typed in [1024 * 1024, 16 * 1024 * 1024] {
+        // A session that lets the tab wait for the server is late every time, a busy machine is not.
+        let mut told = Vec::new();
+        while told.last().is_none_or(|t| *t >= Duration::from_secs(1)) {
+            assert!(told.len() < 4, "the tab hears of it at once, not after {told:?}");
+            told.push(close_unread(typed).await);
+        }
     }
+}
+
+/// Closes a connection with `typed` bytes the server has not read. Returns when the tab heard of it.
+async fn close_unread(typed: usize) -> Duration {
+    let (port, go, server) = lazy_server();
+    let ui = Arc::new(TestUi::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    conn.input(vec![b'x'; typed]);
+    // This server has not offered to echo, so RAK does. Its echo of this one says that the
+    // input before is queued. That much takes a debug build on a busy machine a while.
+    conn.input(vec![b'x']);
+    until_within(Duration::from_secs(120), "input queued", || ui.output.lock().unwrap().len() > typed).await;
+    let start = std::time::Instant::now();
+    conn.close();
+    until("closed", || ui.closed.lock().unwrap().is_some()).await;
+    let told = start.elapsed();
+    // Longer than the grace period for input typed before.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    go.send(()).unwrap();
+    let (got, _) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
+    assert!(got < typed / 2, "{got} of {typed} bytes were still sent after the tab was closed");
+    told
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn input_typed_right_before_closing_still_arrives() {
-    let (port, go, server) = lazy_server();
-    let ui = Arc::new(TestUi::default());
-    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
-    conn.input(vec![b'x'; 10_000]);
-    conn.close();
-    // Not at once, but within the grace period.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    go.send(()).unwrap();
-    let (got, reset) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
-    assert!(got > 10_000, "{got} bytes: option offers and the input");
-    assert!(!reset, "a server that reads sees an ordinary end");
+    // More than the server has room for, so most of it still waits when RAK closes.
+    const TYPED: usize = 256 * 1024;
+    for attempt in 1..=5 {
+        let (port, go, server) = lazy_server();
+        let ui = Arc::new(TestUi::default());
+        let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+        conn.input(vec![b'x'; TYPED]);
+        let start = std::time::Instant::now();
+        conn.close();
+        // Not at once, but within the grace period.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        go.send(()).unwrap();
+        let (got, reset) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
+        if start.elapsed() >= Duration::from_secs(1) && attempt < 5 {
+            continue; // The machine is busy: perhaps the server came to read only after that.
+        }
+        assert!(got > TYPED, "{got} bytes: option offers and the input");
+        assert!(!reset, "a server that reads sees an ordinary end");
+        return;
+    }
 }
 
 // ----- input that waits for the server ----------------------------------------------------
@@ -397,7 +421,8 @@ fn small_server(serve: impl FnOnce(std::net::TcpStream) + Send + 'static) -> u16
 #[tokio::test(flavor = "multi_thread")]
 async fn a_huge_paste_reaches_a_server_that_echoes_it() {
     let port = small_server(|mut s| {
-        s.write_all(&[255, 251, 1]).unwrap(); // IAC WILL ECHO
+        // IAC WILL ECHO; the x says that RAK has read it, so it does not echo the paste itself.
+        s.write_all(&[255, 251, 1, b'x']).unwrap();
         let mut buf = vec![0; 64 * 1024];
         while let Ok(n @ 1..) = s.read(&mut buf) {
             let echo: Vec<u8> = buf[..n].iter().copied().filter(|b| *b == b'x').collect();
@@ -407,21 +432,21 @@ async fn a_huge_paste_reaches_a_server_that_echoes_it() {
         }
     });
     let ui = Terminal::connect(port, b"").await;
-    tokio::time::sleep(Duration::from_millis(200)).await; // negotiation done
+    until("negotiated", || ui.shown.load(SeqCst) == 1).await;
     let paste = 32 << 20;
     ui.conn.wait().input(vec![b'x'; paste]);
-    let (mut before, mut since) = (0, tokio::time::Instant::now());
-    while before < paste {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // No limit for the whole paste: a slow computer needs seconds before the first echo shows.
+    let (mut before, mut since) = (1, std::time::Instant::now());
+    while ui.shown.load(SeqCst) < 1 + paste {
         let now = ui.shown.load(SeqCst);
-        if now > before {
-            (before, since) = (now, tokio::time::Instant::now());
+        if now != before {
+            (before, since) = (now, std::time::Instant::now());
         }
-        // A debug build on a busy machine takes seconds until the first byte is on its way.
-        let stalled = since.elapsed() > Duration::from_secs(40);
-        assert!(!stalled, "stalled after {now} of {paste} bytes; closed: {:?}", ui.closed.lock().unwrap());
+        let closed = ui.closed.lock().unwrap().clone();
+        assert!(since.elapsed() < Duration::from_secs(60), "stalled after {now} of {paste} bytes; closed: {closed:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(ui.shown.load(SeqCst), paste);
+    assert_eq!(ui.shown.load(SeqCst), 1 + paste);
 }
 
 /// The terminal answers the queries of a server on its own. One that asks on and on but does

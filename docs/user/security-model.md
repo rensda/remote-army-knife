@@ -9,6 +9,8 @@
   colleague puts another one in the vault, RAK asks before it connects and shows both fingerprints
   and who changed it. This also holds for the SSH session a VNC session tunnels through, but not
   for a quick connect (see "Known limits").
+  Deleting a known host key also makes this PC forget it: the next connection asks as for a new
+  host. Another PC that already trusted the key asks only when the host shows a different one.
 - Trusting a new SSH host key or RDP/Hyper-V certificate (first contact), trusting a changed RDP
   certificate and deleting a known SSH host key each ask in a native dialog of RAK's core that the
   web page cannot answer on its own. The dialog shows host, port and the whole fingerprint to
@@ -41,6 +43,10 @@
 - While a dialog is open, a server cannot take the keyboard: its login prompts wait. A terminal
   whose login finishes meanwhile gets the keyboard after the last dialog is closed, an RDP or VNC
   tab only when you click it.
+- A server cannot keep the window busy with a few bytes: the terminal repeats, inserts, deletes
+  and scrolls at most as much as fits on the screen, ignores lists with more colours than the
+  palette has, and takes output in small pieces. Hyperlinks of the server (OSC 8) are kept up to
+  about 10 MB per tab, then the oldest no longer open.
 - SSH works in one direction only: RAK opens channels on the server (also the tunnel for VNC), never
   the other way round. It does not use remote port, agent or X11 forwarding and refuses a server
   that tries to open a channel.

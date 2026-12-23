@@ -433,6 +433,8 @@ pub fn run() {
             handle.state::<AppState>().logs.stop_all("program exit", platform::local_time());
             handle.state::<AppState>().svc().vault_lock();
             clipboard::clear_pending_before_exit();
+            #[cfg(target_os = "linux")]
+            desktop::clipboard::hand_over();
         }
     });
 }

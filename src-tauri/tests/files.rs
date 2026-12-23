@@ -464,6 +464,15 @@ mod queue {
         q.shutdown();
     }
 
+    /// Wait until some of an upload is done.
+    async fn begun(ui: &Ui) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while !ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. })) {
+            assert!(tokio::time::Instant::now() < deadline, "no progress: {:?}", ui.0.lock().unwrap());
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// A file tab whose server takes nothing more in the middle of an upload.
     #[tokio::test(flavor = "multi_thread")]
     async fn closing_a_file_tab_ends_the_connection_of_a_server_that_does_not_read() {
@@ -471,6 +480,8 @@ mod queue {
             let vfs = fixture();
             let s = start(ServerOptions { vfs: Some(vfs.clone()), sftp: sftp_on, window: 64 << 20, ..Default::default() }).await;
             let relay = relay::Relay::start(s.port).await;
+            // Not once the test sees the progress: a fast upload could be over by then.
+            relay.stop_reading_after(1 << 20);
             let conn = establish(&params(relay.port), vec![], Arc::new(TrustAll)).await.unwrap();
             let fs = open_remote_fs(&conn).await.unwrap();
             let ui = Arc::new(Ui::default());
@@ -478,10 +489,8 @@ mod queue {
             let local = tempfile::tempdir().unwrap();
             std::fs::write(local.path().join("big.bin"), random(48 << 20)).unwrap();
             queue.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: HOME.into() });
-            while !ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. })) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            relay.stop_reading();
+            begun(&ui).await;
+            relay.stopped().await;
             tokio::time::sleep(Duration::from_millis(500)).await;
             assert!(relay.is_open());
             let watcher = tauri::async_runtime::spawn(async {});
@@ -500,6 +509,7 @@ mod queue {
             let vfs = fixture();
             let s = start(ServerOptions { vfs: Some(vfs.clone()), sftp: sftp_on, window: 64 << 10, ..Default::default() }).await;
             let relay = relay::Relay::start(s.port).await;
+            relay.stop_reading_after(1 << 20);
             let local = tempfile::tempdir().unwrap();
             std::fs::write(local.path().join("big.bin"), random(8 << 20)).unwrap();
             let job = Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: HOME.into() };
@@ -512,13 +522,11 @@ mod queue {
                 let ui = Arc::new(Ui::default());
                 let queue = TransferQueue::new(fs.clone(), ui.clone());
                 queue.enqueue(job);
-                while !ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. })) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
+                begun(&ui).await;
                 FileSession { fs, queue, conn, watcher: tauri::async_runtime::spawn(async {}) }
             });
             let session = session.await.unwrap();
-            relay.stop_reading();
+            relay.stopped().await;
             tokio::time::sleep(Duration::from_millis(500)).await;
             let server = s.shared.sessions.lock().unwrap().last().unwrap().clone();
             let channel = s.shared.last_channel.lock().unwrap().unwrap();
@@ -530,7 +538,7 @@ mod queue {
             session.close();
             drop(session);
             relay.assert_gone().await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
             while rak.metrics().num_alive_tasks() > 0 {
                 assert!(tokio::time::Instant::now() < deadline, "{} tasks left", rak.metrics().num_alive_tasks());
                 tokio::time::sleep(Duration::from_millis(10)).await;

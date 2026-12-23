@@ -451,6 +451,10 @@ pub struct SessionInput {
     /// the form is told by this and not by what the vault holds when it is saved.
     #[serde(default)]
     pub shown: Option<ShownSession>,
+    /// Where the SSH session picked as VNC tunnel in this form logged in when it was picked, as
+    /// the list showed it; `None`: none was picked.
+    #[serde(default)]
+    pub picked_jump: Option<crate::settings::Jump>,
 }
 
 /// What a session's form showed of its target and recording folder: these parts of the

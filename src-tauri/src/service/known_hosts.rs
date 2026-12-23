@@ -93,7 +93,7 @@ impl VaultService {
     }
 
     /// Deletes a known host. The user takes back their trust in exactly this key: this PC
-    /// forgets it for sessions without a stored secret as well, so the next connection asks as
+    /// forgets it, for sessions with and without a stored secret, so the next connection asks as
     /// at a first contact. Another key it trusted there stays: the entry may be one that a
     /// colleague put in its place.
     pub fn known_host_delete(&mut self, id: &str) -> Res<()> {

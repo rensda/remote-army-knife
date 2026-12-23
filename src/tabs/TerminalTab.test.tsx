@@ -27,6 +27,10 @@ const screenState = vi.hoisted(() => ({
   selection: "",
   pasted: [] as string[],
   raw: [] as string[],
+  /** The sequences whose count is limited, the sizes of the writes, and the listener for what the terminal sends. */
+  limited: [] as string[],
+  writes: [] as number[],
+  data: null as unknown as (data: string) => void,
   textarea: null as HTMLTextAreaElement | null,
   /** The handler the web-links addon got (plain URLs found in the text). */
   webLinks: null as ((e: MouseEvent, uri: string) => void) | null,
@@ -104,6 +108,11 @@ vi.mock("@xterm/xterm", () => ({
       screenState.draw = () => listener({ start: 0, end: this.rows - 1 });
     }
     parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) };
+    /** The internals limits.ts reaches into; limits.test.ts checks them against the real terminal. */
+    _core = {
+      _inputHandler: { _parser: { registerCsiHandler: (id: { final: string }) => screenState.limited.push(id.final) } },
+      _oscLinkService: {},
+    };
     registerMarker() {
       return { line: screenState.cursorY, isDisposed: false, dispose() {} };
     }
@@ -119,7 +128,9 @@ vi.mock("@xterm/xterm", () => ({
       el.appendChild(ta);
       screenState.textarea = ta;
     }
-    onData() {}
+    onData(listener: (data: string) => void) {
+      screenState.data = listener;
+    }
     onResize() {}
     onSelectionChange() {
       return { dispose() {} };
@@ -136,7 +147,10 @@ vi.mock("@xterm/xterm", () => ({
     getSelection() {
       return screenState.selection;
     }
-    write() {}
+    write(data: Uint8Array, done?: () => void) {
+      screenState.writes.push(data.length);
+      done?.();
+    }
     focus() {
       screenState.textarea?.focus();
     }
@@ -182,6 +196,8 @@ vi.mock("../api", async (orig) => {
       sessionGet: vi.fn(),
       sshConnect: fn(),
       sshClose: fn(),
+      sshInput: fn(),
+      sshAck: fn(),
       telnetConnect: fn(),
       telnetClose: fn(),
       terminalLogStart: vi.fn(async () => "C:\\Logs\\web01.example_2026-11-29_16-40-12.txt"),
@@ -322,6 +338,20 @@ test("ssh tab still uses ssh commands and shows no banner", async () => {
   expect(api.telnetConnect).not.toHaveBeenCalled();
   expect(screen.queryByRole("note")).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("output_cannot_keep_the_page_busy_and_answers_go_out_in_one_call", async () => {
+  Object.assign(screenState, { limited: [], writes: [] });
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh" }));
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(1));
+  expect(screenState.limited).toContain("b");
+  const data = vi.mocked(api.sshConnect).mock.calls[0][0].data as unknown as { onmessage: (buf: ArrayBuffer) => void };
+  data.onmessage(new ArrayBuffer(3000));
+  expect(screenState.writes).toEqual([1024, 1024, 952]);
+  expect(vi.mocked(api.sshAck).mock.calls).toEqual([["t1", 3000]]);
+  for (let i = 0; i < 3; i++) screenState.data("\x1b[?1;2c");
+  await waitFor(() => expect(vi.mocked(api.sshInput).mock.calls).toEqual([["t1", "\x1b[?1;2c".repeat(3)]]));
 });
 
 test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
@@ -1029,10 +1059,10 @@ test("an OSC 8 link always opens through the native question, a plain link at on
   osc8.activate(click, target, range);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
   // xterm hovers a link (with its range) before it can be clicked.
+  const drawnAt = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(drawnAt);
   screenState.draw();
   screenState.webLinksHover!(click, target, range);
-  const drawnAt = performance.now();
-  const clock = vi.spyOn(performance, "now");
   const clickAfter = (ms: number) => {
     clock.mockReturnValue(drawnAt + ms);
     screenState.term!.screen.dispatchEvent(new MouseEvent("mousedown"));

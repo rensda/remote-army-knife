@@ -26,6 +26,18 @@ impl<L: LocalClipboard + ?Sized> LocalClipboard for Box<L> {
     }
 }
 
+/// Linux: the clipboard that wrote the last text of a server. On X11 (and XWayland) the program that
+/// copied a text serves it to whoever pastes, so without this the text would be gone at once, unless
+/// a clipboard manager takes it over.
+#[cfg(target_os = "linux")]
+static SERVING: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Linux, on exit: give the text of a server to the clipboard manager, if there is one.
+#[cfg(target_os = "linux")]
+pub fn hand_over() {
+    drop(SERVING.lock().unwrap_or_else(|e| e.into_inner()).take());
+}
+
 /// The system clipboard through `arboard`; opened per operation.
 pub struct SystemClipboard;
 
@@ -47,7 +59,14 @@ impl LocalClipboard for SystemClipboard {
         }
     }
     fn set_text(&mut self, t: &str) {
-        let result = arboard::Clipboard::new().and_then(|mut c| c.set_text(t.to_string()));
+        let result = arboard::Clipboard::new().and_then(|mut c| {
+            c.set_text(t.to_string())?;
+            #[cfg(target_os = "linux")]
+            {
+                *SERVING.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+            }
+            Ok(())
+        });
         match result {
             Ok(()) => tracing::debug!(chars = t.chars().count(), "clipboard: local clipboard set"),
             Err(e) => tracing::warn!(error = %e, "clipboard: cannot write the local clipboard"),
@@ -266,6 +285,9 @@ mod tests {
             let _ = hang.recv();
         };
         assert_eq!(off_runtime(&TURN, limit, job, move || told.send(()).unwrap()).await, None);
+        while STARTED.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await; // The thread may be slow to start.
+        }
         // An impatient user: these wait for their turn, not on a thread each.
         for _ in 0..3 {
             let job = || STARTED.fetch_add(1, Ordering::SeqCst);
@@ -310,5 +332,19 @@ mod tests {
         };
         assert_eq!(paste(&TURN, Duration::from_millis(20), hung).await, None);
         assert_eq!(paste(&TURN, COMMAND_LIMIT, || Some("copied since".into())).await.as_deref(), Some("copied since"));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    /// Needs a display (X11 or XWayland, e.g. `xvfb-run`); touches the real clipboard.
+    /// Run manually: `cargo test -p remote-manager clipboard -- --ignored --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn a_text_from_a_server_can_be_pasted() {
+        SystemClipboard.set_text("rak-test-server-text");
+        assert_eq!(SystemClipboard.get_text().as_deref(), Some("rak-test-server-text"));
     }
 }

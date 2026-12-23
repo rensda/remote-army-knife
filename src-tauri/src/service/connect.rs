@@ -701,7 +701,7 @@ mod tests {
             assert_eq!(f.svc.serial_port_to_approve(&id, Some(port)).unwrap().as_deref(), Some(port));
             assert_eq!(f.svc.serial_set_port(&id, port).unwrap_err().code, "input.invalid", "{port}");
             assert_eq!(f.svc.serial_get_port(&id).unwrap(), None, "{port}");
-            // Saved by RAK 1.9.4, which did not ask.
+            // Saved by RAK 1.9.3, which did not ask.
             let scope = f.svc.bound_scope.clone().unwrap();
             f.svc.settings.set_serial_port(&scope, sid(&id), port);
             assert_eq!(f.svc.serial_port_to_approve(&id, None).unwrap().as_deref(), Some(port));

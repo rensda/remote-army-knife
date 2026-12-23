@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ironrdp_cliprdr::pdu::{Capabilities, ClipboardFormatId, ClipboardGeneralCapabilityFlags, ClipboardPdu, FormatDataRequest};
 use ironrdp_cliprdr::pdu::{ClipboardProtocolVersion, FormatDataResponse, FormatListResponse};
@@ -54,6 +54,9 @@ pub struct FakeClip {
     held: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
+/// Longest wait for something that is to come, on a busy machine.
+const PATIENCE: Duration = Duration::from_secs(20);
+
 /// Longest wait of a held access, so a session that waits for it fails its test instead of
 /// hanging it.
 pub const HELD: Duration = Duration::from_secs(8);
@@ -79,6 +82,15 @@ impl FakeClip {
 
     pub fn text(&self) -> Option<String> {
         self.text.lock().unwrap().clone()
+    }
+
+    /// Wait until `done`: a session uses the clipboard on another thread.
+    pub async fn until(&self, done: impl Fn(&FakeClip) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < PATIENCE, "{:?}, {:?} reads, {:?} writes", self.text(), self.reads, self.writes);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
     }
 
     fn access(&self, count: &AtomicUsize) {
@@ -308,13 +320,26 @@ impl Played {
 
     /// Everything RAK sends until it is quiet or closes.
     pub async fn read_all(&mut self) -> Vec<Sent> {
+        self.read_until(|_| true).await
+    }
+
+    /// Everything RAK sends until it is quiet, but at least `count` messages.
+    pub async fn read(&mut self, count: usize) -> Vec<Sent> {
+        self.read_until(|sent| sent.len() >= count).await
+    }
+
+    /// Everything RAK sends until it is quiet and has sent what `enough` looks for. A message that
+    /// waits for the clipboard thread may come later than a moment of quiet.
+    pub async fn read_until(&mut self, enough: impl Fn(&[Sent]) -> bool) -> Vec<Sent> {
+        let start = Instant::now();
         let mut sent = Vec::new();
-        while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), self.server.read_buf(&mut sent)).await {
-            if n == 0 {
-                break;
+        loop {
+            match tokio::time::timeout(Duration::from_millis(300), self.server.read_buf(&mut sent)).await {
+                Ok(Ok(1..)) => {}
+                Err(_) if start.elapsed() < PATIENCE && !enough(&read_messages(&sent)) => {}
+                _ => return read_messages(&sent),
             }
         }
-        read_messages(&sent)
     }
 
     /// Open the clipboard channel. RAK answers with a format list.
@@ -323,7 +348,7 @@ impl Played {
         self.send(&clip_message(&ClipboardPdu::Capabilities(caps))).await;
         self.send(&clip_message(&ClipboardPdu::MonitorReady)).await;
         self.send(&clip_message(&ClipboardPdu::FormatListResponse(FormatListResponse::Ok))).await;
-        self.read_all().await
+        self.read_until(|sent| sent.iter().any(|s| matches!(s, Sent::Offer(_)))).await
     }
 
     pub async fn request_text(&mut self) {

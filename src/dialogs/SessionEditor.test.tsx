@@ -290,6 +290,19 @@ test("tunnel_picker_shows_where_each_ssh_session_logs_in", async () => {
   expect(names.slice(1)).toEqual(["unraid-ssh (root@192.168.1.17:22)", "jump (CORP\\admin@10.0.0.5:2222)", "ab (evil.example:2222)"]);
 });
 
+test("a save says where the tunnel logged in when it was picked", async () => {
+  const user = await vncAdvanced();
+  await user.selectOptions(screen.getByLabelText("SSH tunnel"), "ssh-1");
+  // A colleague points it elsewhere before the save; the list shows that now.
+  act(() => useVault.setState({ tree: { folders: [], sessions: [{ ...sessions[0], host: "evil.example" }] } as never }));
+  await user.click(screen.getByLabelText("View only"));
+  expect(screen.getByLabelText("SSH tunnel")).toHaveTextContent("evil.example");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(
+    expect.objectContaining({ pickedJump: { host: "192.168.1.17", port: 22, username: "root" } }),
+  );
+});
+
 test("vnc_options_are_saved", async () => {
   const user = await vncAdvanced();
   await user.click(within(screen.getByRole("radiogroup", { name: "Quality" })).getByRole("radio", { name: /low/i }));

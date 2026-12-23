@@ -948,12 +948,22 @@ impl Settings {
         old.as_deref() != Some(fingerprint)
     }
 
-    /// Forget that key if it is `fingerprint`. Returns whether anything changed.
+    /// Forget that key if it is `fingerprint`, also as the one kept with a confirmed target
+    /// under `scope` (which stays confirmed). Returns whether anything changed.
     pub fn drop_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
-        if self.key_pin(scope, kind, host, port) != Some(fingerprint) {
-            return false;
+        let mut changed = self.key_pin(scope, kind, host, port) == Some(fingerprint);
+        if let (true, Some(pins)) = (changed, self.key_pins.get_mut(scope)) {
+            pins.remove(&pin_key(kind, host, port));
         }
-        self.key_pins.get_mut(scope).is_some_and(|m| m.remove(&pin_key(kind, host, port)).is_some())
+        let sessions = self.personal.get_mut(scope).into_iter().flat_map(|m| m.values_mut());
+        for b in sessions.filter_map(|p| p.binding.as_mut()).filter(|b| b.host == host && b.port == port) {
+            let same_kind = b.protocol.is_none_or(|p| crate::hostkeys::trust_kind(p) == Some(kind));
+            if same_kind && b.fingerprint.as_deref() == Some(fingerprint) {
+                b.fingerprint = None;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// What this PC confirmed under `from` belongs to `to` now (the open vault changed its

@@ -8,6 +8,7 @@ import { ConfirmDialog, FolderDialog } from "../dialogs/SimpleDialogs";
 import { errorKey } from "../i18n";
 import ContextMenu, { type MenuItem } from "../layout/ContextMenu";
 import { fileDropTarget } from "../lib/fileDrop";
+import { isInputMethodKey } from "../lib/inputMethod";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useTransfers } from "../stores/transfers";
@@ -344,6 +345,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
           spellCheck={false}
           onChange={(e) => setPathInput(e.target.value)}
           onKeyDown={(e) => {
+            if (isInputMethodKey(e.nativeEvent)) return;
             if (e.key === "Enter" && pathInput.trim()) void list(pathInput.trim());
             if (e.key === "Escape") setPathInput(path ?? "");
           }}

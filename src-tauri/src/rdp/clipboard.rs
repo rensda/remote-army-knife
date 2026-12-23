@@ -160,7 +160,8 @@ fn offerable_text(local: &mut (impl LocalClipboard + ?Sized), is_secret: fn(&str
 /// Look for local text to offer, for [`ClipBridge::offer`]. The UI has this done while the tab
 /// has focus, and the caller has just checked that the text may be shared.
 pub fn poll(local: &mut impl LocalClipboard) -> Option<TextHash> {
-    offerable_text(local, crate::clipboard::is_pending_secret).map(|t| digest(&t))
+    let text = crate::clipboard::read_other_than_secret(|| local.get_text());
+    text.filter(|t| !t.is_empty()).map(|t| digest(&t))
 }
 
 fn unicode_text() -> Vec<ClipboardFormat> {
@@ -656,10 +657,26 @@ mod tests {
     /// A poll the session gets to only later: it found "eins", and then `meanwhile` happened.
     fn late_offer(meanwhile: impl FnOnce(&mut TestBridge)) -> (TestBridge, TestQueue) {
         let (mut b, q) = bridge(Some("eins"));
-        let polled = poll(&mut *b.local_mut()).unwrap();
+        let mut polled = None;
+        // No poll finds anything while another test changes the marked secret.
+        crate::clipboard::with_secret_for_test("Tresor-Kennwort", || polled = poll(&mut *b.local_mut()));
         meanwhile(&mut b);
-        b.offer(polled, ());
+        b.offer(polled.unwrap(), ());
         (b, q)
+    }
+
+    /// The 30 seconds of a copied password end between the read and the look at what it got.
+    #[test]
+    fn a_poll_does_not_take_a_secret_that_is_cleared_meanwhile_for_other_text() {
+        struct Cleared;
+        impl LocalClipboard for Cleared {
+            fn get_text(&mut self) -> Option<String> {
+                crate::clipboard::with_secret_for_test("Kopiertes-Kennwort", || {});
+                Some("Kopiertes-Kennwort".into())
+            }
+            fn set_text(&mut self, _: &str) {}
+        }
+        assert_eq!(poll(&mut Cleared), None);
     }
 
     #[test]

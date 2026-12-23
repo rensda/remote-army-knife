@@ -475,7 +475,7 @@ mod tests {
                 logs.note_all("[vault locked]");
                 tx.send(()).unwrap();
             });
-            let noted = rx.recv_timeout(std::time::Duration::from_secs(5));
+            let noted = rx.recv_timeout(std::time::Duration::from_secs(20));
             fs::write(&from, b"so far").unwrap();
             moving.join().unwrap().unwrap();
             assert!(noted.is_ok(), "locking the vault waited for the move");

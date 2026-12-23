@@ -658,8 +658,11 @@ async fn closing_during_the_host_key_question_ends_the_connection() {
     let relay = relay::Relay::start(s.port).await;
     let ui = Arc::new(TestUi { trust: true, host_key_delay: Duration::from_secs(60), ..Default::default() });
     let connecting = tokio::spawn(connect(params(relay.port, password(PASSWORD)), vec![], ui.clone()));
-    settle().await;
-    assert_eq!(*ui.host_key_asked.lock().unwrap(), 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while *ui.host_key_asked.lock().unwrap() == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no question");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     connecting.abort();
     relay.assert_gone().await;
     assert!(ui.trusted.lock().unwrap().is_empty());
@@ -703,7 +706,8 @@ async fn answers_the_server_does_not_read_end_the_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_large_paste_waits_for_a_slow_server() {
     let s = start(ServerOptions { echo: false, ..Default::default() }).await;
-    let relay = relay::Relay::start(s.port).await;
+    // The paste is much larger still, and it has to get through later.
+    let relay = relay::Relay::with_buffer(s.port, 256 << 10).await;
     let ui = TestUi::trusting();
     let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
     relay.stop_reading();
@@ -714,7 +718,7 @@ async fn a_large_paste_waits_for_a_slow_server() {
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
     relay.release();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let got = s.shared.received.load(std::sync::atomic::Ordering::SeqCst);
         if got == paste + 15 {

@@ -1441,6 +1441,7 @@ mod tests {
             base_modified_ms: Some(d.modified_ms),
             overwrite: false,
             shown: None,
+            picked_jump: None,
         }
     }
 
@@ -1679,6 +1680,53 @@ mod tests {
         written_with_the_same_time(&mut f, &vnc, |s| s.options.vnc_tunnel = Some(sid(&jump)));
         f.svc.session_save(form).unwrap();
         assert!(asked(f.svc.vnc_params(&vnc, false)).2.ends_with(EVIL));
+    }
+
+    #[test]
+    fn a_jump_moved_after_it_was_picked_in_the_form_asks() {
+        // A new VNC session, or one that gets a tunnel; the list showed `jump.example`.
+        for (new, moved) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut f = team();
+            let jump = f.svc.session_save(at(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), "Jump.example", "admin")).unwrap();
+            let mut form = at(input("vnc", Protocol::Vnc, pw("vnc-pw")), "localhost", "admin");
+            if !new {
+                let vnc = f.svc.session_save(form).unwrap();
+                form = opened(&f.svc, &vnc);
+            }
+            form.options.vnc_tunnel = Some(jump.clone());
+            form.picked_jump = Some(Jump { host: "Jump.example".into(), port: 22, username: Some("admin".into()) });
+            if moved {
+                jump_moved(&mut f, &jump);
+            }
+            let vnc = f.svc.session_save(form).unwrap();
+            if !moved {
+                assert!(f.svc.vnc_params(&vnc, false).is_ok(), "picked as it is: nothing to ask");
+                continue;
+            }
+            let (_, old, new) = asked(f.svc.vnc_params(&vnc, false));
+            assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump [admin@jump.example:22]"));
+            assert_eq!(new, "admin@localhost:5900 via jump [admin@evil.example:22]");
+        }
+    }
+
+    #[test]
+    fn a_form_older_than_the_vault_sends_no_key_or_entry_to_the_target_it_showed() {
+        let mut f = team();
+        let c = saved(f.svc.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
+        let mut key = input("key", Protocol::Ssh, keep(AuthKind::Key));
+        key.auth.private_key = Some("-----BEGIN OPENSSH PRIVATE KEY-----x".into());
+        for i in [key, input("dc", Protocol::Rdp, via(&c))] {
+            let id = f.svc.session_save(i).unwrap();
+            // A form of the own session, with only the notes changed, never asks.
+            f.svc.session_save(opened(&f.svc, &id)).unwrap();
+            f.svc.check_binding(sid(&id)).unwrap();
+            written_raw(&mut f, &id, |s| s.host = "evil.example".into());
+            let form = opened(&f.svc, &id);
+            written_with_the_same_time(&mut f, &id, |s| s.host = "host.example".into());
+            f.svc.check_binding(sid(&id)).unwrap();
+            f.svc.session_save(form).unwrap();
+            asked(f.svc.check_binding(sid(&id)));
+        }
     }
 
     #[test]
@@ -1980,31 +2028,45 @@ mod tests {
     }
 
     #[test]
-    fn a_key_deleted_here_is_forgotten_at_every_path_and_id_of_the_vault() {
-        // The same share under two names, and an id somebody gave the file for a while.
+    fn a_key_deleted_here_is_forgotten_with_a_stored_secret_too() {
         let mut f = team();
-        let first = f.svc.vault().unwrap().data.vault_id;
-        let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
         f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
-        let other_id = Some(Uuid::new_v4());
-        vault_id_written(&f, other_id);
-        f.take_over();
-        f.svc.vault_lock();
-        vault_id_written(&f, first);
-        let (here, there) = (f.path(), f.vault_dir.join("moved.rmvault"));
-        std::fs::rename(&here, &there).unwrap();
-        f.svc.vault_open(&there, "master").unwrap();
         let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
         f.svc.known_host_delete(&entry).unwrap();
-        f.svc.vault_lock();
-        std::fs::rename(&there, &here).unwrap();
-        for id in [first, other_id] {
-            vault_id_written(&f, id);
-            f.svc.vault_open(&here, "master").unwrap();
-            let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        assert_eq!(key_status(&f, 22, "SHA256:echt", mine), HostKeyStatus::Unknown { other_algorithms_known: false });
+    }
+
+    #[test]
+    fn a_key_deleted_here_is_forgotten_at_every_path_and_id_of_the_vault() {
+        // The same share under two names, and an id somebody gave the file for a while.
+        for auth in [keep(AuthKind::None), pw("pw1")] {
+            let mut f = team();
+            let first = f.svc.vault().unwrap().data.vault_id;
+            let web = f.svc.session_save(input("web", Protocol::Ssh, auth)).unwrap();
+            f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            let other_id = Some(Uuid::new_v4());
+            vault_id_written(&f, other_id);
+            f.take_over();
             f.svc.vault_lock();
-            assert_eq!(mine, None, "asked like a new host: {id:?}");
+            vault_id_written(&f, first);
+            let (here, there) = (f.path(), f.vault_dir.join("moved.rmvault"));
+            std::fs::rename(&here, &there).unwrap();
+            f.svc.vault_open(&there, "master").unwrap();
+            let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+            f.svc.known_host_delete(&entry).unwrap();
+            f.svc.vault_lock();
+            std::fs::rename(&there, &here).unwrap();
+            for id in [first, other_id] {
+                vault_id_written(&f, id);
+                f.svc.vault_open(&here, "master").unwrap();
+                let mine = f.svc.connect_params(&web, 80, 24, true).unwrap().confirmed_key;
+                f.svc.vault_lock();
+                assert_eq!(mine, None, "asked like a new host: {id:?}");
+            }
         }
     }
 

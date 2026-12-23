@@ -982,7 +982,11 @@ async fn a_hanging_clipboard_holds_nothing_up_when_the_server_hands_over_a_text(
     p.server.write_all(&server_cut_text(b"last")).await.unwrap();
     goes_on(&mut p).await;
     drop(hung);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The texts are written on another thread.
+    let start = Instant::now();
+    while clip.sets.lock().unwrap().last().is_none_or(|t| t != "last") && start.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let sets = clip.sets.lock().unwrap().clone();
     assert_eq!(sets.last().map(String::as_str), Some("last"));
     assert!(sets.len() <= 2, "{} texts waited for the clipboard", sets.len());
@@ -1048,6 +1052,28 @@ async fn text_is_not_sent_if_it_may_not_be_shared_any_more_once_it_is_read() {
     // Back in the tab: sent as usual.
     p.session.conn.clipboard_poll(|| true);
     assert!(contains(&p.read_all().await, b"local"));
+}
+
+/// The user leaves RAK, copies a password, copies something else and is back before the slow read
+/// is over: RAK had the focus before and after it, but never while the password was there.
+#[tokio::test]
+async fn text_that_was_there_only_while_rak_had_no_focus_is_not_sent() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("password".into());
+    let mut p = play(4096, with_clip(&clip)).await;
+    let _ = p.read_all().await;
+    let asked = std::cell::Cell::new(0);
+    p.session.conn.clipboard_poll(|| {
+        asked.set(asked.get() + 1);
+        if asked.get() == 2 {
+            *clip.text.lock().unwrap() = Some("copied since".into());
+        }
+        true
+    });
+    let sent = p.read_all().await;
+    assert!(!contains(&sent, b"password"));
+    p.session.conn.clipboard_poll(|| true);
+    assert!(contains(&p.read_all().await, b"copied since"), "offered as usual");
 }
 
 #[tokio::test]

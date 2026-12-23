@@ -117,3 +117,36 @@ test("content_before_the_start_is_not_logged", async () => {
   rec.flush();
   expect(sent).toEqual(["$ ls", "file"]);
 });
+
+test("the_part_of_a_long_line_above_the_screen_is_logged_once", async () => {
+  const { sent, rec, write } = setup({ cols: 10, rows: 5, scrollback: 1000 });
+  const long = Array.from({ length: 200 }, (_, i) => String(i).padEnd(10, ".")).join("");
+  await write(`${long}\r\n`);
+  // Back into the line, over it with line feeds, and the same once more with a line deleted.
+  await write("\x1b[4A\n\n\n\n\x1b[2A\x1b[M\n");
+  rec.flush();
+  expect(sent[0]).toBe(long);
+  expect(sent.length).toBeGreaterThan(1);
+  for (const again of sent.slice(1)) expect(again.length).toBeLessThanOrEqual(5 * 10);
+});
+
+test("a_line_longer_than_the_scrollback_is_logged_as_far_as_it_is_there", async () => {
+  const { sent, rec, write } = setup({ cols: 10, rows: 5, scrollback: 20 });
+  const row = (i: number) => String(i).padEnd(10, ".");
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => row(from + i)).join("");
+  await write(`first\r\n${rows(0, 100)}\r\n`);
+  // 25 rows are kept, the last of them is the empty one with the cursor.
+  await write(`${rows(100, 200)}\r\n`);
+  rec.flush();
+  expect(sent).toEqual(["first", rows(76, 100), rows(176, 200)]);
+});
+
+test("a_line_written_over_rows_that_came_back_from_the_scrollback_is_logged_whole", async () => {
+  const { term, sent, rec, write } = setup({ cols: 10, rows: 3, scrollback: 100 });
+  for (let i = 1; i <= 12; i++) await write(`a${i}\r\n`);
+  term.resize(10, 8);
+  const long = "x".repeat(65);
+  await write(`\x1b[H${long}\r\n`);
+  rec.flush();
+  expect(sent.at(-1)).toBe(long);
+});

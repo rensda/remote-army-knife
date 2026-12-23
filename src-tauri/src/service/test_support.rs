@@ -78,6 +78,7 @@ pub(super) fn input(name: &str, protocol: Protocol, auth: AuthInput) -> SessionI
         base_modified_ms: None,
         overwrite: false,
         shown: None,
+        picked_jump: None,
     }
 }
 

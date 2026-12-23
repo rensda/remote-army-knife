@@ -194,9 +194,16 @@ impl VaultService {
         through.retain(|id| *id != sid);
         // The jump server of a VNC tunnel is no field of this form but part of another session:
         // unless this edit picked the tunnel (the list shows where it logs in), the one this PC
-        // recorded stays the confirmed one, and the next connect asks about another one.
+        // recorded stays the confirmed one, and the next connect asks about another one. A
+        // picked one is confirmed as the list showed it: a colleague may have moved it since.
         if base.as_ref().is_some_and(|b| self.binding_now(b).tunnel == submitted.tunnel) {
             submitted.jump = self.recorded_jump(sid, submitted.tunnel);
+        } else if let (Some(jump), Some(picked)) = (&mut submitted.jump, &input.picked_jump) {
+            *jump = Jump {
+                host: hostkeys::normalize_host(&picked.host),
+                port: picked.port,
+                username: picked.username.clone().filter(|u| !u.is_empty()),
+            };
         }
         // The recording folder likewise: one this edit set (compared without what an input field
         // may drop) is allowed on this PC. One it left alone is not, whoever set it; an earlier

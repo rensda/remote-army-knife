@@ -159,6 +159,7 @@ fn canary_session(port: u16) -> SessionInput {
         base_modified_ms: None,
         overwrite: false,
         shown: None,
+        picked_jump: None,
     }
 }
 

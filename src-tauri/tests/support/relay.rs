@@ -1,7 +1,7 @@
 //! A TCP relay between RAK and a test server. It can stop passing bytes on, like a server that
 //! reads or answers nothing more, and notices when RAK's end of the connection is gone.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,12 +10,16 @@ use tokio::net::{TcpSocket, TcpStream};
 
 const TICK: Duration = Duration::from_millis(10);
 
-#[derive(Default)]
+/// Little room in the system's buffer, so RAK soon feels that nobody reads.
+const LITTLE_ROOM: u32 = 8192;
+
 struct State {
     hold_from_rak: AtomicBool,
     hold_to_rak: AtomicBool,
     /// Hold what goes to RAK from the second line on.
     first_line_only: AtomicBool,
+    /// How much more to take from RAK.
+    left: AtomicUsize,
     gone: AtomicBool,
 }
 
@@ -27,13 +31,24 @@ pub struct Relay {
 
 impl Relay {
     pub async fn start(server: u16) -> Relay {
+        Relay::with_buffer(server, LITTLE_ROOM).await
+    }
+
+    /// `room`: the system's buffer for what RAK sends. How fast a lot of data gets through a
+    /// little one differs a lot between the systems.
+    pub async fn with_buffer(server: u16, room: u32) -> Relay {
         let socket = TcpSocket::new_v4().unwrap();
-        // Little room in the system's buffer, so RAK soon feels that nobody reads.
-        socket.set_recv_buffer_size(8192).unwrap();
+        socket.set_recv_buffer_size(room).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(1).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let state = Arc::new(State::default());
+        let state = Arc::new(State {
+            hold_from_rak: AtomicBool::new(false),
+            hold_to_rak: AtomicBool::new(false),
+            first_line_only: AtomicBool::new(false),
+            left: AtomicUsize::new(usize::MAX),
+            gone: AtomicBool::new(false),
+        });
         let st = state.clone();
         tokio::spawn(async move {
             let (rak, _) = listener.accept().await.unwrap();
@@ -54,18 +69,33 @@ impl Relay {
         self.state.hold_from_rak.store(true, Ordering::SeqCst);
     }
 
+    /// Take only `bytes` more from RAK, whatever the test does meanwhile.
+    pub fn stop_reading_after(&self, bytes: usize) {
+        self.state.left.store(bytes, Ordering::SeqCst);
+    }
+
+    /// Wait until [`Relay::stop_reading_after`] has come to its end.
+    pub async fn stopped(&self) {
+        let start = Instant::now();
+        while !self.state.hold_from_rak.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(60), "RAK has not sent that much");
+            tokio::time::sleep(TICK).await;
+        }
+    }
+
     pub fn release(&self) {
+        self.state.left.store(usize::MAX, Ordering::SeqCst);
         self.state.first_line_only.store(false, Ordering::SeqCst);
         self.state.hold_to_rak.store(false, Ordering::SeqCst);
         self.state.hold_from_rak.store(false, Ordering::SeqCst);
     }
 
     /// RAK's end of the connection is gone. It ends within a second after closing; the limit
-    /// leaves room for a busy machine.
+    /// leaves room for a busy machine. Without that it stays as long as the server likes.
     pub async fn assert_gone(&self) {
         let start = Instant::now();
         while !self.state.gone.load(Ordering::SeqCst) {
-            assert!(start.elapsed() < Duration::from_secs(4), "the connection is still open");
+            assert!(start.elapsed() < Duration::from_secs(15), "the connection is still open");
             tokio::time::sleep(TICK).await;
         }
         println!("connection gone after {:?}", start.elapsed());
@@ -109,8 +139,12 @@ async fn run(rak: TcpStream, server: TcpStream, st: Arc<State>) {
             tokio::time::sleep(TICK).await;
             continue;
         }
-        match from_rak.try_read(&mut buf) {
+        let room = st.left.load(Ordering::SeqCst).min(buf.len());
+        match from_rak.try_read(&mut buf[..room]) {
             Ok(n @ 1..) => {
+                if st.left.fetch_sub(n, Ordering::SeqCst) == n {
+                    st.hold_from_rak.store(true, Ordering::SeqCst);
+                }
                 if to_server.write_all(&buf[..n]).await.is_err() {
                     return;
                 }

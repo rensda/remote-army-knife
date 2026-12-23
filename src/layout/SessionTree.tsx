@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { isInputMethodKey } from "../lib/inputMethod";
 import { usePointerDrag } from "../lib/pointerDrag";
 import { filterTree } from "../lib/treeFilter";
 import { parseQuickConnect, type QuickTarget } from "../lib/quickConnect";
@@ -75,6 +76,7 @@ export default function SessionTree(props: Props) {
   }, [tree]);
 
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isInputMethodKey(e.nativeEvent)) return;
     if (e.key === "Escape") setQuery("");
     if (e.key !== "Enter" || e.repeat) return; // held down: one connection, not one per repeat
     const hits = tree.sessions.filter((s) => visible.sessionIds.has(s.id));

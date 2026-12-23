@@ -21,6 +21,7 @@ import { LineRecorder } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
 import { isMac, primaryMod } from "../lib/platform";
+import { limitWork, onTerminalData, writeOutput } from "./terminal/limits";
 import { activateLink, plainLinksAddon } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
@@ -204,7 +205,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     // reading from the server while too much is unacknowledged.
     data.onmessage = (buf) => {
       const bytes = new Uint8Array(buf);
-      tm.write(bytes, () => {
+      writeOutput(tm, bytes, () => {
         backend.ack(tab.id, bytes.length).catch(() => {});
       });
     };
@@ -367,6 +368,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         allowNonHttpProtocols: false,
       },
     });
+    limitWork(tm);
     const fa = new FitAddon();
     const sa = new SearchAddon();
     tm.loadAddon(fa);
@@ -389,7 +391,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     fit.current = fa;
     search.current = sa;
 
-    tm.onData((d) => {
+    onTerminalData(tm, (d) => {
       backend.input(tab.id, d).catch(() => {});
     });
     tm.onResize(({ cols, rows }) => {

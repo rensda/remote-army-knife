@@ -22,6 +22,7 @@ pub fn serial_get_port(state: State<'_, AppState>, session_id: String) -> Res<Op
 /// Text of the core's own question before RAK uses a port that is not in its list (German,
 /// English): the name as given, the device behind it, and what it is if RAK can tell. It does not
 /// say that the system knows no such port: the list leaves some out (`rfcomm0`, macOS `tty.*`).
+/// And it speaks of the name: the device behind a link may well be in the list.
 pub fn serial_port_question(port: &str, device: Option<&str>, terminal: bool) -> String {
     let name = |s: &str| dialog_text(s, PORT_NAME_MAX);
     let mut shown = name(port);
@@ -38,9 +39,9 @@ pub fn serial_port_question(port: &str, device: Option<&str>, terminal: bool) ->
         en.push_str(" There is no device at the moment.");
     }
     format!(
-        "Diesen Anschluss als serielle Schnittstelle öffnen?\n{shown}\n\nEr steht nicht in RAKs Liste der seriellen \
-         Schnittstellen.{de} Nur zustimmen, wenn Sie ihn selbst gewählt haben.\n\nOpen this as a serial port?\n{shown}\n\n\
-         It is not in RAK's list of serial ports.{en} Only agree if you chose it yourself."
+        "Diesen Anschluss als serielle Schnittstelle öffnen?\n{shown}\n\nDieser Name steht nicht in RAKs Liste \
+         der seriellen Schnittstellen.{de} Nur zustimmen, wenn Sie ihn selbst gewählt haben.\n\nOpen this as a serial port?\n{shown}\n\n\
+         This name is not in RAK's list of serial ports.{en} Only agree if you chose it yourself."
     )
 }
 
@@ -53,7 +54,7 @@ enum PortStep {
     Refuse(&'static str),
 }
 
-/// `connecting`: the port was saved before RAK asked (up to 1.9.4), and a tab connects now.
+/// `connecting`: the port was saved before RAK asked (up to 1.9.3), and a tab connects now.
 /// Nothing there then is an unplugged adapter: no question, the UI shows the picker as ever.
 fn port_step(port: &str, state: &PortState, connecting: bool) -> PortStep {
     match state {
@@ -233,6 +234,7 @@ mod serial_password_tests {
                 base_modified_ms: None,
                 overwrite: false,
                 shown: None,
+                picked_jump: None,
             })
             .unwrap();
         let (conn, take) = SerialConnection::detached(line_end);
@@ -282,9 +284,9 @@ mod port_question_tests {
         assert_eq!(
             serial_port_question("/dev/serial/by-id/usb-FTDI", Some("/dev/ttyUSB0"), false),
             "Diesen Anschluss als serielle Schnittstelle öffnen?\n/dev/serial/by-id/usb-FTDI\n(= /dev/ttyUSB0)\n\n\
-             Er steht nicht in RAKs Liste der seriellen Schnittstellen. Nur zustimmen, wenn Sie ihn selbst gewählt haben.\n\n\
+             Dieser Name steht nicht in RAKs Liste der seriellen Schnittstellen. Nur zustimmen, wenn Sie ihn selbst gewählt haben.\n\n\
              Open this as a serial port?\n/dev/serial/by-id/usb-FTDI\n(= /dev/ttyUSB0)\n\n\
-             It is not in RAK's list of serial ports. Only agree if you chose it yourself."
+             This name is not in RAK's list of serial ports. Only agree if you chose it yourself."
         );
         let q = serial_port_question("/dev/pts/3", Some("/dev/pts/3"), true);
         assert!(q.contains("\n/dev/pts/3\n\n") && !q.contains("(="), "{q}");

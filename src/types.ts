@@ -268,6 +268,8 @@ export interface SessionInput {
    * it what the user set in the form: only that target and recording folder count as confirmed.
    */
   shown?: SessionDetail | null;
+  /** Where the SSH session picked as VNC tunnel logged in when it was picked: as the list showed it. */
+  pickedJump?: TargetDto["tunnelTarget"];
 }
 
 // ----- shared vault (src-tauri/src/dto.rs, rm-vault merge.rs) ------------------------------

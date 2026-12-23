@@ -104,16 +104,16 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
 }
 
 /// Text of the core's own question before a known host key is deleted (German, English). The
-/// entry belongs to the whole team: the next connection asks again, except where a PC already
-/// trusted exactly this key.
+/// entry belongs to the whole team: the next connection asks again, except where another PC
+/// already trusted exactly this key.
 pub fn known_host_delete_question(host: &str, port: u16) -> String {
     let host = dialog_host(host);
     format!(
         "Den bekannten Schlüssel von {host}:{port} löschen? Das gilt für das ganze Team: Die nächste Verbindung \
-         zu diesem Host fragt neu nach. Ein PC, der diesem Schlüssel schon vertraut hat, fragt erst, wenn der Host \
-         einen anderen zeigt.\n\nDelete the known key of {host}:{port}? This applies to the whole team: the next \
-         connection to this host asks again. A PC that already trusted this key asks only when the host shows \
-         another one."
+         zu diesem Host fragt neu nach. Ein anderer PC, der diesem Schlüssel schon vertraut hat, fragt erst, wenn \
+         der Host einen anderen zeigt.\n\nDelete the known key of {host}:{port}? This applies to the whole team: the next \
+         connection to this host asks again. Another PC that already trusted this key asks only when the host \
+         shows another one."
     )
 }
 
@@ -368,6 +368,7 @@ mod carried_tests {
             base_modified_ms: None,
             overwrite: false,
             shown: None,
+            picked_jump: None,
         }
     }
 
