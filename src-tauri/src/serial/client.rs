@@ -330,6 +330,7 @@ mod tests {
     use rm_vault::{Charset, LineEnd, SerialLine};
     use serialport::{SerialPort, TTYPort};
     use std::io::{Read, Write};
+    use std::os::unix::io::AsRawFd;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -446,9 +447,12 @@ mod tests {
         // The device asks on and on and reads nothing, until RAK takes nothing more.
         let (mut master, sent) = tokio::task::spawn_blocking(move || {
             master.set_timeout(Duration::from_millis(500)).unwrap();
+            // Always more than a pseudo terminal has room for (macOS: 1022 bytes): with O_NONBLOCK
+            // a write returns what fitted, without it would wait for RAK to read.
+            assert_ne!(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, -1);
             let mut sent = 0;
             while sent < 2 << 20 {
-                match master.write(&[b'?'; 1024]) {
+                match master.write(&[b'?'; 100_000]) {
                     Ok(n) => sent += n,
                     Err(e) if is_retry(e.kind()) => break,
                     Err(e) => panic!("{e}"),

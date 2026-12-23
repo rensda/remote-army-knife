@@ -52,7 +52,7 @@ mod sys {
 }
 
 fn main() {
-    for order in ["linger close", "shutdown linger close", "linger shutdown close", "shutdown close", "close"] {
+    for order in ["linger close", "shutdown linger close", "shutdown both linger close", "shutdown close", "close", "linger1 close", "shutdown linger1 close"] {
         for fill in [100 * 1024usize, usize::MAX] {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             sys::opt(&l, sys::SO_RCVBUF, &8192i32.to_ne_bytes());
@@ -68,18 +68,27 @@ fn main() {
                     Err(e) => panic!("{e}"),
                 }
             }
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut results = String::new();
             for step in order.split(' ') {
                 match step {
                     "linger" => results += &format!("linger={} ", sys::opt(&c, sys::SO_LINGER, sys::LINGER)),
                     "shutdown" => { results += &format!("shutdown={:?} ", c.shutdown(Shutdown::Write).map_err(|e| e.raw_os_error())); sleep(Duration::from_millis(200)) }
+                    "both" => results += &format!("both={:?} ", c.shutdown(Shutdown::Both).map_err(|e| e.raw_os_error())),
+                    "linger1" => {
+                        c.set_nonblocking(false).unwrap();
+                        let one = if cfg!(target_os = "macos") { 0x1080 } else { sys::SO_LINGER };
+                        let wish: Vec<u8> = if cfg!(windows) { vec![1, 0, 1, 0] } else { [1i32, 1].iter().flat_map(|n| n.to_ne_bytes()).collect() };
+                        results += &format!("linger1={} ", sys::opt(&c, one, &wish));
+                    }
                     _ => {}
                 }
             }
+            let start = std::time::Instant::now();
             drop(c);
+            results += &format!("closed in {:?} ", start.elapsed());
             sleep(Duration::from_millis(500));
             let poll = sys::poll(&s);
-            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let (mut got, mut buf) = (0, vec![0; 65536]);
             let end = loop {
                 match s.read(&mut buf) {
@@ -88,7 +97,7 @@ fn main() {
                     Err(e) => break format!("{:?} {:?}", e.kind(), e.raw_os_error()),
                 }
             };
-            println!("{order:<24} sent {sent:>8} | {results}| 500 ms later poll {poll:#x} | then read {got:>8}, {end}");
+            println!("{order:<27} sent {sent:>8} | {results}| 500 ms later poll {poll:#x} | then read {got:>8}, {end}");
         }
     }
 }

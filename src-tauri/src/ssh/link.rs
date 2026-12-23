@@ -88,7 +88,6 @@ pub struct Link<S> {
     cut_read: Wait,
     cut_write: Wait,
     is_cut: bool,
-    is_shut: bool,
 }
 
 impl Link<TcpStream> {
@@ -113,7 +112,7 @@ impl<S> Link<S> {
             let mut released = released.clone();
             Box::pin(async move { released.over().await })
         };
-        Link { stream, released: released.clone(), reset, cut_read: cut(), cut_write: cut(), is_cut: false, is_shut: false }
+        Link { stream, released: released.clone(), reset, cut_read: cut(), cut_write: cut(), is_cut: false }
     }
 
     /// Checked before each read and write, so also a server that floods RAK is cut off.
@@ -153,16 +152,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Link<S> {
     /// The end of the session. After the release the TCP connection waits for the server to hang
     /// up, until it is cut. Without that the system would keep the connection open while the server
     /// does not read, or throw away the last input if some of the server's output is still unread.
+    /// Only then comes the shutdown: Windows no longer resets a connection after its own, and a
+    /// server hangs up when it gets the goodbye of SSH.
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.check(cx, true)?;
-        if !self.is_shut {
-            // Before the shutdown: Windows no longer resets the connection for a cut after it.
-            if let (true, Some(reset)) = (self.released.already(), self.reset) {
-                reset(&self.stream);
-            }
-            ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
-            self.is_shut = true;
-        }
         while self.reset.is_some() && self.released.already() {
             let mut unread = [0; 4096];
             let mut unread = ReadBuf::new(&mut unread);
@@ -171,7 +164,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Link<S> {
                 break;
             }
         }
-        Poll::Ready(Ok(()))
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 

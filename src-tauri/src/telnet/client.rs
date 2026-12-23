@@ -152,9 +152,6 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
                 return;
             }
         }
-        // The session is over: what the server does not take in time is dropped, see `END_GRACE`.
-        // Set here because Windows no longer resets a connection for a wish after the shutdown.
-        let _ = wr.as_ref().set_zero_linger();
         let _ = wr.shutdown().await;
     });
     let backlog_probe = queued.clone();
