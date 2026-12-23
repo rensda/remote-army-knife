@@ -24,7 +24,7 @@ npm run check   # everything CI runs, see below
 warnings`, all Rust tests, the fuzz smoke test, the updater tests, `cargo deny`, `cargo audit`, `npm
 audit`, the Vitest tests, the TypeScript type check and the script tests (`npm run test:scripts`,
 which also checks the workflow files). CI runs it on every pull request on Windows x64, Windows
-ARM64 and macOS. Run it before you open a pull request;
+ARM64, macOS and Linux. Run it before you open a pull request;
 a pull request is merged only when it is green.
 
 ## Commits

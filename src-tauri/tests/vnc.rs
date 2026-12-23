@@ -1258,6 +1258,22 @@ async fn large_rectangles_leave_time_for_other_tasks() {
     }
 }
 
+/// It has only one thread and is in the middle of a picture when the tab is closed.
+#[tokio::test]
+async fn a_server_that_still_sends_gets_the_last_input() {
+    let clip = FakeClip::default();
+    let mut p = play(64, with_clip(&clip)).await;
+    p.stall().await;
+    p.session.conn.input(VncInput::Key { keysym: 0xffe3, scancode: 0x1d, down: true });
+    p.session.close();
+    let picture = [update(1, &rect(64, 48, RAW, &[7; 64 * 48 * 4])), server_cut_text(b"late")].concat().repeat(3);
+    p.server.write_all(&picture).await.unwrap();
+    let got = p.read_all().await;
+    assert!(got.ends_with(&[4, 1, 0, 0, 0, 0, 0xff, 0xe3]), "{got:?}");
+    assert_eq!(p.session.end_events().await, [VncEvent::Closed]);
+    assert!(clip.sets.lock().unwrap().is_empty());
+}
+
 /// The reader works on another thread than the task that tells the end.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_picture_or_size_follows_the_end() {

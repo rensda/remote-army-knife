@@ -190,6 +190,17 @@ impl<R: AsyncRead + Unpin> Reader<R> {
         Ok(data)
     }
 
+    /// Reads and drops whatever comes until the stream ends.
+    async fn drain(&mut self) {
+        loop {
+            self.buf.clear();
+            self.pos = 0;
+            if self.fill().await.is_err() {
+                return;
+            }
+        }
+    }
+
     async fn skip(&mut self, mut n: usize) -> Result<(), VncError> {
         loop {
             let k = n.min(self.rest().len());
@@ -802,10 +813,12 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
     /// waiting, and a server can keep it coming. So let other tasks run now and then: the
     /// control task may depend on this very thread, and only a task that waits can be aborted.
     /// Over a hundred steps can lie between two such waits, and a step can be a copy of the
-    /// whole picture; once the tab is closed, the next step therefore only waits to be aborted.
+    /// whole picture; once the tab is closed, the next step therefore only takes what comes,
+    /// until it is aborted: a server that is still sending reads the last input only after that.
     async fn pause(&mut self) {
         tokio::task::coop::consume_budget().await;
         if *self.closing.borrow() {
+            self.rd.drain().await;
             std::future::pending::<()>().await;
         }
     }
@@ -958,12 +971,15 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         };
         // The connection stays usable for END_GRACE and is cut then: the same second as below.
         drop(keep);
-        // Stop reading right away: a closed session must not touch the clipboard or the
-        // picture any more.
-        reader.abort();
+        // A closed session must not touch the clipboard or the picture any more: the reader only
+        // drops what still comes, see `pause`.
+        if !unsent {
+            reader.abort();
+        }
         lock(&picture).end(error.map_or(VncEvent::Closed, |e| VncEvent::Error { code: e.code().to_string() }));
         if unsent {
             let _ = tokio::time::timeout(END_GRACE, sending).await;
+            reader.abort();
         }
     }
 

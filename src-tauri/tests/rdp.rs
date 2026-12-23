@@ -708,9 +708,9 @@ async fn text_that_was_there_only_while_rak_had_no_focus_is_not_offered() {
     });
     assert_eq!(p.read_all().await, []);
     p.request_text().await;
-    assert_eq!(p.read_all().await, [Sent::Text(None)]);
+    assert_eq!(p.read(1).await, [Sent::Text(None)]);
     p.conn.clipboard_poll(|| true);
-    assert_eq!(p.read_all().await, [Sent::Offer(true)]);
+    assert_eq!(p.read(1).await, [Sent::Offer(true)]);
 }
 
 /// A server that asks again and again must not get a thread for each time.

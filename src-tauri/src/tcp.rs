@@ -136,9 +136,11 @@ async fn say_goodbye(mut tcp: TcpStream, by: Instant, written: u64) {
         }
         let _ = wr.shutdown().await;
     };
-    let _ = timeout_at(by, async { tokio::join!(server_ends, rak_ends) }).await;
-    // No effect on a connection that both sides have ended.
-    let _ = tcp.set_zero_linger();
+    // In time, only RAK's end may still be on its way. The system repeats it if it gets lost, but
+    // Linux forgets the connection at once with linger 0.
+    if timeout_at(by, async { tokio::join!(server_ends, rak_ends) }).await.is_err() {
+        let _ = tcp.set_zero_linger();
+    }
 }
 
 /// Whether the server's system has confirmed everything RAK sent. `false` if this one does not say.
@@ -197,10 +199,12 @@ mod tests {
 
     use super::*;
 
-    /// A connection to a server with little room, so that a lot of input stays on RAK's side.
+    /// A connection to a server with little room, so that a lot of input stays on RAK's side and
+    /// the server cannot send much that RAK does not take.
     async fn connection() -> (Tcp, std::net::TcpStream) {
         let socket = TcpSocket::new_v4().unwrap();
         socket.set_recv_buffer_size(8 * 1024).unwrap();
+        socket.set_send_buffer_size(64 * 1024).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(1).unwrap();
         let (tcp, server) = tokio::join!(TcpStream::connect(listener.local_addr().unwrap()), listener.accept());
@@ -277,6 +281,8 @@ mod tests {
             if half_closed {
                 server.shutdown(Shutdown::Write).unwrap();
             }
+            // As russh and VNC do. It must not end RAK's side yet, see `poll_shutdown`.
+            tcp.shutdown().await.unwrap();
             drop(tcp);
             let (got, ordinary) = server_side(move || {
                 thread::sleep(END_GRACE * 3);

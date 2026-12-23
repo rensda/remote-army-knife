@@ -56,7 +56,7 @@
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar.
 - Parsers for server data and the XML import are fuzzed (`fuzz/`).
 - Dependencies are checked with `cargo audit`, `cargo deny` and `npm audit` on every build, in CI
-  on every push and pull request (Windows x64, Windows ARM64 and macOS), and once a day
+  on every push and pull request (Windows x64, Windows ARM64, macOS and Linux), and once a day
   even without changes; the daily check also covers the npm build tools. Dependabot proposes
   updates, which are merged only by hand.
 - Updates are installed only with a valid Ed25519 signature from a key that never leaves the
