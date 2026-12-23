@@ -36,7 +36,7 @@ Was weiter schützt: Ein gestohlener Schreib-Token ohne die Rechte des Auftragge
 ## Ablauf
 
 1. Der Versions-PR (Version, CHANGELOG) ist der **letzte** Merge vor dem Release. `ci.yml` auf `main` ist grün.
-2. **`release-tag.yml`** wird von Hand gestartet (Claude über die API, oder der Auftraggeber über „Run workflow“). Er prüft Version, CHANGELOG (Überschrift genau `## <v> – JJJJ-MM-TT`, Abschnitt nicht leer) und grünen CI-Lauf, setzt den Tag `v<v>` auf diesen Commit und startet `release.yml` auf dem Tag.
+2. **`release-tag.yml`** wird von Hand gestartet (Claude über die API, oder der Auftraggeber über „Run workflow“). Er prüft Version, CHANGELOG (Überschrift genau `## <v> – JJJJ-MM-TT`, Abschnitt nicht leer und klein genug für das Manifest) und grünen CI-Lauf, setzt den Tag `v<v>` auf diesen Commit und startet `release.yml` auf dem Tag.
 3. **`release.yml`** baut, attestiert und legt den Entwurf an wie bisher. Danach startet er `release-publish.yml` auf `main`.
 4. **`release-publish.yml`** hat vier Jobs:
    - `check`: prüft den Schutz des Environments, den grünen `ci.yml`-Push-Lauf auf `main` für den Tag-Commit und den Entwurf. Er baut das Manifest einmal zur Probe und verwirft es, damit Fehler im Inhalt vor der Freigabe auffallen. In die Zusammenfassung des Laufs schreibt er Version, Commit, Link zum Entwurf und den Commit von `main`, aus dem die Signier-Skripte kommen.
@@ -57,6 +57,7 @@ Was weiter schützt: Ein gestohlener Schreib-Token ohne die Rechte des Auftragge
 ## Regeln
 
 - Der Job `sign` benutzt keine Action (`uses:`), kein npm und kein cargo, nur `git`, `gh` und Node aus dem Runner-Image. So kommt kein Paketcode in die Nähe des Schlüssels. Deshalb liest und signiert ein kleines Node-Skript mit `node:crypto` (Argon2id, XChaCha20-Poly1305, Ed25519) statt `rak-sign`.
+- Die drei Skripte, die der Job `sign` ausführt, stehen mit SHA-256 im Workflow. Wer nur ein Skript auf `main` ändert, bekommt damit nichts in die Nähe des Schlüssels; dazu muss auch `release-publish.yml` geändert werden. Ein Test hält die Werte aktuell.
 - Node-Skript und `rak-sign` müssen Byte für Byte dasselbe Manifest und dieselbe Signatur erzeugen. Eine gemeinsame Referenzdatei in `tools/rak-sign/testdata/` prüft das auf beiden Seiten.
 - `secrets` darf in den Workflows nur im Job `sign` von `release-publish.yml` stehen; `check-workflows.mjs` prüft das.
 - Alles schlägt geschlossen fehl: fehlendes Environment, fehlender Prüfer, andere Branch-Regel, fehlendes Secret, Reserveschlüssel statt Release-Schlüssel, höhere Version schon veröffentlicht.

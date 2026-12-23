@@ -14,7 +14,7 @@ export const RELEASE_PUBLIC_KEY = Buffer.from("ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBa
 // The same values as in crates/rm-update/src/lib.rs.
 export const PRODUCT = "app.rak.remote-army-knife";
 export const FORMAT = 2;
-const MAX_MANIFEST_BYTES = 65536;
+export const MAX_MANIFEST_BYTES = 65536;
 const MAX_DOWNLOAD_BYTES = 209_715_200;
 
 const MSI_LANGS = ["en-US", "de-DE", "fr-FR", "es-ES", "it-IT"];

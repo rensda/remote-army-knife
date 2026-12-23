@@ -121,6 +121,24 @@ test("release_public_key_is_the_one_in_rak", () => {
   assert.deepEqual([...RELEASE_PUBLIC_KEY], bytes);
 });
 
+test("the_sign_job_names_the_hash_of_every_script_it_runs", () => {
+  const workflow = readFileSync(join(scripts, "..", ".github", "workflows", "release-publish.yml"), "utf8");
+  const job = workflow.slice(workflow.indexOf("\n  sign:\n"), workflow.indexOf("\n  verify:\n"));
+  const found = new Set(["release-ci.mjs"]);
+  for (const name of found) {
+    const text = readFileSync(join(scripts, name), "utf8");
+    assert.ok(!/\bimport\(|\brequire\(/.test(text), `${name} loads code in a way this test does not follow`);
+    for (const [, from] of text.matchAll(/^(?:import|export|\}) .*?from "([^"]+)";$/gm)) {
+      if (!from.startsWith("node:")) found.add(from.replace(/^\.\//, ""));
+    }
+  }
+  const lines = [...found].sort().map((n) => `${sha256(readFileSync(join(scripts, n)))}  scripts/${n}`);
+  const pinned = [...job.matchAll(/^ {10}([0-9a-f]{64} {2}\S+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(pinned, lines, `job sign in release-publish.yml has to name these lines:\n${lines.join("\n")}\n`);
+  const steps = ["- name: Get the repository", "sha256sum -c --strict <<'EOF'", "- name: Sign\n"].map((s) => job.indexOf(s));
+  assert.ok(steps[0] > 0 && steps[0] < steps[1] && steps[1] < steps[2], String(steps));
+});
+
 test("a_changed_manifest_or_signature_does_not_verify", () => {
   const bytes = Buffer.from("manifest");
   const sig = signBytes(bytes, testKey);
@@ -580,7 +598,11 @@ test("changelog_wants_the_heading_of_the_manifest", () =>
       return changelog({ version: v, root: dir, log: (l) => lines.push(l) });
     };
     run(`## ${v} \u2013 2026-12-15`);
-    assert.deepEqual(lines, [`CHANGELOG: Abschnitt ${v} vom 2026-12-15`]);
+    assert.deepEqual(lines, [`CHANGELOG: Abschnitt ${v} vom 2026-12-15, 7 Bytes`]);
+    // two quotes, 57342 characters: the most that leaves room for the list of files
+    const long = (n) => run(`## ${v} \u2013 2026-12-15\n\n${"x".repeat(n)}\n\n## 1.2.2 \u2013 2026-12-01`);
+    long(57342);
+    assert.throws(() => long(57343), /57345 Bytes, ins Manifest passen höchstens 57344/);
     for (const bad of [`## ${v}`, `## ${v} - 2026-12-15`, `## ${v} \u2013 15.12.2026`, "## Unreleased", "## 1.2.30 \u2013 2026-12-15"]) {
       assert.throws(() => run(bad), SignError, bad);
     }

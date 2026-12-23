@@ -314,6 +314,7 @@ const tests = {
       `>-\n            # ${KEY}`,
       "|\n            ${{\n              secrets.KEY\n            }}",
       "|\n\n            a: ${{ toJson( SECRETS ) }}",
+      '"${{\\nsecrets.KEY }}"',
     ];
     assert.deepEqual(rules(COMPLIANT + sign("x"), file), []);
     for (const form of forms) {
@@ -423,6 +424,10 @@ const tests = {
     }
     assert.deepEqual(rules(job(NEEDS, "      - if: failure()\n        run: echo hi\n"), file), []);
     assert.deepEqual(rules(job("    if: always()\n")), []);
+    // a failed check that counts as success, in any job of the file
+    const goOn = COMPLIANT.replace("    steps:\n", "    continue-on-error: true\n    steps:\n");
+    assert.deepEqual(rules(goOn, file), ["continue-on-error-in-release"]);
+    assert.deepEqual(rules(goOn), []);
   },
   workflow_policy_requires_checkout_without_credentials() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");

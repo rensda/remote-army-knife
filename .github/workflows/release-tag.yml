@@ -84,7 +84,7 @@ jobs:
           set -euo pipefail
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
             exit 1
           fi
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
@@ -108,7 +108,7 @@ jobs:
             # an annotated tag has a second line with its commit
             tagged="$(tail -n 1 <<< "$refs" | cut -f 1)"
             if [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "tag $TAG already exists at $tagged, this run is for $GITHUB_SHA. If main has moved on since this run was started, start a new run instead of re-running this one." >&2
+              echo "tag $TAG already exists at $tagged, this run is for $GITHUB_SHA. A release tag never moves. If release.yml did not start for it, re-run the run of this workflow that set the tag." >&2
               exit 1
             fi
             echo "tag $TAG already exists at $GITHUB_SHA"

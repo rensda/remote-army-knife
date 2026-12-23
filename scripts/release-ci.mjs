@@ -1,7 +1,7 @@
 // Commands of .github/workflows/release-publish.yml: finish a release on GitHub after the
 // maintainer approved it there. The checks are the ones of release-finish.mjs.
-//   changelog <v>                  the CHANGELOG has the heading the manifest needs; used by
-//                                  release-tag.yml before the tag, which cannot move afterwards
+//   changelog <v>                  the CHANGELOG section fits into the manifest (heading, size);
+//                                  for release-tag.yml and release.yml, before anything is built
 //   guard                          the environment with the key still asks the maintainer and
 //                                  only lets `main` in
 //   check   <v> --root <checkout>  every check of the draft, green CI, a trial manifest;
@@ -22,6 +22,7 @@ import {
   changelogSection,
   FORMAT,
   legacyAssets,
+  MAX_MANIFEST_BYTES,
   PACKAGE,
   PRODUCT,
   readKey,
@@ -34,6 +35,8 @@ import { checkDraft, checkVersion, FinishError, MANIFEST_FILES, publishDraft, RE
 
 const ENVIRONMENT = "release-signing";
 const REHEARSAL = Buffer.from("RAK release rehearsal\n");
+/** For the rest of the manifest besides the notes: about 5 KB for the 15 packages. */
+const MANIFEST_RESERVE = 8192;
 
 const stop = (msg) => {
   throw new FinishError(msg);
@@ -62,11 +65,14 @@ function append(variable, text) {
 
 // --- changelog ---------------------------------------------------------------------
 
-/** release-notes.mjs also takes a heading without a date, the manifest does not. */
+/** release-notes.mjs also takes a heading without a date and a text of any size, the manifest does not. */
 export function changelog(options) {
   checkVersion(options.version);
-  const { released } = changelogSection(join(options.root ?? ".", "CHANGELOG.md"), options.version);
-  logTo(options)(`CHANGELOG: Abschnitt ${options.version} vom ${released}`);
+  const { released, notes } = changelogSection(join(options.root ?? ".", "CHANGELOG.md"), options.version);
+  const size = Buffer.byteLength(JSON.stringify(notes));
+  const max = MAX_MANIFEST_BYTES - MANIFEST_RESERVE;
+  if (size > max) stop(`CHANGELOG: Abschnitt ${options.version} hat ${size} Bytes, ins Manifest passen höchstens ${max}`);
+  logTo(options)(`CHANGELOG: Abschnitt ${options.version} vom ${released}, ${size} Bytes`);
 }
 
 // --- guard -------------------------------------------------------------------------

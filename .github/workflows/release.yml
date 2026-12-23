@@ -96,6 +96,7 @@ jobs:
           node scripts/release-guard.mjs "$tag"
           # The CHANGELOG section must exist before any build: after the attestations the tag cannot move.
           node scripts/release-notes.mjs "${tag#v}" > /dev/null
+          node scripts/release-ci.mjs changelog "${tag#v}"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "tag has an unexpected format" >&2
             exit 1
@@ -149,7 +150,7 @@ jobs:
           set -euo pipefail
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
             exit 1
           fi
 
@@ -661,7 +662,7 @@ jobs:
           set -euo pipefail
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "a release or draft for $TAG already exists; delete it first to rebuild" >&2
+            echo "a release or draft for $TAG already exists. Delete a draft first to rebuild; a published release stays, a fix needs a new version." >&2
             exit 1
           fi
       - name: Write the release notes

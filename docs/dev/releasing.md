@@ -61,8 +61,9 @@ tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
 2. **Start.** Actions → "Release tag" → "Run workflow" on `main`, with the version (`X.Y.Z`).
    `release-tag.yml` stops when
    - the version differs from the one in `tauri.conf.json` or `Cargo.toml`,
-   - the CHANGELOG section is missing or empty, or its heading is not exactly
-     `## <version> – YYYY-MM-DD` (with an en dash; the signed manifest takes the date from it),
+   - the CHANGELOG section is missing, empty or larger than about 56 KB, or its heading is not
+     exactly `## <version> – YYYY-MM-DD` (with an en dash; the signed manifest takes the date and the
+     text from it),
    - there is no green `ci.yml` **push** run on `main` for that commit,
    - a release or draft for the version already exists, or
    - the version is not higher than the latest release.
@@ -73,8 +74,11 @@ tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
    - the tag commit is not on `main`,
    - there is no green `ci.yml` **push** run on `main` for that commit (so a tag on an
      intermediate commit of a multi-commit push is refused),
-   - a release or draft for the tag already exists, or
-   - the CHANGELOG section is missing or empty.
+   - a release for the tag already exists, or
+   - the CHANGELOG section does not fit (as in step 2).
+
+   A forgotten **draft** is noticed only in the last job, `draft`, after the builds and attestations:
+   the first job has no right to see drafts.
 
    It then builds Windows x64 on `windows-2025`, Windows ARM64 on `windows-11-arm`, macOS on
    `macos-26` and Linux on `ubuntu-22.04`, attests all 24 files and creates the draft (four groups:
@@ -101,8 +105,8 @@ tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
    the browser, also on the phone. **Approving signs the release and publishes it for all users**, so
    approve only a version and commit that you expect. The approval counts for that commit only: `sign`
    and `publish` stop if the tag is on another one by then. The signing scripts are not taken from the
-   tag but from the commit of `main` that the "Release publish" run was started on. "Reject" signs
-   nothing and keeps the draft.
+   tag but from the commit of `main` that the "Release publish" run was started on, and only in the
+   version whose SHA-256 are written in the job `sign`. "Reject" signs nothing and keeps the draft.
 7. **Sign, verify, publish** (nothing to do). The job `sign` checks the draft once more, signs the
    manifest and uploads it with its signature. `verify` checks both with the code of the updater
    (`rak-sign verify`), without the key and without write permission. `publish` checks all 26 files
@@ -131,7 +135,8 @@ it.**
 ### When a step fails
 
 Everything can be repeated in the browser. "Re-run jobs" → "Re-run failed jobs" in a run repeats what
-failed, with the same commit, up to 30 days after the run was started. If something on `main` had to
+failed, with the same commit, up to 30 days after the run was started. For `release.yml` it is 14 days,
+because the built files are deleted then; after that use "Re-run all jobs". If something on `main` had to
 be fixed first, start a new run instead ("Run workflow").
 
 | What stopped | What to do |
@@ -178,8 +183,9 @@ Only the owner of the repository can change these, in the browser. They are not 
 
 Create the environment before anything runs that names it: GitHub creates a missing environment by
 itself, without any protection. The job `check` looks for that and stops the run before the job
-`sign` when the environment, the reviewer or the rule for `main` is missing. If administrators can
-bypass the protection, it only prints a warning.
+`sign` when the environment is missing, when it has no required reviewer (it does not check who that
+is) or when it accepts anything but the branch `main`. If administrators can bypass the protection, it
+only prints a warning. It does not notice "Prevent self-review"; the rehearsal does.
 
 **Tag ruleset:** the ruleset for the tags `v*` forbids moving or deleting them, except for repository
 admins. If an admin moves the tag after the draft was checked, the jobs `sign` and `publish` stop,
@@ -195,15 +201,21 @@ draft stays editable, which is why the manifest is uploaded before publishing.
 
 - The **release key** is in the environment `release-signing`. Only the job `sign` can read it, and only
   after the approval. That job uses no action, no npm and no cargo, only `git`, `gh` and Node from the
-  runner image, so no package code comes near the key. The key file itself
+  runner image, so no package code comes near the key. It runs three scripts of this repository, and
+  their SHA-256 are written in the job. After a change of `ci-sign.mjs`, `release-ci.mjs` or
+  `release-finish.mjs`, `node scripts/test-release-ci.mjs` fails and prints the lines to put there. So
+  look closely at a pull request that changes `release-publish.yml`: what is merged there runs next to
+  the key after the next approval. The key file itself
   (`~/.rak-release/update-key.enc`, encrypted with a password) stays on the maintainer's computer for
   the emergency paths.
 - The **reserve key** is a second encrypted key file kept offline from the release PC (in cloud
   storage), with its own long password kept on paper. **Never upload it to GitHub**, not even for a
   test. It has to stay safe when the GitHub account is not; the scripts refuse it as
   `RAK_SIGNING_KEY`.
-- If the release key is lost or stolen, an update signed with the reserve key
-  (`--key <path>\rak-reserve-key.enc`) brings in a new key pair.
+- If the release key is lost or stolen, an update signed with the reserve key brings in a new key
+  pair. Neither GitHub's way nor `release:finish` takes that key: use the
+  [local build](#emergency-local-build) and sign there with
+  `npm run release:sign -- <v> --key <path>/rak-reserve-key.enc`.
 - Whoever takes over the maintainer's GitHub account can approve a release or remove the protection. An
   access token with the maintainer's rights is enough to approve one through the API, without a password
   or a second factor. The `gh` login on the maintainer's computer can be such a token, so log out

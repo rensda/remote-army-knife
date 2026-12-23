@@ -14,7 +14,9 @@ name: Release publish
 #
 # The signing key is a secret of the environment and readable in job sign only, after the
 # approval. That job runs no action, no npm and no cargo, so no third-party package code gets
-# near the key: only git, gh and Node from the runner image and scripts/release-ci.mjs.
+# near the key: only git, gh and Node from the runner image and scripts/release-ci.mjs with the
+# two scripts it imports. Their SHA-256 are written in that job, so a change of the scripts alone
+# never runs next to the key; it takes a change of this file too.
 # scripts/check-workflows.mjs refuses secrets anywhere else and an action in that job.
 #
 # Untrusted text (inputs) only reaches scripts through env:, never through an expression
@@ -161,6 +163,15 @@ jobs:
           if [ "$REHEARSAL" = "false" ]; then
             git worktree add --detach "$RUNNER_TEMP/tag" "$COMMIT"
           fi
+      # After a change of a script `node scripts/test-release-ci.mjs` fails and shows the new lines.
+      - name: The signing scripts are the ones named here
+        run: |
+          set -euo pipefail
+          sha256sum -c --strict <<'EOF'
+          7bde12be9ef48a27a845f8275455f2d73c462ef9d37260d22116e8f25b29a614  scripts/ci-sign.mjs
+          37aad110c80668b9095e179cde15b14e7a978e4d11537333cf25ad087217b8fd  scripts/release-ci.mjs
+          d7731e4e4a86da8155f48e1de0434251184ebf31cce6cb626d5ab96953f128f9  scripts/release-finish.mjs
+          EOF
       - name: Node can read the key file
         run: |
           set -euo pipefail
