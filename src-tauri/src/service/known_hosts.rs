@@ -107,8 +107,11 @@ impl VaultService {
         // Only if it is gone in memory (saved, or waiting).
         let gone = !self.vault()?.data.known_hosts.iter().any(|k| k.id == id);
         let mut changed = false;
-        for scope in self.pin_scopes().iter().filter(|_| gone) {
-            changed |= self.settings.drop_key_pin(scope, entry.kind, &entry.host, entry.port, &entry.fingerprint_sha256);
+        if let (true, Some(path)) = (gone, &self.mark_path) {
+            // Also where the vault lay before, or under an id it had: it may go back there.
+            for scope in self.settings.pin_scopes_of(self.vault()?.data.vault_id, path) {
+                changed |= self.settings.drop_key_pin(&scope, entry.kind, &entry.host, entry.port, &entry.fingerprint_sha256);
+            }
         }
         if changed {
             let _ = self.settings.save(&self.data_dir);

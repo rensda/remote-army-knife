@@ -263,6 +263,11 @@ export interface SessionInput {
   baseModifiedMs?: number | null;
   /** Save even though it was changed elsewhere (after asking). */
   overwrite?: boolean;
+  /**
+   * The session as the editor got it when it opened, unchanged; null: a new one. The core tells by
+   * it what the user set in the form: only that target and recording folder count as confirmed.
+   */
+  shown?: SessionDetail | null;
 }
 
 // ----- shared vault (src-tauri/src/dto.rs, rm-vault merge.rs) ------------------------------

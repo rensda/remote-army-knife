@@ -67,6 +67,15 @@ test("changed_elsewhere_asks_then_overwrites", async () => {
   expect(onClose).toHaveBeenCalled();
 });
 
+test("a save says what the editor showed when it opened, whatever was typed", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(detail);
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: "s1", folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(await screen.findByDisplayValue("web01.example"), ".net");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.sessionSave).toHaveBeenCalledWith(expect.objectContaining({ host: "web01.example.net", shown: detail }));
+});
+
 test("a_change_the_core_keeps_closes_the_editor_without_resending", async () => {
   vi.mocked(api.sessionSave).mockRejectedValueOnce(new ApiError("vault.upgrade_question"));
   const onClose = vi.fn();
@@ -652,6 +661,28 @@ test("a further change after a declined port is saved too", async () => {
   const [first, second] = vi.mocked(api.sessionSave).mock.calls.map(([i]) => i.id);
   expect(second).toBe(first);
   expect(onClose).toHaveBeenCalled();
+});
+
+test("a colleague's change while the core asks about the port is not taken for the own save", async () => {
+  vi.mocked(api.serialListPorts).mockResolvedValue([{ name: "COM3", label: null }]);
+  let modifiedMs = 77;
+  vi.mocked(api.sessionGet).mockImplementationOnce(async () => ({ ...serialDetail, modifiedMs }));
+  // The question stays open for a while: the colleague saves, then the user says no.
+  vi.mocked(api.serialSetPort).mockImplementationOnce(async () => {
+    modifiedMs = 99;
+    return false;
+  });
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.type(screen.getByLabelText("Name"), "console");
+  await user.selectOptions(screen.getByLabelText("Protocol"), "serial");
+  await screen.findByRole("option", { name: "COM3" });
+  await user.selectOptions(screen.getByLabelText("Serial port on this PC"), "COM3");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.type(screen.getByLabelText("Name"), " 2");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  // The core compares it with 99 and asks before it saves over the colleague's change.
+  expect(api.sessionSave).toHaveBeenLastCalledWith(expect.objectContaining({ name: "console 2", baseModifiedMs: 77, overwrite: false }));
 });
 
 const VM = "0a1b2c3d-0000-4000-8000-000000000001";

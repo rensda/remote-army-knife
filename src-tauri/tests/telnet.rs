@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,6 +101,8 @@ async fn latin1_y_umlaut_survives_as_0xff() {
     let conn = connect(params(port, Charset::Latin1), ui.clone()).await.unwrap();
     conn.input("ÿ".as_bytes().to_vec());
     until("echo", || contains(&ui.out(), "ÿ".as_bytes())).await;
+    // Before the server has offered to echo, RAK does it, and the server may not have it yet.
+    until("input", || !srv.data.lock().unwrap().is_empty()).await;
     assert!(contains(&srv.wire.lock().unwrap(), &[0xFF, 0xFF]), "IAC doubled on the wire");
     assert_eq!(srv.data.lock().unwrap().as_slice(), [0xFF], "server sees one 0xFF byte");
 }
@@ -329,4 +333,132 @@ async fn input_typed_right_before_closing_still_arrives() {
     let (got, reset) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
     assert!(got > 10_000, "{got} bytes: option offers and the input");
     assert!(!reset, "a server that reads sees an ordinary end");
+}
+
+// ----- input that waits for the server ----------------------------------------------------
+
+/// A terminal that draws at once and answers each piece of output with `answer`.
+struct Terminal {
+    conn: std::sync::OnceLock<TelnetConnection>,
+    answer: &'static [u8],
+    shown: AtomicUsize,
+    answered: AtomicUsize,
+    closed: Mutex<Option<DisconnectReason>>,
+}
+
+impl Terminal {
+    async fn connect(port: u16, answer: &'static [u8]) -> Arc<Terminal> {
+        let ui = Arc::new(Terminal {
+            conn: Default::default(),
+            answer,
+            shown: Default::default(),
+            answered: Default::default(),
+            closed: Default::default(),
+        });
+        let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+        ui.conn.set(conn).unwrap();
+        ui
+    }
+}
+
+impl TermUi for Terminal {
+    fn output(&self, utf8: Vec<u8>) {
+        let conn = self.conn.wait();
+        conn.ack(utf8.len());
+        self.shown.fetch_add(utf8.len(), SeqCst);
+        if !self.answer.is_empty() {
+            conn.input(self.answer.to_vec());
+            self.answered.fetch_add(self.answer.len(), SeqCst);
+        }
+    }
+    fn closed(&self, reason: DisconnectReason) {
+        *self.closed.lock().unwrap() = Some(reason);
+    }
+}
+
+/// A server on a thread of its own, with small buffers of the system.
+fn small_server(serve: impl FnOnce(std::net::TcpStream) + Send + 'static) -> u16 {
+    let l = tokio::net::TcpSocket::new_v4().unwrap();
+    l.set_recv_buffer_size(64 * 1024).unwrap();
+    l.set_send_buffer_size(64 * 1024).unwrap();
+    l.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let l = l.listen(1).unwrap().into_std().unwrap();
+    l.set_nonblocking(false).unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (s, _) = l.accept().unwrap();
+        s.set_nonblocking(false).unwrap();
+        serve(s);
+    });
+    port
+}
+
+/// The server reads on only once RAK has taken the echo of what it read before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_huge_paste_reaches_a_server_that_echoes_it() {
+    let port = small_server(|mut s| {
+        s.write_all(&[255, 251, 1]).unwrap(); // IAC WILL ECHO
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = s.read(&mut buf) {
+            let echo: Vec<u8> = buf[..n].iter().copied().filter(|b| *b == b'x').collect();
+            if s.write_all(&echo).is_err() {
+                return;
+            }
+        }
+    });
+    let ui = Terminal::connect(port, b"").await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // negotiation done
+    let paste = 32 << 20;
+    ui.conn.wait().input(vec![b'x'; paste]);
+    let (mut before, mut since) = (0, tokio::time::Instant::now());
+    while before < paste {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = ui.shown.load(SeqCst);
+        if now > before {
+            (before, since) = (now, tokio::time::Instant::now());
+        }
+        // A debug build on a busy machine takes seconds until the first byte is on its way.
+        let stalled = since.elapsed() > Duration::from_secs(40);
+        assert!(!stalled, "stalled after {now} of {paste} bytes; closed: {:?}", ui.closed.lock().unwrap());
+    }
+    assert_eq!(ui.shown.load(SeqCst), paste);
+}
+
+/// The terminal answers the queries of a server on its own. One that asks on and on but does
+/// not read the answers must not fill the memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_a_server_does_not_read_cannot_fill_the_memory() {
+    let port = small_server(|mut s| {
+        s.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.write_all(&[255, 251, 1]).unwrap(); // IAC WILL ECHO: RAK must not echo the answers
+        while s.write_all(&[b'?'; 1024]).is_ok() {}
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let ui = Terminal::connect(port, &[b'a'; 1024]).await;
+    // Nothing more once the buffers of the system are full as well.
+    let mut before = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = ui.answered.load(SeqCst);
+        assert!(now < 16 << 20, "{now} bytes of answers to a server that reads none");
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+}
+
+/// While too many answers wait, RAK reads nothing, so only the failed write tells that something
+/// happened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_ends_a_session_whose_answers_wait() {
+    let port = small_server(|mut s| {
+        s.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.write_all(&[255, 253, 24]).unwrap(); // IAC DO TTYPE
+                                               // IAC SB TTYPE SEND IAC SE
+        while s.write_all(&[255, 250, 24, 1, 255, 240].repeat(1000)).is_ok() {}
+        // Hanging up with something unread resets the connection.
+    });
+    let ui = Terminal::connect(port, b"").await;
+    until("closed", || ui.closed.lock().unwrap().is_some()).await;
 }

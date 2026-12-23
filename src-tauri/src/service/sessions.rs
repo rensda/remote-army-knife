@@ -172,37 +172,43 @@ impl VaultService {
             modified_by: None,
         };
         let sid = session.id;
+        // What the user set in this form is told by what it showed when it opened: the vault may
+        // hold something else by now, also without a sign of it (`form_up_to_date` goes by the
+        // time of change, and `overwrite` skips it). A new session's form showed nothing.
+        let base = input.shown.as_ref().map(|shown| shown_session(shown, &session)).or_else(|| prev.clone());
+        let typed = Session { auth: build_auth(&input.auth, base.as_ref().map(|b| &b.auth)), ..session.clone() };
         // M5: the target the user saved in the editor is confirmed on this PC if this PC made
-        // it: a new session, one it may send to already, or one whose target this edit changed.
-        // A colleague's target it was never asked about stays unconfirmed (an edit of the
-        // notes is no answer to "send the password there?"): the next connect asks. "Changed"
-        // is decided on both sides spelled the same way ([`comparable`]): the editor trims,
-        // the vault holds whatever a colleague wrote.
+        // it: a new session, one whose target this edit changed, or one it left at a target this
+        // PC may send to already. A colleague's target it was never asked about stays
+        // unconfirmed (an edit of the notes is no answer to "send the password there?"): the
+        // next connect asks. "Changed" is decided on both sides spelled the same way
+        // ([`comparable`]): the editor trims, the vault holds whatever a colleague wrote.
         let mut submitted = self.binding_now(&session);
-        let confirm =
-            prev.as_ref().is_none_or(|p| self.may_send(p) || !comparable(&submitted).same_target(&comparable(&self.binding_now(p))));
+        let differs = |new: &Binding, old: &Session| !comparable(new).same_target(&comparable(&self.binding_now(old)));
+        let target_set = base.as_ref().is_none_or(|b| differs(&self.binding_now(&typed), b));
+        let target_kept = prev.as_ref().is_some_and(|p| !differs(&submitted, p));
+        let confirm = target_set || (target_kept && prev.as_ref().is_some_and(|p| self.may_send(p)));
+        // The VNC sessions tunnelling through this one that this PC may send to now stay
+        // confirmed with this own change.
+        let mut through = if target_set || target_kept { self.sendable(self.with_tunnelled([sid])) } else { Vec::new() };
+        through.retain(|id| *id != sid);
         // The jump server of a VNC tunnel is no field of this form but part of another session:
         // unless this edit picked the tunnel (the list shows where it logs in), the one this PC
         // recorded stays the confirmed one, and the next connect asks about another one.
-        if prev.as_ref().is_some_and(|p| self.binding_now(p).tunnel == submitted.tunnel) {
+        if base.as_ref().is_some_and(|b| self.binding_now(b).tunnel == submitted.tunnel) {
             submitted.jump = self.recorded_jump(sid, submitted.tunnel);
         }
         // The recording folder likewise: one this edit set (compared without what an input field
         // may drop) is allowed on this PC. One it left alone is not, whoever set it; an earlier
         // no to it is forgotten, so the next recording asks again. Saved over a newer state
-        // (`overwrite`), the form may have left alone a folder that is no longer there to compare
-        // with: that asks as well.
+        // (`overwrite`) by a form that does not say what it showed: that asks as well.
         let folder = own_log_dir(&session).map(str::to_string);
-        let same_folder = prev.as_ref().and_then(own_log_dir).map(clean_name) == folder.as_deref().map(clean_name);
+        let same_folder = base.as_ref().and_then(own_log_dir).map(clean_name) == folder.as_deref().map(clean_name);
         let log_dir = folder.and_then(|d| match same_folder {
-            false => (!input.overwrite).then_some((d, Some(true))),
+            false => (input.shown.is_some() || !input.overwrite).then_some((d, Some(true))),
             true if self.log_dir_answer(sid, &d) == Some(false) => Some((d, None)),
             true => None,
         });
-        // The VNC sessions tunnelling through this one that this PC may send to now stay
-        // confirmed with this own change.
-        let mut through = self.sendable(self.with_tunnelled([sid]));
-        through.retain(|id| *id != sid);
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {

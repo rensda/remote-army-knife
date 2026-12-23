@@ -54,6 +54,7 @@ fn input(name: &str, host: &str) -> SessionInput {
         options: SessionOptionsDto::default(),
         base_modified_ms: None,
         overwrite: false,
+        shown: None,
     }
 }
 

@@ -998,7 +998,10 @@ impl Settings {
 
     /// [`Self::carry_bindings`] for the trusted keys alone: copied, and with `wins` over those
     /// under `to`.
-    fn carry_key_pins(&mut self, from: &str, to: &str, wins: bool) -> bool {
+    pub fn carry_key_pins(&mut self, from: &str, to: &str, wins: bool) -> bool {
+        if from == to {
+            return false;
+        }
         let Some(pins) = self.key_pins.get(from).filter(|p| !p.is_empty()).cloned() else { return false };
         let mut changed = false;
         let target = self.key_pins.entry(to.to_string()).or_default();
@@ -1030,6 +1033,16 @@ impl Settings {
         v.sort();
         v.dedup();
         v
+    }
+
+    /// Every scope [`Self::key_pins`] may hold keys of the vault `vault_id` at `canonical` under:
+    /// the paths this PC opened it at, and the ids the files there had.
+    pub fn pin_scopes_of(&self, vault_id: Option<Uuid>, canonical: &str) -> HashSet<String> {
+        let id = vault_id.map(|i| i.to_string());
+        let its = |k: &&String| id.is_some() && k.split_once('|').map(|(i, _)| i) == id.as_deref();
+        let paths: HashSet<&str> = self.binding_baseline.iter().filter(its).map(|k| path_of(k)).chain([canonical]).collect();
+        let ids = self.binding_baseline.iter().filter(|k| paths.contains(path_of(k))).map(|k| scope_of_mark_key(k));
+        ids.chain(paths.iter().map(|p| binding_scope(None, p))).collect()
     }
 
     /// A new vault was created at `canonical`: a vault without `vault_id` taken over there

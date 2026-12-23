@@ -15,6 +15,7 @@ import {
   type Protocol,
   type SecretField,
   type SerialLine,
+  type SessionDetail,
   type SessionOptions,
   type SessionSummary,
 } from "../types";
@@ -95,6 +96,8 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [ownKind, setOwnKind] = useState<FormState["authKind"] | null>(null);
   /** `modifiedMs` of the session as it was opened: a colleague's change since is asked about. */
   const [baseModifiedMs, setBaseModifiedMs] = useState<number | null>(null);
+  /** The session as it was opened: the core tells by it what was set in the form. */
+  const [shown, setShown] = useState<SessionDetail | null>(null);
   /** Changed elsewhere since it was opened: who, while the question is open. */
   const [changedElsewhere, setChangedElsewhere] = useState<{ who: string | null } | null>(null);
   /** Saving can wait up to 5 s for the write lock: a second click must not save twice. */
@@ -126,6 +129,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
       .then((d) => {
         setForm(fromDetail(d));
         setBaseModifiedMs(d.modifiedMs);
+        setShown(d);
         setStored({ password: d.hasPassword, privateKey: d.hasPrivateKey, passphrase: d.hasPassphrase });
         if (d.protocol === "serial") {
           api
@@ -179,13 +183,6 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
-  /** The port was not written: the editor stays open, and a further change builds on what was just saved. */
-  const keepOpen = async (id: string) => {
-    setSaved({ id, form });
-    const now = await api.sessionGet(id).catch(() => null);
-    if (now) setBaseModifiedMs(now.modifiedMs);
-  };
-
   const save = async (overwrite = false) => {
     if (saving) return;
     setChangedElsewhere(null);
@@ -201,21 +198,25 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     setSaving(true);
     try {
       // After a failed or declined port the session is already saved as it is here.
+      const before = saved?.form === form ? saved : null;
       const id =
-        saved?.form === form
-          ? saved.id
-          : await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite }));
+        before?.id ??
+        (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite, shown })));
       // This PC's port goes to its settings, never into the vault, once the session exists.
       if (serial && port !== storedPort) {
+        // Should the port not be written, the editor stays open, and a further change builds on
+        // what was just saved. Asked for now: the core's question about the port can stay open
+        // for long, and what a colleague saves meanwhile is a change from elsewhere.
+        if (!before) {
+          setSaved({ id, form });
+          const now = await api.sessionGet(id).catch(() => null);
+          if (now) setBaseModifiedMs(now.modifiedMs);
+        }
         try {
-          if (!(await api.serialSetPort(id, port))) {
-            // Declined in the core's question: another port can be picked here.
-            await keepOpen(id);
-            return;
-          }
+          // Declined in the core's question: another port can be picked here.
+          if (!(await api.serialSetPort(id, port))) return;
         } catch (err) {
           setError(err instanceof ApiError ? err.code : "unknown");
-          await keepOpen(id);
           return;
         }
       }

@@ -176,8 +176,12 @@ impl VaultService {
                 }
             }
         }
+        // A vault that was moved here brings the keys this PC trusted along: they stay known at
+        // this path, also should somebody give the file another `vault_id` later ([`Self::pin_scopes`]).
+        let mut changed = self.settings.carry_key_pins(&scope, &binding_scope(None, &path), false);
         self.bound_scope = Some(scope);
-        if self.settings.binding_baseline.insert(mark_key(id, &path)) {
+        changed |= self.settings.binding_baseline.insert(mark_key(id, &path));
+        if changed {
             let _ = self.settings.save(&self.data_dir);
         }
     }

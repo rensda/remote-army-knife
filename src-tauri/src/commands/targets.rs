@@ -367,6 +367,7 @@ mod carried_tests {
             options: SessionOptionsDto::default(),
             base_modified_ms: None,
             overwrite: false,
+            shown: None,
         }
     }
 

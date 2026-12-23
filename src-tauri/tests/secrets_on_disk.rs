@@ -158,6 +158,7 @@ fn canary_session(port: u16) -> SessionInput {
         options: SessionOptionsDto::default(),
         base_modified_ms: None,
         overwrite: false,
+        shown: None,
     }
 }
 

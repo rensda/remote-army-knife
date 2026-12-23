@@ -1092,6 +1092,39 @@ mod tests {
         assert_eq!(folder_question(&f, &tel).unwrap().0, a);
     }
 
+    #[test]
+    fn a_folder_counts_as_set_here_if_the_form_did_not_show_it() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        // The colleague's folder is gone again when the form is saved, and nothing tells: the
+        // file was written with the time of change it had.
+        kollege(&f).session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        f.take_over();
+        let d = f.svc.session_get(&tel).unwrap();
+        let form = |dir: &Path, overwrite| {
+            let i = edited(recording("tel", Some(dir)), &tel);
+            SessionInput {
+                notes: "neu".into(),
+                base_modified_ms: Some(d.modified_ms),
+                shown: shown_now(&f.svc, &tel),
+                overwrite,
+                ..i
+            }
+        };
+        let (untouched, typed) = (form(&a, false), form(&b, true));
+        let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+        file.data.sessions[0].options.log_dir = None;
+        file.save().unwrap();
+        f.take_over();
+        f.svc.session_save(untouched).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, a);
+        // Another folder typed into that form is the user's own, also saved over a newer state.
+        f.svc.session_save(typed).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b));
+    }
+
     /// What the input field may drop from a name (a line break) does not make it a folder that
     /// was set here.
     #[cfg(not(windows))]

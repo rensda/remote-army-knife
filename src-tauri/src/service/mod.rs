@@ -575,6 +575,30 @@ fn comparable(b: &Binding) -> Binding {
     }
 }
 
+/// What a session's form showed when it opened, as a record to compare with `saved`, the one the
+/// form makes. Of a stored secret the page knows only that there was one: a stand-in.
+fn shown_session(shown: &ShownSession, saved: &Session) -> Session {
+    let secret = |stored: bool| Secret::new(if stored { "x".into() } else { String::new() });
+    let auth = match shown.auth_kind {
+        AuthKind::None => Auth::None,
+        AuthKind::Agent => Auth::Agent,
+        AuthKind::Password => Auth::Password { password: secret(shown.has_password) },
+        AuthKind::Key => Auth::Key { private_key: secret(shown.has_private_key), passphrase: None },
+        AuthKind::Credential => {
+            Auth::Credential { id: shown.credential_id.as_deref().and_then(|c| Uuid::parse_str(c).ok()).unwrap_or_default() }
+        }
+    };
+    Session {
+        protocol: shown.protocol,
+        host: shown.host.clone(),
+        port: shown.port,
+        username: shown.username.clone(),
+        auth,
+        options: shown.options.clone().into(),
+        ..saved.clone()
+    }
+}
+
 /// Merge what the user entered with what is stored. See [`AuthInput`] for the rules.
 fn build_auth(input: &AuthInput, prev: Option<&Auth>) -> Auth {
     let secret = |new: &Option<String>, old: Option<&Secret>| match new {

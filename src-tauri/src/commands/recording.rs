@@ -188,6 +188,7 @@ mod tests {
                 options: SessionOptionsDto::default(),
                 base_modified_ms: None,
                 overwrite: false,
+                shown: None,
             })
             .unwrap();
         let target = crate::terminal_log::LogTarget {
@@ -244,6 +245,7 @@ mod tests {
                 options,
                 base_modified_ms: None,
                 overwrite: false,
+                shown: None,
             })
             .unwrap();
         let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));

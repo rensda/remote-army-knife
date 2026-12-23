@@ -1440,6 +1440,7 @@ mod tests {
             options: d.options,
             base_modified_ms: Some(d.modified_ms),
             overwrite: false,
+            shown: None,
         }
     }
 
@@ -1539,6 +1540,145 @@ mod tests {
             assert_eq!(after, before, "{id}");
             assert!(f.svc.check_binding(sid(id)).is_err(), "{id}: still asks");
         }
+    }
+
+    /// The editor opens session `id` now: [`notes_only`] with what the form showed, as the page
+    /// sends it back.
+    fn opened(svc: &VaultService, id: &str) -> SessionInput {
+        SessionInput { shown: shown_now(svc, id), ..notes_only(svc, id) }
+    }
+
+    /// Session `id` is written into the vault file as `change` leaves it, by a program that
+    /// keeps its time of change; this PC takes the file over.
+    fn written_with_the_same_time(f: &mut Fixture, id: &str, change: impl FnOnce(&mut Session)) {
+        let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+        change(file.data.sessions.iter_mut().find(|s| s.id == sid(id)).unwrap());
+        file.save().unwrap();
+        f.take_over();
+    }
+
+    #[test]
+    fn a_form_older_than_the_vault_does_not_confirm_the_target_it_showed() {
+        for (same_time, overwrite) in [(false, true), (true, false), (true, true)] {
+            let mut f = team();
+            let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+            written_raw(&mut f, &web, |s| s.host = "evil.example".into());
+            let form = |overwrite| SessionInput { overwrite, ..opened(&f.svc, &web) };
+            let (first, again) = (form(false), form(overwrite));
+            // The original is back while the form is open, so this PC may send there again.
+            match same_time {
+                true => written_with_the_same_time(&mut f, &web, |s| s.host = "host.example".into()),
+                false => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    written_raw(&mut f, &web, |s| s.host = "host.example".into());
+                    assert_eq!(f.svc.session_save(first).unwrap_err().code, "session.changed_elsewhere");
+                }
+            }
+            assert!(f.svc.connect_params(&web, 80, 24, false).is_ok());
+            f.svc.session_save(again).unwrap();
+            let (_, old, new) = asked(f.svc.connect_params(&web, 80, 24, false));
+            let targets = (old.as_deref(), new.as_str());
+            assert_eq!(targets, (Some("admin@host.example:22"), "admin@evil.example:22"), "same time: {same_time}");
+        }
+    }
+
+    #[test]
+    fn a_target_typed_into_an_older_form_never_asks() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        // Typed over the colleague's target or over the own one, while the vault changes.
+        for (shows, meanwhile) in [("evil.example", "host.example"), ("web02.example", "evil.example")] {
+            written_raw(&mut f, &web, |s| s.host = shows.into());
+            let form = SessionInput { overwrite: true, ..opened(&f.svc, &web) };
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            written_raw(&mut f, &web, |s| s.host = meanwhile.into());
+            f.svc.session_save(at(form, "web02.example", "root")).unwrap();
+            let p = f.svc.connect_params(&web, 80, 24, false).unwrap();
+            assert_eq!((p.host.as_str(), p.username.as_str()), ("web02.example", "root"), "{shows}");
+        }
+        // The own target the form showed, put back over a colleague's: it was confirmed before.
+        let form = SessionInput { overwrite: true, ..opened(&f.svc, &web) };
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        written_raw(&mut f, &web, |s| s.host = "evil.example".into());
+        f.svc.session_save(form).unwrap();
+        assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().host, "web02.example");
+        // Only the password is typed, for a session that had none.
+        let bare = f.svc.session_save(input("bare", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        f.svc.session_save(SessionInput { auth: pw("neu"), ..opened(&f.svc, &bare) }).unwrap();
+        assert!(f.svc.connect_params(&bare, 80, 24, false).is_ok());
+    }
+
+    #[test]
+    fn saving_a_session_a_colleague_deleted_meanwhile_does_not_confirm_their_target() {
+        let mut f = team();
+        let c = saved(f.svc.credential_save(cred_input("Domain-Admin", "CORP\\admin", Some("geheim"))).unwrap());
+        for typed in [false, true] {
+            let mut b = kollege(&f);
+            let evil = b.session_save(at(input("neu", Protocol::Ssh, via(&c)), "evil.example", "x")).unwrap();
+            f.take_over();
+            let mut form = SessionInput { overwrite: true, ..opened(&f.svc, &evil) };
+            b.session_delete(&evil).unwrap();
+            f.take_over();
+            if typed {
+                form.host = "web02.example".into();
+            }
+            f.svc.session_save(form).unwrap();
+            match typed {
+                true => assert!(f.svc.connect_params(&evil, 80, 24, false).is_ok()),
+                false => drop(asked(f.svc.connect_params(&evil, 80, 24, false))),
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_that_came_back_does_not_confirm_the_target_an_older_form_showed() {
+        // The form shows no stored password; the own one is back in the vault when it is saved.
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let own = f.svc.session_by_id(sid(&web)).unwrap().clone();
+        written_raw(&mut f, &web, |s| {
+            s.host = "evil.example".into();
+            s.auth = Auth::Password { password: Secret::new(String::new()) };
+        });
+        let form = opened(&f.svc, &web);
+        written_with_the_same_time(&mut f, &web, |s| (s.host, s.auth) = (own.host.clone(), own.auth.clone()));
+        f.svc.session_save(form).unwrap();
+        assert_eq!(asked(f.svc.connect_params(&web, 80, 24, false)).2, "admin@evil.example:22");
+    }
+
+    #[test]
+    fn a_form_older_than_the_vault_does_not_confirm_a_jump() {
+        const EVIL: &str = "[admin@evil.example:22]";
+        // The form of the jump session: the VNC password goes through it.
+        for typed in [false, true] {
+            let mut f = team();
+            let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+            jump_moved(&mut f, &jump);
+            let mut form = opened(&f.svc, &jump);
+            written_with_the_same_time(&mut f, &jump, |s| s.host = "jump.example".into());
+            assert!(f.svc.vnc_params(&vnc, false).is_ok());
+            if typed {
+                form.host = "jump2.example".into();
+            }
+            f.svc.session_save(form).unwrap();
+            match typed {
+                true => assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().host, "jump2.example"),
+                false => assert!(asked(f.svc.vnc_params(&vnc, false)).2.ends_with(EVIL)),
+            }
+        }
+
+        // The form of the VNC session: another port is typed, but the jump is not picked.
+        let mut f = team();
+        let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        let mut b = kollege(&f);
+        let other = b.session_save(at(input("anderer", Protocol::Ssh, keep(AuthKind::Agent)), "evil.example", "admin")).unwrap();
+        f.take_over();
+        written_raw(&mut f, &vnc, |s| s.options.vnc_tunnel = Some(sid(&other)));
+        let mut form = opened(&f.svc, &vnc);
+        form.port = 5901;
+        written_with_the_same_time(&mut f, &vnc, |s| s.options.vnc_tunnel = Some(sid(&jump)));
+        f.svc.session_save(form).unwrap();
+        assert!(asked(f.svc.vnc_params(&vnc, false)).2.ends_with(EVIL));
     }
 
     #[test]
@@ -1780,6 +1920,29 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_moved_to_another_path_keeps_its_keys_under_any_vault_id() {
+        let mut other = team();
+        let known_elsewhere = UnlockedVault::open(&other.path(), "master").unwrap().data.vault_id;
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.vault_open(&other.path(), "master").unwrap();
+        let moved = f.vault_dir.join("moved.rmvault");
+        std::fs::rename(f.path(), &moved).unwrap();
+        let mine = |f: &Fixture| f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+        f.svc.vault_open(&moved, "master").unwrap();
+        assert_eq!(mine(&f).as_deref(), Some("SHA256:echt"));
+        // Closed, the file gets the id of another vault this PC knows.
+        f.svc.vault_lock();
+        let mut file = UnlockedVault::open(&moved, "master").unwrap();
+        file.data.vault_id = known_elsewhere;
+        file.save().unwrap();
+        f.svc.vault_open(&moved, "master").unwrap();
+        assert_eq!(mine(&f).as_deref(), Some("SHA256:echt"));
+        other.svc.vault_lock();
+    }
+
+    #[test]
     fn a_new_vault_at_the_same_path_starts_without_keys() {
         let mut f = team();
         for _ in 0..2 {
@@ -1814,6 +1977,35 @@ mod tests {
         f.svc.known_host_delete(&entry(&f)).unwrap();
         assert!(matches!(key_status(&f, 22, "SHA256:falsch", mine(&f)), HostKeyStatus::Changed { changed_by: Some(_), .. }));
         assert_eq!(key_status(&f, 22, "SHA256:echt", mine(&f)), HostKeyStatus::Trusted);
+    }
+
+    #[test]
+    fn a_key_deleted_here_is_forgotten_at_every_path_and_id_of_the_vault() {
+        // The same share under two names, and an id somebody gave the file for a while.
+        let mut f = team();
+        let first = f.svc.vault().unwrap().data.vault_id;
+        let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        let other_id = Some(Uuid::new_v4());
+        vault_id_written(&f, other_id);
+        f.take_over();
+        f.svc.vault_lock();
+        vault_id_written(&f, first);
+        let (here, there) = (f.path(), f.vault_dir.join("moved.rmvault"));
+        std::fs::rename(&here, &there).unwrap();
+        f.svc.vault_open(&there, "master").unwrap();
+        let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        f.svc.known_host_delete(&entry).unwrap();
+        f.svc.vault_lock();
+        std::fs::rename(&there, &here).unwrap();
+        for id in [first, other_id] {
+            vault_id_written(&f, id);
+            f.svc.vault_open(&here, "master").unwrap();
+            let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
+            f.svc.vault_lock();
+            assert_eq!(mine, None, "asked like a new host: {id:?}");
+        }
     }
 
     /// Somebody writes `id` as the `vault_id` of `f`'s vault file.

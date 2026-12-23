@@ -18,11 +18,11 @@
   the question then stays open. A yes in the first one and a half seconds does not count, because
   it was probably typed for something else: RAK shows the question again.
 - Serial ports on macOS and Linux are paths, so a path could also be another terminal of yours.
-  RAK opens a port the system lists as a serial port; any other needs a yes in such a native
-  dialog, which shows the path and the device behind it. The yes counts for this port on this PC,
-  for a terminal named by its number (`/dev/pts/3`) only for one connect. Files, folders, pipes,
-  devices outside `/dev` and names without their full path are refused; links are followed. On
-  Windows a port is a device name, never a path.
+  RAK opens a port from its own list, the one the port picker shows; any other needs a yes in such
+  a native dialog, which shows the path and the device behind it. The yes counts for this port on
+  this PC, for a terminal named by its number (`/dev/pts/3`) only for one connect. Files, folders,
+  pipes, devices outside `/dev` and names without their full path are refused; links are followed.
+  On Windows a port is a device name, never a path.
 - RAK runs only once per data folder: a second start brings the open window to the front, or says
   that RAK is already running, instead of starting another process that could overwrite its
   settings.
@@ -41,8 +41,9 @@
 - While a dialog is open, a server cannot take the keyboard: its login prompts wait. A terminal
   whose login finishes meanwhile gets the keyboard after the last dialog is closed, an RDP or VNC
   tab only when you click it.
-- SSH works in one direction only: RAK opens channels on the server, never the other way round. It
-  does not use port, agent or X11 forwarding and refuses a server that tries to open a channel.
+- SSH works in one direction only: RAK opens channels on the server (also the tunnel for VNC), never
+  the other way round. It does not use remote port, agent or X11 forwarding and refuses a server
+  that tries to open a channel.
 - The key press that opens a dialog never answers it, also while the key is held down. Warnings
   that can come up while you type have the focus on the safe answer, so an Enter meant for
   something else confirms nothing.
