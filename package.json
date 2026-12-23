@@ -17,6 +17,7 @@
     "test:scripts": "node scripts/test-scripts.mjs",
     "check:lockfiles": "node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json && cargo fetch --locked",
     "check:workflows": "node scripts/check-workflows.mjs .github/workflows",
+    "check:action-pins": "node scripts/check-action-pins.mjs .github/workflows",
     "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
     "release:mac": "bash scripts/release-macos.sh",
     "release:linux": "bash scripts/release-linux.sh",

@@ -36,6 +36,8 @@ The workflows (in `.github/workflows/`):
 - `scripts/check-workflows.mjs` (part of `npm run test:scripts`) keeps the workflows pinned to full
   commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML and may only run
   on `push`, `pull_request`, `workflow_dispatch` and `schedule`.
+- `npm run check:action-pins` (last step of `check-linux`) asks github.com whether each pinned SHA is
+  the tag in its comment. The comment has to name a full version (`# v7.0.1`), not a moving `v7`.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
