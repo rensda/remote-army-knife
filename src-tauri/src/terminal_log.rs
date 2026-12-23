@@ -73,8 +73,24 @@ pub fn mask(line: &str, secrets: &[Zeroizing<String>]) -> String {
     out
 }
 
+/// A new file `name` in `dir` (created if needed), or under the next free name ([`unique_path`]).
+fn create_file(dir: &Path, name: &str) -> io::Result<(File, PathBuf)> {
+    crate::platform::create_private_dir_all(dir)?;
+    let path = unique_path(dir, name);
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    // The folder may be one that others can enter: the recording is for this user only.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let file = o.open(&path)?;
+    #[cfg(target_os = "macos")]
+    crate::platform::clear_access_list(&file);
+    Ok((file, path))
+}
+
 struct Recorder {
     file: BufWriter<File>,
+    path: PathBuf,
     secrets: Vec<Zeroizing<String>>,
     /// The stored session, to pick up a password changed during the recording.
     session_id: Option<String>,
@@ -117,17 +133,8 @@ impl TerminalLogs {
         version: &str,
     ) -> io::Result<PathBuf> {
         self.stop(tab, "recording restarted", at);
-        crate::platform::create_private_dir_all(dir)?;
-        let path = unique_path(dir, &log_file_name(&target.host, at));
-        let mut o = fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        // The folder may be one that others can enter: the recording is for this user only.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let file = o.open(&path)?;
-        #[cfg(target_os = "macos")]
-        crate::platform::clear_access_list(&file);
-        let mut r = Recorder { file: BufWriter::new(file), secrets, session_id: target.session_id.clone() };
+        let (file, path) = create_file(dir, &log_file_name(&target.host, at))?;
+        let mut r = Recorder { file: BufWriter::new(file), path: path.clone(), secrets, session_id: target.session_id.clone() };
         r.line(&format!("RAK – Remote Army Knife {version} – session recording"))?;
         if let Some(name) = &target.session_name {
             r.line(&format!("Session: {name}"))?;
@@ -146,6 +153,32 @@ impl TerminalLogs {
         r.file.flush()?;
         self.lock().insert(tab.to_string(), r);
         Ok(path)
+    }
+
+    /// Go on with the recording `from` of `tab` in the folder `dir`, with what it holds so far.
+    /// Nothing happens if the tab records something else by now, or nothing. On an error it
+    /// goes on where it is. The folder may be on a slow drive: what is there so far is copied
+    /// without the lock, which other recordings and a vault lock ([`Self::note_all`]) need.
+    pub fn move_to(&self, tab: &str, from: &Path, dir: &Path) -> io::Result<()> {
+        if !self.records_to(tab, from) || from.parent() == Some(dir) {
+            return Ok(());
+        }
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        let (mut file, path) = create_file(dir, &name)?;
+        let moved = File::open(from).and_then(|mut old| {
+            io::copy(&mut old, &mut file)?;
+            let mut map = self.lock();
+            // Over meanwhile: it stays where it is, complete.
+            let Some(r) = map.get_mut(tab).filter(|r| r.path == from) else { return Ok(false) };
+            r.file.flush()?;
+            // What was written since.
+            io::copy(&mut old, &mut file)?;
+            r.file = BufWriter::new(file);
+            r.path = path.clone();
+            Ok(true)
+        });
+        let _ = fs::remove_file(if matches!(moved, Ok(true)) { from } else { &path });
+        moved.map(|_| ())
     }
 
     /// Append lines. No recording for the tab: nothing happens. A write error ends the
@@ -199,6 +232,11 @@ impl TerminalLogs {
 
     pub fn is_recording(&self, tab: &str) -> bool {
         self.lock().contains_key(tab)
+    }
+
+    /// Whether the recording that `tab` runs now is the file `path`.
+    pub fn records_to(&self, tab: &str, path: &Path) -> bool {
+        self.lock().get(tab).is_some_and(|r| r.path == path)
     }
 }
 
@@ -365,6 +403,103 @@ mod tests {
         let logs = TerminalLogs::default();
         let p = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
         assert!(!listed(&p).contains("allow"), "{}", listed(&p));
+    }
+
+    #[test]
+    fn a_recording_goes_on_in_another_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let logs = TerminalLogs::default();
+        let from = logs.start("t1", &target(), &a, vec![Zeroizing::new("geheim".into())], AT, "1.1.0").unwrap();
+        logs.write("t1", &["before".into()]).unwrap();
+        // Never over a file that is there already.
+        fs::create_dir(&b).unwrap();
+        let taken = b.join(from.file_name().unwrap());
+        fs::write(&taken, b"other").unwrap();
+        logs.move_to("t1", &from, &b).unwrap();
+        assert!(!from.exists() && !logs.records_to("t1", &from));
+        logs.write("t1", &["after geheim".into()]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        assert_eq!(fs::read(&taken).unwrap(), b"other");
+        let to = b.join("web01.example_2026-11-29_16-40-12-2.txt");
+        let text = fs::read_to_string(&to).unwrap();
+        assert!(text.starts_with("RAK – Remote Army Knife 1.1.0"), "{text}");
+        assert!(text.contains("before\r\nafter ********\r\n\r\nEnded:"), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn nothing_written_while_a_recording_moves_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let logs = TerminalLogs::default();
+        let mut path = logs.start("t1", &target(), &a, Vec::new(), AT, "1.1.0").unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| (0..2000).for_each(|n| logs.write("t1", &[format!("line {n}.")]).unwrap()));
+            for to in [&b, &a].into_iter().cycle().take(10) {
+                logs.move_to("t1", &path, to).unwrap();
+                path = to.join(path.file_name().unwrap());
+                assert!(logs.records_to("t1", &path));
+            }
+        });
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("line ")).collect();
+        assert_eq!(lines, (0..2000).map(|n| format!("line {n}.")).collect::<Vec<_>>());
+        assert_eq!(fs::read_dir(&a).unwrap().count() + fs::read_dir(&b).unwrap().count(), 1);
+    }
+
+    /// The new folder may be on a slow network drive.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_waits_for_a_recording_that_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("to");
+        let logs = TerminalLogs::default();
+        let from = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        // Reading the file so far takes until the test writes to it.
+        fs::remove_file(&from).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&from).status().unwrap().success());
+        std::thread::scope(|s| {
+            let moving = s.spawn(|| logs.move_to("t1", &from, &to));
+            while !fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
+                std::thread::yield_now();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let logs = &logs;
+            s.spawn(move || {
+                logs.note_all("[vault locked]");
+                tx.send(()).unwrap();
+            });
+            let noted = rx.recv_timeout(std::time::Duration::from_secs(5));
+            fs::write(&from, b"so far").unwrap();
+            moving.join().unwrap().unwrap();
+            assert!(noted.is_ok(), "locking the vault waited for the move");
+        });
+        assert!(!logs.records_to("t1", &from));
+    }
+
+    #[test]
+    fn a_recording_that_cannot_move_goes_on_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let p = logs.start("t1", &target(), dir.path(), Vec::new(), AT, "1.1.0").unwrap();
+        let file = dir.path().join("no-folder");
+        fs::write(&file, b"x").unwrap();
+        assert!(logs.move_to("t1", &p, &file).is_err());
+        // The tab records something else by now, the recording is over, or it is there already.
+        for (tab, from, to) in [("t1", dir.path().join("old.txt"), "b"), ("t2", p.clone(), "b"), ("t1", p.clone(), ".")] {
+            logs.move_to(tab, &from, &dir.path().join(to)).unwrap();
+        }
+        assert!(logs.records_to("t1", &p) && !dir.path().join("b").exists());
+        logs.write("t1", &["after".into()]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        assert!(fs::read_to_string(&p).unwrap().contains("after\r\n\r\nEnded:"));
+        assert!(!logs.records_to("t1", &p));
     }
 
     #[test]

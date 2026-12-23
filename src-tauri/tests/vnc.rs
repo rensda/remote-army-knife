@@ -43,13 +43,35 @@ struct FakeClip {
     sets: Arc<Mutex<Vec<String>>>,
     /// How long the system takes to accept a text.
     slow: Duration,
+    /// The next read or write waits until the other end is dropped, at most [`HELD`].
+    held: Arc<Mutex<Option<Receiver<()>>>>,
+}
+
+/// So a session that waits for a held clipboard fails its test instead of hanging it.
+const HELD: Duration = Duration::from_secs(8);
+
+impl FakeClip {
+    fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = channel();
+        *self.held.lock().unwrap() = Some(held);
+        release
+    }
+
+    fn wait(&self) {
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.recv_timeout(HELD);
+        }
+    }
 }
 
 impl LocalClipboard for FakeClip {
     fn get_text(&mut self) -> Option<String> {
+        self.wait();
         self.text.lock().unwrap().clone()
     }
     fn set_text(&mut self, t: &str) {
+        self.wait();
         std::thread::sleep(self.slow);
         *self.text.lock().unwrap() = Some(t.to_string());
         self.sets.lock().unwrap().push(t.to_string());
@@ -320,7 +342,7 @@ async fn view_only_sends_no_input() {
     v.conn.input(VncInput::Button { button: 0, down: true });
     v.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
     v.conn.input(VncInput::CtrlAltDel);
-    v.conn.clipboard_poll();
+    v.conn.clipboard_poll(|| true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!s.msgs().iter().any(|m| matches!(m, Msg::Key { .. } | Msg::QemuKey { .. } | Msg::Pointer { .. } | Msg::Cut(_))));
 }
@@ -389,9 +411,9 @@ async fn local_clipboard_change_is_sent_latin1_once() {
     *clip.text.lock().unwrap() = Some("Grüße€".into());
     let (s, mut v) = open(Opts::default(), None, Run { clip: Some(clip), ..Default::default() }).await;
     let _ = v.frame().await;
-    v.conn.clipboard_poll();
+    v.conn.clipboard_poll(|| true);
     assert!(s.wait_for(|m| m.contains(&Msg::Cut(b"Gr\xfc\xdfe?".to_vec()))).await);
-    v.conn.clipboard_poll();
+    v.conn.clipboard_poll(|| true);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(s.msgs().iter().filter(|m| matches!(m, Msg::Cut(_))).count(), 1, "unchanged text is not sent again");
 }
@@ -440,7 +462,7 @@ fn pointers(m: &[Msg]) -> Vec<Msg> {
 mod tunnel {
     use super::*;
     use remote_manager_lib::ssh::client::{
-        ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi,
+        ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
     };
     use remote_manager_lib::vnc::tunnel::tunnel_factory;
     use rm_vault::{Auth, Charset, Secret};
@@ -520,6 +542,37 @@ mod tunnel {
         assert!(r.err().map(|e| e.code()).is_some_and(|c| c.starts_with("ssh.")));
     }
 
+    /// The tab asks about it like an SSH tab: with both keys and who changed it in the vault.
+    #[tokio::test]
+    async fn tunnel_key_a_colleague_changed_in_the_vault_is_reported_with_details() {
+        let sshd = support::start(support::ServerOptions::default()).await;
+        let vnc = start(Opts::default()).await;
+        let known = rm_vault::KnownHost {
+            id: rm_vault::Uuid::new_v4(),
+            host: "127.0.0.1".into(),
+            port: sshd.port,
+            kind: rm_vault::TrustKind::SshHostKey,
+            algorithm: sshd.host_key.algorithm().to_string(),
+            fingerprint_sha256: remote_manager_lib::hostkeys::fingerprint(&sshd.host_key),
+            added_ms: 0,
+            modified_by: Some("kollege@pc2".into()),
+        };
+        let theirs = known.fingerprint_sha256.clone();
+        let login = ConnectParams { confirmed_key: Some("SHA256:mine".into()), ..ssh(sshd.port, support::PASSWORD) };
+        let f = tunnel_factory(
+            login,
+            Arc::new(move || vec![known.clone()]),
+            Arc::new(TrustingUi),
+            "127.0.0.1".into(),
+            vnc.port,
+            Duration::from_secs(15),
+        );
+        let e = connect(f, &params(vnc.port, None), &Ui::default()).await.err().unwrap();
+        assert_eq!(e.code(), "ssh.host_key_changed");
+        let VncError::TunnelLogin(SshError::HostKeyChanged { old, new, changed_by }) = e else { panic!("{e:?}") };
+        assert_eq!((old.as_str(), new, changed_by.as_deref()), ("SHA256:mine", theirs, Some("kollege@pc2")));
+    }
+
     #[tokio::test]
     async fn wrong_vnc_password_reuses_one_ssh_login() {
         let sshd = support::start(support::ServerOptions::default()).await;
@@ -580,6 +633,30 @@ mod tunnel {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("tunnel channel still open");
+    }
+
+    /// Closing goes on to the SSH connection when the SSH server takes nothing more from RAK,
+    /// with nothing on the way as well as with more than all buffers hold.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_vnc_ends_the_connection_of_an_ssh_server_that_does_not_read() {
+        for keys in [0, 400_000] {
+            let sshd = support::start(support::ServerOptions { window: 64 << 20, ..Default::default() }).await;
+            let relay = support::relay::Relay::start(sshd.port).await;
+            let vnc = start(Opts::default()).await;
+            let p = params(vnc.port, None);
+            let (h, _) = connect(factory(relay.port, support::PASSWORD, vnc.port), &p, &Ui::default()).await.unwrap();
+            let mut s = session(h, Run::default(), unbounded_channel());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            relay.stop_reading();
+            for _ in 0..keys {
+                s.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(relay.is_open());
+            s.close();
+            assert_eq!(s.event(|e| matches!(e, VncEvent::Closed | VncEvent::Error { .. })).await, VncEvent::Closed);
+            relay.assert_gone().await;
+        }
     }
 }
 
@@ -880,6 +957,63 @@ async fn keys_sent_before_closing_still_arrive() {
     assert_eq!(p.session.end_events().await, [VncEvent::Closed]);
 }
 
+/// The session and the test, like all tabs, share one thread: the session must not wait on it
+/// while the program that owns the clipboard hangs.
+async fn goes_on(p: &mut Played) {
+    let start = Instant::now();
+    p.server.write_all(&EMPTY_UPDATE).await.unwrap();
+    p.session.conn.input(VncInput::Key { keysym: 0x61, scancode: 0x1e, down: true });
+    let sent = p.read_all().await;
+    assert!(contains(&sent, &[4, 1, 0, 0, 0, 0, 0, 0x61]), "the key arrives: {sent:?}");
+    assert!(contains(&sent, &[3, 1, 0, 0, 0, 0, 0, 64, 0, 48]), "the update is answered: {sent:?}");
+    assert!(start.elapsed() < HELD / 2, "the thread was busy for {:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn a_hanging_clipboard_holds_nothing_up_when_the_server_hands_over_a_text() {
+    let clip = FakeClip::default();
+    let mut p = play(4096, with_clip(&clip)).await;
+    let _ = p.read_all().await;
+    let hung = clip.hold();
+    p.server.write_all(&server_cut_text(b"first")).await.unwrap();
+    for _ in 0..50 {
+        p.server.write_all(&server_cut_text(b"next")).await.unwrap();
+    }
+    p.server.write_all(&server_cut_text(b"last")).await.unwrap();
+    goes_on(&mut p).await;
+    drop(hung);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let sets = clip.sets.lock().unwrap().clone();
+    assert_eq!(sets.last().map(String::as_str), Some("last"));
+    assert!(sets.len() <= 2, "{} texts waited for the clipboard", sets.len());
+}
+
+/// The poll does not wait on the thread that all tabs share, but what it holds must not stop
+/// the session either.
+#[tokio::test]
+async fn a_hanging_clipboard_poll_holds_nothing_up() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("local".into());
+    let mut p = play(4096, with_clip(&clip)).await;
+    let _ = p.read_all().await;
+    let hung = clip.hold();
+    let conn = p.session.conn.clone();
+    let poll = std::thread::spawn(move || conn.clipboard_poll(|| true));
+    while clip.held.lock().unwrap().is_some() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    p.server.write_all(&server_cut_text(b"from the server")).await.unwrap();
+    goes_on(&mut p).await;
+    drop(hung);
+    poll.join().unwrap();
+    let sent = p.read_all().await;
+    // The server has copied something since the poll began, so its text wins.
+    assert_eq!(clip.text.lock().unwrap().as_deref(), Some("from the server"));
+    p.session.conn.clipboard_poll(|| true);
+    let sent = [sent, p.read_all().await].concat();
+    assert!(!contains(&sent, b"local") && !contains(&sent, b"from the server"), "{sent:?}");
+}
+
 /// The poll was allowed because RAK had the focus and the vault was open. A server that
 /// lets it wait must not get what the user copies afterwards.
 #[tokio::test]
@@ -888,12 +1022,32 @@ async fn text_copied_after_a_clipboard_poll_is_not_sent() {
     *clip.text.lock().unwrap() = Some("copied before".into());
     let mut p = play(64, with_clip(&clip)).await;
     p.stall().await;
-    p.session.conn.clipboard_poll();
+    p.session.conn.clipboard_poll(|| true);
     tokio::time::sleep(Duration::from_millis(100)).await;
     *clip.text.lock().unwrap() = Some("copied later".into());
     let sent = p.read_all().await;
     assert!(!contains(&sent, b"copied later"), "the server got text copied after the poll");
     assert!(contains(&sent, b"copied before"));
+}
+
+/// A slow read may return what was copied after the user has left RAK or locked the vault.
+#[tokio::test]
+async fn text_is_not_sent_if_it_may_not_be_shared_any_more_once_it_is_read() {
+    let clip = FakeClip::default();
+    *clip.text.lock().unwrap() = Some("local".into());
+    let mut p = play(4096, with_clip(&clip)).await;
+    let _ = p.read_all().await;
+    p.session.conn.clipboard_poll(|| false);
+    let asked = std::cell::Cell::new(0);
+    p.session.conn.clipboard_poll(|| {
+        asked.set(asked.get() + 1);
+        asked.get() == 1
+    });
+    assert_eq!(asked.get(), 2);
+    assert!(!contains(&p.read_all().await, b"local"));
+    // Back in the tab: sent as usual.
+    p.session.conn.clipboard_poll(|| true);
+    assert!(contains(&p.read_all().await, b"local"));
 }
 
 #[tokio::test]
@@ -903,12 +1057,12 @@ async fn one_clipboard_text_at_a_time_waits_for_the_server() {
     p.stall().await;
     for i in 0..50 {
         *clip.text.lock().unwrap() = Some(format!("text {i:02}"));
-        p.session.conn.clipboard_poll();
+        p.session.conn.clipboard_poll(|| true);
     }
     let texts = |sent: &[u8]| sent.windows(5).filter(|w| w == b"text ").count();
     assert_eq!(texts(&p.read_all().await), 1);
     // The next poll offers what is on the clipboard by then.
-    p.session.conn.clipboard_poll();
+    p.session.conn.clipboard_poll(|| true);
     assert!(contains(&p.read_all().await, b"text 49"));
 }
 

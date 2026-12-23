@@ -75,7 +75,8 @@
       "not_connected": "No conectado.",
       "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo.",
       "too_deep": "Las carpetas están anidadas demasiado profundamente (más de 100 niveles).",
-      "too_many": "La carpeta tiene demasiadas entradas para mostrarla (más de 100.000), o el servidor no termina el listado."
+      "too_many": "La carpeta tiene demasiadas entradas para mostrarla (más de 100.000), o el servidor no termina el listado.",
+      "tree_too_large": "Demasiados archivos y subcarpetas para una sola operación (más de 1.000.000), o sus rutas son demasiado largas en total. Procese las carpetas o sus subcarpetas una por una."
     },
     "telnet": {
       "unreachable": "No se puede acceder al servidor.",

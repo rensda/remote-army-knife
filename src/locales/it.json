@@ -75,7 +75,8 @@
       "not_connected": "Non connesso.",
       "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
       "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli).",
-      "too_many": "La cartella ha troppe voci da mostrare (oltre 100.000), oppure il server non termina l’elenco."
+      "too_many": "La cartella ha troppe voci da mostrare (oltre 100.000), oppure il server non termina l’elenco.",
+      "tree_too_large": "Troppi file e sottocartelle per una sola operazione (oltre 1.000.000), oppure i loro percorsi sono nel complesso troppo lunghi. Elabora le cartelle o le loro sottocartelle una alla volta."
     },
     "telnet": {
       "unreachable": "Il server non è raggiungibile.",

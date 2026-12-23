@@ -127,14 +127,46 @@ impl VaultService {
         Ok(s)
     }
 
+    /// Whether RAK may open `port` on this PC. On macOS and Linux a port name can be the path of
+    /// anything, also of another terminal of the user, and the web page sends it: only a port
+    /// the core approved ([`Self::serial_approve_port`]) counts. On Windows
+    /// [`crate::settings::serial_port_ok`] lets only device names through, and there is no
+    /// terminal among those.
+    pub fn serial_port_approved(&self, port: &str) -> bool {
+        cfg!(windows) || self.settings.approved_serial_ports.contains(port) || self.terminal_once.as_deref() == Some(port)
+    }
+
+    /// The system lists `port`, or the user said yes to the core's own question: every session
+    /// of this PC may use it from now on (if the settings cannot be written, until RAK ends). A
+    /// terminal only for the next connect, because its number goes to another program once it
+    /// is closed.
+    pub fn serial_approve_port(&mut self, port: &str) {
+        if crate::serial::ports::is_terminal(Path::new(port)) {
+            self.terminal_once = Some(port.to_string());
+        } else if self.settings.approved_serial_ports.insert(port.to_string()) {
+            let _ = self.settings.save(&self.data_dir);
+        }
+    }
+
+    /// The port to approve before the serial session `session_id` can use `port` (`None`: its
+    /// saved one, which an earlier version may have saved without asking). `None`: nothing to
+    /// approve.
+    pub fn serial_port_to_approve(&self, session_id: &str, port: Option<&str>) -> Res<Option<String>> {
+        let id = self.serial_session(session_id)?.id;
+        let saved = || self.bound_scope.as_deref().and_then(|scope| self.settings.serial_port(scope, id));
+        let port = port.map(str::trim).or_else(saved).filter(|p| !p.is_empty());
+        Ok(port.filter(|p| crate::settings::serial_port_ok(p) && !self.serial_port_approved(p)).map(str::to_string))
+    }
+
     /// Remember this PC's port for a serial session (empty: forget it). Only the local
     /// settings are written, never the vault. A name that is no serial port of this PC (on
-    /// Windows a network path, see [`crate::settings::serial_port_ok`]) is `input.invalid`.
+    /// Windows a network path, see [`crate::settings::serial_port_ok`]) or that is not
+    /// [approved](Self::serial_port_approved) is `input.invalid`.
     pub fn serial_set_port(&mut self, session_id: &str, port: &str) -> Res<()> {
         let id = self.serial_session(session_id)?.id;
         // Empty forgets the port.
         let port = port.trim();
-        if !port.is_empty() && !crate::settings::serial_port_ok(port) {
+        if !port.is_empty() && !(crate::settings::serial_port_ok(port) && self.serial_port_approved(port)) {
             return Err(CommandError::invalid());
         }
         let scope = self.bound_scope.clone().ok_or_else(CommandError::invalid)?;
@@ -150,20 +182,24 @@ impl VaultService {
     }
 
     /// Nothing leaves the PC, so there is no target to confirm. The port is this PC's own:
-    /// none set asks for one (`serial.port_needed`). A saved port is always tried, even when
-    /// the OS list does not show it (adapters appear late); the connect reports `not_found`.
-    pub fn serial_params(&self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
+    /// none set, or one that is not [approved](Self::serial_port_approved), asks for one
+    /// (`serial.port_needed`). An approved port is always tried, even when the OS list does not
+    /// show it (adapters appear late); the connect reports `not_found`.
+    pub fn serial_params(&mut self, session_id: &str) -> Res<crate::serial::client::SerialParams> {
         let s = self.serial_session(session_id)?;
         let port = self
             .bound_scope
             .as_deref()
             .and_then(|scope| self.settings.serial_port(scope, s.id))
+            .filter(|p| self.serial_port_approved(p))
             .ok_or_else(|| CommandError::new("serial.port_needed"))?;
-        Ok(crate::serial::client::SerialParams {
+        let params = crate::serial::client::SerialParams {
             port: port.to_string(),
             line: s.options.serial.clone().unwrap_or_default(),
             charset: s.options.charset,
-        })
+        };
+        self.terminal_once.take_if(|t| *t == params.port);
+        Ok(params)
     }
 
     /// The stored password of a serial session, for an explicit "send password". Like
@@ -297,12 +333,57 @@ impl VaultService {
         })
     }
 
-    /// The session's own recording folder, if it has one that exists on this PC (in a
-    /// shared vault it may be a folder only a colleague has). `None` = the default folder.
-    /// A network or device path is never looked at ([`local_log_dir`]).
+    /// The session's own recording folder, if this PC allowed it
+    /// ([`Self::session_log_dir_question`]) and it exists here (in a shared vault it may be a
+    /// folder only a colleague has). `None` = the default folder. A network or device path is
+    /// never looked at ([`local_log_dir`]).
     pub fn session_log_dir(&self, session_id: &str) -> Res<Option<PathBuf>> {
         let s = self.session(session_id)?;
-        Ok(s.options.log_dir.as_deref().and_then(local_log_dir).filter(|d| d.is_dir()))
+        let allowed = own_log_dir(s).filter(|d| self.log_dir_answer(s.id, d) == Some(true));
+        Ok(allowed.and_then(local_log_dir).filter(|d| d.is_dir()))
+    }
+
+    /// What this PC answered about recordings of session `id` going to `dir`, if anything.
+    pub(super) fn log_dir_answer(&self, id: Uuid, dir: &str) -> Option<bool> {
+        self.settings.log_folder_allowed(self.bound_scope.as_deref()?, id, dir)
+    }
+
+    /// The session's own recording folder comes from the vault, where a colleague may have set
+    /// it: before a recording goes there, this PC asks once per session and folder. `None`:
+    /// nothing to ask (none of its own, not on this PC, answered, or set in the editor here).
+    /// Unlike a connection target, a folder that was already in the vault when this PC first
+    /// saw it is asked about as well: few sessions have one, the question interrupts nothing,
+    /// and a folder a colleague set before would otherwise be taken over without a word.
+    pub fn session_log_dir_question(&self, session_id: &str) -> Res<Option<LogDirQuestion>> {
+        let s = self.session(session_id)?;
+        let open = own_log_dir(s).filter(|d| self.log_dir_answer(s.id, d).is_none());
+        Ok(open.filter(|d| local_log_dir(d).is_some_and(|p| p.is_dir())).map(|d| LogDirQuestion {
+            session: s.id,
+            name: s.name.clone(),
+            dir: d.to_string(),
+            changed_by: s.modified_by.clone().unwrap_or_else(|| "?".into()),
+        }))
+    }
+
+    /// The user's answer to `asked`. Another folder there now (`input.invalid`): nothing is
+    /// remembered, the next recording asks about that one. Only the local settings change.
+    pub fn session_log_dir_answer(&mut self, asked: &LogDirQuestion, allowed: bool) -> Res<()> {
+        if own_log_dir(self.session_by_id(asked.session)?) != Some(asked.dir.as_str()) {
+            return Err(CommandError::invalid());
+        }
+        self.keep_log_dir_answer(asked.session, &asked.dir, Some(allowed));
+        Ok(())
+    }
+
+    /// Remember (or, `None`, forget) the answer about `dir` for session `id`, if the session
+    /// names that folder in memory now. Not reported if the settings cannot be written.
+    pub(super) fn keep_log_dir_answer(&mut self, id: Uuid, dir: &str, allowed: Option<bool>) {
+        let here = self.session_by_id(id).is_ok_and(|s| own_log_dir(s) == Some(dir));
+        let Some(scope) = self.bound_scope.clone().filter(|_| here) else { return };
+        let answer = allowed.map(|allowed| LogFolder { dir: dir.to_string(), allowed });
+        if self.settings.set_log_folder(&scope, id, answer) {
+            let _ = self.settings.save(&self.data_dir);
+        }
     }
 
     /// Stored secrets of a session (its own or its central entry's): masked in recordings.
@@ -483,6 +564,12 @@ mod tests {
         names.iter().map(|n| crate::serial::ports::PortInfo { name: (*n).into(), label: None }).collect()
     }
 
+    /// Chosen by the user: listed by the system, or a yes to the core's question.
+    fn choose_port(svc: &mut VaultService, id: &str, port: &str) {
+        svc.serial_approve_port(port);
+        svc.serial_set_port(id, port).unwrap();
+    }
+
     #[test]
     fn serial_session_with_empty_host_saves() {
         let mut f = team();
@@ -501,7 +588,7 @@ mod tests {
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
         // A device file elsewhere; on Windows a device name.
         const PORT: &str = if cfg!(windows) { "RAKTEST42" } else { "/dev/cu.rak-test" };
-        f.svc.serial_set_port(&id, PORT).unwrap();
+        choose_port(&mut f.svc, &id, PORT);
         let settings = fs::read_to_string(f.data_dir.join("settings.json")).unwrap();
         assert!(settings.contains(PORT), "{settings}");
         let bytes = format!("{:?}", UnlockedVault::open(&f.path(), "master").unwrap().data);
@@ -523,7 +610,7 @@ mod tests {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
         assert_eq!(f.svc.serial_get_port(&id).unwrap(), None);
-        f.svc.serial_set_port(&id, "COM7").unwrap();
+        choose_port(&mut f.svc, &id, "COM7");
         // also while the adapter is unplugged: the editor marks it, connecting asks
         f.svc.set_port_lister(|| ports(&["COM3"]));
         assert_eq!(f.svc.serial_get_port(&id).unwrap().as_deref(), Some("COM7"));
@@ -540,7 +627,7 @@ mod tests {
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
         const PORT: &str = if cfg!(windows) { "COM5" } else { "/dev/cu.a" };
         f.svc.set_port_lister(|| ports(&[PORT]));
-        f.svc.serial_set_port(&id, PORT).unwrap();
+        choose_port(&mut f.svc, &id, PORT);
         let p = f.svc.serial_params(&id).unwrap();
         assert_eq!(p.port, PORT);
         assert_eq!(p.line, rm_vault::SerialLine::default());
@@ -560,7 +647,7 @@ mod tests {
     fn serial_params_uses_this_pcs_port_even_when_not_listed() {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.serial_set_port(&id, "COM9").unwrap();
+        choose_port(&mut f.svc, &id, "COM9");
         f.svc.set_port_lister(|| ports(&["COM3"]));
         assert_eq!(f.svc.serial_params(&id).unwrap().port, "COM9");
         // the colleague's PC has no port of its own
@@ -571,7 +658,7 @@ mod tests {
     fn serial_port_on_windows_is_never_a_network_path() {
         let mut f = team();
         let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
-        f.svc.serial_set_port(&id, "COM9").unwrap();
+        choose_port(&mut f.svc, &id, "COM9");
         for bad in [
             r"\\attacker.example\share\x",
             "//attacker.example/share/x",
@@ -579,7 +666,8 @@ mod tests {
             r"UNC\attacker.example\share",
         ] {
             f.svc.serial_set_port(&id, "COM9").unwrap();
-            // Refused when it is set: the port chosen before stays.
+            // Refused when it is set, even after a yes: the port chosen before stays.
+            f.svc.serial_approve_port(bad);
             let r = f.svc.serial_set_port(&id, &format!(" {bad} "));
             if cfg!(windows) {
                 assert_eq!(r.unwrap_err().code, "input.invalid", "{bad}");
@@ -599,8 +687,50 @@ mod tests {
                 assert_eq!(r.unwrap().port, bad);
             }
         }
-        f.svc.serial_set_port(&id, r"\\.\COM10").unwrap();
+        choose_port(&mut f.svc, &id, r"\\.\COM10");
         assert_eq!(f.svc.serial_params(&id).unwrap().port, r"\\.\COM10");
+    }
+
+    /// A web page alone cannot make RAK open another terminal of the user or any other device.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_nobody_approved_is_neither_saved_nor_opened() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        for port in ["/dev/pts/3", "/dev/ttys003", "/dev/rfcomm0", "/home/anna/pipe"] {
+            assert_eq!(f.svc.serial_port_to_approve(&id, Some(port)).unwrap().as_deref(), Some(port));
+            assert_eq!(f.svc.serial_set_port(&id, port).unwrap_err().code, "input.invalid", "{port}");
+            assert_eq!(f.svc.serial_get_port(&id).unwrap(), None, "{port}");
+            // Saved by RAK 1.9.4, which did not ask.
+            let scope = f.svc.bound_scope.clone().unwrap();
+            f.svc.settings.set_serial_port(&scope, sid(&id), port);
+            assert_eq!(f.svc.serial_port_to_approve(&id, None).unwrap().as_deref(), Some(port));
+            assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed", "{port}");
+            f.svc.serial_set_port(&id, "").unwrap();
+        }
+        assert_eq!(f.svc.serial_port_to_approve(&id, Some(" ")).unwrap(), None, "forgetting a port needs no yes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approved_port_is_asked_about_once_a_terminal_at_every_connect() {
+        let mut f = team();
+        let id = f.svc.session_save(serial_input("console", keep(AuthKind::None))).unwrap();
+        let other = f.svc.session_save(serial_input("other", keep(AuthKind::None))).unwrap();
+        choose_port(&mut f.svc, &id, "/dev/serial/by-id/usb-FTDI");
+        for _ in 0..2 {
+            assert_eq!(f.svc.serial_params(&id).unwrap().port, "/dev/serial/by-id/usb-FTDI");
+        }
+        assert_eq!(f.svc.serial_port_to_approve(&other, Some("/dev/serial/by-id/usb-FTDI")).unwrap(), None);
+        assert!(Settings::load(&f.data_dir).approved_serial_ports.contains("/dev/serial/by-id/usb-FTDI"), "kept");
+
+        for terminal in ["/dev/pts/3", "/dev//pts/3"] {
+            choose_port(&mut f.svc, &id, terminal);
+            assert_eq!(f.svc.serial_params(&id).unwrap().port, terminal, "the yes counts for this connect");
+            assert_eq!(f.svc.serial_params(&id).unwrap_err().code, "serial.port_needed");
+            assert_eq!(f.svc.serial_port_to_approve(&id, None).unwrap().as_deref(), Some(terminal));
+            assert_eq!(Settings::load(&f.data_dir).approved_serial_ports.len(), 1, "never kept");
+        }
     }
 
     #[test]
@@ -824,5 +954,220 @@ mod tests {
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "None = the default folder");
         fs::create_dir(&elsewhere).unwrap();
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(elsewhere));
+    }
+
+    /// A Telnet session that records, to `dir` or to the default folder.
+    fn recording(name: &str, dir: Option<&Path>) -> SessionInput {
+        let mut i = input(name, Protocol::Telnet, keep(AuthKind::None));
+        i.options.log_enabled = true;
+        i.options.log_dir = dir.map(|d| d.to_string_lossy().into_owned());
+        i
+    }
+
+    /// Two folders that exist on this PC.
+    fn folders(f: &Fixture) -> (PathBuf, PathBuf) {
+        let (a, b) = (f.vault_dir.join("a"), f.vault_dir.join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        (a, b)
+    }
+
+    /// What this PC would ask before it records session `id`, as (folder, who).
+    fn folder_question(f: &Fixture, id: &str) -> Option<(PathBuf, String)> {
+        f.svc.session_log_dir_question(id).unwrap().map(|q| (PathBuf::from(q.dir), q.changed_by))
+    }
+
+    fn answer(f: &mut Fixture, id: &str, allowed: bool) {
+        let q = f.svc.session_log_dir_question(id).unwrap().expect("a question");
+        f.svc.session_log_dir_answer(&q, allowed).unwrap();
+    }
+
+    #[test]
+    fn a_colleagues_recording_folder_is_used_only_after_a_yes() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", Some(&a))).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a), "set in the editor here");
+        assert_eq!(folder_question(&f, &tel), None);
+
+        kollege(&f).session_save(edited(recording("tel", Some(&b)), &tel)).unwrap();
+        f.take_over();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None, "None = the default folder");
+        let q = f.svc.session_log_dir_question(&tel).unwrap().unwrap();
+        assert_eq!((q.name.as_str(), Path::new(&q.dir), q.changed_by.as_str()), ("tel", b.as_path(), "kollege@pc2"));
+
+        answer(&mut f, &tel, true);
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b.clone()));
+        assert_eq!(folder_question(&f, &tel), None, "asked once");
+        // Also after a restart, and after a colleague changed something else.
+        let mut next_run = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        next_run.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(next_run.session_log_dir(&tel).unwrap(), Some(b.clone()));
+        let mut notes = edited(recording("tel", Some(&b)), &tel);
+        notes.notes = "neu".into();
+        kollege(&f).session_save(notes).unwrap();
+        f.take_over();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b));
+    }
+
+    #[test]
+    fn a_refused_recording_folder_is_not_asked_about_again() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        kollege(&f).session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        f.take_over();
+        assert_eq!(folder_question(&f, &tel), Some((a, "kollege@pc2".into())));
+        answer(&mut f, &tel, false);
+        assert_eq!(folder_question(&f, &tel), None);
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        // The answer was about that folder: another one is a new question.
+        kollege(&f).session_save(edited(recording("tel", Some(&b)), &tel)).unwrap();
+        f.take_over();
+        assert_eq!(folder_question(&f, &tel), Some((b, "kollege@pc2".into())));
+    }
+
+    #[test]
+    fn a_folder_already_in_the_vault_is_asked_about_too() {
+        // This PC sees the vault for the first time; and a new session of a colleague.
+        let mut f = fixture();
+        let (a, _) = folders(&f);
+        let mut b = VaultService::new(f.vault_dir.with_file_name("data-team"), Some(KdfParams::MIN));
+        b.vault_create(&f.path(), "master").unwrap();
+        b.vault_mut().unwrap().set_writer("kollege@pc2".into());
+        let old = b.session_save(recording("alt", Some(&a))).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        let new = b.session_save(recording("neu", Some(&a))).unwrap();
+        f.take_over();
+        for id in [old, new] {
+            assert_eq!(folder_question(&f, &id), Some((a.clone(), "kollege@pc2".into())));
+            assert_eq!(f.svc.session_log_dir(&id).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn only_an_edit_of_the_folder_itself_allows_it() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        kollege(&f).session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        f.take_over();
+        // The editor shows the colleague's folder and hands it back with a change of the notes.
+        let mut notes = edited(recording("tel", Some(&a)), &tel);
+        notes.notes = "neu".into();
+        f.svc.session_save(notes).unwrap();
+        assert!(folder_question(&f, &tel).is_some());
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        // After a no, saving the session is the way to be asked again.
+        answer(&mut f, &tel, false);
+        f.svc.session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        assert!(folder_question(&f, &tel).is_some());
+        // A yes stays with such a change, and a folder set here is allowed.
+        answer(&mut f, &tel, true);
+        f.svc.session_save(edited(recording("web", Some(&a)), &tel)).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a));
+        f.svc.session_save(edited(recording("web", Some(&b)), &tel)).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b));
+    }
+
+    #[test]
+    fn a_folder_saved_over_a_newer_state_is_asked_about() {
+        let mut f = team();
+        let (a, _) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        // The editor opens while a colleague's folder is there; then they take it out again.
+        kollege(&f).session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        f.take_over();
+        let base = f.svc.session_get(&tel).unwrap().modified_ms;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        kollege(&f).session_save(edited(recording("tel", None), &tel)).unwrap();
+        f.take_over();
+        let notes = |overwrite| {
+            let i = edited(recording("tel", Some(&a)), &tel);
+            SessionInput { notes: "neu".into(), base_modified_ms: Some(base), overwrite, ..i }
+        };
+        assert_eq!(f.svc.session_save(notes(false)).unwrap_err().code, "session.changed_elsewhere");
+        f.svc.session_save(notes(true)).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, a);
+    }
+
+    /// What the input field may drop from a name (a line break) does not make it a folder that
+    /// was set here.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_with_a_line_break_is_not_allowed_by_an_edit_of_the_notes() {
+        let mut f = team();
+        let shown = f.vault_dir.join("logs");
+        let planted = f.vault_dir.join("lo\ngs");
+        for d in [&shown, &planted] {
+            fs::create_dir(d).unwrap();
+        }
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        let mut b = kollege(&f);
+        b.session_save(edited(recording("tel", Some(&planted)), &tel)).unwrap();
+        f.take_over();
+        f.svc.session_save(edited(recording("tel", Some(&shown)), &tel)).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, shown);
+    }
+
+    #[test]
+    fn an_answer_counts_only_for_the_folder_that_was_shown() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        kollege(&f).session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
+        f.take_over();
+        let q = f.svc.session_log_dir_question(&tel).unwrap().unwrap();
+        // A colleague changes it while the question is open.
+        kollege(&f).session_save(edited(recording("tel", Some(&b)), &tel)).unwrap();
+        f.take_over();
+        assert_eq!(f.svc.session_log_dir_answer(&q, true).unwrap_err().code, "input.invalid");
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, b);
+    }
+
+    #[test]
+    fn a_folder_missing_on_this_pc_is_no_question() {
+        let mut f = team();
+        let elsewhere = f.vault_dir.join("nur-beim-kollegen");
+        let tel = f.svc.session_save(recording("tel", None)).unwrap();
+        kollege(&f).session_save(edited(recording("tel", Some(&elsewhere)), &tel)).unwrap();
+        f.take_over();
+        assert_eq!(folder_question(&f, &tel), None);
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        fs::create_dir(&elsewhere).unwrap();
+        assert_eq!(folder_question(&f, &tel).unwrap().0, elsewhere);
+    }
+
+    #[test]
+    fn a_copy_of_a_session_keeps_the_answer_about_its_folder() {
+        let mut f = team();
+        let (a, b) = folders(&f);
+        let own = f.svc.session_save(recording("own", Some(&a))).unwrap();
+        let copy = f.svc.session_duplicate(&own).unwrap();
+        assert_eq!(f.svc.session_log_dir(&copy).unwrap(), Some(a));
+        let theirs = kollege(&f).session_save(recording("theirs", Some(&b))).unwrap();
+        f.take_over();
+        let copy = f.svc.session_duplicate(&theirs).unwrap();
+        assert_eq!(f.svc.session_log_dir(&copy).unwrap(), None);
+        assert_eq!(folder_question(&f, &copy).unwrap().0, b);
+    }
+
+    #[test]
+    fn the_answers_about_folders_move_with_the_vault() {
+        // The team upgrade gives the vault its id; and someone gives the file another one.
+        let mut f = unlocked();
+        let (a, _) = folders(&f);
+        let tel = f.svc.session_save(recording("tel", Some(&a))).unwrap();
+        reopened(&mut f);
+        f.svc.vault_team_upgrade(true).unwrap();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a.clone()));
+        let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+        file.data.vault_id = Some(Uuid::new_v4());
+        file.save().unwrap();
+        f.take_over();
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a));
     }
 }

@@ -36,8 +36,8 @@ export default function SerialPortDialog({ sessionId, onChosen, onCancel }: Prop
     setBusy(true);
     setError(null);
     try {
-      await api.serialSetPort(sessionId, port);
-      onChosen(port);
+      if (await api.serialSetPort(sessionId, port)) onChosen(port);
+      else setBusy(false);
     } catch (e) {
       setError(e instanceof ApiError ? e.code : "unknown");
       setBusy(false);

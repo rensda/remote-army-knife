@@ -2,14 +2,15 @@
 //! per-connection task that shuttles bytes between server and UI.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use russh::client::{self, Handle};
+use russh::client::{self, ChannelOpenHandle, Handle, Msg, Session};
 use russh::keys::PublicKeyOrCertificate;
-use russh::{ChannelMsg, Disconnect};
+use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -18,6 +19,7 @@ use rm_vault::{Auth, Charset, KnownHost};
 use super::auth;
 use super::charset::{self, Decoder};
 use super::config::client_config;
+use super::link::{self, Hold, Link, Released, END_GRACE};
 use crate::flow::Unacked;
 use crate::hostkeys::{self, HostKeyStatus};
 
@@ -51,6 +53,20 @@ pub struct ConnectParams {
 /// acknowledged by the terminal; resume below the low-water mark.
 pub const FLOW_HIGH_WATER: usize = 1024 * 1024;
 pub const FLOW_LOW_WATER: usize = 256 * 1024;
+
+/// Input that may wait for a server that does not read it, in bytes. The terminal answers a
+/// server's queries on its own, so without a limit a server could fill the memory. More ends the
+/// session. RAK cannot pause the output meanwhile, as Telnet does: the server's permission to
+/// send on arrives on the same path. And leaving input out could change the meaning of the rest.
+const MAX_QUEUED: usize = 64 * 1024 * 1024;
+/// What each message counts on top of its bytes: at most 65,536 answers wait, or a paste of
+/// nearly [`MAX_QUEUED`].
+const MESSAGE_COST: usize = 1024;
+const NOT_READING: &str = "the server does not read what the terminal sends";
+
+/// Channels a server may try to open before the session ends. RAK asks for none, and during a
+/// key exchange the refusals wait in memory.
+const MAX_REFUSED_CHANNELS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKeyQuestion {
@@ -135,6 +151,8 @@ impl std::error::Error for SshError {}
 pub trait SshUi: Send + Sync + 'static {
     async fn host_key(&self, q: HostKeyQuestion) -> bool;
     async fn credentials(&self, r: CredentialRequest) -> Option<CredentialReply>;
+    /// The shell is open (always reported before `closed`).
+    fn connected(&self, _info: ConnectionInfo) {}
     fn output(&self, utf8: Vec<u8>);
     fn closed(&self, reason: DisconnectReason);
     fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str);
@@ -161,6 +179,13 @@ enum WriteCmd {
     Data(Vec<u8>),
     Resize(u16, u16),
     Close,
+}
+
+impl WriteCmd {
+    /// What it counts towards [`MAX_QUEUED`].
+    fn cost(&self) -> usize {
+        MESSAGE_COST + if let WriteCmd::Data(b) = self { b.len() } else { 0 }
+    }
 }
 
 /// A running shell. Dropping it closes the connection.
@@ -207,6 +232,23 @@ pub struct ClientHandler {
     net_error: Arc<Mutex<Option<String>>>,
     /// Set while the user is looking at the host-key question (pauses the timeout).
     asking: Arc<AtomicBool>,
+    /// The tab was closed or the attempt given up; russh finishes a key exchange regardless.
+    released: Released,
+    /// Channels the server tried to open.
+    refused: u32,
+}
+
+impl ClientHandler {
+    /// RAK asks no server for port, agent or X11 forwarding, so no server has a reason to open a
+    /// channel. russh would accept every one.
+    async fn refuse(&mut self, reply: ChannelOpenHandle) -> Result<(), russh::Error> {
+        reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+        self.refused += 1;
+        if self.refused > MAX_REFUSED_CHANNELS {
+            return Err(std::io::Error::other("the server keeps opening channels").into());
+        }
+        Ok(())
+    }
 }
 
 impl client::Handler for ClientHandler {
@@ -239,7 +281,11 @@ impl client::Handler for ClientHandler {
                     other_algorithms_known,
                 };
                 self.asking.store(true, Ordering::SeqCst);
-                let trusted = self.ui.host_key(q).await;
+                let trusted = tokio::select! {
+                    biased;
+                    _ = self.released.wait() => false,
+                    trusted = self.ui.host_key(q) => trusted,
+                };
                 self.asking.store(false, Ordering::SeqCst);
                 if trusted {
                     let host = hostkeys::normalize_host(&self.host);
@@ -261,6 +307,81 @@ impl client::Handler for ClientHandler {
         };
         *self.net_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
         Ok(())
+    }
+
+    async fn server_channel_open_session(
+        &mut self,
+        _: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        _: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        _: Channel<Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        _: Channel<Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _: Channel<Msg>,
+        _socket_path: &str,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<Msg>,
+        _host_to_connect: &str,
+        _port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _: Channel<Msg>,
+        _socket_path: &str,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.refuse(reply).await
     }
 }
 
@@ -299,8 +420,11 @@ async fn with_pausable_timeout<T>(budget: Duration, paused: &AtomicBool, fut: im
     }
 }
 
-/// An authenticated SSH connection, ready for channels (shell, SFTP, exec).
+/// An authenticated SSH connection, ready for channels (shell, SFTP, exec). Dropping it ends
+/// the connection, also while copies of `handle` are still in use.
 pub struct Established {
+    /// Dropped first: the session ends in an orderly way only if it knows that it was let go.
+    pub hold: Hold,
     pub handle: Arc<Handle<ClientHandler>>,
     /// Last transport error, for the disconnect reason.
     pub net_error: Arc<Mutex<Option<String>>>,
@@ -325,6 +449,9 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         .filter(|k| k.kind == rm_vault::TrustKind::SshHostKey && k.host == host && k.port == p.port)
         .map(|k| k.algorithm.clone())
         .collect();
+    // Released on every way out but success, also when the caller drops this future: the
+    // session, once russh has started it, goes on without us.
+    let (hold, released) = link::hold();
     let handler = ClientHandler {
         host: p.host.clone(),
         port: p.port,
@@ -334,9 +461,13 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         refusal: refusal.clone(),
         net_error: net_error.clone(),
         asking: asking.clone(),
+        released: released.clone(),
+        refused: 0,
     };
-    let addr = (p.host.clone(), p.port);
-    let connecting = client::connect(client_config(p.legacy, &known_types), addr, handler);
+    let connecting = async {
+        let tcp = TcpStream::connect((p.host.as_str(), p.port)).await?;
+        client::connect_stream(client_config(p.legacy, &known_types), Link::new(tcp, &released), handler).await
+    };
     let mut handle: Handle<ClientHandler> = match with_pausable_timeout(p.connect_timeout, &asking, connecting).await {
         None => return Err(SshError::Unreachable("timeout".into())),
         Some(Err(e)) => return Err(refusal.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or_else(|| map_connect_error(e))),
@@ -344,16 +475,19 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
     };
 
     auth::authenticate(&mut handle, p, ui.as_ref()).await?;
-    Ok(Established { handle: Arc::new(handle), net_error })
+    Ok(Established { hold, handle: Arc::new(handle), net_error })
 }
 
 /// Connect, verify the host key, authenticate and start a PTY shell.
 pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<SshConnection, SshError> {
-    let Established { handle, net_error } = establish(&p, known, ui.clone()).await?;
+    let Established { hold, handle, net_error } = establish(&p, known, ui.clone()).await?;
 
     let channel = handle.channel_open_session().await.map_err(proto)?;
     channel.request_pty(false, "xterm-256color", u32::from(p.cols), u32::from(p.rows), 0, 0, &[]).await.map_err(proto)?;
     channel.request_shell(true).await.map_err(proto)?;
+    // Reported here, before the task that reports the end exists: a shell may end at once.
+    let info = ConnectionInfo { legacy: p.legacy };
+    ui.connected(info);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     let (mut read, write) = channel.split();
@@ -364,8 +498,12 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
     let (wtx, mut wrx) = mpsc::unbounded_channel::<WriteCmd>();
     let write_failed = Arc::new(AtomicBool::new(false));
     let write_failed2 = write_failed.clone();
-    tokio::spawn(async move {
+    // What waits for the writer, see MAX_QUEUED.
+    let queued = Arc::new(AtomicUsize::new(0));
+    let queued2 = queued.clone();
+    let mut writer = tokio::spawn(async move {
         while let Some(cmd) = wrx.recv().await {
+            let cost = cmd.cost();
             match cmd {
                 WriteCmd::Data(b) => {
                     if write.data(&b[..]).await.is_err() {
@@ -381,8 +519,18 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                     return;
                 }
             }
+            queued2.fetch_sub(cost, Ordering::SeqCst);
         }
     });
+    // `false`: too much waits already.
+    let enqueue = move |cmd: WriteCmd| {
+        let cost = cmd.cost();
+        let fits = queued.fetch_add(cost, Ordering::SeqCst) + cost <= MAX_QUEUED;
+        if fits {
+            let _ = wtx.send(cmd);
+        }
+        fits
+    };
 
     tokio::spawn(async move {
         let mut decoder = Decoder::new(charset);
@@ -394,14 +542,17 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(Cmd::Input(b)) => {
-                        if wtx.send(WriteCmd::Data(charset::encode(charset, &b))).is_err()
-                            || write_failed.load(Ordering::SeqCst)
-                        {
+                        if !enqueue(WriteCmd::Data(charset::encode(charset, &b))) {
+                            break DisconnectReason::Network(NOT_READING.into());
+                        }
+                        if write_failed.load(Ordering::SeqCst) {
                             break DisconnectReason::Network(net_error.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default());
                         }
                     }
                     Some(Cmd::Resize(c, r)) => {
-                        let _ = wtx.send(WriteCmd::Resize(c, r));
+                        if !enqueue(WriteCmd::Resize(c, r)) {
+                            break DisconnectReason::Network(NOT_READING.into());
+                        }
                     }
                     Some(Cmd::Ack(n)) => {
                         unacked.ack(n);
@@ -410,7 +561,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                         }
                     }
                     Some(Cmd::Close) | None => {
-                        let _ = wtx.send(WriteCmd::Close);
+                        enqueue(WriteCmd::Close);
                         break DisconnectReason::UserClosed;
                     }
                 },
@@ -438,9 +589,21 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                 },
             }
         };
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+        let by_user = reason == DisconnectReason::UserClosed;
+        // The tab first: a server that does not cooperate can draw out the rest until the
+        // connection is cut.
         ui.closed(reason);
+        hold.release();
+        // russh does nothing else while a message waits for room in here.
+        drop(read);
+        if by_user {
+            // What was typed last (an "exit") still goes out, with time left for the goodbye.
+            let _ = tokio::time::timeout(END_GRACE / 2, &mut writer).await;
+        }
+        // It would wait for the server's permission to send also after the end.
+        writer.abort();
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
     });
 
-    Ok(SshConnection { tx, info: ConnectionInfo { legacy: p.legacy } })
+    Ok(SshConnection { tx, info })
 }

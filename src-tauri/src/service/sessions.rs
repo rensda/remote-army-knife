@@ -187,6 +187,18 @@ impl VaultService {
         if prev.as_ref().is_some_and(|p| self.binding_now(p).tunnel == submitted.tunnel) {
             submitted.jump = self.recorded_jump(sid, submitted.tunnel);
         }
+        // The recording folder likewise: one this edit set (compared without what an input field
+        // may drop) is allowed on this PC. One it left alone is not, whoever set it; an earlier
+        // no to it is forgotten, so the next recording asks again. Saved over a newer state
+        // (`overwrite`), the form may have left alone a folder that is no longer there to compare
+        // with: that asks as well.
+        let folder = own_log_dir(&session).map(str::to_string);
+        let same_folder = prev.as_ref().and_then(own_log_dir).map(clean_name) == folder.as_deref().map(clean_name);
+        let log_dir = folder.and_then(|d| match same_folder {
+            false => (!input.overwrite).then_some((d, Some(true))),
+            true if self.log_dir_answer(sid, &d) == Some(false) => Some((d, None)),
+            true => None,
+        });
         // The VNC sessions tunnelling through this one that this PC may send to now stay
         // confirmed with this own change.
         let mut through = self.sendable(self.with_tunnelled([sid]));
@@ -207,6 +219,9 @@ impl VaultService {
         // Only if it is in memory like that (saved, or waiting); a merge may have changed
         // its entry's user name meanwhile: then that asks.
         self.confirm_saved(expected);
+        if let Some((dir, allowed)) = log_dir {
+            self.keep_log_dir_answer(sid, &dir, allowed);
+        }
         result?;
         Ok(sid.to_string())
     }
@@ -234,12 +249,13 @@ impl VaultService {
         self.commit(before)
     }
 
-    /// A copy of a session. M5: the copy is confirmed on this PC as far as the original is;
-    /// a copy of a session it would ask about asks as well.
+    /// A copy of a session. M5: the copy is confirmed on this PC as far as the original is, its
+    /// recording folder too; a copy of a session it would ask about asks as well.
     pub fn session_duplicate(&mut self, id: &str) -> Res<String> {
         let original = self.session(id)?;
         let mut copy = original.clone();
         let confirmed = self.stays_confirmed(original).then(|| self.binding_now(original));
+        let log_dir = own_log_dir(original).and_then(|d| Some((d.to_string(), self.log_dir_answer(original.id, d)?)));
         copy.id = Uuid::new_v4();
         copy.name = format!("{} (2)", copy.name);
         copy.modified_ms = now_ms();
@@ -248,6 +264,9 @@ impl VaultService {
         self.vault_mut()?.data.sessions.push(copy);
         let result = self.commit(before);
         self.confirm_saved(confirmed.map(|b| (copy_id, b)).into_iter().collect());
+        if let Some((dir, allowed)) = log_dir {
+            self.keep_log_dir_answer(copy_id, &dir, Some(allowed));
+        }
         result?;
         Ok(new_id)
     }

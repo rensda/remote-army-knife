@@ -240,9 +240,9 @@ impl VaultService {
         // failed and undid the upgrade (then it is asked again).
         if let Some(id) = self.vault()?.data.vault_id {
             for (session, p) in personal {
-                // The confirmed target (M5) moved there with the save; it stays.
+                // What this PC confirmed (M5) moved there with the save; it stays.
                 let slot = self.settings.personal_session_mut(id, session);
-                *slot = PersonalSession { binding: slot.binding.take(), ..p };
+                *slot = PersonalSession { binding: slot.binding.take(), log_folder: slot.log_folder.take(), ..p };
             }
             let _ = self.settings.save(&self.data_dir);
         }

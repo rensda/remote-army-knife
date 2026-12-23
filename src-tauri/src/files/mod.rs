@@ -21,6 +21,6 @@ use fs::{FsError, RemoteFs};
 pub async fn open_remote_fs(est: &Established) -> Result<Arc<dyn RemoteFs>, FsError> {
     match sftp::SftpFs::open(est).await? {
         Some(s) => Ok(Arc::new(s)),
-        None => Ok(Arc::new(scp::ScpFs::new(est.handle.clone()))),
+        None => Ok(Arc::new(scp::ScpFs::new(est))),
     }
 }

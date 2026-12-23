@@ -36,13 +36,14 @@ export default function TeamUpgradeDialog() {
       <p className="muted small">{t("team.upgrade_hint")}</p>
       {error && <p className="error-text">{t(errorKey(error))}</p>}
       <div className="actions">
-        <button onClick={dismissProblem} disabled={busy}>
+        {/* the safe answer has the focus: an Enter typed for something else never converts the vault */}
+        <button onClick={dismissProblem} disabled={busy} autoFocus>
           {t("team.upgrade_later")}
         </button>
         <button onClick={() => reply(false)} disabled={busy}>
           {t("common.no")}
         </button>
-        <button className="primary" onClick={() => reply(true)} disabled={busy} autoFocus>
+        <button className="primary" onClick={() => reply(true)} disabled={busy}>
           {t("common.yes")}
         </button>
       </div>

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rm_vault::audit::ChainMark;
-use rm_vault::{Floor, Protocol, Uuid};
+use rm_vault::{Floor, Protocol, TrustKind, Uuid};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -160,6 +160,18 @@ pub struct Settings {
     /// or another one at a known path, is never taken over again. Owned by the core.
     #[serde(deserialize_with = "lenient_strings")]
     pub binding_baseline: HashSet<String>,
+    /// The serial ports RAK may open on this PC (macOS and Linux): the system listed them when
+    /// they were chosen, or the user said yes to the core's own question. Owned by the core.
+    #[serde(deserialize_with = "lenient_strings")]
+    pub approved_serial_ports: HashSet<String>,
+    /// The SSH host key or RDP certificate this PC last trusted at each target (M5), whether
+    /// the session that met it has a stored secret or not: [`binding_scope`] → kind, port and
+    /// host ([`pin_key`]) → fingerprint. Kept by target and not by session, so that changing or
+    /// replacing the session in the shared vault does not make this PC forget it; for a team
+    /// vault also under the scope of its path, so that another `vault_id` does not either. Owned
+    /// by the core.
+    #[serde(deserialize_with = "lenient_pins")]
+    pub key_pins: HashMap<String, HashMap<String, String>>,
     /// Ask GitHub for a newer release about 10 s after the start (at most every 12 hours).
     pub update_check_on_start: bool,
     /// When this PC last asked GitHub (ms since 1970, UTC). Owned by the core.
@@ -197,8 +209,8 @@ pub struct Settings {
 pub enum ResetKind {
     /// Not a JSON object (damaged): everything fell back to the defaults.
     Damaged,
-    /// Some high-water marks, audit marks or confirmed targets in it could not be read and
-    /// were dropped; the rest was kept.
+    /// Some high-water marks, audit marks, confirmed targets or trusted keys in it could not be
+    /// read and were dropped; the rest was kept.
     Entries,
     /// It could not be read at all (held by another program, no access): this run works
     /// without it and never replaces it.
@@ -237,6 +249,11 @@ fn lenient_personal<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, H
     Ok(scopes.into_iter().map(|(scope, sessions)| (scope, entries(sessions))).filter(|(_, m)| !m.is_empty()).collect())
 }
 
+fn lenient_pins<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, HashMap<String, String>>, D::Error> {
+    let scopes: HashMap<String, Value> = entries(Value::deserialize(d)?);
+    Ok(scopes.into_iter().map(|(scope, pins)| (scope, entries(pins))).filter(|(_, m)| !m.is_empty()).collect())
+}
+
 fn lenient_strings<'de, D: Deserializer<'de>>(d: D) -> Result<HashSet<String>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Array(items) => items.into_iter().filter_map(|i| i.as_str().map(String::from)).collect(),
@@ -269,6 +286,11 @@ pub fn window_theme(a: Appearance) -> Option<tauri::Theme> {
 
 /// A binding that does not read (any more) is no binding: that session asks once.
 fn lenient_binding<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Binding>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// An answer about a recording folder that does not read is none: that session asks once more.
+fn lenient_log_folder<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LogFolder>, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
@@ -462,12 +484,33 @@ impl Binding {
     }
 }
 
+/// Where [`Settings::key_pins`] keeps the key of `host` ([`crate::hostkeys::normalize_host`])
+/// and `port`. The host comes last: it is the only part that could hold a `|`.
+fn pin_key(kind: TrustKind, host: &str, port: u16) -> String {
+    let kind = match kind {
+        TrustKind::SshHostKey => "ssh",
+        TrustKind::RdpCert => "rdp",
+    };
+    format!("{kind}|{port}|{host}")
+}
+
+/// This PC's answer about a session's own recording folder, which comes from the vault: it
+/// holds for exactly this folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFolder {
+    pub dir: String,
+    /// Recordings of the session go there; `false`: to the default folder of this PC.
+    pub allowed: bool,
+}
+
 /// Whether `port` may be opened as a serial port on this PC. Windows: the serial port
 /// library hands a name that starts with `\` to `CreateFileW` as it is and puts `\\.\` before
 /// any other, so `\\host\share\x`, `\\?\UNC\host\..` and also `UNC\host\share` (`\\.\UNC\..`)
 /// are network paths: opening one connects to that host and logs in with the user's Windows
 /// account (NTLM). A port is a device name (`COM3`, `\\.\COM10`) without `\` or `/`.
-/// Elsewhere a port is a device file (`/dev/ttyUSB0`): any name.
+/// Elsewhere a port is a device file (`/dev/ttyUSB0`): any name, but RAK opens only one this PC
+/// approved ([`Settings::approved_serial_ports`]).
 pub fn serial_port_ok(port: &str) -> bool {
     serial_port_ok_on(port, cfg!(windows))
 }
@@ -500,6 +543,9 @@ pub struct PersonalSession {
     /// The target this PC confirmed for the session's stored secret (M5).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_binding")]
     pub binding: Option<Binding>,
+    /// Whether recordings may go to the folder the vault names for the session.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_log_folder")]
+    pub log_folder: Option<LogFolder>,
 }
 
 impl Default for Settings {
@@ -516,6 +562,8 @@ impl Default for Settings {
             audit_marks: HashMap::new(),
             audit_acks: HashMap::new(),
             binding_baseline: HashSet::new(),
+            approved_serial_ports: HashSet::new(),
+            key_pins: HashMap::new(),
             update_check_on_start: true,
             update_last_check_ms: None,
             sidebar_visible: true,
@@ -591,9 +639,18 @@ fn raw_bindings(file: &serde_json::Map<String, Value>) -> usize {
         .count()
 }
 
+/// Trusted keys in the settings file's `keyPins`, over all vaults.
+fn raw_pins(file: &serde_json::Map<String, Value>) -> usize {
+    match file.get("keyPins") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Object(scopes)) => scopes.values().map(|pins| pins.as_object().map_or(1, |m| m.len())).sum(),
+        Some(_) => 1,
+    }
+}
+
 /// Whether reading `file` leniently dropped anything that protects this PC: a high-water
-/// mark, an audit mark, a baseline entry or a confirmed target that did not read (`s` holds
-/// what did).
+/// mark, an audit mark, a baseline entry, a confirmed target or a trusted key that did not
+/// read (`s` holds what did).
 fn protection_lost(file: &serde_json::Map<String, Value>, s: &Settings) -> bool {
     let marks = s.marks.values().filter(|m| m.floor().is_some()).count();
     let audit = s.audit_marks.values().filter(|m| m.chain_mark().is_some()).count();
@@ -602,6 +659,7 @@ fn protection_lost(file: &serde_json::Map<String, Value>, s: &Settings) -> bool 
         || raw_entries(file, "auditMarks") > audit
         || raw_entries(file, "bindingBaseline") > s.binding_baseline.len()
         || raw_bindings(file) > bindings
+        || raw_pins(file) > s.key_pins.values().map(HashMap::len).sum()
 }
 
 /// Keep `bytes`, the content of an unreadable `settings.json`, as a new
@@ -634,6 +692,16 @@ fn keep_broken_copy(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Put `value` (if any) into `slot`, which keeps what it has unless `wins`. Returns whether
+/// anything changed.
+fn carry<T: PartialEq>(slot: &mut Option<T>, value: Option<T>, wins: bool) -> bool {
+    if value.is_none() || *slot == value || (slot.is_some() && !wins) {
+        return false;
+    }
+    *slot = value;
+    true
 }
 
 impl Settings {
@@ -813,6 +881,7 @@ impl Settings {
             t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
             t.serial_port = p.serial_port.or(t.serial_port.take());
             t.binding = p.binding.or(t.binding.take());
+            t.log_folder = p.log_folder.or(t.log_folder.take());
         }
         true
     }
@@ -851,19 +920,61 @@ impl Settings {
         true
     }
 
-    /// The confirmed targets kept under `from` belong to `to` now (the open vault changed its
-    /// `vault_id`). With `take`, they leave `from` and win over those under `to`; without,
-    /// they are copied where `to` has none. Returns whether anything changed.
+    /// Whether recordings of `session` under `scope` may go to `dir`; `None`: not asked yet
+    /// (an answer about another folder is none).
+    pub fn log_folder_allowed(&self, scope: &str, session: Uuid, dir: &str) -> Option<bool> {
+        let answer = self.personal.get(scope)?.get(&session.to_string())?.log_folder.as_ref()?;
+        (answer.dir == dir).then_some(answer.allowed)
+    }
+
+    /// Remember (or, `None`, forget) the answer about the recording folder of `session` under
+    /// `scope`. Returns whether anything changed.
+    pub fn set_log_folder(&mut self, scope: &str, session: Uuid, answer: Option<LogFolder>) -> bool {
+        let slot = &mut self.personal.entry(scope.to_string()).or_default().entry(session.to_string()).or_default().log_folder;
+        let changed = *slot != answer;
+        *slot = answer;
+        changed
+    }
+
+    /// The key this PC last trusted at `host` ([`crate::hostkeys::normalize_host`]) and `port`
+    /// for a session under `scope` ([`binding_scope`]).
+    pub fn key_pin(&self, scope: &str, kind: TrustKind, host: &str, port: u16) -> Option<&str> {
+        self.key_pins.get(scope)?.get(&pin_key(kind, host, port)).map(String::as_str)
+    }
+
+    /// Remember `fingerprint` as that key. Returns whether anything changed.
+    pub fn set_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
+        let old = self.key_pins.entry(scope.to_string()).or_default().insert(pin_key(kind, host, port), fingerprint.to_string());
+        old.as_deref() != Some(fingerprint)
+    }
+
+    /// Forget that key if it is `fingerprint`. Returns whether anything changed.
+    pub fn drop_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
+        if self.key_pin(scope, kind, host, port) != Some(fingerprint) {
+            return false;
+        }
+        self.key_pins.get_mut(scope).is_some_and(|m| m.remove(&pin_key(kind, host, port)).is_some())
+    }
+
+    /// What this PC confirmed under `from` belongs to `to` now (the open vault changed its
+    /// `vault_id`): the confirmed targets, the answers about recording folders and the trusted
+    /// keys. With `take`, they leave `from` (but the keys, which confirm nothing) and win over
+    /// those under `to`; without, they are copied where `to` has none. Returns whether anything
+    /// changed.
     pub fn carry_bindings(&mut self, from: &str, to: &str, take: bool) -> bool {
         if from == to {
             return false;
         }
-        let Some(source) = self.personal.get_mut(from) else { return false };
+        let mut changed = self.carry_key_pins(from, to, take);
+        let Some(source) = self.personal.get_mut(from) else { return changed };
         let mut carried = Vec::new();
         for (session, p) in source.iter_mut() {
-            let b = if take { p.binding.take() } else { p.binding.clone() };
-            if let Some(b) = b {
-                carried.push((session.clone(), b));
+            let (b, l) = match take {
+                true => (p.binding.take(), p.log_folder.take()),
+                false => (p.binding.clone(), p.log_folder.clone()),
+            };
+            if b.is_some() || l.is_some() {
+                carried.push((session.clone(), b, l));
             }
         }
         if take {
@@ -872,17 +983,30 @@ impl Settings {
                 self.personal.remove(from);
             }
         }
-        let mut changed = take && !carried.is_empty();
+        changed |= take && !carried.is_empty();
         let target = self.personal.entry(to.to_string()).or_default();
-        for (session, b) in carried {
-            let slot = &mut target.entry(session).or_default().binding;
-            if take || slot.is_none() {
-                changed |= slot.as_ref() != Some(&b);
-                *slot = Some(b);
-            }
+        for (session, b, l) in carried {
+            let t = target.entry(session).or_default();
+            changed |= carry(&mut t.binding, b, take);
+            changed |= carry(&mut t.log_folder, l, take);
         }
         if target.is_empty() {
             self.personal.remove(to);
+        }
+        changed
+    }
+
+    /// [`Self::carry_bindings`] for the trusted keys alone: copied, and with `wins` over those
+    /// under `to`.
+    fn carry_key_pins(&mut self, from: &str, to: &str, wins: bool) -> bool {
+        let Some(pins) = self.key_pins.get(from).filter(|p| !p.is_empty()).cloned() else { return false };
+        let mut changed = false;
+        let target = self.key_pins.entry(to.to_string()).or_default();
+        for (key, fingerprint) in pins {
+            if wins || !target.contains_key(&key) {
+                changed |= target.get(&key) != Some(&fingerprint);
+                target.insert(key, fingerprint);
+            }
         }
         changed
     }
@@ -942,6 +1066,16 @@ mod tests {
         ] {
             assert!(!serial_port_ok_on(bad, true), "{bad}");
         }
+    }
+
+    #[test]
+    fn approved_serial_ports_are_empty_in_an_older_file_and_read_leniently() {
+        let s: Settings = serde_json::from_str(r#"{"copyOnSelect":true}"#).unwrap();
+        assert!(s.approved_serial_ports.is_empty());
+        let s: Settings = serde_json::from_str(r#"{"approvedSerialPorts":["/dev/rfcomm0",7]}"#).unwrap();
+        assert_eq!(s.approved_serial_ports, ["/dev/rfcomm0".to_string()].into());
+        let s: Settings = serde_json::from_str(r#"{"approvedSerialPorts":true}"#).unwrap();
+        assert!(s.approved_serial_ports.is_empty(), "RAK asks again");
     }
 
     #[test]
@@ -1381,6 +1515,7 @@ mod tests {
             keys,
             [
                 "appearance",
+                "approvedSerialPorts",
                 "auditAcks",
                 "auditMarks",
                 "autolockMinutes",
@@ -1389,6 +1524,7 @@ mod tests {
                 "copyOnSelect",
                 "favoritesCollapsed",
                 "kerberosKdc",
+                "keyPins",
                 "language",
                 "marks",
                 "pendingRecovery",
@@ -1492,6 +1628,68 @@ mod tests {
     }
 
     #[test]
+    fn trusted_keys_and_folder_answers_are_kept_per_scope_and_carried_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let (path, id) = (binding_scope(None, r"|c:\team.rmvault"), vault.to_string());
+        let (ssh, rdp) = (TrustKind::SshHostKey, TrustKind::RdpCert);
+        let mut s = Settings::default();
+        assert!(s.set_key_pin(&path, ssh, "web01", 22, "SHA256:a"));
+        assert!(!s.set_key_pin(&path, ssh, "web01", 22, "SHA256:a"), "unchanged");
+        assert_eq!(s.key_pin(&path, ssh, "web01", 22), Some("SHA256:a"));
+        for (scope, kind, host, port) in
+            [(&id, ssh, "web01", 22), (&path, rdp, "web01", 22), (&path, ssh, "web02", 22), (&path, ssh, "web01", 2222)]
+        {
+            assert_eq!(s.key_pin(scope, kind, host, port), None, "{scope} {kind:?} {host}:{port}");
+        }
+        let answer = |dir: &str, allowed| Some(LogFolder { dir: dir.into(), allowed });
+        assert!(s.set_log_folder(&path, session, answer("/a", true)));
+        assert!(!s.set_log_folder(&path, session, answer("/a", true)), "unchanged");
+        assert_eq!(s.log_folder_allowed(&path, session, "/a"), Some(true));
+        assert_eq!(s.log_folder_allowed(&path, session, "/b"), None, "another folder");
+        // copied where the target has none
+        assert!(s.set_key_pin(&id, ssh, "web02", 22, "SHA256:here"));
+        assert!(s.set_key_pin(&path, ssh, "web02", 22, "SHA256:there"));
+        assert!(s.carry_bindings(&path, &id, false));
+        assert!(!s.carry_bindings(&path, &id, false), "nothing new");
+        assert_eq!(s.key_pin(&id, ssh, "web01", 22), Some("SHA256:a"));
+        assert_eq!(s.key_pin(&id, ssh, "web02", 22), Some("SHA256:here"));
+        assert_eq!(s.log_folder_allowed(&id, session, "/a"), Some(true));
+        // taken: wins and leaves the source
+        assert!(s.set_log_folder(&path, session, answer("/a", false)));
+        assert!(s.carry_bindings(&path, &id, true));
+        assert_eq!(s.key_pin(&id, ssh, "web02", 22), Some("SHA256:there"));
+        assert_eq!(s.log_folder_allowed(&id, session, "/a"), Some(false));
+        assert!(!s.personal.contains_key(&path), "nothing left under the path");
+        assert_eq!(s.key_pin(&path, ssh, "web02", 22), Some("SHA256:there"), "but the keys");
+        // read back from the file
+        s.save(dir.path()).unwrap();
+        let loaded = Settings::load(dir.path());
+        assert_eq!((&loaded.key_pins, &loaded.personal, &loaded.settings_reset), (&s.key_pins, &s.personal, &None));
+        // only exactly this key goes
+        assert!(!s.drop_key_pin(&id, ssh, "web01", 22, "SHA256:b") && s.drop_key_pin(&id, ssh, "web01", 22, "SHA256:a"));
+        assert_eq!(s.key_pin(&id, ssh, "web01", 22), None);
+    }
+
+    #[test]
+    fn broken_keys_and_folder_answers_are_dropped_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let json = serde_json::json!({
+            "language": "de",
+            "keyPins": { "v": { "ssh|22|web01": "SHA256:a", "ssh|22|web02": 5 }, "kaputt": 5 },
+            "personal": { vault.to_string(): { session.to_string(): { "favorite": true, "logFolder": { "dir": 7 } } } },
+        });
+        fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+        let s = Settings::load(dir.path());
+        assert_eq!(s.language.as_deref(), Some("de"));
+        assert_eq!(s.key_pin("v", TrustKind::SshHostKey, "web01", 22), Some("SHA256:a"));
+        assert_eq!(s.key_pins.values().map(HashMap::len).sum::<usize>(), 1);
+        let personal = s.personal_session(vault, session).unwrap();
+        assert_eq!((personal.favorite, &personal.log_folder), (Some(true), &None));
+    }
+
+    #[test]
     fn a_vnc_binding_from_before_the_jump_was_recorded_reads_and_matches_no_tunnel() {
         let tunnel = Uuid::from_u128(9);
         // As RAK 1.9.2 wrote it.
@@ -1525,6 +1723,7 @@ mod tests {
             "marks": { r"|c:\team.rmvault": { "revision": 7, "key": key } },
             "auditMarks": { r"|c:\team.rmvault": { "seq": 3, "hash": key, "atMs": 1 } },
             "bindingBaseline": [r"|c:\team.rmvault", r"|c:\team.rmvault"],
+            "keyPins": { vault.to_string(): { "ssh|22|web01": "SHA256:a", "rdp|3389|dc": "SHA256:b" } },
             "personal": { vault.to_string(): {
                 session.to_string(): { "favorite": true, "binding": { "host": "web01", "port": 22, "secret": "own" } },
                 Uuid::new_v4().to_string(): { "favorite": true },
@@ -1555,6 +1754,7 @@ mod tests {
             ("an audit mark", broken(r"auditMarks/|c:\team.rmvault", serde_json::json!(4))),
             ("a baseline entry", broken("bindingBaseline", serde_json::json!([r"|c:\team.rmvault", 42]))),
             ("a target", broken(&format!("personal/{v_id}/{s_id}/binding"), serde_json::json!({ "host": "web01" }))),
+            ("a trusted key", broken(&format!("keyPins/{v_id}/ssh|22|web01"), serde_json::json!(4))),
             ("a session's values", broken(&format!("personal/{v_id}/{s_id}/favorite"), serde_json::json!("ja"))),
             ("the marks", broken("marks", serde_json::json!("weg"))),
         ] {

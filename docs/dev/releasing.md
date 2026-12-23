@@ -13,7 +13,7 @@ The workflows (in `.github/workflows/`):
 - `ci.yml` runs `npm run check` on Windows x64 and macOS for every push to `main` and every pull
   request. On `windows-11-arm` it runs the full `npm run check` natively (`check-windows-arm64`) and
   builds the ARM64 MSI (`msi-windows-arm64`).
-- `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every Monday at 05:00 UTC (and on
+- `audit.yml` runs `cargo audit`, `cargo deny` and `npm audit` every day at 04:17 UTC (and on
   demand). It opens or updates one issue labelled `security-audit`; a person closes it.
 - `release.yml` builds and attests a release (below). It creates only a draft.
 - `ci.yml` also runs `npm run check` on Linux (`check-linux`, ubuntu-22.04 for glibc

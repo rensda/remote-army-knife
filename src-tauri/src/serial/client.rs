@@ -18,6 +18,10 @@ use crate::ssh::manager::Closeable;
 use crate::telnet::client::TermUi;
 
 const READ_BUF: usize = 16 * 1024;
+/// Unwritten input at which we stop reading from the device until all of it is written. The
+/// terminal answers the queries of a device on its own, so one that asks but does not take the
+/// answers could fill the memory. No paste comes near: 8 MB take 12 minutes at 115200 baud.
+const MAX_QUEUED: usize = 8 * 1024 * 1024;
 /// Read timeout: also the longest wait before a queued command is looked at.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a break condition is held.
@@ -279,7 +283,7 @@ fn run(mut port: Box<dyn SerialPort>, p: &SerialParams, rx: &mpsc::Receiver<Cmd>
                 sent = 0;
             }
         }
-        if paused {
+        if paused || out.len() >= MAX_QUEUED {
             continue;
         }
         match port.read(&mut buf) {
@@ -410,6 +414,64 @@ mod tests {
         assert!(ui.closed.lock().unwrap().is_none(), "closed: {:?}", ui.closed.lock().unwrap());
         conn.close();
         until(|| ui.closed.lock().unwrap().is_some()).await;
+    }
+
+    /// A terminal that answers whatever comes, as xterm answers the queries of a device.
+    #[derive(Default)]
+    struct Answers {
+        conn: std::sync::OnceLock<SerialConnection>,
+        shown: Mutex<usize>,
+        answered: Mutex<usize>,
+    }
+    impl Answers {
+        const ANSWER: usize = 256 * 1024;
+    }
+    impl TermUi for Answers {
+        fn output(&self, utf8: Vec<u8>) {
+            let conn = self.conn.wait();
+            conn.ack(utf8.len());
+            *self.shown.lock().unwrap() += utf8.len();
+            *self.answered.lock().unwrap() += Self::ANSWER;
+            conn.input(vec![b'a'; Self::ANSWER]);
+        }
+        fn closed(&self, _: DisconnectReason) {}
+    }
+
+    #[tokio::test]
+    async fn answers_a_device_does_not_take_cannot_fill_the_memory() {
+        let (mut master, slave) = TTYPort::pair().unwrap();
+        let ui = Arc::new(Answers::default());
+        let conn = connect(params(slave.name().unwrap(), SerialLine::default()), ui.clone()).await.unwrap();
+        ui.conn.set(conn).unwrap();
+        // The device asks on and on and reads nothing, until RAK takes nothing more.
+        let (mut master, sent) = tokio::task::spawn_blocking(move || {
+            master.set_timeout(Duration::from_millis(500)).unwrap();
+            let mut sent = 0;
+            while sent < 2 << 20 {
+                match master.write(&[b'?'; 1024]) {
+                    Ok(n) => sent += n,
+                    Err(e) if is_retry(e.kind()) => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            (master, sent)
+        })
+        .await
+        .unwrap();
+        let answered = *ui.answered.lock().unwrap();
+        assert!(answered <= MAX_QUEUED + Answers::ANSWER, "{answered} bytes of answers wait");
+        // Once the device reads again, it gets them all, and RAK reads on as well.
+        let ui2 = ui.clone();
+        tokio::task::spawn_blocking(move || {
+            // Wiping the sent answers alone takes a debug build on a busy machine over 500 ms.
+            master.set_timeout(Duration::from_secs(20)).unwrap();
+            let (mut got, mut buf) = (0, vec![0; 64 * 1024]);
+            while *ui2.shown.lock().unwrap() < sent || got < answered {
+                got += master.read(&mut buf).unwrap();
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -2,25 +2,89 @@
 
 use super::*;
 
-/// Start recording a terminal tab. The folder is the session's (or the default) folder, or —
-/// with `choose_folder` ("Start Session Log" from the tab menu) — the one the user picks in a
-/// native dialog opened here: a path never comes from the UI. The stored secrets of the
-/// session are masked in every line.
+/// One question about a recording folder at a time. Not [`crate::hostkeys::TRUST_TURN`]: a
+/// question about a folder left open must not keep other connections waiting for theirs.
+static LOG_DIR_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Text of the core's own question before recordings go to a folder that the vault names for
+/// the session and this PC has not allowed (German, English).
+pub fn log_dir_question(q: &crate::service::LogDirQuestion) -> String {
+    let (name, by) = (dialog_text(&q.name, DIALOG_NAME_MAX), dialog_text(&q.changed_by, DIALOG_NAME_MAX));
+    // In full: the end of a path matters most.
+    let dir = dialog_text(&q.dir, usize::MAX);
+    let (de, en) = match dir == q.dir {
+        true => ("", ""),
+        false => (
+            "\nAchtung: Der Name des Ordners enthält unsichtbare Zeichen.",
+            "\nWarning: the name of the folder contains invisible characters.",
+        ),
+    };
+    format!(
+        "Aufzeichnungen der Sitzung „{name}“ in diesem Ordner speichern?\n{dir}{de}\nSitzung zuletzt geändert von: {by}\n\n\
+         Der Ordner steht im Tresor. Wer ihn lesen kann, liest alles mit, was die Sitzung anzeigt. Bis Sie zustimmen, \
+         zeichnet RAK im Standardordner dieses PCs auf.\n\n\
+         Save the recordings of the session \"{name}\" in this folder?\n{dir}{en}\nSession last changed by: {by}\n\n\
+         The folder is set in the vault. Whoever can read it can read everything the session shows. Until you agree, \
+         RAK records to the default folder of this PC."
+    )
+}
+
+/// Whether an answer about a recording folder is remembered. A yes always is ([`native_confirm`]
+/// takes none that came too early); a no right after the question opened was typed for the
+/// terminal (Enter), so the next recording asks again.
+fn log_dir_answer(yes: bool, open: Duration) -> Option<bool> {
+    (yes || open >= YES_AFTER).then_some(yes)
+}
+
+/// The recording `path` of `tab` runs in the default folder because the session's own one is not
+/// allowed on this PC yet: ask (`ask` shows the text; `None`: no answer to remember) and, if
+/// the user agrees, go on with it there. The connection and the recording do not wait for
+/// this. Answered meanwhile (another tab, the connection before), it is not asked again.
+async fn settle_log_dir<F>(state: &AppState, tab: &str, session_id: &str, path: &Path, ask: impl FnOnce(String) -> F)
+where
+    F: std::future::Future<Output = Option<bool>>,
+{
+    let _turn = LOG_DIR_TURN.lock().await;
+    // Over already, or the vault is locked: the next recording asks.
+    if !state.logs.records_to(tab, path) {
+        return;
+    }
+    let Ok(question) = state.svc().session_log_dir_question(session_id) else { return };
+    if let Some(q) = question {
+        let Some(allowed) = ask(log_dir_question(&q)).await else { return };
+        if state.svc().session_log_dir_answer(&q, allowed).is_err() {
+            return;
+        }
+    }
+    let dir = state.svc().session_log_dir(session_id);
+    if let Ok(Some(dir)) = dir {
+        let _ = state.logs.move_to(tab, path, &dir);
+    }
+}
+
+/// Start recording a terminal tab. The folder is the session's, if this PC allowed it, or the
+/// default folder, or — with `choose_folder` ("Start Session Log" from the tab menu) — the one
+/// the user picks in a native dialog opened here: a path never comes from the UI. A folder of
+/// the session that nobody at this PC set or allowed is asked about in a native dialog while
+/// the recording already runs ([`settle_log_dir`]). The stored secrets of the session are
+/// masked in every line.
 #[tauri::command]
 pub async fn terminal_log_start(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     tab_id: String,
     target: crate::terminal_log::LogTarget,
     choose_folder: bool,
 ) -> Res<String> {
-    let (dir, secrets, name) = match target.session_id.as_deref() {
+    let (dir, unanswered, secrets, name) = match target.session_id.as_deref() {
         Some(id) => {
             let svc = state.svc();
             let detail = svc.session_get(id)?;
-            (svc.session_log_dir(id)?, svc.session_log_secrets(id)?, Some(detail.summary.name))
+            let unanswered = !choose_folder && svc.session_log_dir_question(id)?.is_some();
+            (svc.session_log_dir(id)?, unanswered, svc.session_log_secrets(id)?, Some(detail.summary.name))
         }
-        None => (None, Vec::new(), None),
+        None => (None, false, Vec::new(), None),
     };
     let default_dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
     let dir = if choose_folder {
@@ -47,6 +111,17 @@ pub async fn terminal_log_start(
         .logs
         .start(&tab_id, &target, &dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"))
         .map_err(|_| CommandError::new("log.start_failed"))?;
+    if let (true, Some(id)) = (unanswered, target.session_id) {
+        let (app, path) = (app.clone(), path.clone());
+        tauri::async_runtime::spawn(async move {
+            let ask = |text: String| async {
+                let opened = Instant::now();
+                let yes = native_confirm(&app, Some(&window), text, "Hier aufzeichnen", "Standardordner").await;
+                log_dir_answer(yes, opened.elapsed())
+            };
+            settle_log_dir(&app.state::<AppState>(), &tab_id, &id, &path, ask).await;
+        });
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -131,5 +206,150 @@ mod tests {
         state.logs.stop("t1", "disconnected", at);
         let text = std::fs::read_to_string(path).unwrap();
         assert!(!text.contains("Geheimnis"), "{text}");
+    }
+
+    /// An open team vault with a Telnet session "tel" whose recording folder a colleague set.
+    struct Recorded {
+        dir: tempfile::TempDir,
+        state: AppState,
+        session: String,
+        /// The colleague's folder, and the default one of this PC.
+        folder: PathBuf,
+        default: PathBuf,
+    }
+
+    fn colleagues_folder() -> Recorded {
+        use crate::dto::{AuthInput, AuthKind, SessionInput, SessionOptionsDto};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.rmvault");
+        let (folder, default) = (dir.path().join("shared"), dir.path().join("logs"));
+        std::fs::create_dir(&folder).unwrap();
+        let mut colleague = VaultService::new(dir.path().join("data-colleague"), Some(KdfParams::MIN));
+        colleague.vault_create(&path, "pw").unwrap();
+        let options =
+            SessionOptionsDto { log_enabled: true, log_dir: Some(folder.to_string_lossy().into_owned()), ..Default::default() };
+        let auth = AuthInput { kind: AuthKind::None, password: None, private_key: None, passphrase: None, credential_id: None };
+        let session = colleague
+            .session_save(SessionInput {
+                id: None,
+                folder_id: None,
+                name: "tel".into(),
+                protocol: rm_vault::Protocol::Telnet,
+                host: "h".into(),
+                port: 23,
+                username: None,
+                favorite: false,
+                notes: String::new(),
+                auth,
+                options,
+                base_modified_ms: None,
+                overwrite: false,
+            })
+            .unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        state.svc().vault_open(&path, "pw").unwrap();
+        Recorded { dir, state, session, folder, default }
+    }
+
+    impl Recorded {
+        /// Tab `tab` records the session in the default folder.
+        fn start(&self, tab: &str) -> PathBuf {
+            let target = crate::terminal_log::LogTarget {
+                session_id: Some(self.session.clone()),
+                session_name: None,
+                protocol: "telnet".into(),
+                host: tab.into(),
+                port: 23,
+                user: None,
+            };
+            self.state.logs.start(tab, &target, &self.default, Vec::new(), crate::platform::local_time(), "1.1.0").unwrap()
+        }
+
+        /// [`settle_log_dir`] with `answer` (`None`: one that is not remembered); returns how
+        /// often it asked.
+        async fn settle(&self, tab: &str, path: &Path, answer: Option<bool>) -> usize {
+            let mut asked = 0;
+            settle_log_dir(&self.state, tab, &self.session, path, |text| {
+                assert!(text.contains(&*self.folder.to_string_lossy()), "{text}");
+                asked += 1;
+                async move { answer }
+            })
+            .await;
+            asked
+        }
+
+        fn recordings(&self, dir: &Path) -> usize {
+            std::fs::read_dir(dir).unwrap().count()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yes_moves_the_running_recording_and_is_asked_once() {
+        let r = colleagues_folder();
+        let (a, b) = (r.start("t1"), r.start("t2"));
+        // Two tabs of the session: the answer to the first question holds for both.
+        assert_eq!(r.settle("t1", &a, Some(true)).await, 1);
+        assert_eq!(r.settle("t2", &b, Some(true)).await, 0);
+        assert_eq!((r.recordings(&r.folder), r.recordings(&r.default)), (2, 0));
+        assert_eq!(r.state.svc().session_log_dir(&r.session).unwrap(), Some(r.folder.clone()));
+    }
+
+    #[tokio::test]
+    async fn a_no_keeps_the_recording_in_the_default_folder() {
+        let r = colleagues_folder();
+        let a = r.start("t1");
+        assert_eq!(r.settle("t1", &a, Some(false)).await, 1);
+        assert!(r.state.logs.records_to("t1", &a));
+        // Not again on the next connection.
+        let again = r.start("t1");
+        assert_eq!(r.settle("t1", &again, Some(true)).await, 0);
+        assert_eq!(r.recordings(&r.folder), 0);
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_is_over_or_an_unclear_answer_settles_nothing() {
+        let r = colleagues_folder();
+        let a = r.start("t1");
+        assert_eq!(r.settle("t1", &a, None).await, 1);
+        assert!(r.state.svc().session_log_dir_question(&r.session).unwrap().is_some(), "the next recording asks");
+        r.state.logs.stop("t1", "disconnected", crate::platform::local_time());
+        assert_eq!(r.settle("t1", &a, Some(true)).await, 0);
+        // Locked while the question was open.
+        let b = r.start("t2");
+        settle_log_dir(&r.state, "t2", &r.session, &b, |_| async {
+            r.state.svc().vault_lock();
+            Some(true)
+        })
+        .await;
+        assert!(r.state.logs.records_to("t2", &b));
+        assert_eq!(r.recordings(&r.folder), 0);
+        r.state.svc().vault_open(&r.dir.path().join("v.rmvault"), "pw").unwrap();
+        assert!(r.state.svc().session_log_dir_question(&r.session).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_no_right_after_the_question_opened_is_not_remembered() {
+        assert_eq!(log_dir_answer(false, Duration::from_millis(200)), None);
+        assert_eq!(log_dir_answer(false, YES_AFTER), Some(false));
+        assert_eq!(log_dir_answer(true, YES_AFTER), Some(true));
+    }
+
+    #[test]
+    fn log_dir_question_names_session_folder_and_who() {
+        let q = |dir: &str| crate::service::LogDirQuestion {
+            session: rm_vault::Uuid::nil(),
+            name: "web\u{202E}01".into(),
+            dir: dir.into(),
+            changed_by: "kollege@pc2\nx".into(),
+        };
+        let long = format!("/srv/{}/logs", "a".repeat(300));
+        let text = log_dir_question(&q(&long));
+        for part in ["web01", long.as_str(), "kollege@pc2"] {
+            assert_eq!(text.matches(part).count(), 2, "{part}, German and English: {text}");
+        }
+        assert!(!text.contains("unsichtbare") && !text.contains("invisible"), "{text}");
+        assert!(text.lines().all(|l| !l.starts_with(' ') && l != "x"), "{text}");
+        let text = log_dir_question(&q("/srv/lo\ngs"));
+        assert!(text.contains("unsichtbare Zeichen") && text.contains("invisible characters"), "{text}");
     }
 }

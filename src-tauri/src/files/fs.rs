@@ -71,6 +71,8 @@ pub enum FsError {
     /// A folder listing longer than [`MAX_LIST_ENTRIES`] or [`MAX_LIST_BYTES`] (an endless
     /// listing from a broken or hostile server).
     TooMany,
+    /// More folders and files below one folder than [`TreeRoom`] has room for.
+    TreeTooLarge,
     /// Anything else; the text is for diagnostics only, never shown untranslated.
     Io(String),
 }
@@ -84,6 +86,7 @@ impl FsError {
             FsError::Unsupported => "files.unsupported",
             FsError::TooDeep => "files.too_deep",
             FsError::TooMany => "files.too_many",
+            FsError::TreeTooLarge => "files.tree_too_large",
             FsError::Io(_) => "files.remote_io",
         }
     }
@@ -107,6 +110,36 @@ pub const MAX_LIST_ENTRIES: usize = 100_000;
 /// Most bytes one listing takes: the file names over SFTP, the `ls` output over SCP (and
 /// any other command's output there).
 pub const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
+
+/// Most entries of a remote tree RAK keeps at the same time, and most bytes of their paths.
+/// Each listing has its own limit, but a server can make up any number of folders. Trees of
+/// several hundred thousand files fit; a full one takes a few hundred MB of memory.
+const MAX_TREE_ENTRIES: usize = 1_000_000;
+const MAX_TREE_PATH_BYTES: usize = 256 * 1024 * 1024;
+
+/// What is left of [`MAX_TREE_ENTRIES`] and [`MAX_TREE_PATH_BYTES`] on a walk of a remote tree.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeRoom {
+    entries: usize,
+    path_bytes: usize,
+}
+
+impl Default for TreeRoom {
+    fn default() -> Self {
+        TreeRoom { entries: MAX_TREE_ENTRIES, path_bytes: MAX_TREE_PATH_BYTES }
+    }
+}
+
+impl TreeRoom {
+    /// The room left with the listing `list` of the folder `dir`. Skipped entries count too.
+    pub fn with(self, dir: &str, list: &[Entry]) -> Result<TreeRoom, FsError> {
+        let path_bytes = list.iter().map(|e| dir.len() + 1 + e.name.len()).sum();
+        match (self.entries.checked_sub(list.len()), self.path_bytes.checked_sub(path_bytes)) {
+            (Some(entries), Some(path_bytes)) => Ok(TreeRoom { entries, path_bytes }),
+            _ => Err(FsError::TreeTooLarge),
+        }
+    }
+}
 
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
 pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;
@@ -159,29 +192,33 @@ pub async fn remove_recursive(fs: &dyn RemoteFs, path: &str) -> Result<u64, FsEr
 pub async fn remove_walking(fs: &dyn RemoteFs, dir: &str) -> Result<u64, FsError> {
     // The path of `dir` itself may lead through links, but no further ones below.
     let real = path::join(&fs.canonicalize(&path::parent(dir)).await?, path::file_name(dir));
-    remove_dir_at(fs, &real, 0).await
+    remove_dir_at(fs, &real, 0, TreeRoom::default()).await
 }
 
-/// `dir` is a path without links in it.
+/// `dir` is a path without links in it. `room`: a folder's listing is kept until the folder is
+/// gone, so only those of the folders above count, however many files the whole tree has.
 fn remove_dir_at<'a>(
     fs: &'a dyn RemoteFs,
     dir: &'a str,
     depth: usize,
+    room: TreeRoom,
 ) -> Pin<Box<dyn Future<Output = Result<u64, FsError>> + Send + 'a>> {
     Box::pin(async move {
         if depth >= MAX_DEPTH {
             return Err(FsError::TooDeep);
         }
         let mut n = 0;
+        let list = fs.list(dir).await?;
+        let room = room.with(dir, &list)?;
         // A name with a path in it is no entry of this folder (forged, see `RemoteFs::list`):
         // joined, it could lead anywhere, so it is never deleted.
-        for child in fs.list(dir).await?.into_iter().filter(|c| path::valid_remote_name(&c.name)) {
+        for child in list.into_iter().filter(|c| path::valid_remote_name(&c.name)) {
             let p = path::join(dir, &child.name);
             // Removing a file never follows it, so its kind in the listing will do (saves the
             // round trip the check costs). Only `lstat` tells a folder from a link to one.
             let file = matches!(child.kind, EntryKind::File | EntryKind::Symlink);
             if !file && fs.lstat(&p).await?.kind == EntryKind::Dir {
-                n += remove_dir_at(fs, &p, depth + 1).await?;
+                n += remove_dir_at(fs, &p, depth + 1, room).await?;
             } else {
                 still_in_place(fs, dir).await?;
                 fs.remove_file(&p).await?;
@@ -202,5 +239,50 @@ async fn still_in_place(fs: &dyn RemoteFs, dir: &str) -> Result<(), FsError> {
         Ok(())
     } else {
         Err(FsError::Io("folder replaced while it was deleted".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::memfs::MemFs;
+
+    fn files(count: usize, name_len: usize) -> Vec<Entry> {
+        let name = "x".repeat(name_len);
+        let entry = Entry { name, kind: EntryKind::File, size: 1, modified: None, mode: None, link_target_kind: None };
+        vec![entry; count]
+    }
+
+    #[test]
+    fn a_tree_of_many_files_fits() {
+        let dir = format!("/{}", "d".repeat(150));
+        let mut room = TreeRoom::default();
+        for _ in 0..9 {
+            room = room.with(&dir, &files(MAX_LIST_ENTRIES, 40)).unwrap();
+        }
+        assert_eq!(room.with("/d", &files(MAX_LIST_ENTRIES + 1, 1)).unwrap_err(), FsError::TreeTooLarge);
+        assert_eq!(FsError::TreeTooLarge.code(), "files.tree_too_large");
+    }
+
+    /// The path of a folder counts for each of its entries: a download keeps it for each.
+    #[test]
+    fn long_paths_fill_the_room_too() {
+        let dir = format!("/{}", "d".repeat(200_000));
+        assert!(TreeRoom::default().with(&dir, &files(1_000, 1)).is_ok());
+        assert_eq!(TreeRoom::default().with(&dir, &files(2_000, 1)).unwrap_err(), FsError::TreeTooLarge);
+    }
+
+    #[tokio::test]
+    async fn recursive_delete_holds_only_the_folders_it_is_in() {
+        let fs = MemFs::new();
+        for i in 0..20 {
+            fs.v().put(&format!("/d/{i}/a/b"), b"", 0o644);
+        }
+        // Enough for `/d` with one of its folders and that one's folder, not for all of them.
+        let room = |entries| TreeRoom { entries, path_bytes: 1000 };
+        assert_eq!(remove_dir_at(&fs, "/d", 0, room(21)).await.unwrap_err(), FsError::TreeTooLarge);
+        assert!(fs.v().exists("/d/0/a/b"));
+        assert_eq!(remove_dir_at(&fs, "/d", 0, room(22)).await.unwrap(), 61);
+        assert!(!fs.v().exists("/d"));
     }
 }

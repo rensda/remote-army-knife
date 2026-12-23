@@ -785,8 +785,14 @@ impl UnlockedVault {
         let UnlockedVault { header, dek, loaded_hash, base: theirs, stamp, .. } = fresh;
         self.header = header;
         self.dek = dek;
-        let m = merge(&self.base, &self.data, &theirs, &Picks::new()).map_err(|c| merge_conflict(c, &theirs))?;
-        self.data = m.data;
+        // Without an own change the file's state is taken as it is, like in `refresh_from`: a
+        // merge may repair it (an entry twice, a lost folder), and that would count as an own
+        // change nobody saves, so the poll took nothing over any more.
+        self.data = if self.has_own_change() {
+            merge(&self.base, &self.data, &theirs, &Picks::new()).map_err(|c| merge_conflict(c, &theirs))?.data
+        } else {
+            theirs.clone()
+        };
         self.base = theirs;
         self.loaded_hash = loaded_hash;
         self.stamp = stamp;

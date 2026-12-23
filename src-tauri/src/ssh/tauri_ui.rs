@@ -7,7 +7,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::client::{CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi};
+use super::client::{
+    ConnectionInfo, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
+};
 use crate::commands::{save_in_background, AppState};
 use crate::hostkeys::{ask_trust_in_core, first_key_question};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
@@ -160,6 +162,10 @@ impl SshUi for TauriSshUi {
             Some(PromptAnswer::Credentials { values, save }) => Some(CredentialReply { values, save }),
             _ => None,
         }
+    }
+
+    fn connected(&self, info: ConnectionInfo) {
+        self.send(SshEvent::Connected { legacy: info.legacy, mode: None });
     }
 
     fn output(&self, utf8: Vec<u8>) {

@@ -34,7 +34,7 @@ pub fn tunnel_factory(
                 match g.as_ref() {
                     Some(e) => e.clone(),
                     None => {
-                        let e = Arc::new(establish(&ssh, known(), ui).await.map_err(|e| VncError::Tunnel(e.code()))?);
+                        let e = Arc::new(establish(&ssh, known(), ui).await.map_err(VncError::TunnelLogin)?);
                         *g = Some(e.clone());
                         e
                     }

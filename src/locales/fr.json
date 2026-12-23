@@ -75,7 +75,8 @@
       "not_connected": "Non connecté.",
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
       "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux).",
-      "too_many": "Le dossier contient trop d’éléments pour être affiché (plus de 100 000), ou le serveur ne termine pas la liste."
+      "too_many": "Le dossier contient trop d’éléments pour être affiché (plus de 100 000), ou le serveur ne termine pas la liste.",
+      "tree_too_large": "Trop de fichiers et de sous-dossiers pour une seule opération (plus de 1 000 000), ou leurs chemins sont trop longs au total. Traitez les dossiers ou leurs sous-dossiers un par un."
     },
     "telnet": {
       "unreachable": "Le serveur est injoignable.",

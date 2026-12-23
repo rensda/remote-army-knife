@@ -29,6 +29,10 @@ pub struct Knobs {
     pub fail_read_after: Option<usize>,
     /// Extra (unrepresentable) entries returned by `list(dir)`.
     pub extra: HashMap<String, Vec<Entry>>,
+    /// Makes up what `list` returns, for a tree larger than a test could store.
+    pub made_up: Option<fn(&str) -> Vec<Entry>>,
+    /// Calls of `list`.
+    pub listed: usize,
 }
 
 #[derive(Clone)]
@@ -79,6 +83,11 @@ impl RemoteFs for MemFs {
         self.v().realpath(p).map_err(err)
     }
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, FsError> {
+        self.knobs.lock().unwrap().listed += 1;
+        let made_up = self.knobs.lock().unwrap().made_up;
+        if let Some(f) = made_up {
+            return Ok(f(dir));
+        }
         let raw = self.v().list(dir).map_err(err)?;
         let mut out = Vec::new();
         for (name, m) in raw {

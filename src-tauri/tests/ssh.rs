@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use remote_manager_lib::hostkeys;
 use remote_manager_lib::ssh::client::{
-    connect, establish, ConnectParams, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion,
-    SshError, SshUi,
+    connect, establish, ConnectParams, ConnectionInfo, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason,
+    HostKeyQuestion, SshError, SshUi,
 };
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
 use support::*;
@@ -32,6 +32,8 @@ struct TestUi {
     saved_password: Mutex<Option<String>>,
     /// Fingerprints reported as accepted (M5).
     accepted: Mutex<Vec<String>>,
+    /// "connected" / "closed" in the order they were reported.
+    events: Mutex<Vec<&'static str>>,
 }
 
 impl TestUi {
@@ -68,11 +70,15 @@ impl SshUi for TestUi {
             None => std::future::pending().await,
         }
     }
+    fn connected(&self, _info: ConnectionInfo) {
+        self.events.lock().unwrap().push("connected");
+    }
     fn output(&self, utf8: Vec<u8>) {
         *self.chunks.lock().unwrap() += 1;
         self.output.lock().unwrap().extend_from_slice(&utf8);
     }
     fn closed(&self, reason: DisconnectReason) {
+        self.events.lock().unwrap().push("closed");
         *self.closed.lock().unwrap() = Some(reason);
     }
     fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, fingerprint: &str) {
@@ -107,10 +113,15 @@ fn password(p: &str) -> Auth {
 }
 
 fn known_for(server: &TestServer) -> Vec<KnownHost> {
+    known_for_port(server, server.port)
+}
+
+/// The server's key at another port ([`relay::Relay`]).
+fn known_for_port(server: &TestServer, port: u16) -> Vec<KnownHost> {
     vec![KnownHost {
         id: Uuid::new_v4(),
         host: "127.0.0.1".into(),
-        port: server.port,
+        port,
         kind: TrustKind::SshHostKey,
         algorithm: server.host_key.algorithm().to_string(),
         fingerprint_sha256: hostkeys::fingerprint(&server.host_key),
@@ -537,4 +548,240 @@ async fn establish_then_exec_runs_command() {
     }
     assert_eq!(out, b"hi\n");
     assert_eq!(status, Some(0));
+}
+
+// ----- closing a connection whose server does not cooperate ------------------------------
+
+async fn wait_closed(ui: &TestUi) -> DisconnectReason {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(r) = ui.closed.lock().unwrap().clone() {
+            return r;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no end reported");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Time for the buffers of both ends to fill, or for a message to cross.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// Once with so much input that RAK waits to write, once with little enough that the system took
+/// it all and only the server's end is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_the_connection_of_a_server_that_does_not_read() {
+    for unread in [16 << 20, 200 << 10] {
+        let s = start(ServerOptions { window: 64 << 20, echo: false, ..Default::default() }).await;
+        let relay = relay::Relay::start(s.port).await;
+        let ui = TestUi::trusting();
+        let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
+        relay.stop_reading();
+        conn.input(vec![b'x'; unread]);
+        settle().await;
+        assert!(relay.is_open());
+        conn.close();
+        relay.assert_gone().await;
+        assert_eq!(wait_closed(&ui).await, DisconnectReason::UserClosed);
+    }
+}
+
+/// The same while the server sends all it may and the terminal has not drawn anything of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_the_connection_of_a_flooding_server_that_does_not_read() {
+    let s = start(ServerOptions { window: 64 << 20, ..Default::default() }).await;
+    let relay = relay::Relay::start(s.port).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
+    conn.input(b"big".to_vec());
+    wait_for(&ui, |o| o.len() > 100_000).await;
+    relay.stop_reading();
+    conn.input(vec![b'x'; 16 << 20]);
+    settle().await;
+    conn.close();
+    relay.assert_gone().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_a_connection_stuck_in_a_later_key_exchange() {
+    let s = start(ServerOptions { rekey_after: Duration::from_millis(1000), ..Default::default() }).await;
+    let relay = relay::Relay::start(s.port).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
+    relay.stop_reading();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    conn.close();
+    relay.assert_gone().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_aborted_connect_ends_in_the_first_key_exchange() {
+    let s = start(ServerOptions::default()).await;
+    let relay = relay::Relay::stuck_in_key_exchange(s.port).await;
+    let connecting = tokio::spawn(connect(params(relay.port, password(PASSWORD)), vec![], TestUi::trusting()));
+    settle().await;
+    connecting.abort();
+    relay.assert_gone().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connect_that_timed_out_ends_in_the_first_key_exchange() {
+    let s = start(ServerOptions::default()).await;
+    let relay = relay::Relay::stuck_in_key_exchange(s.port).await;
+    let mut p = params(relay.port, password(PASSWORD));
+    p.connect_timeout = Duration::from_millis(500);
+    let err = connect(p, vec![], TestUi::trusting()).await.unwrap_err();
+    assert_eq!(err, SshError::Unreachable("timeout".into()));
+    relay.assert_gone().await;
+}
+
+/// The server waits with its key until the tab is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_tab_asks_no_host_key_question() {
+    let s = start(ServerOptions::default()).await;
+    let relay = relay::Relay::stuck_in_key_exchange(s.port).await;
+    let ui = TestUi::trusting();
+    let connecting = tokio::spawn(connect(params(relay.port, password(PASSWORD)), vec![], ui.clone()));
+    settle().await;
+    connecting.abort();
+    let _ = connecting.await;
+    relay.release();
+    relay.assert_gone().await;
+    settle().await;
+    assert_eq!(*ui.host_key_asked.lock().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_during_the_host_key_question_ends_the_connection() {
+    let s = start(ServerOptions::default()).await;
+    let relay = relay::Relay::start(s.port).await;
+    let ui = Arc::new(TestUi { trust: true, host_key_delay: Duration::from_secs(60), ..Default::default() });
+    let connecting = tokio::spawn(connect(params(relay.port, password(PASSWORD)), vec![], ui.clone()));
+    settle().await;
+    assert_eq!(*ui.host_key_asked.lock().unwrap(), 1);
+    connecting.abort();
+    relay.assert_gone().await;
+    assert!(ui.trusted.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_typed_right_before_closing_still_arrives() {
+    let s = start(ServerOptions { echo: false, ..Default::default() }).await;
+    for i in 1..=20 {
+        let conn = connect(params(s.port, password(PASSWORD)), known_for(&s), TestUi::trusting()).await.unwrap();
+        conn.input(b"ex".to_vec());
+        conn.input(b"it\r".to_vec());
+        conn.close();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while s.shared.received.load(std::sync::atomic::Ordering::SeqCst) < 5 * i {
+            assert!(tokio::time::Instant::now() < deadline, "the last input of connection {i} is missing");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+// ----- input that waits for the server ----------------------------------------------------
+
+/// The terminal answers a server's queries on its own, so a server that does not read the
+/// answers must not be able to pile them up.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_the_server_does_not_read_end_the_session() {
+    let s = start(ServerOptions { window: 64 << 20, echo: false, ..Default::default() }).await;
+    let relay = relay::Relay::start(s.port).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
+    relay.stop_reading();
+    for _ in 0..400_000 {
+        conn.input(b"\x1b[0n".to_vec());
+    }
+    let reason = wait_closed(&ui).await;
+    assert!(matches!(&reason, DisconnectReason::Network(m) if m.contains("does not read")), "{reason:?}");
+    relay.assert_gone().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_paste_waits_for_a_slow_server() {
+    let s = start(ServerOptions { echo: false, ..Default::default() }).await;
+    let relay = relay::Relay::start(s.port).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(relay.port, password(PASSWORD)), known_for_port(&s, relay.port), ui.clone()).await.unwrap();
+    relay.stop_reading();
+    let paste = 32 << 20;
+    conn.input(vec![b'x'; paste]);
+    for key in *b"typed meanwhile" {
+        conn.input(vec![key]);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    relay.release();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let got = s.shared.received.load(std::sync::atomic::Ordering::SeqCst);
+        if got == paste + 15 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "server got only {got} bytes; closed: {:?}", ui.closed.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*ui.closed.lock().unwrap(), None);
+}
+
+// ----- channels the server opens ----------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_the_server_opens_are_refused() {
+    let s = start(ServerOptions::default()).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+    let server = s.shared.sessions.lock().unwrap()[0].clone();
+    let opened = [
+        ("session", server.channel_open_session().await),
+        ("agent", server.channel_open_agent().await),
+        ("x11", server.channel_open_x11("10.0.0.1", 6000).await),
+        ("direct-tcpip", server.channel_open_direct_tcpip("10.0.0.1", 80, "10.0.0.1", 81).await),
+        ("direct-streamlocal", server.channel_open_direct_streamlocal("/run/x").await),
+        ("forwarded-tcpip", server.channel_open_forwarded_tcpip("10.0.0.1", 80, "10.0.0.1", 81).await),
+        ("forwarded-streamlocal", server.channel_open_forwarded_streamlocal("/run/x").await),
+    ];
+    for (kind, channel) in opened {
+        assert!(
+            matches!(channel, Err(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited))),
+            "{kind}: {channel:?}"
+        );
+    }
+    conn.input(b"still here".to_vec());
+    wait_for(&ui, |o| contains(o, b"still here")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_keeps_opening_channels_ends_the_session() {
+    let s = start(ServerOptions::default()).await;
+    let ui = TestUi::trusting();
+    let _conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+    let server = s.shared.sessions.lock().unwrap()[0].clone();
+    for _ in 0..1000 {
+        if server.channel_open_session().await.is_err_and(|e| !matches!(e, russh::Error::ChannelOpenFailure(_))) {
+            break;
+        }
+    }
+    let reason = wait_closed(&ui).await;
+    assert!(matches!(&reason, DisconnectReason::Network(m) if m.contains("channels")), "{reason:?}");
+}
+
+/// A shell that ends at once must not leave a tab that says "connected".
+#[tokio::test(flavor = "multi_thread")]
+async fn connected_comes_before_closed() {
+    let s = start(ServerOptions::default()).await;
+    s.shared.shell_ends.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..20 {
+        let ui = TestUi::trusting();
+        let _conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while ui.closed.lock().unwrap().is_none() {
+            assert!(tokio::time::Instant::now() < deadline, "still open");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(*ui.closed.lock().unwrap(), Some(DisconnectReason::ServerClosed { exit_status: Some(3) }));
+        assert_eq!(ui.events.lock().unwrap().as_slice(), ["connected", "closed"]);
+    }
 }

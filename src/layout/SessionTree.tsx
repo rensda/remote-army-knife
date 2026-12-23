@@ -76,7 +76,7 @@ export default function SessionTree(props: Props) {
 
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") setQuery("");
-    if (e.key !== "Enter") return;
+    if (e.key !== "Enter" || e.repeat) return; // held down: one connection, not one per repeat
     const hits = tree.sessions.filter((s) => visible.sessionIds.has(s.id));
     if (filtering && hits.length === 1) {
       props.onConnect(hits[0].id);

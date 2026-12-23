@@ -55,6 +55,8 @@ vi.mock("../api", async (orig) => {
       vaultPickNew: vi.fn(),
       vaultExport: vi.fn(async () => {}),
       sessionSave: vi.fn(),
+      vncConnect: vi.fn(async () => {}),
+      vncClose: vi.fn(async () => {}),
       vaultRestoreCancel: vi.fn(async () => {}),
       sessionsExport: vi.fn(async () => {}),
       sessionsImportPreview: vi.fn(async () => ({
@@ -931,4 +933,16 @@ test("a server's login question never takes the keyboard from the change-passwor
   await userEvent.keyboard("{Escape}");
   expect(screen.getByLabelText("Code:")).toHaveFocus();
   act(() => useSshPrompts.getState().clearTab("t1"));
+});
+
+test("the Enter that starts a VNC quick connect does not answer its own question", async () => {
+  withTabs(0);
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "vnc server:5901{Enter>3/}");
+  expect(await screen.findByRole("dialog")).toHaveTextContent("server:5901");
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  expect(api.vncConnect).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
+  expect(api.vncConnect).toHaveBeenCalledTimes(1);
 });

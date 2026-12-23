@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -33,8 +33,9 @@ use super::auth::vnc_response;
 use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
 use super::VncParams;
-use crate::desktop::clipboard::LocalClipboard;
+use crate::desktop::clipboard::{ClipboardThread, LocalClipboard};
 use crate::desktop::frames::{FrameSink, Rect, Turn};
+use crate::ssh::client::SshError;
 use crate::ssh::manager::Closeable;
 
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -66,8 +67,10 @@ pub enum VncError {
     Protocol(String),
     Disconnected,
     TunnelSessionMissing,
-    /// Tunnel setup failed; carries the error code (an `ssh.*` code or `vnc.tunnel_failed`).
+    /// Tunnel setup failed; carries the error code (`vnc.tunnel_failed`).
     Tunnel(&'static str),
+    /// The tunnel's SSH login failed, its host key check included.
+    TunnelLogin(SshError),
     NotConnected,
 }
 
@@ -84,6 +87,7 @@ impl VncError {
             VncError::Disconnected => "vnc.disconnected",
             VncError::TunnelSessionMissing => "vnc.tunnel_session_missing",
             VncError::Tunnel(code) => code,
+            VncError::TunnelLogin(e) => e.code(),
             VncError::NotConnected => "vnc.not_connected",
         }
     }
@@ -491,25 +495,38 @@ impl VncConn {
         let _ = self.cmd.send(Cmd::Ack(bytes));
     }
 
-    /// Offer the local clipboard text to the server if it changed. The text is read here and
-    /// not when its turn to be sent comes: the caller has checked that it may be shared now,
-    /// but the server decides how long a write waits. Skipped while the clipboard is in use or
-    /// an earlier text waits; the next poll comes a second later.
-    pub fn clipboard_poll(&self) {
+    /// Offer the local clipboard text to the server if it changed and `may_share` says that it
+    /// may be shared now. The text is read here and not when its turn to be sent comes: the
+    /// server decides how long a write waits. Skipped while the clipboard is in use or an
+    /// earlier text waits; the next poll comes a second later.
+    ///
+    /// Another program decides how long the read takes, so never call this on a thread of the
+    /// runtime. `may_share` has to hold after the read as well: a slow one may have got a text
+    /// copied since.
+    pub fn clipboard_poll(&self, may_share: impl Fn() -> bool) {
         let Some(clip) = &self.clip else { return };
-        let mut c = match clip.try_lock() {
-            Ok(c) => c,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+        let (local, last) = {
+            let c = lock(clip);
+            match &c.local {
+                Some(local) if !c.waiting => (local.clone(), c.last),
+                _ => return,
+            }
         };
-        if c.waiting {
-            return;
-        }
-        let text = c.local.as_mut().and_then(|l| l.get_text());
-        if let Some(latin1) = outgoing_clipboard(text, &mut c.last, crate::clipboard::is_pending_secret) {
-            c.waiting = true;
-            let _ = self.cmd.send(Cmd::CutText(latin1));
-        }
+        local.run_here(|local| {
+            if !may_share() {
+                return;
+            }
+            let text = crate::clipboard::read_other_than_secret(|| local.get_text()).filter(|_| may_share());
+            let mut c = lock(clip);
+            // Not if the server has sent a text meanwhile.
+            if c.last != last {
+                return;
+            }
+            if let Some(latin1) = outgoing_clipboard(text, &mut c.last, crate::clipboard::is_pending_secret) {
+                c.waiting = true;
+                let _ = self.cmd.send(Cmd::CutText(latin1));
+            }
+        });
     }
 
     #[cfg(test)]
@@ -586,8 +603,9 @@ impl Picture {
     }
 }
 
+/// Locked only for a moment, never while the clipboard is used.
 struct Clip {
-    local: Option<Box<dyn LocalClipboard>>,
+    local: Option<ClipboardThread>,
     /// Hash of the text last sent to or received from the server (no echo, no repeats).
     last: Option<[u8; 32]>,
     /// A local text is queued and not sent yet.
@@ -701,7 +719,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         sink.resize_marker(w, hgt, frames);
     }
     let physical = Arc::new(AtomicBool::new(false));
-    let clip = Arc::new(Mutex::new(Clip { local: opts.clipboard, last: None, waiting: false }));
+    let clip = Arc::new(Mutex::new(Clip { local: opts.clipboard.map(ClipboardThread::new), last: None, waiting: false }));
     let updates = Arc::new(Updates::default());
     let (tx, rx) = mpsc::unbounded_channel();
     let (closing_tx, closing) = watch::channel(false);
@@ -796,11 +814,10 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
                 let text = incoming_clipboard(&latin1);
                 let mut c = lock(&self.clip);
                 // Texts already received when the tab was closed are dropped.
-                if c.local.is_some() && !*self.closing.borrow() {
+                if let Some(local) = c.local.clone().filter(|_| !*self.closing.borrow()) {
                     c.last = Some(digest(&text));
-                    if let Some(l) = c.local.as_mut() {
-                        l.set_text(&text);
-                    }
+                    let closing = self.closing.clone();
+                    local.set_text(text, move || !*closing.borrow());
                 }
             }
             ServerMsg::CutTextTooLarge(n) => self.rd.skip(n as usize).await?,
@@ -906,7 +923,6 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         end: SessionEnd,
         keep: KeepAlive,
     ) {
-        let _keep = keep;
         let SessionEnd { mut closing, mut reader } = end;
         let picture = self.picture.clone();
         let sending = async {
@@ -927,6 +943,8 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             e = &mut reader => (Some(e.unwrap_or(VncError::Disconnected)), false),
             e = &mut sending => (e, false),
         };
+        // An SSH tunnel stays usable for END_GRACE and is cut then: the same second as below.
+        drop(keep);
         // Stop reading right away: a closed session must not touch the clipboard or the
         // picture any more.
         reader.abort();
@@ -1427,7 +1445,7 @@ mod tests {
     #[test]
     fn error_codes() {
         assert_eq!(VncError::Refused("x".into()).code(), "vnc.refused");
-        assert_eq!(VncError::Tunnel("ssh.auth_failed").code(), "ssh.auth_failed");
+        assert_eq!(VncError::TunnelLogin(SshError::AuthFailed).code(), "ssh.auth_failed");
         assert_eq!(VncError::from(ProtoError::OutOfBounds).code(), "vnc.protocol");
     }
 }

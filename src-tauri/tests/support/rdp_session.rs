@@ -15,7 +15,7 @@ use ironrdp_connector::{ConnectionResult, DesktopSize};
 use ironrdp_core::{decode, encode_vec, Encode};
 use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
 use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
-use ironrdp_pdu::mcs::{McsMessage, SendDataIndication};
+use ironrdp_pdu::mcs::{DisconnectProviderUltimatum, DisconnectReason, McsMessage, SendDataIndication};
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_pdu::rdp::capability_sets::{Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, InputFlags, ServerDemandActive};
 use ironrdp_pdu::rdp::finalization_messages::FontPdu;
@@ -50,8 +50,13 @@ pub const EMPTY_UPDATE: [u8; 2] = [0, 2];
 pub struct FakeClip {
     text: Arc<Mutex<Option<String>>>,
     pub reads: Arc<AtomicUsize>,
+    pub writes: Arc<AtomicUsize>,
     held: Arc<Mutex<Option<Receiver<()>>>>,
 }
+
+/// Longest wait of a held access, so a session that waits for it fails its test instead of
+/// hanging it.
+pub const HELD: Duration = Duration::from_secs(8);
 
 impl FakeClip {
     pub fn with(text: &str) -> Self {
@@ -65,7 +70,7 @@ impl FakeClip {
         *self.text.lock().unwrap() = Some(text.into());
     }
 
-    /// The next read waits until the returned end is dropped.
+    /// The next access waits until the returned end is dropped, at most [`HELD`].
     pub fn hold(&self) -> Sender<()> {
         let (release, held) = std::sync::mpsc::channel();
         *self.held.lock().unwrap() = Some(held);
@@ -75,18 +80,23 @@ impl FakeClip {
     pub fn text(&self) -> Option<String> {
         self.text.lock().unwrap().clone()
     }
+
+    fn access(&self, count: &AtomicUsize) {
+        count.fetch_add(1, Ordering::SeqCst);
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.recv_timeout(HELD);
+        }
+    }
 }
 
 impl LocalClipboard for FakeClip {
     fn get_text(&mut self) -> Option<String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let held = self.held.lock().unwrap().take();
-        if let Some(held) = held {
-            let _ = held.recv();
-        }
+        self.access(&self.reads);
         self.text()
     }
     fn set_text(&mut self, t: &str) {
+        self.access(&self.writes);
         self.copy(t);
     }
 }
@@ -337,6 +347,12 @@ impl Played {
     }
 
     pub async fn reactivate(&mut self) {
+        self.demand_active().await;
+        self.font_map().await;
+    }
+
+    /// First half of a reactivation. RAK answers and then waits for [`Self::font_map`].
+    pub async fn demand_active(&mut self) {
         let bitmap = Bitmap {
             pref_bits_per_pix: 32,
             desktop_width: 80,
@@ -346,7 +362,16 @@ impl Played {
         };
         let pdu = DemandActive { source_descriptor: "RDP".into(), capability_sets: vec![CapabilitySet::Bitmap(bitmap)] };
         self.send(&share_control(ShareControlPdu::ServerDemandActive(ServerDemandActive { pdu }))).await;
+    }
+
+    pub async fn font_map(&mut self) {
         self.send(&share_data(ShareDataPdu::FontMap(FontPdu::default()))).await;
+    }
+
+    /// The server ends the connection because the user has signed out there.
+    pub async fn log_off(&mut self) {
+        let end = DisconnectProviderUltimatum::from_reason(DisconnectReason::UserRequested);
+        self.send(&encode_vec(&X224(McsMessage::DisconnectProviderUltimatum(end))).unwrap()).await;
     }
 
     pub fn close(&self) {

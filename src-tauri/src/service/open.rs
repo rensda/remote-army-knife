@@ -51,6 +51,10 @@ impl VaultService {
         self.mark_path = Some(canonical);
         self.raise_mark();
         self.adopt_bindings();
+        // The new vault knows no keys yet; those of an earlier vault at this path are not its own.
+        for scope in self.pin_scopes() {
+            self.settings.key_pins.remove(&scope);
+        }
         self.check_audit();
         self.remember(path);
         Ok(self.vault_status())

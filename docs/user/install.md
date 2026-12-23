@@ -13,7 +13,7 @@ Every release provides:
 | `RAK_<version>_arm64_portable.zip` | The portable version, native for Windows 11 on ARM64. |
 | `RAK_<version>_arm64.dmg` | macOS disk image for Apple Silicon. Settings in `~/Library/Application Support/RAK`. |
 | `RAK_<version>_x64.deb` | Linux package for Debian 12+ / Ubuntu 22.04+ (recommended there: uses the system's WebKitGTK and its security updates). Settings in `~/.config/RAK`. |
-| `RAK_<version>_x64.AppImage` | Linux, other distributions; carries its own WebKitGTK until the next RAK release. Needs FUSE 2. |
+| `RAK_<version>_x64.AppImage` | Linux, other distributions; carries its own WebKitGTK until the next RAK release. Needs FUSE 2; on a computer shared with other people do not start it with `--appimage-extract-and-run` instead (see [Linux](platforms.md#linux)). |
 | `SHA256SUMS.txt` | Checksums of the Windows x64 files. |
 | `SHA256SUMS-arm64.txt` | Checksums of the Windows ARM64 files. |
 | `SHA256SUMS-macos.txt` | Checksums of the macOS files. |

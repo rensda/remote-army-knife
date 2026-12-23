@@ -169,17 +169,17 @@ impl Decoder {
                 }
                 out.reserve((out.capacity() * 2).min(cap) - out.len());
             }
-            let before = self.zlib.total_in();
+            let (before, len) = (self.zlib.total_in(), out.len());
             let status = self
                 .zlib
                 .decompress_vec(input, &mut out, FlushDecompress::Sync)
                 .map_err(|_| ProtoError::Unsupported("ZRLE zlib data"))?;
             let used = (self.zlib.total_in() - before) as usize;
             input = &input[used..];
-            if input.is_empty() && out.len() < out.capacity() {
-                return Ok(out);
-            }
-            if status == Status::StreamEnd || (used == 0 && out.len() < out.capacity()) {
+            // The end is a call that has room and still neither takes nor gives anything. Less
+            // will not do: which zlib flate2 uses depends on what other crates ask for, and
+            // miniz_oxide keeps back output for calls of its own that take no input.
+            if status == Status::StreamEnd || (used == 0 && out.len() == len && len < out.capacity()) {
                 return Ok(out);
             }
         }
@@ -283,7 +283,7 @@ mod tests {
 
     /// One ZRLE segment as a server sends it (sync flush on a shared stream).
     fn zlib(c: &mut Compress, data: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(data.len() + 64);
+        let mut out = Vec::with_capacity(data.len() * 2 + 64);
         c.compress_vec(data, &mut out, FlushCompress::Sync).unwrap();
         out
     }
@@ -489,6 +489,34 @@ mod tests {
         let mut c = Compress::new(Compression::default(), true);
         let bomb = vec![0u8; 10 << 20]; // compresses to a few KiB
         assert!(matches!(d.zrle(&mut fb, &rect(0, 0, 2, 1), &zlib(&mut c, &bomb)), Err(ProtoError::TooLarge(_))));
+    }
+
+    /// Larger than the first output buffer. Every zlib that flate2 can use must get this right.
+    #[test]
+    fn zrle_large_rects_arrive_complete() {
+        let (w, h) = (1024usize, 1024usize);
+        let mut fb = Framebuffer::new(w as u16, h as u16);
+        let mut d = Decoder::new(PixelFormat::high());
+        let mut c = Compress::new(Compression::fast(), true);
+        // Noise, which does not get smaller, and long runs, which take next to no input.
+        for noise in [true, false] {
+            let mut x = 1u32;
+            let mut byte = || {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if noise {
+                    (x >> 24) as u8
+                } else {
+                    7
+                }
+            };
+            let mut data = Vec::new();
+            for _ in 0..(w / TILE) * (h / TILE) {
+                data.push(0);
+                data.extend((0..TILE * TILE * 3).map(|_| byte()));
+            }
+            d.zrle(&mut fb, &rect(0, 0, w as u16, h as u16), &zlib(&mut c, &data)).unwrap();
+            assert_eq!(px(&fb, w - 1, h - 1)[..3], data[data.len() - 3..], "noise: {noise}");
+        }
     }
 
     #[test]

@@ -18,12 +18,13 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use tokio::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
+use ironrdp_connector::Sequence as _;
 
 use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_cliprdr::CliprdrClient;
 
 use super::cert::CertState;
-use super::clipboard::{self, ClipQueue, LocalClipboard, SessionBridge, TextHash};
+use super::clipboard::{self, ClipBridge, ClipQueue, LocalClipboard, TextHash};
 use super::config::DisplayControl;
 use super::connect::{Connected, RdpError};
 use super::input::{to_operations, RdpInput};
@@ -75,7 +76,7 @@ pub(crate) enum Cmd {
         scale: u32,
     },
     /// Local text a poll found. The lock on the clipboard goes along, so the next poll starts
-    /// only once the session has come to this one.
+    /// only once this one is settled.
     ClipboardOffer(TextHash, OwnedMutexGuard<Box<dyn LocalClipboard>>),
     Close,
 }
@@ -91,6 +92,7 @@ pub struct RdpConn {
     mouse_moved: Arc<Notify>,
     /// `None`: the session does not share the clipboard.
     clip: Option<Arc<SharedClipboard>>,
+    clip_queue: Option<ClipQueue>,
     closing: watch::Sender<bool>,
 }
 
@@ -124,7 +126,14 @@ impl RdpConn {
     #[cfg(test)]
     pub(crate) fn detached() -> RdpConn {
         let (cmd, _) = mpsc::unbounded_channel();
-        RdpConn { cmd, mouse: Arc::default(), mouse_moved: Arc::default(), clip: None, closing: watch::Sender::new(false) }
+        RdpConn {
+            cmd,
+            mouse: Arc::default(),
+            mouse_moved: Arc::default(),
+            clip: None,
+            clip_queue: None,
+            closing: watch::Sender::new(false),
+        }
     }
 
     /// Ask the server for a new desktop size (only if it supports DisplayControl).
@@ -132,13 +141,20 @@ impl RdpConn {
         let _ = self.cmd.send(Cmd::Resize { width, height, scale });
     }
 
-    /// Check the local clipboard for new text to offer to the server. It is read here and not
-    /// when the session gets to it: the caller has checked that the text may be shared now, but
-    /// the server decides how long the session waits. Skipped while an earlier poll still reads
-    /// or waits; the next one comes a second later.
-    pub fn clipboard_poll(&self) {
+    /// Check the local clipboard for new text to offer to the server, if `may_share` says that it
+    /// may be shared now. It is read here and not when the session gets to it: the server decides
+    /// how long the session waits. Skipped while an earlier poll still reads or waits; the next
+    /// one comes a second later.
+    ///
+    /// Another program decides how long the read takes, so never call this on a thread of the
+    /// runtime. `may_share` has to hold after the read as well: a slow one may have got a text
+    /// copied since.
+    pub fn clipboard_poll(&self, may_share: impl Fn() -> bool) {
         let Some(Ok(mut local)) = self.clip.clone().map(|c| c.try_lock_owned()) else { return };
-        if let Some(text) = clipboard::poll(&mut *local) {
+        if !may_share() {
+            return;
+        }
+        if let Some(text) = clipboard::poll(&mut *local).filter(|_| may_share()) {
             let _ = self.cmd.send(Cmd::ClipboardOffer(text, local));
         }
     }
@@ -146,6 +162,9 @@ impl RdpConn {
 
 impl Closeable for RdpConn {
     fn close(&self) {
+        if let Some(q) = &self.clip_queue {
+            q.close();
+        }
         // The command marks the end of what is still to be sent. It comes before the signal, so
         // a closed session finds it before the server's next message.
         let _ = self.cmd.send(Cmd::Close);
@@ -190,6 +209,7 @@ pub fn run(c: Connected, mut frames: FrameOut, events: EventOut, opts: SessionOp
         mouse: mouse.clone(),
         mouse_moved: mouse_moved.clone(),
         clip: local.map(|l| Arc::new(AsyncMutex::new(l))),
+        clip_queue: queue.clone(),
         closing: closing_tx,
     };
     tokio::spawn(async move {
@@ -276,8 +296,20 @@ enum Flow {
     End(RdpEvent),
 }
 
+async fn clipboard_ready(clip: &Option<ClipQueue>) {
+    match clip {
+        Some(queue) => queue.ready().await,
+        None => std::future::pending().await,
+    }
+}
+
 fn io_end(_: impl std::fmt::Display) -> RdpEvent {
     RdpEvent::Error { code: RdpError::Disconnected.code().to_string() }
+}
+
+/// Whether `frame` is a message on this channel.
+fn on_channel(frame: &[u8], channel_id: u16) -> bool {
+    ironrdp_pdu::mcs::decode_send_data_indication(frame).is_ok_and(|ctx| ctx.channel_id == channel_id)
 }
 
 fn protocol_end(_: impl std::fmt::Display) -> RdpEvent {
@@ -347,6 +379,7 @@ impl Session {
                     }
                 }
                 _ = tokio::time::sleep_until(self.pointer.next), if self.pointer.pending() => self.tell_pointer(),
+                _ = clipboard_ready(&self.clip) => self.clipboard_out().await,
                 pdu = self.framed.read_pdu() => match pdu {
                     Ok((action, payload)) => {
                         // One read can bring thousands of tiny messages: let other tasks run.
@@ -404,7 +437,7 @@ impl Session {
                 ActiveStageOutput::PointerHidden => self.pointer(false),
                 ActiveStageOutput::PointerDefault | ActiveStageOutput::PointerBitmap(_) => self.pointer(true),
                 ActiveStageOutput::Terminate(reason) => Flow::End(terminate_event(&reason)),
-                ActiveStageOutput::DeactivateAll => self.reactivate().await,
+                ActiveStageOutput::DeactivateAll => Box::pin(self.reactivate()).await,
                 _ => Flow::Continue,
             };
             if let Flow::End(_) = flow {
@@ -445,12 +478,40 @@ impl Session {
     /// Deactivation-Reactivation Sequence (MS-RDPBCGR 1.3.1.3): the server changed the
     /// desktop (usually after our resize request). Run the activation again, then start
     /// over with an image of the new size.
+    ///
+    /// Only the picture and the input stop meanwhile (3.2.5.5.1), so messages for the channels
+    /// are handled as usual: the programs of the server that send them, such as the one for the
+    /// clipboard, know nothing of it.
     async fn reactivate(&mut self) -> Flow {
         let mut seq = self.activation.create();
         let mut buf = ironrdp_core::WriteBuf::new();
         loop {
-            if let Err(e) = ironrdp_tokio::single_sequence_step(&mut self.framed, &mut seq, &mut buf).await {
+            buf.clear();
+            let step = match seq.next_pdu_hint() {
+                Some(hint) => {
+                    let pdu = match self.framed.read_by_hint(hint).await {
+                        Ok(p) => p,
+                        Err(e) => return Flow::End(io_end(e)),
+                    };
+                    if !on_channel(&pdu, seq.io_channel_id()) {
+                        // One read can bring thousands of tiny messages: let other tasks run.
+                        tokio::task::coop::consume_budget().await;
+                        match self.server_frame(ironrdp_pdu::Action::X224, &pdu).await {
+                            Flow::Continue => continue,
+                            end => return end,
+                        }
+                    }
+                    seq.step(&pdu, self.framed.last_read_at(), &mut buf)
+                }
+                None => seq.step_no_input(&mut buf),
+            };
+            if let Err(e) = step {
                 return Flow::End(io_end(e));
+            }
+            if !buf.filled().is_empty() {
+                if let Flow::End(e) = self.write(buf.filled()).await {
+                    return Flow::End(e);
+                }
             }
             match seq.connection_activation_state() {
                 ConnectionActivationState::Finalized {
@@ -547,13 +608,12 @@ impl Session {
             }
             Cmd::Resize { width, height, scale } => self.resize(width, height, scale).await,
             Cmd::ClipboardOffer(text, next_poll) => {
-                drop(next_poll);
                 if let Some(b) =
-                    self.stage.get_svc_processor_mut::<CliprdrClient>().and_then(|c| c.downcast_backend_mut::<SessionBridge>())
+                    self.stage.get_svc_processor_mut::<CliprdrClient>().and_then(|c| c.downcast_backend_mut::<ClipBridge>())
                 {
-                    b.offer(text);
+                    b.offer(text, next_poll);
                 }
-                self.clipboard_out().await
+                Flow::Continue
             }
             Cmd::Close => unreachable!("handled by the loop"),
         }

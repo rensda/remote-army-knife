@@ -14,7 +14,7 @@ vi.mock("../api", async (orig) => {
         { name: "/dev/cu.usbserial-1", label: "FTDI USB Serial" },
         { name: "/dev/cu.Bluetooth", label: "" },
       ]),
-      serialSetPort: vi.fn(async () => {}),
+      serialSetPort: vi.fn(async () => true),
     },
   };
 });
@@ -50,6 +50,21 @@ test("a port the system does not report can be typed", async () => {
   await user.click(screen.getByRole("button", { name: "Use port" }));
   expect(api.serialSetPort).toHaveBeenCalledWith("s1", "/dev/ttyS7");
   expect(onChosen).toHaveBeenCalled();
+});
+
+test("a port declined in the core's question leaves the dialog open to pick another", async () => {
+  vi.mocked(api.serialSetPort).mockResolvedValueOnce(false);
+  const onChosen = vi.fn();
+  const user = userEvent.setup();
+  render(<SerialPortDialog sessionId="s1" onChosen={onChosen} onCancel={() => {}} />);
+  await screen.findByText("FTDI USB Serial");
+  await user.type(screen.getByLabelText("Other port"), "/dev/rfcomm0");
+  await user.click(screen.getByRole("button", { name: "Use port" }));
+  expect(onChosen).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("radio", { name: /usbserial-1/ }));
+  await user.click(screen.getByRole("button", { name: "Use port" }));
+  expect(onChosen).toHaveBeenCalledWith("/dev/cu.usbserial-1");
 });
 
 test("a failing save shows the error and does not continue", async () => {

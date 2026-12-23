@@ -134,17 +134,17 @@ pub fn rdp_resize(state: State<'_, AppState>, tab_id: String, width: u32, height
     state.rdp.with(&tab_id, |t| t.conn.as_ref().map(|c| c.resize(w, h, scale)));
 }
 
-/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`].
+/// Offer new local clipboard text to the server; see [`AppState::may_share_clipboard`]. Another
+/// program may take its time to hand over its text, so this holds up neither a thread of the
+/// runtime nor the lock of `rdp`, which every input needs.
 #[tauri::command(async)]
-pub fn rdp_clipboard_poll(window: tauri::Window, state: State<'_, AppState>, tab_id: String) {
-    if !state.may_share_clipboard(crate::platform::window_focused(&window)) {
-        return;
-    }
-    // Not under the lock of `rdp`, which every input needs: another program may take its time
-    // to hand over its clipboard text.
-    if let Some(conn) = state.rdp.with(&tab_id, |t| t.conn.clone()).flatten() {
-        conn.clipboard_poll();
-    }
+pub fn rdp_clipboard_poll(app: AppHandle, window: tauri::Window, tab_id: String) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if let Some(conn) = state.rdp.with(&tab_id, |t| t.conn.clone()).flatten() {
+            conn.clipboard_poll(|| state.may_share_clipboard(crate::platform::window_focused(&window)));
+        }
+    });
 }
 
 /// Tab closed: end the session, cancel its questions, drop its credentials.

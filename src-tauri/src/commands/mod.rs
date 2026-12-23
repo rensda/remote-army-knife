@@ -30,7 +30,7 @@ use crate::rdp::creds::TabCreds;
 use crate::rdp::input::RdpInput;
 use crate::rdp::session::{self as rdp_session, RdpEvent};
 use crate::rdp::tauri_ui::{forget_credentials, tab_after_failure, RdpTab, TauriRdpUi};
-use crate::serial::client::{connect as serial_connect_raw, SerialError};
+use crate::serial::client::connect as serial_connect_raw;
 use crate::serial::SerialTab;
 use crate::service::VaultService;
 use crate::settings::Settings;
@@ -40,7 +40,7 @@ use crate::ssh::manager::SshManager;
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
-use crate::vnc::client::VncEvent;
+use crate::vnc::client::{VncError, VncEvent};
 use crate::vnc::tauri_ui::{forget_vnc_credentials, vnc_tab_after_failure, TauriVncUi, VncTab};
 
 mod audit;
@@ -638,14 +638,14 @@ mod tests {
         assert!(!state.may_share_clipboard(true), "behind the lock screen");
     }
 
-    /// The commands need a real window, so this only checks that both ask before they poll.
+    /// The commands need a real window, so this only checks what both have the poll ask (before
+    /// and after it reads, see the tests of the sessions).
     #[test]
     fn clipboard_polls_ask_before_they_read() {
         for (name, src) in [("rdp", include_str!("rdp.rs")), ("vnc", include_str!("vnc.rs"))] {
-            let body = src.split(&format!("pub fn {name}_clipboard_poll(")).nth(1).unwrap();
-            let check = body.find("if !state.may_share_clipboard(crate::platform::window_focused(&window))");
-            let poll = body.find(".clipboard_poll()");
-            assert!(check.is_some() && check < poll, "{name}");
+            let body = src.split(&format!("pub fn {name}_clipboard_poll(")).nth(1).unwrap().split("\n}\n").next().unwrap();
+            let asks = ".clipboard_poll(|| state.may_share_clipboard(crate::platform::window_focused(&window)))";
+            assert!(body.contains(asks), "{name}");
         }
     }
 

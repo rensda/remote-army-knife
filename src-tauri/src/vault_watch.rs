@@ -374,6 +374,11 @@ mod tests {
         // the vault is still usable and the user continues with the new password
         f.mine.lock().unwrap().vault_reopen("neu").unwrap();
         assert_eq!(tick(&f.mine, &mut pw), None);
+        // and what the colleague saves next arrives again, without a save here in between
+        next_file_time();
+        f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
+        assert!(matches!(tick(&f.mine, &mut pw), Some(Event::Refreshed { .. })));
+        assert_eq!(f.mine.lock().unwrap().tree().unwrap().folders.len(), 1);
     }
 
     #[test]

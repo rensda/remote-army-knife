@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use remote_manager_lib::files::fs::{remove_recursive, EntryKind, FsError, FsMode, RemoteFs};
+use remote_manager_lib::files::manager::FileSession;
 use remote_manager_lib::files::open_remote_fs;
 use remote_manager_lib::files::sftp::SftpFs;
 use remote_manager_lib::ssh::client::{
     establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion, SshUi,
 };
+use remote_manager_lib::ssh::manager::Closeable;
 use rm_vault::{Auth, Charset, Secret};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -460,6 +462,81 @@ mod queue {
         assert_eq!(wait_finished(&ui, id).await, (3, 0));
         assert_eq!(vfs.lock().unwrap().read("/home/u/sub/d/sub/three.txt").unwrap(), b"3");
         q.shutdown();
+    }
+
+    /// A file tab whose server takes nothing more in the middle of an upload.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_file_tab_ends_the_connection_of_a_server_that_does_not_read() {
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            let s = start(ServerOptions { vfs: Some(vfs.clone()), sftp: sftp_on, window: 64 << 20, ..Default::default() }).await;
+            let relay = relay::Relay::start(s.port).await;
+            let conn = establish(&params(relay.port), vec![], Arc::new(TrustAll)).await.unwrap();
+            let fs = open_remote_fs(&conn).await.unwrap();
+            let ui = Arc::new(Ui::default());
+            let queue = TransferQueue::new(fs.clone(), ui.clone());
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("big.bin"), random(48 << 20)).unwrap();
+            queue.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: HOME.into() });
+            while !ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. })) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            relay.stop_reading();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(relay.is_open());
+            let watcher = tauri::async_runtime::spawn(async {});
+            FileSession { fs, queue, conn, watcher }.close();
+            relay.assert_gone().await;
+            assert!(!vfs.lock().unwrap().exists("/home/u/big.bin"), "sftp={sftp_on}");
+        }
+    }
+
+    /// In the middle of an upload the server lets RAK send nothing more and fills the channel,
+    /// which RAK does not read meanwhile. Neither the connection nor a task stays behind.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_file_tab_ends_the_connection_of_a_server_that_fills_the_channel() {
+        for (sftp_on, messages) in [(true, 300), (false, 300), (true, 0), (false, 0)] {
+            println!("sftp={sftp_on} messages={messages}");
+            let vfs = fixture();
+            let s = start(ServerOptions { vfs: Some(vfs.clone()), sftp: sftp_on, window: 64 << 10, ..Default::default() }).await;
+            let relay = relay::Relay::start(s.port).await;
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("big.bin"), random(8 << 20)).unwrap();
+            let job = Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: HOME.into() };
+            // On a runtime of its own, to count the tasks RAK leaves behind.
+            let rak = tokio::runtime::Runtime::new().unwrap();
+            let port = relay.port;
+            let session = rak.spawn(async move {
+                let conn = establish(&params(port), vec![], Arc::new(TrustAll)).await.unwrap();
+                let fs = open_remote_fs(&conn).await.unwrap();
+                let ui = Arc::new(Ui::default());
+                let queue = TransferQueue::new(fs.clone(), ui.clone());
+                queue.enqueue(job);
+                while !ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. })) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                FileSession { fs, queue, conn, watcher: tauri::async_runtime::spawn(async {}) }
+            });
+            let session = session.await.unwrap();
+            relay.stop_reading();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let server = s.shared.sessions.lock().unwrap().last().unwrap().clone();
+            let channel = s.shared.last_channel.lock().unwrap().unwrap();
+            for _ in 0..messages {
+                server.data(channel, vec![0xff; 64]).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(relay.is_open());
+            session.close();
+            drop(session);
+            relay.assert_gone().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+            while rak.metrics().num_alive_tasks() > 0 {
+                assert!(tokio::time::Instant::now() < deadline, "{} tasks left", rak.metrics().num_alive_tasks());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            rak.shutdown_background();
+        }
     }
 }
 

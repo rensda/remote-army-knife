@@ -24,6 +24,9 @@ const TERM: &str = "XTERM-256COLOR";
 const READ_BUF: usize = 32 * 1024;
 /// Unwritten bytes (input + protocol answers) above which we stop reading from the server.
 const MAX_QUEUED: usize = 256 * 1024;
+/// How long a closed session may still send what was typed before, and wait for the server to
+/// end the connection as well.
+const END_GRACE: Duration = Duration::from_secs(1);
 
 /// Where a terminal connection sends its output.
 pub trait TermUi: Send + Sync + 'static {
@@ -140,7 +143,7 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
     let queued = Arc::new(AtomicUsize::new(0));
     let drained = Arc::new(Notify::new());
     let (q2, d2) = (queued.clone(), drained.clone());
-    tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(bytes) = wrx.recv().await {
             let ok = wr.write_all(&bytes).await.is_ok();
             q2.fetch_sub(bytes.len(), Ordering::SeqCst);
@@ -221,6 +224,15 @@ pub async fn connect(p: TelnetParams, ui: Arc<dyn TermUi>) -> Result<TelnetConne
         };
         drop(send); // closes the writer's queue: it shuts the socket down
         ui.closed(reason);
+        // The server can still take what was typed before, and then ends its side as well. One
+        // that does not read would keep the connection and the input, in the writer or, if it
+        // fits there, in the buffers of the system: a reset drops both. Its output is read until
+        // then because the system answers a close with unread output by a reset of its own.
+        let end = async { tokio::join!(&mut writer, async { while matches!(rd.read(&mut buf).await, Ok(n) if n > 0) {} }) };
+        if tokio::time::timeout(END_GRACE, end).await.is_err() {
+            let _ = rd.as_ref().set_zero_linger();
+            writer.abort();
+        }
     });
 
     Ok(TelnetConnection { tx })

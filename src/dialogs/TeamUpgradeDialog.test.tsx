@@ -64,3 +64,11 @@ test("escape_puts_the_question_off_too", async () => {
   expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();
   expect(useVault.getState().saveProblem).toBeNull();
 });
+
+test("an_enter_meant_for_something_else_does_not_convert_the_vault", async () => {
+  useVault.setState({ saveProblem: "upgrade" });
+  render(<TeamUpgradeDialog />);
+  expect(screen.getByRole("button", { name: "Decide later" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(api.vaultTeamUpgrade).not.toHaveBeenCalled();
+});

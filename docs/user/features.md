@@ -4,7 +4,7 @@
   - Checks host keys.
   - Logs in with a password, keyboard-interactive, OpenSSH or PuTTY keys, or the SSH agent.
   - Offers legacy algorithms only when you enable them per session.
-- **SFTP file transfer**, with SCP as a fallback. A folder listing shows at most 100,000 entries.
+- **SFTP file transfer**, with SCP as a fallback. A folder listing shows at most 100,000 entries, and one download takes at most 1,000,000 files and folders.
   - Browse, upload by drag & drop from Explorer/Finder, download, rename and delete.
   - Shows progress and asks what to do on conflicts.
 - **Telnet**: always marked as unencrypted. A stored password is sent only when you ask for it.
@@ -15,7 +15,7 @@
   - With a domain user and a host name, RDP signs in with Kerberos and falls back to NTLM when the domain controller is unreachable. A rejected login is shown as such, without a second try.
   - Per-PC setting "Kerberos server" (`host` or `host:port`); empty means DNS SRV lookup.
 - **Hyper-V console:** the basic console of a VM, over RDP to the host on port 2179. The session holds the VM GUID (`Get-VM | Select-Object Name, Id` on the host, with a copy button in the editor). The certificate is confirmed once per host. Uses Kerberos or NTLM like RDP. The enhanced session is not supported.
-- **Serial console:** a serial port (switches, routers, USB adapters) in the terminal, with line settings such as "9600 8N1", Break (300 ms) and send password in the tab menu. The port is stored per PC, never in the vault, and chosen from a port picker (`/dev/cu.*` on macOS, `COM` on Windows).
+- **Serial console:** a serial port (switches, routers, USB adapters) in the terminal, with line settings such as "9600 8N1", Break (300 ms) and send password in the tab menu. The port is stored per PC, never in the vault, and chosen from a port picker (`/dev/cu.*` on macOS, `COM` on Windows). On macOS and Linux RAK asks once before it uses a port the system does not list, such as a name under `/dev/serial/by-id`, and at every connect for a terminal named by its number (`/dev/pts/3`).
 - **VNC**: RFB 3.3–3.8 with ZRLE, an optional SSH tunnel through a stored SSH session, and view-only mode.
   - Apple Screen Sharing (security type 30) with user and password; macOS machines that offer only type 2 use that. The password is protected against eavesdroppers, the picture is not encrypted, so use the SSH tunnel on untrusted networks.
 - **Vault**
@@ -32,7 +32,7 @@
 - **Central credentials:** a user name and password entered once and chosen in many sessions; a change applies to all of them. Sessions storing identical credentials can be merged into one entry.
 - **Ping:** right-click a session and choose "Ping" to watch in a tab of its own whether its host answers, once a second, by ICMP or, when ICMP is blocked, by TCP to the session's port. Shows a live chart, min/avg/max and lost pings; no admin rights needed. Not for serial sessions or VNC through an SSH tunnel.
 - **Tab menu:** right-click a tab to end the session, reconnect, send Ctrl+Alt+Del, duplicate, edit, or close other tabs.
-- **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked. On macOS and Linux only you can read a new recording. A session's own recording folder must be on a local drive; network paths are refused.
+- **Session recording (SSH, Telnet, serial):** readable text files named after host and time, stored passwords masked. On macOS and Linux only you can read a new recording. A session's own recording folder must have a drive letter or local path; network paths (`\\server\share`) are refused. If somebody else set the folder in the shared vault, RAK asks once before it records there and uses the default folder until you agree.
 - **Windows 11 and Mac look:** RAK follows the system: Windows 11 surfaces and switches on Windows, and on macOS the real menu bar, a title bar with a toolbar and Mac shortcuts. Settings has an Appearance choice (System, Light or Dark) that is saved on this PC.
 - **Zoom:** Ctrl+mouse wheel or Ctrl +/−/0 in terminal tabs (⌘ on macOS).
 - **macOS:** Mac shortcuts with ⌘ (⌘L lock, ⌘T search, ⌘W close tab, ⌃Tab switch tab; in the terminal ⌘C/⌘V/⌘F, while Ctrl+C still goes to the server), Mac-style ⌘ in RDP/VNC (⌘C/V/X/A/Z/F act as Ctrl+…, ⌘ alone opens the Start menu), and a native app menu.

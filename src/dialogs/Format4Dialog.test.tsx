@@ -70,3 +70,11 @@ test("a save that also needs format 5 names RAK 1.6 and 1.5 colleagues", async (
   await user.click(screen.getByRole("button", { name: "Yes" }));
   expect(api.vaultFormat4Upgrade).toHaveBeenCalledWith(true);
 });
+
+test("an Enter meant for something else does not convert the vault", async () => {
+  useVault.setState({ saveProblem: "format4" });
+  render(<Format4Dialog />);
+  expect(screen.getByRole("button", { name: "Decide later" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(api.vaultFormat4Upgrade).not.toHaveBeenCalled();
+});

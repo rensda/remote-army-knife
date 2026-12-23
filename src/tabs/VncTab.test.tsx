@@ -245,7 +245,27 @@ test("fullscreen_command_toggles_fullscreen", async () => {
 test("tunnel_host_key_change_is_queued", async () => {
   await connected({ vncTunnel: "ssh-1" });
   emitTunnel({ type: "hostKeyChanged", host: "unraid", port: 22, oldFingerprint: "SHA256:old", newFingerprint: "SHA256:new" });
-  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({ type: "hostKeyChanged", host: "unraid" });
+  // The key is the tunnel's: "Trust" there is for its session.
+  expect(useSshPrompts.getState().forTab("t1")[0]).toMatchObject({ type: "hostKeyChanged", host: "unraid", tunnelSessionId: "ssh-1" });
+});
+
+test("tunnel_host_key_change_stays_open_when_the_connection_ends_with_it", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  emitTunnel({ type: "credentials", promptId: 1, kind: "password", prompts: [{ text: "", echo: false }], attempt: 1, canSave: false });
+  emitTunnel({ type: "hostKeyChanged", host: "unraid", port: 22, oldFingerprint: "SHA256:old", newFingerprint: "SHA256:new" });
+  emit({ type: "error", code: "ssh.host_key_changed" });
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(
+    useSshPrompts
+      .getState()
+      .forTab("t1")
+      .map((p) => p.type),
+  ).toContain("hostKeyChanged");
+  // Any other error ends the open questions.
+  emit({ type: "error", code: "vnc.disconnected" });
+  expect(useSshPrompts.getState().forTab("t1")).toEqual([]);
 });
 
 test("password_prompt_is_queued", async () => {

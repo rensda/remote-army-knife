@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { PaneActive } from "../lib/paneActive";
 import { useOpenModals } from "../stores/openModals";
 
@@ -26,8 +26,18 @@ export default function Modal({ title, children, onClose, width = 440 }: Props) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // Enter and Space count only for the element the press began on. The Enter that opened this
+  // dialog (quick connect, a menu, the form before it) goes on after the dialog has the focus, as
+  // the same press or repeated while the key is held: it must not press the focused button. A key
+  // held on a button presses it once.
+  const pressedOn = useRef<EventTarget | null>(null);
+  const ownPressOnly = (e: ReactKeyboardEvent) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.type === "keydown" && !e.repeat) pressedOn.current = e.target;
+    else if (e.target !== pressedOn.current || (e.repeat && e.target instanceof HTMLButtonElement)) e.preventDefault();
+  };
   return (
-    <div className="modal-backdrop">
+    <div className="modal-backdrop" onKeyDownCapture={ownPressOnly} onKeyPressCapture={ownPressOnly} onKeyUpCapture={ownPressOnly}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width }}>
         <h2 id={titleId}>{title}</h2>
         {children}

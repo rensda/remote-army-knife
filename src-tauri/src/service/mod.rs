@@ -18,7 +18,7 @@ use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
 use crate::settings::{
-    binding_scope, canonical_path, mark_key, path_of, AuditAckDto, Binding, Jump, PersonalSession, SecretSource, Settings,
+    binding_scope, canonical_path, mark_key, path_of, AuditAckDto, Binding, Jump, LogFolder, PersonalSession, SecretSource, Settings,
 };
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
@@ -170,11 +170,11 @@ fn open_for_reopen(path: &Path, password: &str, floor: Floor) -> Result<Unlocked
 }
 
 /// "Vertrauen" in the changed-key dialog, checked: the binding this PC would keep for the
-/// session, and what the core's own question shows.
+/// session (`None`: it has none for this target), and what the core's own question shows.
 struct KeyTrust {
     scope: String,
     session: Uuid,
-    binding: Binding,
+    binding: Option<Binding>,
     question: TrustKeyQuestion,
 }
 
@@ -189,6 +189,18 @@ pub struct TrustKeyQuestion {
     pub changed_by: String,
     /// The vault trusts the key (else it has none for this target).
     pub in_vault: bool,
+}
+
+/// What the core's own question about a session's recording folder names
+/// ([`VaultService::session_log_dir_question`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogDirQuestion {
+    pub session: Uuid,
+    pub name: String,
+    /// The folder as the vault names it.
+    pub dir: String,
+    /// The session's `modified_by`, `?` if unknown.
+    pub changed_by: String,
 }
 
 /// What [`VaultService::apply_refresh`] did.
@@ -275,6 +287,9 @@ pub struct VaultService {
     import_pending: Option<Box<ImportPending>>,
     /// The serial ports of this PC; replaced in tests so they do not depend on hardware.
     port_lister: fn() -> Vec<crate::serial::ports::PortInfo>,
+    /// A terminal the user approved as serial port, for the next connect only
+    /// ([`VaultService::serial_approve_port`]).
+    terminal_once: Option<String>,
 }
 
 /// Key of the virtual Favorites folder in the tree (never a vault id); see `SessionTree.tsx`.
@@ -457,8 +472,7 @@ fn local_log_dir(d: &str) -> Option<PathBuf> {
 /// also through macOS's data volume (`/System/Volumes/Data/net/..`). Case is ignored, as
 /// macOS ignores it by default. A volume the user mounted (`/Volumes/..`, `/mnt/..`) is
 /// not refused: they chose to connect it. `p` has no `..` (refused before).
-#[cfg(not(windows))]
-fn on_automount(p: &Path) -> bool {
+pub(crate) fn on_automount(p: &Path) -> bool {
     let names: Vec<String> = p
         .components()
         .filter_map(|c| match c {
@@ -471,6 +485,11 @@ fn on_automount(p: &Path) -> bool {
         all => all,
     };
     rest.first().is_some_and(|first| first == "net" || first == "network")
+}
+
+/// The recording folder the vault names for `s`, if one could go there ([`local_log_dir`]).
+fn own_log_dir(s: &Session) -> Option<&str> {
+    s.options.log_dir.as_deref().map(str::trim).filter(|d| local_log_dir(d).is_some())
 }
 
 /// The id of a Hyper-V VM: a GUID in its usual 36-character form (`Get-VM | Select-Object Name, Id`).
@@ -617,6 +636,7 @@ impl VaultService {
             bound_scope: None,
             import_pending: None,
             port_lister: crate::serial::ports::list_ports,
+            terminal_once: None,
         }
     }
 

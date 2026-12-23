@@ -75,7 +75,8 @@
       "not_connected": "Nicht verbunden.",
       "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
       "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen).",
-      "too_many": "Der Ordner hat zu viele Einträge zum Anzeigen (mehr als 100.000), oder der Server beendet die Auflistung nicht."
+      "too_many": "Der Ordner hat zu viele Einträge zum Anzeigen (mehr als 100.000), oder der Server beendet die Auflistung nicht.",
+      "tree_too_large": "Zu viele Dateien und Unterordner für einen Vorgang (mehr als 1.000.000), oder ihre Pfade sind zusammen zu lang. Nehmen Sie die Ordner oder ihre Unterordner einzeln."
     },
     "telnet": {
       "unreachable": "Der Server ist nicht erreichbar.",

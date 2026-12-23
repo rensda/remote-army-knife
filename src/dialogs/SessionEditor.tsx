@@ -104,8 +104,11 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   const [port, setPort] = useState("");
   /** The port as stored on this PC: only a change is written. */
   const [storedPort, setStoredPort] = useState("");
-  /** The session is saved but writing this PC's port failed: saving again only retries the port. */
-  const [savedId, setSavedId] = useState<string | null>(null);
+  /**
+   * The session is saved but this PC's port is not (failed or declined): saving again only
+   * retries the port, unless the form was changed since.
+   */
+  const [saved, setSaved] = useState<{ id: string; form: FormState } | null>(null);
 
   const loadCredentials = () =>
     api
@@ -176,6 +179,13 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
+  /** The port was not written: the editor stays open, and a further change builds on what was just saved. */
+  const keepOpen = async (id: string) => {
+    setSaved({ id, form });
+    const now = await api.sessionGet(id).catch(() => null);
+    if (now) setBaseModifiedMs(now.modifiedMs);
+  };
+
   const save = async (overwrite = false) => {
     if (saving) return;
     setChangedElsewhere(null);
@@ -190,17 +200,22 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     }
     setSaving(true);
     try {
-      // After a failed port write the session is already saved: saving it again would
-      // look like a change from elsewhere (its modifiedMs moved on).
+      // After a failed or declined port the session is already saved as it is here.
       const id =
-        savedId ?? (await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite })));
+        saved?.form === form
+          ? saved.id
+          : await useVault.getState().mutate(() => api.sessionSave({ ...toSessionInput(form), baseModifiedMs, overwrite }));
       // This PC's port goes to its settings, never into the vault, once the session exists.
       if (serial && port !== storedPort) {
         try {
-          await api.serialSetPort(id, port);
+          if (!(await api.serialSetPort(id, port))) {
+            // Declined in the core's question: another port can be picked here.
+            await keepOpen(id);
+            return;
+          }
         } catch (err) {
-          setSavedId(id);
           setError(err instanceof ApiError ? err.code : "unknown");
+          await keepOpen(id);
           return;
         }
       }

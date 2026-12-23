@@ -23,7 +23,7 @@ const screenState = vi.hoisted(() => ({
   feeds: [] as (() => void)[],
   wheel: null as ((e: WheelEvent) => boolean) | null,
   key: null as ((e: KeyboardEvent) => boolean) | null,
-  term: null as { options: Record<string, unknown> } | null,
+  term: null as { options: Record<string, unknown>; screen: HTMLElement } | null,
   selection: "",
   pasted: [] as string[],
   raw: [] as string[],
@@ -33,6 +33,8 @@ const screenState = vi.hoisted(() => ({
   /** The addon's hover callback: xterm calls it with the link's range before a click. */
   webLinksHover: null as
     ((e: MouseEvent, text: string, range: { start: { x: number; y: number }; end: { x: number; y: number } }) => void) | null,
+  /** xterm has drawn the whole screen. */
+  draw: () => {},
   lineFeed() {
     this.cursorY += 1;
     this.feeds.forEach((f) => f());
@@ -54,6 +56,8 @@ vi.mock("@xterm/xterm", () => ({
         const cell = (ch: string) => ({
           getChars: () => ch,
           getWidth: () => 1,
+          getFgColorMode: () => 0,
+          getBgColorMode: () => 0,
           isInvisible: () => 0,
           isInverse: () => 0,
           isBold: () => 0,
@@ -90,8 +94,14 @@ vi.mock("@xterm/xterm", () => ({
       onBufferChange: () => ({ dispose() {} }),
     };
     modes = { synchronizedOutputMode: false };
+    /** One element for good, like xterm's; what it shows is always up to date. */
+    screen = document.createElement("div");
     get element() {
-      return drawScreen(this as unknown as RealTerminal);
+      this.screen.replaceChildren(...drawScreen(this as unknown as RealTerminal).children);
+      return this.screen;
+    }
+    onRender(listener: (rows: { start: number; end: number }) => void) {
+      screenState.draw = () => listener({ start: 0, end: this.rows - 1 });
     }
     parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) };
     registerMarker() {
@@ -183,7 +193,7 @@ vi.mock("../api", async (orig) => {
       serialConnect: fn(),
       serialClose: fn(),
       serialInput: fn(),
-      serialSetPort: fn(),
+      serialSetPort: vi.fn(async () => true),
       serialSendBreak: fn(),
       serialSendPassword: fn(),
       serialListPorts: vi.fn(async () => [{ name: "/dev/cu.usbserial-1", label: "FTDI USB Serial" }]),
@@ -895,6 +905,18 @@ test("connect error serial.port_needed opens port dialog", async () => {
   expect(await screen.findByText("FTDI USB Serial")).toBeInTheDocument();
 });
 
+test("a saved port declined in the core's question opens the port dialog", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  vi.mocked(api.serialConnect).mockImplementationOnce(async (args) => {
+    const { onmessage } = args.events as unknown as { onmessage: (e: SshEvent) => void };
+    onmessage({ type: "connecting" });
+    onmessage({ type: "error", code: "serial.port_needed" });
+  });
+  openSerial();
+  expect(await screen.findByRole("dialog")).toHaveTextContent("Choose serial port");
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+});
+
 test("choosing a port saves it and connects", async () => {
   vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
   vi.mocked(api.serialConnect).mockRejectedValueOnce(new ApiError("serial.port_needed"));
@@ -1007,9 +1029,21 @@ test("an OSC 8 link always opens through the native question, a plain link at on
   osc8.activate(click, target, range);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
   // xterm hovers a link (with its range) before it can be clicked.
+  screenState.draw();
   screenState.webLinksHover!(click, target, range);
-  screenState.webLinks!(click, target);
+  const drawnAt = performance.now();
+  const clock = vi.spyOn(performance, "now");
+  const clickAfter = (ms: number) => {
+    clock.mockReturnValue(drawnAt + ms);
+    screenState.term!.screen.dispatchEvent(new MouseEvent("mousedown"));
+    screenState.webLinks!(click, target);
+  };
+  // The server has only just written it: the user may have aimed at what stood there before.
+  clickAfter(500);
+  expect(api.linkOpen).toHaveBeenLastCalledWith("terminal_osc8", target);
+  clickAfter(1500);
   expect(api.linkOpen).toHaveBeenLastCalledWith("terminal", target);
+  clock.mockRestore();
 });
 
 test("a plain link whose range is unknown asks first", async () => {

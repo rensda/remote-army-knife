@@ -261,3 +261,72 @@ async fn one_byte_segments_cannot_flood_the_ui() {
     conn.close();
     assert!(n <= remote_manager_lib::flow::MAX_MESSAGES, "{n} messages without acks");
 }
+
+/// A server that accepts and reads nothing until it is told to. It says how much it got then,
+/// and whether the connection was reset (`false`: closed as usual).
+fn lazy_server() -> (u16, std::sync::mpsc::Sender<()>, std::thread::JoinHandle<(usize, bool)>) {
+    use std::io::Read;
+    // A small receive buffer: what is in there counts as taken.
+    let l = tokio::net::TcpSocket::new_v4().unwrap();
+    l.set_recv_buffer_size(64 * 1024).unwrap();
+    l.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let l = l.listen(1).unwrap().into_std().unwrap();
+    l.set_nonblocking(false).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (go, wait) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.set_nonblocking(false).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        wait.recv().unwrap();
+        let (mut got, mut buf) = (0, vec![0; 64 * 1024]);
+        loop {
+            match s.read(&mut buf) {
+                Ok(0) => return (got, false),
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return (got, true),
+                Err(e) => panic!("the connection is still open after {got} bytes: {e}"),
+            }
+        }
+    });
+    (port, go, server)
+}
+
+/// The smaller input fits into the send buffer of the system, so no write of RAK waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_the_connection_to_a_server_that_does_not_read() {
+    for typed in [1024 * 1024, 32 * 1024 * 1024] {
+        let (port, go, server) = lazy_server();
+        let ui = Arc::new(TestUi::default());
+        let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+        conn.input(vec![b'x'; typed]);
+        // This server has not offered to echo, so RAK does. Its echo of this one says that the
+        // input before is queued.
+        conn.input(vec![b'x']);
+        until("input queued", || ui.output.lock().unwrap().len() > typed).await;
+        let start = std::time::Instant::now();
+        conn.close();
+        until("closed", || ui.closed.lock().unwrap().is_some()).await;
+        assert!(start.elapsed() < Duration::from_secs(1), "the tab hears of it at once");
+        // Longer than the grace period for input typed before.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        go.send(()).unwrap();
+        let (got, _) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
+        assert!(got < typed / 2, "{got} of {typed} bytes were still sent after the tab was closed");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_typed_right_before_closing_still_arrives() {
+    let (port, go, server) = lazy_server();
+    let ui = Arc::new(TestUi::default());
+    let conn = connect(params(port, Charset::Utf8), ui.clone()).await.unwrap();
+    conn.input(vec![b'x'; 10_000]);
+    conn.close();
+    // Not at once, but within the grace period.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    go.send(()).unwrap();
+    let (got, reset) = tokio::task::spawn_blocking(|| server.join().unwrap()).await.unwrap();
+    assert!(got > 10_000, "{got} bytes: option offers and the input");
+    assert!(!reset, "a server that reads sees an ordinary end");
+}
