@@ -4,26 +4,28 @@ use super::*;
 
 /// [`audit::verify`] of `log` against this PC's chain `mark`, except for a break the user
 /// already acknowledged: the file keeps a broken chain for good (it is never repaired), so
-/// a break counts as seen when the log holds a `CheckAcknowledged` entry for exactly that
-/// break, after it and at or before the mark (which the acknowledgement moved past it), and
-/// the history before the break is still the one acknowledged ([`break_acknowledged`]).
+/// a break counts as seen when `acks`, what the user acknowledged on this PC, holds exactly
+/// that break ([`break_acknowledged`]). A `CheckAcknowledged` entry in the log does not count:
+/// it is a record for the team, and anybody with the master password can write one.
 /// The chain after such a break is still checked, as is the mark.
-fn audit_status(log: &[AuditEntry], mark: Option<&ChainMark>) -> ChainStatus {
-    audit_check(log, mark).0
+fn audit_status(log: &[AuditEntry], mark: Option<&ChainMark>, acks: &[AuditAckDto]) -> ChainStatus {
+    audit_check(log, mark, acks).0
 }
 
 /// [`audit_status`] and, for a break, its position in `log`. Breaks are followed by
 /// position, each strictly after the one before, so a crafted log (a repeated or falling
-/// `seq`, forged acknowledgements) ends after at most `log.len()` rounds.
-fn audit_check(log: &[AuditEntry], mark: Option<&ChainMark>) -> (ChainStatus, Option<usize>) {
-    let status = audit::verify(log, mark);
-    let ChainStatus::Broken { .. } = status else { return (status, None) };
-    let Some(mut pos) = audit::first_break(log) else { return (status, None) };
+/// `seq`) ends after at most `log.len()` rounds.
+fn audit_check(log: &[AuditEntry], mark: Option<&ChainMark>, acks: &[AuditAckDto]) -> (ChainStatus, Option<usize>) {
     let broken = |pos: usize| (ChainStatus::Broken { at_seq: log[pos].seq }, Some(pos));
-    let Some(m) = mark else { return broken(pos) };
-    let acks = Acknowledgements::of(log);
+    let first = audit::first_break(log);
+    let Some(m) = mark else { return first.map_or((ChainStatus::Ok, None), broken) };
+    // A log that starts after a prune RAK cannot have made is broken at its first entry, so that
+    // it can be acknowledged like any other break.
+    let forged_prune = log.first().is_some_and(|e| e.seq > 1) && !long_enough_for_a_prune(log);
+    let first = if forged_prune { Some(0) } else { first };
+    let Some(mut pos) = first else { return (audit::verify(log, mark), None) };
     for _ in 0..log.len() {
-        if !break_acknowledged(log, &acks, pos, m.seq) {
+        if !break_acknowledged(log, acks, pos) {
             break;
         }
         match status_after(log, pos, m) {
@@ -35,6 +37,18 @@ fn audit_check(log: &[AuditEntry], mark: Option<&ChainMark>) -> (ChainStatus, Op
     broken(pos)
 }
 
+/// RAK never prunes a log below this many entries: a `Pruned` entry in a shorter one is forged.
+fn long_enough_for_a_prune(log: &[AuditEntry]) -> bool {
+    log.len() >= audit::MIN_ENTRIES as usize
+}
+
+/// The anchors of the logged prunes that removed the entries before the first one, if RAK can
+/// have made them.
+fn anchors_of_first(log: &[AuditEntry]) -> impl Iterator<Item = [u8; 32]> + '_ {
+    let first = log.first().filter(|_| long_enough_for_a_prune(log)).map(|e| e.seq);
+    audit::prune_anchors(log).filter(move |(seq, _)| first.is_some() && seq.checked_add(1) == first).map(|(_, hash)| hash)
+}
+
 /// What an acknowledgement of a break at `pos` records as the history before it: the stored
 /// hash (hex) of the entry right before; for the first entry the anchor of a logged prune it
 /// links to (the entries before it were pruned, the anchor pins them). `None` otherwise.
@@ -43,54 +57,34 @@ fn hash_before(log: &[AuditEntry], pos: usize) -> Option<String> {
         Some(i) => log.get(i).map(|e| audit::hex(&e.hash)),
         None => {
             let first = log.first()?;
-            audit::prune_anchors(log)
-                .filter(|(seq, hash)| seq.checked_add(1) == Some(first.seq) && *hash == first.prev)
-                .last()
-                .map(|(_, hash)| audit::hex(&hash))
+            anchors_of_first(log).filter(|hash| *hash == first.prev).last().map(|hash| audit::hex(&hash))
         }
     }
 }
 
-/// The `CheckAcknowledged` entries of a log that acknowledge a break: per `found_seq`, their
-/// position, own `seq` and `before_hash`. Read once per check.
-struct Acknowledgements(HashMap<u64, Vec<(usize, u64, Option<String>)>>);
-
-impl Acknowledgements {
-    fn of(log: &[AuditEntry]) -> Self {
-        let mut map: HashMap<u64, Vec<(usize, u64, Option<String>)>> = HashMap::new();
-        let value = |e: &AuditEntry, name: &str| e.fields.iter().find(|f| f.field == name).and_then(|f| f.new.clone());
-        for (i, e) in log.iter().enumerate() {
-            if e.action != AuditAction::CheckAcknowledged || value(e, "found").as_deref() != Some("broken") {
-                continue;
-            }
-            let Some(found) = value(e, "found_seq").and_then(|v| v.parse::<u64>().ok()) else { continue };
-            map.entry(found).or_default().push((i, e.seq, value(e, "before_hash")));
-        }
-        Acknowledgements(map)
-    }
+/// The break at position `pos` of `log` as this PC remembers that the user acknowledged it.
+fn acknowledgement(log: &[AuditEntry], pos: usize) -> Option<AuditAckDto> {
+    let e = log.get(pos)?;
+    Some(AuditAckDto { seq: e.seq, before_hash: hash_before(log, pos), entry_hash: audit::hex(&audit::entry_hash(e)) })
 }
 
-/// Whether `log` holds a `CheckAcknowledged` entry for the break at position `pos`, after
-/// it and at or before `mark_seq`, made while the entries before the break were the ones
-/// there now: its `before_hash` is the stored hash of the entry right before the break (the
-/// chain up to it was found intact, so that hash covers all of them). For a break at the
-/// first entry it is the anchor of a logged prune the break follows (`anchor_seq` is one
-/// below it: the entries before were pruned since), or none when the break was the first
-/// entry of the log already. A history rewritten before an acknowledged break is reported again.
-fn break_acknowledged(log: &[AuditEntry], acks: &Acknowledgements, pos: usize, mark_seq: u64) -> bool {
+/// Whether `acks` hold the break at position `pos` as it is now: the same entry with the same
+/// content (the hash it stores is pinned by the entry after it), made while the entries before
+/// the break were the ones there now. For that its `before_hash` is the stored hash of the
+/// entry right before the break (the chain up to it was found intact, so that hash covers all
+/// of them). For a break at the first entry it is the anchor of a logged prune the break
+/// follows (`anchor_seq` is one below it: the entries before were pruned since), or none when
+/// the break was the first entry of the log already. An acknowledged entry rewritten again, or
+/// a history rewritten before it, is reported again.
+fn break_acknowledged(log: &[AuditEntry], acks: &[AuditAckDto], pos: usize) -> bool {
     let Some(at) = log.get(pos) else { return false };
-    let Some(candidates) = acks.0.get(&at.seq) else { return false };
+    let entry_hash = audit::hex(&audit::entry_hash(at));
     let before = pos.checked_sub(1).map(|i| audit::hex(&log[i].hash));
-    let anchors: Vec<String> = if pos == 0 {
-        audit::prune_anchors(log).filter(|(seq, _)| seq.checked_add(1) == Some(at.seq)).map(|(_, hash)| audit::hex(&hash)).collect()
-    } else {
-        Vec::new()
-    };
-    candidates.iter().any(|(i, seq, before_hash)| {
-        *i > pos
-            && *seq > at.seq
-            && *seq <= mark_seq
-            && (*before_hash == before || before_hash.as_ref().is_some_and(|h| anchors.contains(h)))
+    let anchors: Vec<String> = if pos == 0 { anchors_of_first(log).map(|hash| audit::hex(&hash)).collect() } else { Vec::new() };
+    acks.iter().any(|a| {
+        a.seq == at.seq
+            && a.entry_hash == entry_hash
+            && (a.before_hash == before || a.before_hash.as_ref().is_some_and(|h| anchors.contains(h)))
     })
 }
 
@@ -127,6 +121,12 @@ impl VaultService {
         self.settings.audit_mark_for_path(self.mark_path.as_deref()?)
     }
 
+    /// The breaks of the open vault file's log the user acknowledged on this PC.
+    fn audit_acks(&self) -> &[AuditAckDto] {
+        let acks = self.mark_path.as_ref().and_then(|p| self.settings.audit_acks.get(p));
+        acks.map_or(&[], Vec::as_slice)
+    }
+
     /// Plan 13 (spec 9.4): check the audit log of the file as last read or written against
     /// this PC's chain mark. In order: the mark moves to the newest entry (the settings are
     /// written when it changed) and a warning ends. Otherwise `audit_warning` is set and the
@@ -136,11 +136,12 @@ impl VaultService {
         let Some(key) = self.audit_key() else { return };
         let Some(v) = self.vault.as_ref() else { return };
         let log = &v.base().audit;
-        let status = audit_status(log, self.audit_mark().as_ref());
-        let tip = log.last().map(ChainMark::of);
+        let status = audit_status(log, self.audit_mark().as_ref(), self.audit_acks());
+        let ends = log.first().map(|e| e.seq).zip(log.last().map(ChainMark::of));
         self.audit_warning = AuditWarningDto::of(status);
-        if let (ChainStatus::Ok, Some(tip)) = (status, tip) {
-            if self.settings.set_audit_mark(key, tip) {
+        if let (ChainStatus::Ok, Some((first_seq, tip))) = (status, ends) {
+            let pruned = self.settings.drop_pruned_audit_acks(path_of(&key), first_seq);
+            if self.settings.set_audit_mark(key, tip) || pruned {
                 let _ = self.settings.save(&self.data_dir);
             }
         }
@@ -148,8 +149,9 @@ impl VaultService {
 
     /// "Hinweis gesehen" after a failed audit check (the command asked natively first): a
     /// `CheckAcknowledged` entry with the remembered mark and the finding is written, and only
-    /// then the mark moves to the new newest entry. Should the save fail, the entry is taken
-    /// back and the mark stays. Without a warning: `input.invalid`.
+    /// then the mark moves to the new newest entry; a break is remembered as it is now
+    /// ([`Settings::audit_acks`]). Should the save fail, the entry is taken back and nothing
+    /// else changes. Without a warning: `input.invalid`.
     pub fn audit_acknowledge(&mut self) -> Res<()> {
         self.vault()?;
         let found = self.audit_warning.clone().ok_or_else(CommandError::invalid)?;
@@ -161,12 +163,14 @@ impl VaultService {
             audit::plain("found", None, Some(found.kind.clone())),
             audit::plain("found_seq", None, Some(found.seq.to_string())),
         ];
-        // A break: pin the history before it ([`break_acknowledged`]), at the very break the
-        // warning reports (by position: a crafted log may repeat its `seq`).
+        // A break: pin the entry and the history before it ([`break_acknowledged`]), at the very
+        // break the warning reports (by position: a crafted log may repeat its `seq`).
+        let mut ack = None;
         if found.kind == "broken" {
             let log = &self.vault()?.base().audit;
-            if let (ChainStatus::Broken { .. }, Some(pos)) = audit_check(log, self.audit_mark().as_ref()) {
-                if let Some(h) = hash_before(log, pos) {
+            if let (ChainStatus::Broken { .. }, Some(pos)) = audit_check(log, self.audit_mark().as_ref(), self.audit_acks()) {
+                ack = acknowledgement(log, pos);
+                if let Some(h) = ack.as_ref().and_then(|a| a.before_hash.clone()) {
                     fields.push(audit::plain("before_hash", None, Some(h)));
                 }
             }
@@ -190,6 +194,9 @@ impl VaultService {
             return Err(e);
         }
         let key = self.audit_key().ok_or_else(CommandError::invalid)?;
+        if let Some(ack) = ack {
+            self.settings.add_audit_ack(path_of(&key), ack);
+        }
         if let Some(tip) = self.vault()?.base().audit.last().map(ChainMark::of) {
             self.settings.set_audit_mark(key, tip);
             let _ = self.settings.save(&self.data_dir);
@@ -493,6 +500,68 @@ mod tests {
         assert_eq!(warning(&f), Some(("broken".into(), 3)), "a rewritten prefix is reported again");
     }
 
+    #[test]
+    fn a_planted_acknowledgement_hides_no_later_rewrite() {
+        let mut f = team();
+        for name in ["web", "db", "mail"] {
+            f.svc.session_save(ssh(name)).unwrap();
+        }
+        // A correctly chained "check acknowledged" entry for a break at 2 that does not exist: it
+        // is taken over like any new entry, and the mark passes it.
+        tamper(&mut f, |log| {
+            let fields = vec![
+                audit::plain("found", None, Some("broken".into())),
+                audit::plain("found_seq", None, Some("2".into())),
+                audit::plain("before_hash", None, Some(audit::hex(&log[0].hash))),
+            ];
+            let planted = PendingEntry {
+                action: AuditAction::CheckAcknowledged,
+                kind: AuditKind::Vault,
+                record: None,
+                name: String::new(),
+                fields,
+                note: None,
+            };
+            audit::chain(log, vec![planted], "mallory@pc9", 1);
+        });
+        assert_eq!(warning(&f), None);
+        assert_eq!(audit_mark(&f), Some(tip(&f)));
+        tamper(&mut f, |log| {
+            log[1].who = "innocent@pc".into();
+            log[1].name = "forged".into();
+        });
+        assert_eq!(warning(&f), Some(("broken".into(), 2)));
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), Some(("broken".into(), 2)), "also at the next open");
+    }
+
+    #[test]
+    fn an_acknowledged_entry_rewritten_again_is_reported_again() {
+        let mut f = team();
+        for name in ["web", "db", "mail"] {
+            f.svc.session_save(ssh(name)).unwrap();
+        }
+        for name in ["anders", "noch anders", "anders"] {
+            tamper(&mut f, |log| log[1].name = name.into());
+            assert_eq!(warning(&f), Some(("broken".into(), 2)), "{name}");
+            f.svc.audit_acknowledge().unwrap();
+            assert_eq!(warning(&f), None, "{name}");
+        }
+        // Kept in the settings file, and the UI cannot change it.
+        let acks = f.svc.settings.audit_acks.clone();
+        assert_eq!(acks.values().map(Vec::len).collect::<Vec<_>>(), [1]);
+        assert_eq!(Settings::load(&f.data_dir).audit_acks, acks);
+        f.svc.settings_set(Settings { audit_acks: Default::default(), ..f.svc.settings_get() }).unwrap();
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None, "seen: no warning at the next open");
+        // It goes with the marks.
+        f.svc.vault_lock();
+        f.svc.vault_forget_mark(&f.path()).unwrap();
+        assert!(f.svc.settings.audit_acks.is_empty());
+    }
+
     /// An entry with the given values, its hash computed (a crafted, "valid" entry).
     fn crafted(seq: u64, prev: [u8; 32], action: AuditAction, fields: Vec<(&str, &str)>) -> AuditEntry {
         let mut e = AuditEntry {
@@ -512,11 +581,13 @@ mod tests {
         e
     }
 
-    /// `audit_status` on another thread: it must come back within a few seconds.
-    fn status_in_time(log: Vec<AuditEntry>, mark: ChainMark) -> ChainStatus {
+    /// `audit_status` on another thread, with every break at `acked` acknowledged on this PC: it
+    /// must come back within a few seconds.
+    fn status_in_time(log: Vec<AuditEntry>, mark: ChainMark, acked: std::ops::Range<usize>) -> ChainStatus {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(audit_status(&log, Some(&mark)));
+            let acks: Vec<AuditAckDto> = acked.filter_map(|pos| acknowledgement(&log, pos)).collect();
+            let _ = tx.send(audit_status(&log, Some(&mark), &acks));
         });
         rx.recv_timeout(Duration::from_secs(20)).expect("audit_status did not terminate")
     }
@@ -532,8 +603,8 @@ mod tests {
 
     #[test]
     fn crafted_duplicate_seq_after_an_acknowledged_break_terminates() {
-        // seq 1 sound, seq 2 broken, seq 3 a forged acknowledgement of the break at 2,
-        // then a second entry with seq 2 linked to it: the check used to loop forever.
+        // seq 1 sound, seq 2 broken and acknowledged, seq 3 the entry about that, then a
+        // second entry with seq 2 linked to it: the check used to loop forever.
         let e1 = crafted(1, [0; 32], AuditAction::Changed, vec![]);
         let mut e2 = crafted(2, e1.hash, AuditAction::Changed, vec![]);
         e2.name = "broken".into();
@@ -541,11 +612,11 @@ mod tests {
         let e4 = crafted(2, e3.hash, AuditAction::Changed, vec![]);
         let log = vec![e1, e2, e3.clone(), e4];
         let mark = ChainMark::of(&e3);
-        assert_eq!(status_in_time(log.clone(), mark), ChainStatus::Broken { at_seq: 2 });
+        assert_eq!(status_in_time(log.clone(), mark, 1..2), ChainStatus::Broken { at_seq: 2 });
         let high = ChainMark { seq: 99, ..mark };
-        assert!(matches!(status_in_time(log, high), ChainStatus::Broken { .. }));
+        assert!(matches!(status_in_time(log, high, 1..2), ChainStatus::Broken { .. }));
 
-        // A long run of such duplicates, each "acknowledged" by the entry before it.
+        // A long run of such duplicates, all but the last acknowledged.
         let first = crafted(1, [0; 32], AuditAction::Changed, vec![]);
         let mut broken = crafted(2, first.hash, AuditAction::Changed, vec![]);
         broken.name = "broken".into();
@@ -557,7 +628,8 @@ mod tests {
             log.push(e);
         }
         let mark = ChainMark { seq: u64::MAX, hash: [0; 32], at_ms: 0 };
-        assert!(matches!(status_in_time(log, mark), ChainStatus::Broken { .. }));
+        let acked = 0..log.len() - 1;
+        assert!(matches!(status_in_time(log, mark, acked), ChainStatus::Broken { .. }));
     }
 
     #[test]
@@ -590,7 +662,8 @@ mod tests {
         };
         audit::chain(&mut log, vec![ack], "alice", 2_000);
         let mark = ChainMark::of(log.last().unwrap());
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        let acks = [acknowledgement(&log, 99).unwrap()];
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok);
         assert_eq!(hash_before(&log, 99), Some(before.clone()));
 
         // Entries 1..=99 pruned: the break is now the first entry.
@@ -609,19 +682,23 @@ mod tests {
         };
         audit::chain(&mut log, vec![pruned], "alice", 3_000);
         assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 100 });
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok, "still acknowledged");
         assert_eq!(hash_before(&log, 0), Some(before), "a new acknowledgement pins the anchor");
-        // An acknowledgement pinned to another history is not.
+        // An acknowledgement pinned to another history or another content is not, nor is the
+        // entry in the log alone.
         let other = ChainMark::of(log.last().unwrap());
-        let mut forged = log.clone();
-        let i = forged.iter().position(|e| e.action == AuditAction::CheckAcknowledged).unwrap();
-        forged[i].fields[2].new = Some("00".repeat(32));
-        assert!(matches!(audit_status(&forged, Some(&other)), ChainStatus::Broken { .. }));
+        let [ack] = acks;
+        let history = AuditAckDto { before_hash: Some("00".repeat(32)), ..ack.clone() };
+        let content = AuditAckDto { entry_hash: "00".repeat(32), ..ack };
+        for acks in [vec![history], vec![content], vec![]] {
+            assert!(matches!(audit_status(&log, Some(&other), &acks), ChainStatus::Broken { .. }), "{acks:?}");
+        }
     }
 
-    /// A log of 12 entries with a break at seq 5 that is acknowledged, then the entries 1..=`cut`
-    /// removed. Returns the log (the break first when `cut` is 4), the mark and the removed entries.
-    fn acknowledged_break_log(cut: usize) -> (Vec<AuditEntry>, ChainMark, Vec<AuditEntry>) {
+    /// A log of `len` entries with a break at seq 5 that is acknowledged, then the entries 1..=`cut`
+    /// removed. Returns the log (the break first when `cut` is 4), the mark, the acknowledgement
+    /// this PC keeps and the removed entries.
+    fn acknowledged_break_log(len: usize, cut: usize) -> (Vec<AuditEntry>, ChainMark, [AuditAckDto; 1], Vec<AuditEntry>) {
         let pend = |i: usize| PendingEntry {
             action: AuditAction::Changed,
             kind: AuditKind::Session,
@@ -631,7 +708,7 @@ mod tests {
             note: None,
         };
         let mut log = Vec::new();
-        audit::chain(&mut log, (0..12).map(pend).collect(), "alice", 1_000);
+        audit::chain(&mut log, (0..len).map(pend).collect(), "alice", 1_000);
         log[4].name = "anders".into(); // seq 5 broken
         let ack = PendingEntry {
             action: AuditAction::CheckAcknowledged,
@@ -647,9 +724,10 @@ mod tests {
         };
         audit::chain(&mut log, vec![ack], "alice", 2_000);
         let mark = ChainMark::of(log.last().unwrap());
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        let acks = [acknowledgement(&log, 4).unwrap()];
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok);
         let removed: Vec<AuditEntry> = log.drain(..cut).collect();
-        (log, mark, removed)
+        (log, mark, acks, removed)
     }
 
     fn pruned_entry(anchor_seq: u64, anchor_hash: &str) -> PendingEntry {
@@ -669,23 +747,91 @@ mod tests {
     #[test]
     fn acknowledgement_survives_pruning_of_the_entry_before_the_break() {
         // Break at seq 5; pruning removes 1..=4, so seq 4 (k-1) is the anchor of a Pruned entry.
-        let (mut log, mark, removed) = acknowledged_break_log(4);
+        let (mut log, mark, acks, removed) = acknowledged_break_log(1_100, 4);
         let last = removed.last().unwrap();
         assert_eq!(last.seq, 4);
         audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
         assert_eq!(audit::verify(&log, None), ChainStatus::Broken { at_seq: 5 });
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok, "still acknowledged");
+    }
+
+    #[test]
+    fn a_forged_prune_below_the_minimum_is_detected_around_an_acknowledged_break() {
+        // RAK never prunes below 1,000 entries. Entries 1..=4 (up to the break) or 1..=2 are
+        // deleted, and a Pruned entry with the right anchor is put at the end.
+        for (cut, status) in [(4, ChainStatus::Broken { at_seq: 5 }), (2, ChainStatus::Broken { at_seq: 3 })] {
+            let (mut log, mark, acks, removed) = acknowledged_break_log(12, cut);
+            let last = removed.last().unwrap();
+            audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "mallory", 3_000);
+            assert_eq!(audit_status(&log, Some(&mark), &acks), status, "cut {cut}");
+        }
+        // The same with enough entries left is what a prune of RAK looks like.
+        let (mut log, mark, acks, removed) = acknowledged_break_log(1_100, 2);
+        let last = removed.last().unwrap();
+        audit::chain(&mut log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "alice", 3_000);
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok);
+    }
+
+    #[test]
+    fn a_forged_prune_up_to_an_acknowledged_break_can_be_acknowledged() {
+        let mut f = team();
+        for name in ["web", "db", "mail", "dns"] {
+            f.svc.session_save(ssh(name)).unwrap();
+        }
+        tamper(&mut f, |log| log[3].name = "anders".into());
+        f.svc.audit_acknowledge().unwrap();
+        assert_eq!(warning(&f), None);
+        tamper(&mut f, |log| {
+            let last = log.drain(..3).next_back().unwrap();
+            audit::chain(log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "mallory@pc9", 1);
+        });
+        assert_eq!(warning(&f), Some(("broken".into(), 4)));
+        f.svc.audit_acknowledge().unwrap();
+        assert_eq!(warning(&f), None, "seen");
+        f.svc.vault_lock();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(warning(&f), None, "also at the next open");
+    }
+
+    #[test]
+    fn a_forged_prune_before_or_without_a_break_can_be_acknowledged() {
+        for broken in [false, true] {
+            let mut f = team();
+            for name in ["web", "db", "mail", "dns"] {
+                f.svc.session_save(ssh(name)).unwrap();
+            }
+            if broken {
+                tamper(&mut f, |log| log[3].name = "anders".into());
+                f.svc.audit_acknowledge().unwrap();
+            }
+            tamper(&mut f, |log| {
+                let last = log.drain(..2).next_back().unwrap();
+                audit::chain(log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "mallory@pc9", 1);
+            });
+            assert_eq!(warning(&f), Some(("broken".into(), 3)), "broken={broken}");
+            f.svc.audit_acknowledge().unwrap();
+            assert_eq!(warning(&f), None, "broken={broken}: seen");
+            f.svc.vault_lock();
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            assert_eq!(warning(&f), None, "broken={broken}: also at the next open");
+            // The next one is reported again.
+            tamper(&mut f, |log| {
+                let last = log.drain(..1).next_back().unwrap();
+                audit::chain(log, vec![pruned_entry(last.seq, &audit::hex(&last.hash))], "mallory@pc9", 1);
+            });
+            assert_eq!(warning(&f), Some(("broken".into(), 4)), "broken={broken}");
+        }
     }
 
     #[test]
     fn prefix_deletion_after_acknowledge_is_still_detected() {
         // The entries before the break are removed without a Pruned entry: reported again.
-        let (log, mark, _) = acknowledged_break_log(4);
-        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+        let (log, mark, acks, _) = acknowledged_break_log(1_100, 4);
+        assert!(matches!(audit_status(&log, Some(&mark), &acks), ChainStatus::Broken { at_seq: 5 }));
         // A Pruned entry that names another history does not help.
-        let (mut log, mark, removed) = acknowledged_break_log(4);
+        let (mut log, mark, acks, removed) = acknowledged_break_log(1_100, 4);
         audit::chain(&mut log, vec![pruned_entry(removed.last().unwrap().seq, &"00".repeat(32))], "alice", 3_000);
-        assert!(matches!(audit_status(&log, Some(&mark)), ChainStatus::Broken { at_seq: 5 }));
+        assert!(matches!(audit_status(&log, Some(&mark), &acks), ChainStatus::Broken { at_seq: 5 }));
     }
 
     #[test]
@@ -718,13 +864,14 @@ mod tests {
         };
         audit::chain(&mut log, vec![ack], "alice", 2_000);
         let mark = ChainMark::of(log.last().unwrap());
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok);
+        let acks = [acknowledgement(&log, 101).unwrap()];
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok);
         // RAK's own prune removes seq 1..=101, so the break is at the first entry.
         let policy = audit::AuditPolicy { max_entries: 1_000, ..audit::AuditPolicy::default() };
         let pruned = audit::prune(&mut log, &policy, 3_000).expect("pruned");
         assert_eq!(log[0].seq, 102);
         audit::chain(&mut log, vec![pruned], "alice", 3_000);
-        assert_eq!(audit_status(&log, Some(&mark)), ChainStatus::Ok, "still acknowledged");
+        assert_eq!(audit_status(&log, Some(&mark), &acks), ChainStatus::Ok, "still acknowledged");
     }
 
     #[test]
@@ -746,7 +893,7 @@ mod tests {
             ChainMark { seq: 0, hash: [0; 32], at_ms: i64::MIN },
             ChainMark { seq: u64::MAX, hash: [9; 32], at_ms: i64::MAX },
         ] {
-            assert!(!matches!(status_in_time(log.clone(), mark), ChainStatus::Ok));
+            assert!(!matches!(status_in_time(log.clone(), mark, 0..log.len()), ChainStatus::Ok));
         }
     }
 }

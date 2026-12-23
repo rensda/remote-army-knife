@@ -96,6 +96,7 @@
       "not_connected": "The tab is not connected.",
       "disconnected": "The remote session was disconnected.",
       "account_restricted": "The account is locked, disabled or its password has expired.",
+      "credssp_outdated": "The server uses an outdated, insecure version of the sign-in protocol CredSSP (CVE-2018-0886). For security reasons RAK does not sign in to it. The server needs an update (Windows: March 2018 or later).",
       "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.\nRun on the host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Login failed: wrong user name or password. The account must also be a member of the Hyper-V Administrators group on the host."
     },
@@ -789,7 +790,7 @@
     "kind_Credential": "Credential",
     "kind_KnownHost": "Known host",
     "kind_Vault": "Vault",
-    "warning_broken": "The change log was altered: entry {{seq}} does not match its checksum or the entry before it.",
+    "warning_broken": "The change log was altered: entry {{seq}} does not match its checksum or the entry before it, or the entries before it were deleted.",
     "warning_markMissing": "The change log was shortened or rewritten: entry {{seq}}, which this computer has already seen, is missing or different.",
     "acknowledge": "Warning seen",
     "acknowledge_each": "Every computer acknowledges a warning itself.",

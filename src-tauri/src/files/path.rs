@@ -30,9 +30,10 @@ pub fn valid_remote_name(name: &str) -> bool {
 }
 
 /// Windows device names (any case, with or without extension): CON, PRN, AUX, NUL,
-/// CONIN$, CONOUT$, COM1–9, LPT1–9 and COM/LPT with superscript ¹ ² ³.
+/// CONIN$, CONOUT$, COM1–9, LPT1–9 and COM/LPT with superscript ¹ ² ³. Windows before 11
+/// drops spaces before the extension as well: `COM3 .txt` is the port, too.
 fn is_reserved_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
         return true;
     }
@@ -88,6 +89,10 @@ pub fn sanitize_local_name(name: &str) -> Option<String> {
         let (stem, ext) = split_ext(&out);
         let ext = if ext.len() < 32 { ext } else { "" };
         out = format!("{}{ext}", truncate_bytes(stem, MAX_NAME_BYTES - ext.len()));
+        if is_reserved_device(&out) {
+            // Only spaces are left of what followed `CON`.
+            out.replace_range(..1, "_");
+        }
     }
     Some(out)
 }
@@ -164,6 +169,11 @@ mod tests {
         assert_eq!(sanitize_local_name("CONIN$").as_deref(), Some("_CONIN$"));
         assert_eq!(sanitize_local_name("conout$.log").as_deref(), Some("_conout$.log"));
         assert_eq!(sanitize_local_name("COM⁴").as_deref(), Some("COM⁴"));
+        // Before Windows 11 the spaces before the extension do not count either
+        assert_eq!(sanitize_local_name("COM3 .txt").as_deref(), Some("_COM3 .txt"));
+        assert_eq!(sanitize_local_name("NUL .txt").as_deref(), Some("_NUL .txt"));
+        assert_eq!(sanitize_local_name("con  .a.b").as_deref(), Some("_con  .a.b"));
+        assert_eq!(sanitize_local_name("COM3 x.txt").as_deref(), Some("COM3 x.txt"));
         assert_eq!(sanitize_local_name("console").as_deref(), Some("console"));
         assert_eq!(sanitize_local_name("com10").as_deref(), Some("com10"));
         assert_eq!(sanitize_local_name("name. . ").as_deref(), Some("name"));
@@ -174,6 +184,9 @@ mod tests {
         let long = sanitize_local_name(&format!("{}.txt", "é".repeat(200))).unwrap();
         assert!(long.len() <= 255);
         assert!(long.ends_with(".txt"));
+        // Cutting a long name must not make a device name of it
+        let long = sanitize_local_name(&format!("NUL{}x.txt", " ".repeat(300))).unwrap();
+        assert!(long.len() <= 255 && long.starts_with('_') && long.ends_with(".txt"), "{long:?}");
     }
 
     #[test]

@@ -26,7 +26,20 @@ impl Framebuffer {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.width = width;
         self.height = height;
-        self.rgba = [0u8, 0, 0, 255].repeat(usize::from(width) * usize::from(height));
+        let len = usize::from(width) * usize::from(height) * 4;
+        self.rgba.clear();
+        // The same memory again, unless it is too small or far too large. Then the old picture
+        // goes first: together they could take half a gigabyte.
+        if !(len..=2 * len).contains(&self.rgba.capacity()) {
+            self.rgba = Vec::new();
+        }
+        self.rgba.reserve_exact(len);
+        while self.rgba.len() < len {
+            match self.rgba.len() {
+                0 => self.rgba.extend_from_slice(&[0, 0, 0, 255]),
+                n => self.rgba.extend_from_within(..n.min(len - n)),
+            }
+        }
     }
 
     fn put(&mut self, x: usize, y: usize, px: [u8; 4]) {
@@ -41,14 +54,13 @@ pub fn copy_rect(fb: &mut Framebuffer, r: &RectHeader, src_x: u16, src_y: u16) -
     check_rect(&RectHeader { x: src_x, y: src_y, ..*r }, fb.width, fb.height)?;
     let stride = usize::from(fb.width) * 4;
     let row = usize::from(r.w) * 4;
-    let mut src = Vec::with_capacity(row * usize::from(r.h));
-    for dy in 0..usize::from(r.h) {
-        let s = (usize::from(src_y) + dy) * stride + usize::from(src_x) * 4;
-        src.extend_from_slice(&fb.rgba[s..s + row]);
-    }
-    for dy in 0..usize::from(r.h) {
-        let d = (usize::from(r.y) + dy) * stride + usize::from(r.x) * 4;
-        fb.rgba[d..d + row].copy_from_slice(&src[dy * row..(dy + 1) * row]);
+    let (h, down) = (usize::from(r.h), r.y > src_y);
+    for i in 0..h {
+        // Downwards the last row goes first: a row must be read before it is overwritten.
+        let dy = if down { h - 1 - i } else { i };
+        let at = |x: u16, y: u16| (usize::from(y) + dy) * stride + usize::from(x) * 4;
+        let src = at(src_x, src_y);
+        fb.rgba.copy_within(src..src + row, at(r.x, r.y));
     }
     Ok(())
 }
@@ -307,6 +319,22 @@ mod tests {
         assert_eq!(reds, vec![1, 1, 2, 3]);
     }
 
+    /// Every way two 3×3 areas can overlap in a 6×6 picture, against a copy through a second one.
+    #[test]
+    fn copy_rect_overlapping_in_any_direction_moves_correctly() {
+        for i in 0..4u32.pow(4) {
+            let [x, y, sx, sy] = [0, 1, 2, 3].map(|n| (i / 4u32.pow(n) % 4) as u16);
+            let mut fb = Framebuffer::new(6, 6);
+            fb.rgba.iter_mut().enumerate().for_each(|(i, b)| *b = i as u8);
+            let mut want = Framebuffer { rgba: fb.rgba.clone(), ..fb };
+            for (dx, dy) in (0..9).map(|n| (n % 3, n / 3)) {
+                want.put(usize::from(x + dx), usize::from(y + dy), px(&fb, usize::from(sx + dx), usize::from(sy + dy)));
+            }
+            copy_rect(&mut fb, &rect(x, y, 3, 3), sx, sy).unwrap();
+            assert!(fb.rgba == want.rgba, "from {sx},{sy} to {x},{y}");
+        }
+    }
+
     #[test]
     fn copy_rect_source_outside_is_rejected() {
         let mut fb = Framebuffer::new(4, 2);
@@ -469,6 +497,20 @@ mod tests {
         let mut d = Decoder::new(PixelFormat::high());
         let mut c = Compress::new(Compression::default(), true);
         assert!(d.zrle(&mut fb, &rect(0, 0, 2, 1), &zlib(&mut c, &[0, 1, 2])).is_err());
+    }
+
+    #[test]
+    fn framebuffer_resize_uses_its_memory_again() {
+        let mut fb = Framebuffer::new(64, 64);
+        let memory = fb.rgba.as_ptr();
+        for (w, h) in [(64, 64), (64, 63), (64, 64), (33, 64)] {
+            fb.rgba.fill(7);
+            fb.resize(w, h);
+            assert_eq!(fb.rgba.as_ptr(), memory, "{w}x{h}");
+            assert!(fb.rgba == [0, 0, 0, 255].repeat(usize::from(w) * usize::from(h)), "{w}x{h}: cleared");
+        }
+        fb.resize(8, 8);
+        assert!(fb.rgba.capacity() < 1000, "a much smaller picture gives the memory back");
     }
 
     #[test]

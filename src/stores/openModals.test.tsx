@@ -1,5 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { StrictMode, useState } from "react";
+import { StrictMode, useLayoutEffect, useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import Modal from "../components/Modal";
 import { PaneActive } from "../lib/paneActive";
@@ -44,4 +44,17 @@ test("a_modal_in_a_hidden_pane_does_not_count_and_counts_when_the_pane_becomes_a
   expect(count()).toBe(0);
   act(() => getByText("show").click());
   expect(count()).toBe(1);
+});
+
+// The dialog's field has the focus from the same moment on: a tab must not take it in between.
+test("a_modal_counts_before_the_browser_gets_to_do_anything_else", () => {
+  let counted = -1;
+  function Host() {
+    useLayoutEffect(() => {
+      counted = count();
+    }, []);
+    return <Modal title="A">x</Modal>;
+  }
+  render(<Host />);
+  expect(counted).toBe(1);
 });

@@ -117,7 +117,10 @@ pub trait RemoteFs: Send + Sync {
     fn mode(&self) -> FsMode;
     /// `"."` = home directory.
     async fn canonicalize(&self, path: &str) -> Result<String, FsError>;
-    /// Directory contents without `.` and `..`.
+    /// Directory contents without `.` and `..`, and without names that are no single path
+    /// component (`../x`). A server can send such a name, and over SCP so can anybody who may
+    /// create a symlink there: `ls` prints a line break in its target as it is, and the rest
+    /// of the target looks like an entry of its own.
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, FsError>;
     /// Follows symlinks; `name` is the last path component.
     async fn stat(&self, path: &str) -> Result<Entry, FsError>;
@@ -130,6 +133,9 @@ pub trait RemoteFs: Send + Sync {
     async fn remove_file(&self, path: &str) -> Result<(), FsError>;
     /// Only empty directories.
     async fn remove_dir(&self, path: &str) -> Result<(), FsError>;
+    /// The folder `dir` and everything below it, without following links. Returns the number
+    /// of removed entries; where the server deletes them in one go, the folder counts as one.
+    async fn remove_tree(&self, dir: &str) -> Result<u64, FsError>;
     async fn open_read(&self, path: &str) -> Result<Reader, FsError>;
     /// Create or truncate. The file is complete only after a successful `shutdown()`.
     async fn open_write(&self, path: &str, size: u64) -> Result<Writer, FsError>;
@@ -137,30 +143,64 @@ pub trait RemoteFs: Send + Sync {
 }
 
 /// Delete `path` and everything below it. Symlinks are removed, never followed.
-/// Returns the number of removed entries.
+/// Returns the number of removed entries (see [`RemoteFs::remove_tree`]).
 pub async fn remove_recursive(fs: &dyn RemoteFs, path: &str) -> Result<u64, FsError> {
-    remove_at(fs, path, 0).await
+    if fs.lstat(path).await?.kind == EntryKind::Dir {
+        return fs.remove_tree(path).await;
+    }
+    fs.remove_file(path).await?;
+    Ok(1)
 }
 
-fn remove_at<'a>(
+/// [`RemoteFs::remove_tree`] entry by entry, for a server that cannot delete a folder in one
+/// go. Whoever may write there can replace a folder by a symlink meanwhile, and the paths
+/// below it then lead elsewhere: so right before each removal the server has to say that its
+/// folder still is where it was. What is left is the time between that answer and the removal.
+pub async fn remove_walking(fs: &dyn RemoteFs, dir: &str) -> Result<u64, FsError> {
+    // The path of `dir` itself may lead through links, but no further ones below.
+    let real = path::join(&fs.canonicalize(&path::parent(dir)).await?, path::file_name(dir));
+    remove_dir_at(fs, &real, 0).await
+}
+
+/// `dir` is a path without links in it.
+fn remove_dir_at<'a>(
     fs: &'a dyn RemoteFs,
-    path: &'a str,
+    dir: &'a str,
     depth: usize,
 ) -> Pin<Box<dyn Future<Output = Result<u64, FsError>> + Send + 'a>> {
     Box::pin(async move {
-        let e = fs.lstat(path).await?;
-        if e.kind != EntryKind::Dir {
-            fs.remove_file(path).await?;
-            return Ok(1);
-        }
         if depth >= MAX_DEPTH {
             return Err(FsError::TooDeep);
         }
         let mut n = 0;
-        for child in fs.list(path).await? {
-            n += remove_at(fs, &path::join(path, &child.name), depth + 1).await?;
+        // A name with a path in it is no entry of this folder (forged, see `RemoteFs::list`):
+        // joined, it could lead anywhere, so it is never deleted.
+        for child in fs.list(dir).await?.into_iter().filter(|c| path::valid_remote_name(&c.name)) {
+            let p = path::join(dir, &child.name);
+            // Removing a file never follows it, so its kind in the listing will do (saves the
+            // round trip the check costs). Only `lstat` tells a folder from a link to one.
+            let file = matches!(child.kind, EntryKind::File | EntryKind::Symlink);
+            if !file && fs.lstat(&p).await?.kind == EntryKind::Dir {
+                n += remove_dir_at(fs, &p, depth + 1).await?;
+            } else {
+                still_in_place(fs, dir).await?;
+                fs.remove_file(&p).await?;
+                n += 1;
+            }
         }
-        fs.remove_dir(path).await?;
+        still_in_place(fs, dir).await?;
+        fs.remove_dir(dir).await?;
         Ok(n + 1)
     })
+}
+
+/// Fails if `dir`, a path without links, now leads elsewhere: it or a folder above it was
+/// replaced by a link.
+async fn still_in_place(fs: &dyn RemoteFs, dir: &str) -> Result<(), FsError> {
+    // Some servers end the path of a folder with a slash.
+    if fs.canonicalize(dir).await?.trim_end_matches('/') == dir {
+        Ok(())
+    } else {
+        Err(FsError::Io("folder replaced while it was deleted".into()))
+    }
 }

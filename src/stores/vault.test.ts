@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { listenForVaultEvents, useVault } from "./vault";
+import { listenForAutoLock, listenForVaultEvents, useVault } from "./vault";
 
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => unknown>());
 vi.mock("@tauri-apps/api/event", () => ({
@@ -76,6 +76,16 @@ test("a_rollback_reported_while_refreshing_stays_open", async () => {
   await listenForVaultEvents();
   await listeners.get("vault-refreshed")!({ payload: { by: "a@pc1", at: 1_764_430_800_000 } });
   expect(useVault.getState().saveProblem).toBe("rolledBack");
+});
+
+test("biometric_unlock_turned_off_by_the_core_is_remembered_until_the_lock", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await listenForVaultEvents();
+  await listenForAutoLock();
+  await listeners.get("vault-biometric-off")!({ payload: "windowsHello" });
+  expect(useVault.getState().biometricOff).toBe("windowsHello");
+  await listeners.get("vault-locked")!({ payload: null });
+  expect(useVault.getState().biometricOff).toBeNull();
 });
 
 test("waiting_change_events_open_the_matching_dialog", async () => {

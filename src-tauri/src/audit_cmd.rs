@@ -47,12 +47,26 @@ pub fn iso_utc(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-/// One CSV field (`;` separated, RFC 4180 quoting). A field that a spreadsheet would read
-/// as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a CR) gets a leading `'`:
-/// entries carry names a user chose.
+/// One CSV field (`;` separated, RFC 4180 quoting). Entries carry names a user chose, so
+/// nothing in it may start a cell that a spreadsheet reads as a formula (`=`, `+`, `-`, `@`,
+/// or their full-width forms, which some versions of Excel may take for them): a `'` goes before
+/// it. Also inside the field: where the system's list separator is a comma, Excel splits there
+/// too, and our quotes are then plain text. A control character becomes a space: a line break
+/// or tab would start a cell as well, and LibreOffice drops a NUL in front of a formula. The
+/// JSON export keeps the values exactly.
 fn cell(s: &str) -> String {
-    let safe = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
-    if safe.contains([';', '"', '\r', '\n']) {
+    let mut safe = String::with_capacity(s.len());
+    // Whether `c` may be the first character of a cell, not counting spaces and quotes.
+    let mut first = true;
+    for c in s.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if first && matches!(c, '=' | '+' | '-' | '@' | '\u{FF1D}' | '\u{FF0B}' | '\u{FF0D}' | '\u{FF20}') {
+            safe.push('\'');
+        }
+        first = matches!(c, ',' | ';') || (first && matches!(c, ' ' | '"'));
+        safe.push(c);
+    }
+    if safe.contains([';', '"']) {
         format!("\"{}\"", safe.replace('"', "\"\""))
     } else {
         safe
@@ -268,7 +282,7 @@ mod tests {
         let csv = String::from_utf8(to_csv(std::slice::from_ref(&d), true)).unwrap();
         assert!(csv.starts_with("\u{feff}time_utc;who;action;kind;name;fields;note;seq;hash\r\n"));
         assert!(csv.contains("2023-11-14T22:13:20Z;alice;Changed;Session;"));
-        assert!(csv.contains("\"Server; \"\"Prod\"\"\nzwei\""), "{csv}");
+        assert!(csv.contains("\"Server; \"\"Prod\"\" zwei\""), "{csv}");
         assert!(csv.contains("host: a → b, password: geändert"), "{csv}");
         assert!(!csv.contains("TOPSECRET"));
         let en = String::from_utf8(to_csv(&[d], false)).unwrap();
@@ -277,18 +291,57 @@ mod tests {
 
     #[test]
     fn csv_neutralises_formula_prefixes() {
-        for bad in ["=1+1", "+cmd", "-2", "@SUM(A1)", "\tx"] {
+        for bad in ["=1+1", "+cmd", "-2", "@SUM(A1)"] {
             let d = dto_of(pend(bad, 1, vec![]), "alice", 0);
             let csv = String::from_utf8(to_csv(&[d], false)).unwrap();
             assert!(csv.contains(&format!(";'{bad};")), "{bad:?}: {csv:?}");
         }
-        // A leading CR is neutralised and then quoted like any CR.
-        let d = dto_of(pend("\rx", 1, vec![]), "alice", 0);
-        assert!(String::from_utf8(to_csv(&[d], false)).unwrap().contains(";\"'\rx\";"));
+        // A leading CR or tab becomes a space: the formula behind it is still found.
+        assert_eq!(cell("\rx"), " x");
+        assert_eq!(cell("\r=x"), " '=x");
+        assert_eq!(cell("\t=x"), " '=x");
         // The author is a name too.
         let d = dto_of(pend("ok", 1, vec![]), "=evil", 0);
         assert!(String::from_utf8(to_csv(&[d], false)).unwrap().contains(";'=evil;"));
         assert_eq!(cell("plain"), "plain");
+    }
+
+    /// A spreadsheet may split at commas (Excel with a comma as list separator) and take the
+    /// quotes we write as text, so no part of a value may start a cell with a formula.
+    #[test]
+    fn csv_neutralises_formulas_after_a_separator() {
+        for (value, want) in [
+            ("x,=1+1", "x,'=1+1"),
+            ("x, =1+1", "x, '=1+1"),
+            ("x,,@SUM(A1)", "x,,'@SUM(A1)"),
+            ("x\n=1+1", "x =1+1"),
+            ("x\r\n+1", "x  +1"),
+            ("x\t-1", "x -1"),
+            (" =1+1", " '=1+1"),
+            ("x;=1+1", "\"x;'=1+1\""),
+            ("x,\"=1+1\"", "\"x,\"\"'=1+1\"\"\""),
+        ] {
+            assert_eq!(cell(value), want, "{value:?}");
+        }
+        // Read back with a comma as separator, no cell starts with a formula.
+        let d = dto_of(pend("x,=HYPERLINK(A1)\n=2", 1, vec![plain("host", Some("a".into()), Some("b,+1".into()))]), "a,@b", 0);
+        let csv = String::from_utf8(to_csv(&[d], false)).unwrap();
+        for line in csv.lines() {
+            for part in line.split([',', ';']) {
+                assert!(!part.trim_start_matches([' ', '"']).starts_with(['=', '+', '-', '@']), "{part:?} in {csv:?}");
+            }
+        }
+        // LibreOffice drops a NUL and reads the formula behind it, with any separator.
+        for (value, want) in [("\0=1+1", " '=1+1"), ("x,\0=1+1", "x, '=1+1"), ("\u{1b}\u{85}@A1", "  '@A1"), ("a\0b", "a b")] {
+            assert_eq!(cell(value), want, "{value:?}");
+        }
+        // Full-width signs: some versions of Excel may take them for the ASCII ones.
+        for sign in ['\u{FF1D}', '\u{FF0B}', '\u{FF0D}', '\u{FF20}'] {
+            assert_eq!(cell(&format!("{sign}1,{sign}2")), format!("'{sign}1,'{sign}2"));
+        }
+        for plain in ["10.0.0.1", "a-b", "a = b", "user@pc", "x, y", "a,b-c"] {
+            assert_eq!(cell(plain), plain);
+        }
     }
 
     #[test]

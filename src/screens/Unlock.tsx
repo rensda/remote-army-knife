@@ -160,6 +160,7 @@ export default function Unlock({ vaultPath, recent, recovery, settingsReset, onU
       return;
     }
     setRolled(null);
+    setBiometric(null); // the core turned it off together with the stored state
     await attempt();
   };
 

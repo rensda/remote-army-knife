@@ -96,6 +96,7 @@
       "not_connected": "La pestaña no está conectada.",
       "disconnected": "La sesión remota se ha desconectado.",
       "account_restricted": "La cuenta está bloqueada, deshabilitada o su contraseña ha caducado.",
+      "credssp_outdated": "El servidor usa una versión obsoleta e insegura del protocolo de inicio de sesión CredSSP (CVE-2018-0886). Por seguridad, RAK no inicia sesión en él. El servidor necesita una actualización (Windows: marzo de 2018 o posterior).",
       "hyperv_vm": "El host de Hyper-V cerró la conexión. Compruebe que el ID de la VM es correcto y que la VM está en ejecución.\nEjecute en el host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Error de inicio de sesión: usuario o contraseña incorrectos. Además, la cuenta debe pertenecer al grupo Administradores de Hyper-V en el host."
     },
@@ -789,7 +790,7 @@
     "kind_Credential": "Credenciales",
     "kind_KnownHost": "Host conocido",
     "kind_Vault": "Bóveda",
-    "warning_broken": "El registro de cambios fue alterado: la entrada {{seq}} no coincide con su suma de comprobación ni con la entrada anterior.",
+    "warning_broken": "El registro de cambios fue alterado: la entrada {{seq}} no coincide con su suma de comprobación o con la entrada anterior, o se borraron las entradas anteriores.",
     "warning_markMissing": "El registro de cambios fue acortado o reescrito: la entrada {{seq}}, que este equipo ya había visto, falta o es distinta.",
     "acknowledge": "Aviso visto",
     "acknowledge_each": "Cada equipo confirma un aviso por sí mismo.",

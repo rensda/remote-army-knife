@@ -679,6 +679,7 @@ async fn flood_server(payload: Vec<u8>) -> u16 {
 }
 
 const RAW: i32 = 0;
+const COPY_RECT: i32 = 1;
 const ZRLE: i32 = 16;
 const DESKTOP_SIZE: i32 = -223;
 const QEMU_KEYS: i32 = -258;
@@ -1040,21 +1041,37 @@ fn closing_ends_a_flood_of_large_rectangles() {
     closes_during(first, update(100, &zrle(&block).repeat(100)));
 }
 
-/// All of it is received at once and there is only one thread: other tasks get their turn in
-/// between, such as the input of this session or another tab.
+/// How many turns the other tasks get while RAK works through `flood`, which it receives at once.
+/// There is only one thread.
+async fn turns_during(flood: Vec<u8>) -> usize {
+    let clip = FakeClip::default();
+    let mut p = play(1 << 20, with_clip(&clip)).await;
+    p.server.write_all(&[flood, server_cut_text(b"end")].concat()).await.unwrap();
+    let mut turns = 0;
+    while clip.sets.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+        turns += 1;
+    }
+    turns
+}
+
+/// Other tasks get their turn in between, such as the input of this session or another tab.
 #[tokio::test]
 async fn a_flood_leaves_time_for_other_tasks() {
     let rects = update(60_000, &rect(0, 0, QEMU_KEYS, &[]).repeat(60_000));
     for flood in [EMPTY_UPDATE.repeat(200_000), rects] {
-        let clip = FakeClip::default();
-        let mut p = play(1 << 20, with_clip(&clip)).await;
-        p.server.write_all(&[flood, server_cut_text(b"end")].concat()).await.unwrap();
-        let mut turns = 0;
-        while clip.sets.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-            turns += 1;
-        }
+        let turns = turns_during(flood).await;
         assert!(turns > 100, "only {turns} turns for other tasks");
+    }
+}
+
+/// A few bytes for a million pixels each: these need turns more often than small rectangles.
+#[tokio::test]
+async fn large_rectangles_leave_time_for_other_tasks() {
+    let size = rect(1024, 1024, DESKTOP_SIZE, &[]);
+    for (what, large) in [("desktop size", size.clone()), ("copy", rect(1024, 1024, COPY_RECT, &[0; 4]))] {
+        let turns = turns_during(update(1001, &[size.clone(), large.repeat(1000)].concat())).await;
+        assert!(turns > 40, "{what}: only {turns} turns for other tasks");
     }
 }
 

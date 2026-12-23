@@ -17,7 +17,9 @@ use crate::audit_cmd;
 use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
-use crate::settings::{binding_scope, canonical_path, mark_key, Binding, Jump, PersonalSession, SecretSource, Settings};
+use crate::settings::{
+    binding_scope, canonical_path, mark_key, path_of, AuditAckDto, Binding, Jump, PersonalSession, SecretSource, Settings,
+};
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
 use crate::text::clean_name;
@@ -39,7 +41,7 @@ mod sessions;
 mod settings;
 mod targets;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 type Res<T> = Result<T, CommandError>;
 
@@ -72,6 +74,11 @@ pub fn backoff(failures: u32) -> Duration {
     let ms = 250u64.saturating_mul(1u64 << (failures - 1).min(20));
     Duration::from_millis(ms.min(8_000))
 }
+
+/// How often the poll reads a file it cannot take over before it waits for a change. Three
+/// polls last longer than a tick of a share's clock (2 s at most), so a file finished or
+/// repaired within the same tick is not missed.
+const REFUSED_READS: u32 = 3;
 
 /// How often a step whose state changed while its key was derived is tried again before
 /// `vault.changed_meanwhile` is reported.
@@ -226,6 +233,11 @@ pub struct VaultService {
     /// wrote back or restored it (at or above the mark), it is taken over, or the own change
     /// made meanwhile is written onto it ([`Self::apply_refresh`]).
     rolled_back: bool,
+    /// The state of the file the poll read last, if it could not be taken over (damaged, half
+    /// written, another master password, put back) nor take this PC's own change after a
+    /// rollback, and how often it was read. Kept apart from the vault's own stamp, which stays
+    /// that of the state in memory.
+    refused: Option<(FileStamp, u32)>,
     /// The user said no to the team upgrade: saved like 1.1 until the vault is opened again.
     upgrade_declined: bool,
     /// The team-upgrade question is open (the last save returned `vault.upgrade_question`).
@@ -591,6 +603,7 @@ impl VaultService {
             kdf_override,
             unsaved: false,
             rolled_back: false,
+            refused: None,
             upgrade_declined: false,
             upgrade_pending: false,
             format4_pending: false,
@@ -640,6 +653,7 @@ impl VaultService {
     fn install(&mut self, mut v: UnlockedVault) {
         v.set_writer(writer_name());
         self.import_pending = None;
+        self.refused = None;
         self.vault = Some(v);
         self.epoch = self.epoch.wrapping_add(1);
     }

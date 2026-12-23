@@ -32,13 +32,14 @@ pub enum Event {
 
 /// The file's content if it differs from `last` (size or modification time) and can be
 /// read. The stamp is taken before reading, so a write during the read is noticed by the
-/// next poll. Any IO error (file missing, being replaced) is no news.
+/// next poll. Any IO error (file missing, being replaced) is no news, nor is a file too large
+/// to be a vault: only its size is looked at.
 pub fn probe(path: &Path, last: Option<FileStamp>) -> Option<(Vec<u8>, FileStamp)> {
     let stamp = file_stamp(path).ok()?;
     if last == Some(stamp) {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = rm_vault::read_vault_file(path).ok()?;
     Some((bytes, stamp))
 }
 
@@ -132,6 +133,7 @@ fn notices(svc: &Mutex<VaultService>) -> (Vec<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::test_support::next_file_time;
     use rm_vault::KdfParams;
     use std::fs;
 
@@ -162,6 +164,14 @@ mod tests {
         // No service parameter: it works from path and stamp alone; a missing file is no news.
         let dir = tempfile::tempdir().unwrap();
         assert!(probe(&dir.path().join("missing.rmvault"), None).is_none());
+    }
+
+    #[test]
+    fn probe_does_not_read_a_file_above_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v.rmvault");
+        fs::File::create(&p).unwrap().set_len(rm_vault::MAX_VAULT_BYTES + 1).unwrap();
+        assert!(probe(&p, None).is_none());
     }
 
     struct Fixture {
@@ -256,6 +266,103 @@ mod tests {
         assert_eq!(tick(&f.mine, &mut pw), None, "the same file is not reported again");
     }
 
+    /// Whether the next poll reads the file.
+    fn reads(f: &Fixture) -> bool {
+        let (path, last) = f.mine.lock().unwrap().watch_target().unwrap();
+        probe(&path, last).is_some()
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_read_at_every_poll() {
+        let mut f = fixture();
+        let mut seen = None;
+        let path = vault_path(&f);
+        let good = fs::read(&path).unwrap();
+        fs::write(&path, b"not a vault").unwrap();
+        // A few times: it may be half written, and the clock of a share may be coarse.
+        for _ in 0..3 {
+            assert!(reads(&f));
+            assert_eq!(tick(&f.mine, &mut seen), None);
+        }
+        assert!(!reads(&f), "given up until it changes");
+        // The state in memory is kept, and the difference still counts for a save.
+        assert!(f.mine.lock().unwrap().folder_save(None, None, "Meins".into(), None, None).is_err());
+
+        fs::write(&path, &good).unwrap();
+        assert!(reads(&f));
+        next_file_time();
+        f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        assert!(!reads(&f), "taken over");
+        next_file_time();
+        f.theirs.folder_save(None, None, "Neuer".into(), None, None).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })), "the poll goes on as before");
+    }
+
+    #[test]
+    fn a_file_with_another_password_or_put_back_is_not_read_at_every_poll() {
+        for put_back in [false, true] {
+            let mut f = fixture();
+            let mut seen = None;
+            let path = vault_path(&f);
+            next_file_time();
+            if put_back {
+                let older = fs::read(&path).unwrap();
+                f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
+                assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+                next_file_time();
+                fs::write(&path, &older).unwrap();
+            } else {
+                f.theirs.vault_change_password("master", "neu").unwrap();
+            }
+            for i in 0..3 {
+                assert!(reads(&f));
+                assert_eq!(tick(&f.mine, &mut seen).is_some(), i == 0, "reported once");
+            }
+            assert!(!reads(&f), "put_back={put_back}");
+            // The user goes on, and the poll with the next change of the file.
+            next_file_time();
+            if put_back {
+                f.mine.lock().unwrap().vault_write_back().unwrap();
+            } else {
+                f.mine.lock().unwrap().vault_reopen("neu").unwrap();
+            }
+            assert_eq!(tick(&f.mine, &mut seen), None);
+            assert!(!reads(&f), "the own state");
+            f.theirs.vault_reload(if put_back { "master" } else { "neu" }).unwrap();
+            next_file_time();
+            f.theirs.folder_save(None, None, "Neuer".into(), None, None).unwrap();
+            assert!(reads(&f), "put_back={put_back}");
+        }
+    }
+
+    #[test]
+    fn a_refused_file_put_back_right_after_the_write_back_is_read_again() {
+        let mut f = fixture();
+        let mut seen = None;
+        let path = vault_path(&f);
+        let older = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
+        // The same bytes with the same time, as a copy in Explorer or `cp -p` gives them.
+        let put_back = || {
+            fs::write(&path, &older.0).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(older.1).unwrap();
+        };
+        next_file_time();
+        f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
+        assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        put_back();
+        for _ in 0..3 {
+            tick(&f.mine, &mut seen);
+        }
+        assert!(!reads(&f), "given up");
+        f.mine.lock().unwrap().vault_write_back().unwrap();
+        assert!(!f.mine.lock().unwrap().vault_status().unsaved);
+        put_back();
+        assert!(reads(&f));
+        tick(&f.mine, &mut seen);
+        assert!(f.mine.lock().unwrap().vault_status().unsaved, "the newer state is only on this PC again");
+    }
+
     #[test]
     fn password_changed_is_reported_once() {
         let mut f = fixture();
@@ -279,6 +386,7 @@ mod tests {
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
         let mark = rm_vault::peek(&fs::read(&path).unwrap()).unwrap().revision;
 
+        next_file_time();
         fs::write(&path, &older).unwrap();
         let file = rm_vault::peek(&older).unwrap().revision;
 
@@ -302,6 +410,7 @@ mod tests {
         let older = fs::read(&path).unwrap();
         f.theirs.folder_save(None, None, "Neu".into(), None, None).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::Refreshed { .. })));
+        next_file_time();
         fs::write(&path, &older).unwrap();
         assert!(matches!(tick(&f.mine, &mut seen), Some(Event::RolledBack { .. })));
         let stamp = file_stamp(&path).unwrap();

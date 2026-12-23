@@ -22,3 +22,8 @@ export function dialogText(s: string, max = 64): string {
 export function hostText(s: string): string {
   return dialogText(s, HOST_MAX);
 }
+
+/** `user@host:port` where a stored login goes: host in full, nothing hidden. */
+export function addressText(a: { host: string; port: number; username?: string | null }): string {
+  return `${a.username ? `${dialogText(a.username)}@` : ""}${hostText(a.host)}:${a.port}`;
+}

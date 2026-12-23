@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, type ReactNode } from "react";
 import { PaneActive } from "../lib/paneActive";
 import { useOpenModals } from "../stores/openModals";
 
@@ -12,9 +12,10 @@ interface Props {
 /** Simple modal dialog. Escape closes it when `onClose` is given. */
 export default function Modal({ title, children, onClose, width = 440 }: Props) {
   const titleId = useId();
-  // Counted as open while it is on screen: not in a hidden tab (the native menu reads this).
+  // Counted as open while it is on screen: not in a hidden tab (the native menu, the login prompts
+  // and `focusTab` read this). A layout effect: counted as soon as its first field has the focus.
   const paneActive = useContext(PaneActive);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!paneActive) return;
     useOpenModals.getState().increment();
     return () => useOpenModals.getState().decrement();

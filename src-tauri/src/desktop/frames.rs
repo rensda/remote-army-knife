@@ -52,6 +52,25 @@ pub fn rect_packet(fb: &[u8], fb_width: u16, x: u16, y: u16, w: u16, h: u16) -> 
     out
 }
 
+/// Pixels to draw before other tasks get their turn: two 4K pictures, some 10 ms of work.
+const PIXELS_PER_TURN: u64 = 2 * 3840 * 2160;
+
+/// Lets other tasks run between large screen updates. A few bytes can stand for the whole
+/// picture, so a session may have many of them to draw without waiting for the network.
+#[derive(Default)]
+pub struct Turn(u64);
+
+impl Turn {
+    /// Call it before drawing `pixels`.
+    pub async fn draw(&mut self, pixels: u64) {
+        self.0 += pixels;
+        if self.0 >= PIXELS_PER_TURN {
+            self.0 = 0;
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
 /// Flow control for frame packets (see module docs).
 pub struct FrameSink {
     high_water: usize,

@@ -39,8 +39,9 @@ pub(crate) fn is_transient(op: Op, e: &io::Error) -> bool {
     #[cfg(not(windows))]
     {
         // EBUSY: what a network mount reports for a file another client holds for a moment.
+        // EWOULDBLOCK: a Samba server on this PC still has to give up its lease on the file.
         let _ = op;
-        e.kind() == io::ErrorKind::ResourceBusy
+        matches!(e.kind(), io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock)
     }
 }
 
@@ -184,6 +185,14 @@ mod tests {
         let took = start.elapsed();
         assert!(took >= BUDGET - Duration::from_millis(500) && took <= BUDGET + Duration::from_millis(500), "{took:?}");
         assert!((5..=15).contains(&calls), "{calls} attempts");
+    }
+
+    /// A Samba server on this PC can hold a lease on the vault file; the first open without
+    /// waiting (as `store` opens it) makes it give the lease up.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_that_would_wait_is_tried_again() {
+        assert!(is_transient(Op::Read, &io::Error::from(io::ErrorKind::WouldBlock)));
     }
 
     #[cfg(windows)]

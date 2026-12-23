@@ -256,6 +256,31 @@ test("tunnel_picker_lists_only_ssh_sessions", async () => {
   expect(screen.getByText(/as seen from the SSH server/)).toBeInTheDocument();
 });
 
+test("tunnel_picker_shows_where_each_ssh_session_logs_in", async () => {
+  await vncAdvanced();
+  const jump = { ...sessions[0], id: "ssh-2", host: "10.0.0.5", port: 2222 };
+  act(() =>
+    useVault.setState({
+      tree: {
+        folders: [],
+        sessions: [
+          sessions[0],
+          // The central entry's user name is the one it logs in with.
+          { ...jump, name: "jump", authKind: "credential", credentialId: "c1" },
+          // Hidden characters (here right-to-left) cannot make the line read differently.
+          { ...jump, id: "ssh-3", name: "a\u202Eb", host: "evil\u202E.example", username: null },
+        ],
+      } as never,
+    }),
+  );
+  await userEvent.click(screen.getByRole("tab", { name: "General" }));
+  await userEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+  const names = within(screen.getByLabelText("SSH tunnel"))
+    .getAllByRole("option")
+    .map((o) => o.textContent);
+  expect(names.slice(1)).toEqual(["unraid-ssh (root@192.168.1.17:22)", "jump (CORP\\admin@10.0.0.5:2222)", "ab (evil.example:2222)"]);
+});
+
 test("vnc_options_are_saved", async () => {
   const user = await vncAdvanced();
   await user.click(within(screen.getByRole("radiogroup", { name: "Quality" })).getByRole("radio", { name: /low/i }));

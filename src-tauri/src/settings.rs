@@ -22,6 +22,8 @@ const PORTABLE_FLAG: &str = "portable.flag";
 const DATA_DIR: &str = "RAK";
 const LEGACY_DATA_DIR: &str = "RemoteManager";
 const MAX_RECENT: usize = 10;
+/// Acknowledged breaks of the change log kept per vault file ([`Settings::audit_acks`]).
+const MAX_AUDIT_ACKS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
@@ -147,6 +149,12 @@ pub struct Settings {
     /// acknowledged a failed one. Owned by the core.
     #[serde(deserialize_with = "lenient_map")]
     pub audit_marks: HashMap<String, AuditMarkDto>,
+    /// The breaks of the audit log the user acknowledged on this PC, by the [`canonical_path`]
+    /// of the vault file. Only these silence the warning: the entry an acknowledgement leaves in
+    /// the shared log is a record, which anybody with the master password can write. Owned by
+    /// the core.
+    #[serde(deserialize_with = "lenient_map")]
+    pub audit_acks: HashMap<String, Vec<AuditAckDto>>,
     /// The vault files whose sessions this PC took over as confirmed (M5), by [`mark_key`]:
     /// the baseline made on the first open with 1.3. A vault known here by its `vault_id`,
     /// or another one at a known path, is never taken over again. Owned by the core.
@@ -317,6 +325,18 @@ impl AuditMarkDto {
     pub fn chain_mark(&self) -> Option<ChainMark> {
         Some(ChainMark { seq: self.seq, hash: rm_vault::audit::unhex(&self.hash)?, at_ms: self.at_ms })
     }
+}
+
+/// A break of the audit log as the user acknowledged it: the entry there, what it said and the
+/// history before it. Nothing secret: a sequence number and hashes of log entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditAckDto {
+    pub seq: u64,
+    /// The stored hash (hex) of the entry before the break; `None` if there was none.
+    pub before_hash: Option<String>,
+    /// [`rm_vault::audit::entry_hash`] (hex) of the entry's content, whatever hash it stores.
+    pub entry_hash: String,
 }
 
 /// How a vault file is named in the marks: `std::fs::canonicalize` (or the path as given if
@@ -494,6 +514,7 @@ impl Default for Settings {
             personal: HashMap::new(),
             marks: HashMap::new(),
             audit_marks: HashMap::new(),
+            audit_acks: HashMap::new(),
             binding_baseline: HashSet::new(),
             update_check_on_start: true,
             update_last_check_ms: None,
@@ -726,6 +747,7 @@ impl Settings {
     pub fn forget_marks_of_path(&mut self, canonical: &str) {
         self.marks.retain(|k, _| path_of(k) != canonical);
         self.audit_marks.retain(|k, _| path_of(k) != canonical);
+        self.audit_acks.remove(canonical);
     }
 
     /// The audit chain mark of the vault file at `canonical` ([`canonical_path`]), looked up
@@ -750,6 +772,29 @@ impl Settings {
         }
         self.audit_marks.insert(key, dto);
         true
+    }
+
+    /// Remember that the user acknowledged the break `ack` in the log of the vault file at
+    /// `canonical`. It replaces an earlier one of the same entry after the same history. Beyond
+    /// [`MAX_AUDIT_ACKS`] the oldest go: their warning comes back.
+    pub fn add_audit_ack(&mut self, canonical: &str, ack: AuditAckDto) {
+        let acks = self.audit_acks.entry(canonical.to_string()).or_default();
+        acks.retain(|a| (a.seq, &a.before_hash) != (ack.seq, &ack.before_hash));
+        acks.push(ack);
+        acks.drain(..acks.len().saturating_sub(MAX_AUDIT_ACKS));
+    }
+
+    /// The log of the vault file at `canonical` starts at `first_seq` now: acknowledged breaks
+    /// before it were pruned. Returns whether anything changed.
+    pub fn drop_pruned_audit_acks(&mut self, canonical: &str, first_seq: u64) -> bool {
+        let Some(acks) = self.audit_acks.get_mut(canonical) else { return false };
+        let before = acks.len();
+        acks.retain(|a| a.seq >= first_seq);
+        let changed = acks.len() != before;
+        if acks.is_empty() {
+            self.audit_acks.remove(canonical);
+        }
+        changed
     }
 
     /// The own values kept for the team vault `from` now belong to `to` (a save merged with
@@ -1336,6 +1381,7 @@ mod tests {
             keys,
             [
                 "appearance",
+                "auditAcks",
                 "auditMarks",
                 "autolockMinutes",
                 "bindingBaseline",
@@ -1629,6 +1675,32 @@ mod tests {
         assert!(s.audit_marks.contains_key("|y"), "other paths keep theirs");
         s.forget_marks_of_path(path);
         assert_eq!(s.audit_mark_for_path(path), None);
+    }
+
+    #[test]
+    fn acknowledged_breaks_are_bounded_and_go_with_their_entry() {
+        let ack =
+            |seq: u64, before: &str, entry: &str| AuditAckDto { seq, before_hash: Some(before.into()), entry_hash: entry.into() };
+        let mut s = Settings::default();
+        s.add_audit_ack("a", ack(5, "b", "one"));
+        s.add_audit_ack("a", ack(5, "b", "two"));
+        assert_eq!(s.audit_acks["a"], [ack(5, "b", "two")], "the entry as it was acknowledged last");
+        s.add_audit_ack("a", ack(5, "c", "two"));
+        assert_eq!(s.audit_acks["a"].len(), 2, "after another history");
+        for seq in 10..10 + MAX_AUDIT_ACKS as u64 {
+            s.add_audit_ack("a", ack(seq, "b", "x"));
+        }
+        assert_eq!(s.audit_acks["a"].len(), MAX_AUDIT_ACKS);
+        assert_eq!(s.audit_acks["a"][0].seq, 10, "the oldest go first");
+
+        s.add_audit_ack("b", ack(1, "b", "x"));
+        assert!(!s.drop_pruned_audit_acks("a", 10));
+        assert!(s.drop_pruned_audit_acks("a", 100));
+        assert_eq!(s.audit_acks["a"].iter().map(|a| a.seq).min(), Some(100));
+        assert!(s.drop_pruned_audit_acks("a", 1_000));
+        assert_eq!(s.audit_acks.keys().collect::<Vec<_>>(), ["b"], "nothing is left for a, b keeps its own");
+        s.forget_marks_of_path("b");
+        assert!(s.audit_acks.is_empty());
     }
 
     #[test]

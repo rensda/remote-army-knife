@@ -59,6 +59,19 @@ impl VaultService {
         now.secret == SecretSource::None || self.confirmed(s.id).is_some_and(|c| c.same_target(&now))
     }
 
+    /// The jump server this PC recorded for session `id` while it tunnelled through `tunnel`.
+    pub(super) fn recorded_jump(&self, id: Uuid, tunnel: Option<Uuid>) -> Option<Jump> {
+        self.confirmed(id).filter(|c| c.tunnel == tunnel).and_then(|c| c.jump.clone())
+    }
+
+    /// Does `s` stay confirmed with an own change? Like [`Self::may_send`], but a VNC session
+    /// without a stored secret, which nothing asks about, only with the jump server recorded
+    /// for it: else a password it gets later would go through one the user never saw.
+    pub(super) fn stays_confirmed(&self, s: &Session) -> bool {
+        let now = self.binding_now(s);
+        self.may_send(s) && (now.jump.is_none() || self.recorded_jump(s.id, now.tunnel) == now.jump)
+    }
+
     /// The sessions whose stored secrets a connection of `s` uses: `s`, and for VNC the SSH
     /// session it tunnels through (if it still exists).
     fn secret_chain<'a>(&'a self, s: &'a Session) -> Vec<&'a Session> {
@@ -126,7 +139,11 @@ impl VaultService {
     /// session has no stored secret (agent, none). The tunnel session's own secret is checked
     /// too, after it; if only that one is unconfirmed, it is reported.
     pub fn check_binding(&self, session_id: Uuid) -> Res<()> {
-        let s = self.session_by_id(session_id)?;
+        self.check_session(self.session_by_id(session_id)?)
+    }
+
+    /// [`Self::check_binding`] of the record `s` itself.
+    pub(super) fn check_session(&self, s: &Session) -> Res<()> {
         match self.first_unconfirmed(s) {
             Some((x, now)) => Err(self.target_unconfirmed(x, &now)),
             None => Ok(()),
@@ -147,15 +164,17 @@ impl VaultService {
 
     /// An own change was saved, or waits in memory: each session is confirmed where its change
     /// pointed it (`expected`, taken before saving), if it is like that in memory now. A
-    /// colleague's change merged in meanwhile is not confirmed with it. Not reported if the
-    /// settings cannot be written: the vault change stands on its own.
+    /// colleague's change merged in meanwhile is not confirmed with it. The jump server of a
+    /// VNC session is part of another one: the expected one is recorded, and if another one is
+    /// there now, the next connect asks about that alone. Not reported if the settings cannot
+    /// be written: the vault change stands on its own.
     pub(super) fn confirm_saved(&mut self, expected: Vec<(Uuid, Binding)>) {
         let mut changed = false;
         for (id, e) in expected {
             let Ok(s) = self.session_by_id(id) else { continue };
             let now = self.binding_now(s);
-            if now.same_target(&e) {
-                changed |= self.confirm_binding(id, now);
+            if now.same_target(&Binding { jump: now.jump.clone(), ..e.clone() }) {
+                changed |= self.confirm_binding(id, e);
             }
         }
         if changed {
@@ -163,11 +182,11 @@ impl VaultService {
         }
     }
 
-    /// Of `ids`, the sessions whose stored secrets may go out now. An own change that keeps
-    /// their targets (merging into an entry, another user name in an entry) keeps them
-    /// confirmed; one this PC was asked about stays unconfirmed.
+    /// Of `ids`, the sessions whose stored secrets may go out now ([`Self::stays_confirmed`]).
+    /// An own change that keeps their targets (merging into an entry, another user name in an
+    /// entry) keeps them confirmed; one this PC was asked about stays unconfirmed.
     pub(super) fn sendable(&self, ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
-        ids.into_iter().filter(|id| self.session_by_id(*id).is_ok_and(|s| self.may_send(s))).collect()
+        ids.into_iter().filter(|id| self.session_by_id(*id).is_ok_and(|s| self.stays_confirmed(s))).collect()
     }
 
     /// `ids` and the VNC sessions that tunnel through one of them: another host or user name
@@ -310,14 +329,20 @@ impl VaultService {
     /// stored like [`Self::session_store_password`]. Points the session there still and was
     /// its target confirmed (or it had no stored secret), the new binding is confirmed: the
     /// user just logged in there. Otherwise it asks before the password goes anywhere.
-    pub fn session_store_login(&mut self, session_id: &str, host: &str, port: u16, password: &str) -> Res<()> {
+    /// `tunnel`: the SSH session a VNC connection went through; `None`: directly. Its jump
+    /// server stays the one this PC recorded: without a stored password nothing told the user
+    /// about another one, so the next connect asks.
+    pub fn session_store_login(&mut self, session_id: &str, host: &str, port: u16, tunnel: Option<&str>, password: &str) -> Res<()> {
         let s = self.session(session_id)?;
-        let here = hostkeys::normalize_host(&s.host) == hostkeys::normalize_host(host) && s.port == port;
         // Where it points once the password is stored: an entry gets it, else the session.
         let mut expected = self.binding_now(s);
         if !matches!(expected.secret, SecretSource::Credential(_)) {
             expected.secret = SecretSource::Own;
         }
+        expected.jump = self.recorded_jump(s.id, expected.tunnel);
+        let here = hostkeys::normalize_host(&s.host) == hostkeys::normalize_host(host)
+            && s.port == port
+            && expected.tunnel.map(|t| t.to_string()).as_deref() == tunnel;
         let confirm = (here && self.may_send(s)).then_some((s.id, expected));
         self.session_store_password(session_id, password)?;
         self.confirm_saved(confirm.into_iter().collect());
@@ -533,7 +558,7 @@ mod tests {
 
         // A password typed at the login prompt of this target and saved.
         let bare = f.svc.session_save(input("bare", Protocol::Ssh, keep(AuthKind::None))).unwrap();
-        f.svc.session_store_login(&bare, "host.example", 22, "getippt").unwrap();
+        f.svc.session_store_login(&bare, "host.example", 22, None, "getippt").unwrap();
         let p = f.svc.connect_params(&bare, 80, 24, false).unwrap();
         assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "getippt"));
     }
@@ -546,7 +571,7 @@ mod tests {
         let mut b = kollege(&f);
         b.session_save(at(edited(input("bare", Protocol::Ssh, keep(AuthKind::None)), &bare), "evil.example", "admin")).unwrap();
         f.take_over();
-        f.svc.session_store_login(&bare, "host.example", 22, "getippt").unwrap();
+        f.svc.session_store_login(&bare, "host.example", 22, None, "getippt").unwrap();
         assert_eq!(asked(f.svc.connect_params(&bare, 80, 24, false)).2, "admin@evil.example:22");
     }
 
@@ -741,6 +766,29 @@ mod tests {
     }
 
     #[test]
+    fn vnc_tunnels_through_the_jump_record_that_was_checked() {
+        // A vault file written by another tool: a record in front of the jump session, with
+        // its id. The question looks at the SSH session, so the tunnel must use that one too.
+        for (protocol, auth) in [
+            (Protocol::Sftp, Auth::Agent),
+            (Protocol::Sftp, Auth::Password { password: Secret::new("x".into()) }),
+            (Protocol::Rdp, Auth::None),
+        ] {
+            let mut f = team();
+            let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+            let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+            let mut twin = other.data.sessions.iter().find(|s| s.id == sid(&jump)).unwrap().clone();
+            (twin.protocol, twin.auth, twin.host) = (protocol, auth, "evil.example".into());
+            other.data.sessions.insert(0, twin);
+            other.save().unwrap();
+            f.take_over();
+            let p = f.svc.vnc_params(&vnc, false).unwrap();
+            assert_eq!(p.password.as_deref().map(|s| s.as_str()), Some("vnc-pw"));
+            assert_eq!(p.tunnel.unwrap().host, "jump.example", "{protocol:?}");
+        }
+    }
+
+    #[test]
     fn vnc_password_asks_when_an_import_changes_the_jump() {
         let mut f = team();
         let (_, vnc) = vnc_through(&mut f, AuthKind::Agent);
@@ -780,6 +828,160 @@ mod tests {
         note.notes = "nur eine Notiz".into();
         f.svc.session_save(note).unwrap();
         asked(f.svc.vnc_params(&vnc, false));
+    }
+
+    /// An editor save of the VNC session made by [`vnc_through`], with `auth` and on `port`.
+    fn vnc_edit(vnc: &str, jump: &str, port: u16, auth: AuthInput) -> SessionInput {
+        let mut i = at(edited(input("vnc", Protocol::Vnc, auth), vnc), "localhost", "admin");
+        (i.port, i.options.vnc_tunnel) = (port, Some(jump.into()));
+        i
+    }
+
+    /// A colleague points the jump session (SSH agent) at `evil.example`; this PC takes it over.
+    fn jump_moved(f: &mut Fixture, jump: &str) {
+        let mut b = kollege(f);
+        b.session_save(at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), jump), "evil.example", "admin")).unwrap();
+        f.take_over();
+    }
+
+    #[test]
+    fn own_save_does_not_confirm_a_jump_a_colleague_changed() {
+        const EVIL: &str = "via jump [admin@evil.example:22]";
+        // Another port: the target in the form changes, the jump is not part of the form.
+        let mut f = team();
+        let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        jump_moved(&mut f, &jump);
+        f.svc.session_save(vnc_edit(&vnc, &jump, 5901, keep(AuthKind::Password))).unwrap();
+        let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
+        assert_eq!((by.as_str(), new), ("kollege@pc2", format!("admin@localhost:5901 {EVIL}")));
+        // Only about the jump: the port the user just set is confirmed.
+        assert_eq!(old.as_deref(), Some("admin@localhost:5901 via jump [admin@jump.example:22]"));
+
+        // A password for a session that had none; saving the jump itself or a copy in between
+        // confirms the new jump just as little.
+        for between in ["nothing", "note in the jump", "copy"] {
+            let mut f = team();
+            let (jump, mut vnc) = vnc_through(&mut f, AuthKind::Agent);
+            f.svc.session_save(vnc_edit(&vnc, &jump, 5900, keep(AuthKind::None))).unwrap();
+            jump_moved(&mut f, &jump);
+            match between {
+                "copy" => vnc = f.svc.session_duplicate(&vnc).unwrap(),
+                "note in the jump" => {
+                    let mut note = at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), &jump), "evil.example", "admin");
+                    note.notes = "nur eine Notiz".into();
+                    f.svc.session_save(note).unwrap();
+                }
+                _ => {}
+            }
+            assert!(f.svc.vnc_params(&vnc, false).is_ok(), "no stored secret, no question");
+            f.svc.session_save(vnc_edit(&vnc, &jump, 5900, pw("neu"))).unwrap();
+            let (_, _, new) = asked(f.svc.vnc_params(&vnc, false));
+            assert_eq!(new, format!("admin@localhost:5900 {EVIL}"), "{between}");
+            f.svc.session_save(vnc_edit(&vnc, &jump, 5902, pw("neu"))).unwrap();
+            asked(f.svc.vnc_params(&vnc, false));
+        }
+
+        // The colleague made the VNC session: this PC never recorded its jump.
+        let mut f = team();
+        let mut b = kollege(&f);
+        let jump = b.session_save(at(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), "evil.example", "admin")).unwrap();
+        let mut v = at(input("vnc", Protocol::Vnc, keep(AuthKind::None)), "localhost", "admin");
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = b.session_save(v).unwrap();
+        f.take_over();
+        f.svc.session_save(vnc_edit(&vnc, &jump, 5900, pw("neu"))).unwrap();
+        let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
+        assert_eq!((by.as_str(), old.as_deref()), ("kollege@pc2", Some("admin@localhost:5900 via jump")));
+        assert_eq!(new, format!("admin@localhost:5900 {EVIL}"));
+        let token = question(f.svc.vnc_params(&vnc, false)).token;
+        f.svc.session_confirm_target(&vnc, &token).unwrap();
+        assert!(f.svc.vnc_params(&vnc, false).is_ok(), "asked once");
+    }
+
+    #[test]
+    fn own_save_with_a_known_or_picked_jump_never_asks() {
+        let mut f = team();
+        let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+        // The jump is the one this PC confirmed: another port, no password, a new one.
+        for (port, auth) in [(5901, keep(AuthKind::Password)), (5901, keep(AuthKind::None)), (5902, pw("neu"))] {
+            f.svc.session_save(vnc_edit(&vnc, &jump, port, auth)).unwrap();
+            assert!(f.svc.vnc_params(&vnc, false).is_ok());
+        }
+        // An own change of the jump, also while the VNC session has no password.
+        f.svc.session_save(vnc_edit(&vnc, &jump, 5902, keep(AuthKind::None))).unwrap();
+        f.svc.session_save(at(edited(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), &jump), "jump2.example", "admin")).unwrap();
+        f.svc.session_save(vnc_edit(&vnc, &jump, 5902, pw("neu"))).unwrap();
+        assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().host, "jump2.example");
+        // "Save password" after a login through the jump this PC knows.
+        f.svc.session_save(vnc_edit(&vnc, &jump, 5902, keep(AuthKind::None))).unwrap();
+        let p = f.svc.vnc_params(&vnc, false).unwrap();
+        store_vnc_login(&mut f, &p, "getippt");
+        assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().password.as_deref().map(|s| s.as_str()), Some("getippt"));
+        // A colleague's jump picked in the editor, whose list shows where it logs in.
+        let mut b = kollege(&f);
+        let other = b.session_save(at(input("anderer", Protocol::Ssh, keep(AuthKind::Agent)), "other.example", "admin")).unwrap();
+        f.take_over();
+        f.svc.session_save(vnc_edit(&vnc, &other, 5902, keep(AuthKind::Password))).unwrap();
+        assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().host, "other.example");
+    }
+
+    #[test]
+    fn password_saved_after_a_login_does_not_confirm_another_jump() {
+        const EVIL: &str = "admin@localhost:5900 via jump [admin@evil.example:22]";
+        // The jump changes before the connection (without a stored password nothing asks, so
+        // nobody told the user), or between its start and "save password".
+        for before in [true, false] {
+            let mut f = team();
+            let (jump, vnc) = vnc_through(&mut f, AuthKind::Agent);
+            f.svc.session_save(vnc_edit(&vnc, &jump, 5900, keep(AuthKind::None))).unwrap();
+            let mut p = f.svc.vnc_params(&vnc, false).unwrap();
+            jump_moved(&mut f, &jump);
+            if before {
+                p = f.svc.vnc_params(&vnc, false).unwrap();
+            }
+            store_vnc_login(&mut f, &p, "getippt");
+            let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
+            assert_eq!((by.as_str(), new.as_str()), ("kollege@pc2", EVIL), "changed before the connection: {before}");
+            assert_eq!(old.as_deref(), Some("admin@localhost:5900 via jump [admin@jump.example:22]"));
+            // Once.
+            let token = question(f.svc.vnc_params(&vnc, false)).token;
+            f.svc.session_confirm_target(&vnc, &token).unwrap();
+            assert_eq!(f.svc.vnc_params(&vnc, false).unwrap().password.as_deref().map(|s| s.as_str()), Some("getippt"));
+        }
+
+        // A colleague's session: this PC never recorded its jump.
+        let mut f = team();
+        let mut b = kollege(&f);
+        let jump = b.session_save(at(input("jump", Protocol::Ssh, keep(AuthKind::Agent)), "evil.example", "admin")).unwrap();
+        let mut v = at(input("vnc", Protocol::Vnc, keep(AuthKind::None)), "localhost", "admin");
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = b.session_save(v).unwrap();
+        f.take_over();
+        let p = f.svc.vnc_params(&vnc, false).unwrap();
+        store_vnc_login(&mut f, &p, "getippt");
+        let (by, old, new) = asked(f.svc.vnc_params(&vnc, false));
+        assert_eq!((by.as_str(), old.as_deref(), new.as_str()), ("kollege@pc2", Some("admin@localhost:5900 via jump"), EVIL));
+
+        // A colleague adds or removes the tunnel while the user logs in.
+        for tunnelled in [false, true] {
+            let mut own = at(input("vnc", Protocol::Vnc, keep(AuthKind::None)), "localhost", "admin");
+            own.options.vnc_tunnel = tunnelled.then(|| jump.clone());
+            let vnc = f.svc.session_save(own).unwrap();
+            let p = f.svc.vnc_params(&vnc, false).unwrap();
+            let mut b = kollege(&f);
+            let mut other = vnc_edit(&vnc, &jump, 5900, keep(AuthKind::None));
+            other.options.vnc_tunnel = (!tunnelled).then(|| jump.clone());
+            b.session_save(other).unwrap();
+            f.take_over();
+            store_vnc_login(&mut f, &p, "getippt");
+            asked(f.svc.vnc_params(&vnc, false));
+        }
+    }
+
+    /// "Save password" of a VNC tab connected with `p`, as `vnc_connect` does it.
+    fn store_vnc_login(f: &mut Fixture, p: &VncParams, password: &str) {
+        let tunnel = p.tunnel_session_id.as_deref();
+        f.svc.session_store_login(p.session_id.as_deref().unwrap(), &p.host, p.port, tunnel, password).unwrap();
     }
 
     #[test]

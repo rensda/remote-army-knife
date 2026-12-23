@@ -8,8 +8,8 @@ pub fn audit_acknowledge_question(warning: &AuditWarningDto) -> String {
     let seq = warning.seq;
     let (de, en) = if warning.kind == "broken" {
         (
-            format!("Das Änderungsprotokoll ist ab Eintrag Nr. {seq} verändert."),
-            format!("The change log was altered from entry no. {seq} on."),
+            format!("Das Änderungsprotokoll ist ab Eintrag Nr. {seq} verändert, oder die Einträge davor wurden gelöscht."),
+            format!("The change log was altered from entry no. {seq} on, or the entries before it were deleted."),
         )
     } else {
         (

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { dialogText, hostText } from "../lib/dialogText";
+import { addressText, dialogText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
 /**
@@ -12,9 +12,7 @@ import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
  * sends data, not words. A host is shown in full (its end tells where the password goes), other names capped.
  */
 export function describeTarget(t: TFunction, d: TargetDto): string {
-  const address = (a: { host: string; port: number; username?: string | null }) =>
-    `${a.username ? `${dialogText(a.username)}@` : ""}${hostText(a.host)}:${a.port}`;
-  const where = address(d);
+  const where = addressText(d);
   const parts: string[] = [];
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
@@ -25,7 +23,7 @@ export function describeTarget(t: TFunction, d: TargetDto): string {
         : t("targetConfirm.secret_credential_unnamed"),
     );
   if (d.tunnelName) {
-    const at = d.tunnelTarget ? ` = ${address(d.tunnelTarget)}` : "";
+    const at = d.tunnelTarget ? ` = ${addressText(d.tunnelTarget)}` : "";
     parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }) + at);
   }
   return parts.length ? `${where} (${parts.join(", ")})` : where;

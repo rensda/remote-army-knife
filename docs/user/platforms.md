@@ -16,8 +16,9 @@ example sign-in with Windows Hello or Touch ID, or a new OS) to the section they
   Afterwards the unlock screen shows a button next to the password field. It works only on this
   PC and for this vault file, and the master password always keeps working. A Hello key held in
   the PC's TPM unwraps the vault key, so the Hello PIN is then as good as the master password on
-  this PC. Changing the master password (also by a colleague in a team vault) turns it off; turn
-  it on again afterwards.
+  this PC. Changing the master password (also by a colleague in a team vault) turns it off, and so
+  does forgetting the stored state of the vault file ([Team vault](team-vault.md)); turn it on
+  again afterwards.
 
 ## macOS
 
@@ -30,7 +31,8 @@ example sign-in with Windows Hello or Touch ID, or a new OS) to the section they
 - Team vault on an SMB share under `/Volumes/…`: [Team vault](team-vault.md).
 - **Unlock with Touch ID:** Settings → "Unlock with Touch ID", with the master password once.
   It works only on this Mac and for this vault file; the master password always keeps working,
-  and a master password change (also by a colleague) turns it off. **Limit:** RAK is not signed
+  and a master password change (also by a colleague) or forgetting the stored state of the vault
+  file turns it off. **Limit:** RAK is not signed
   with an Apple Developer ID, so macOS does not let it bind the key to Touch ID. Touch ID confirms
   that it is you, but the key itself lies in your login keychain, protected like other keychain
   items. After an RAK update macOS may ask for your login password once before Touch ID works again.

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tauri::State;
 use zeroize::Zeroizing;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::clipboard;
 use crate::dto::*;
@@ -224,25 +224,58 @@ pub fn utc_text(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
-/// The core's own warning with two buttons; `true`: the first one. `show` with a callback and a
+/// The last button of [`question_buttons`].
+const BUTTON_CLOSE: &str = "Schließen";
+
+/// The buttons of [`native_confirm`], in an order where no single key means yes: a question can
+/// open while the user types, and a server chooses when. Enter presses the first button, on
+/// Windows and Linux Space as well; on macOS Space (with keyboard navigation on) presses the last
+/// one. The plugin reports Escape and a closed window as the last button too, so two buttons are
+/// not enough: `ok` stands between two that mean no.
+fn question_buttons(ok: &str, cancel: &str) -> MessageDialogButtons {
+    debug_assert!(ok != cancel && ok != BUTTON_CLOSE, "the answer is told apart by its label");
+    MessageDialogButtons::YesNoCancelCustom(cancel.into(), ok.into(), BUTTON_CLOSE.into())
+}
+
+/// Whether `answer` is the button `ok` of [`question_buttons`]. Anything else is a no, also a
+/// result the plugin does not give for these buttons.
+fn answered_yes(answer: &MessageDialogResult, ok: &str) -> bool {
+    matches!(answer, MessageDialogResult::Custom(label) if label == ok)
+}
+
+/// How long a question is open before a yes counts.
+const YES_AFTER: Duration = Duration::from_millis(1500);
+
+/// Whether the answer `yes`, given when the question had been open for `open`, counts. A no
+/// always does. A yes right away was typed for something else: Tab and Enter, as for a completion
+/// in a terminal, press the button `ok` too.
+fn answer_counts(yes: bool, open: Duration) -> bool {
+    !yes || open >= YES_AFTER
+}
+
+/// The core's own warning; `true` only if the user pressed the button `ok` ([`question_buttons`]).
+/// A yes that came too early ([`answer_counts`]) shows the same question again. A callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
 pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .message(text)
-        .title("RAK")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into()));
-    if let Some(w) = parent {
-        dialog = dialog.parent(w);
-    } else if let Some(w) = main_window(app) {
-        dialog = dialog.parent(&w);
+    loop {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut dialog =
+            app.dialog().message(text.as_str()).title("RAK").kind(MessageDialogKind::Warning).buttons(question_buttons(ok, cancel));
+        if let Some(w) = parent {
+            dialog = dialog.parent(w);
+        } else if let Some(w) = main_window(app) {
+            dialog = dialog.parent(&w);
+        }
+        let label = ok.to_string();
+        let opened = Instant::now();
+        dialog.show_with_result(move |answer| {
+            let _ = tx.send((answered_yes(&answer, &label), opened.elapsed()));
+        });
+        let Ok((yes, open)) = rx.await else { return false };
+        if answer_counts(yes, open) {
+            return yes;
+        }
     }
-    dialog.show(move |answer| {
-        let _ = tx.send(answer);
-    });
-    rx.await.unwrap_or(false)
 }
 
 impl AppState {
@@ -614,6 +647,112 @@ mod tests {
             let poll = body.find(".clipboard_poll()");
             assert!(check.is_some() && check < poll, "{name}");
         }
+    }
+
+    /// The labels of a question, in the order the dialog plugin gets them.
+    fn labels(buttons: &MessageDialogButtons) -> Vec<String> {
+        match buttons {
+            MessageDialogButtons::OkCancelCustom(a, b) => vec![a.clone(), b.clone()],
+            MessageDialogButtons::YesNoCancelCustom(a, b, c) => vec![a.clone(), b.clone(), c.clone()],
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What tauri-plugin-dialog 2.9.0 (`show_message_dialog`) makes of the result `r` of rfd,
+    /// which has the same values, on every platform.
+    fn reported(buttons: &MessageDialogButtons, r: MessageDialogResult) -> MessageDialogResult {
+        use MessageDialogResult::{Cancel, Custom, No, Ok, Yes};
+        match (r, buttons) {
+            (Ok, MessageDialogButtons::OkCancelCustom(ok, _)) => Custom(ok.clone()),
+            (Cancel, MessageDialogButtons::OkCancelCustom(_, cancel)) => Custom(cancel.clone()),
+            (Yes, MessageDialogButtons::YesNoCancelCustom(yes, _, _)) => Custom(yes.clone()),
+            (No, MessageDialogButtons::YesNoCancelCustom(_, no, _)) => Custom(no.clone()),
+            (Cancel, MessageDialogButtons::YesNoCancelCustom(_, _, cancel)) => Custom(cancel.clone()),
+            (r, _) => r,
+        }
+    }
+
+    /// Read from rfd 0.18.0: what each backend returns for the button `i` of `n`.
+    fn pressed(platform: &str, labels: &[String], i: usize) -> MessageDialogResult {
+        use MessageDialogResult::{Cancel, Custom, No, Ok, Yes};
+        match (platform, labels.len(), i) {
+            // GTK returns its response ids, the others the label.
+            ("linux", 2, 0) => Ok,
+            ("linux", 2, 1) | ("linux", 3, 2) => Cancel,
+            ("linux", 3, 0) => Yes,
+            ("linux", 3, 1) => No,
+            _ => Custom(labels[i].clone()),
+        }
+    }
+
+    #[test]
+    fn no_key_answers_a_question_with_yes() {
+        let buttons = question_buttons("Vertrauen", "Abbrechen");
+        let labels = labels(&buttons);
+        let yes = |r: MessageDialogResult| answered_yes(&reported(&buttons, r), "Vertrauen");
+        let last = labels.len() - 1;
+        for platform in ["windows", "macos", "linux"] {
+            // Enter: the first button is the default.
+            assert!(!yes(pressed(platform, &labels, 0)), "{platform}: Enter");
+            // Space: the focused button. NSAlert focuses the last one added, the others the first.
+            let focused = if platform == "macos" { last } else { 0 };
+            assert!(!yes(pressed(platform, &labels, focused)), "{platform}: Space");
+            // Escape, Alt+F4, the X, a dialog that could not be shown, a sheet ended from outside.
+            assert!(!yes(MessageDialogResult::Cancel), "{platform}: Escape or closed");
+            // The button itself still works, and only that one.
+            let accepting: Vec<&str> =
+                (0..=last).filter(|i| yes(pressed(platform, &labels, *i))).map(|i| labels[i].as_str()).collect();
+            assert_eq!(accepting, ["Vertrauen"], "{platform}");
+        }
+    }
+
+    #[test]
+    fn only_the_accepting_label_is_a_yes() {
+        use MessageDialogResult::{Cancel, Custom, No, Ok, Yes};
+        for (ok, cancel) in [("Vertrauen", "Abbrechen"), ("Installieren / Install", "Abbrechen / Cancel")] {
+            assert!(answered_yes(&Custom(ok.into()), ok));
+            for no in [cancel, BUTTON_CLOSE, "", "Ok", "Yes"] {
+                assert!(!answered_yes(&Custom(no.into()), ok), "{no:?}");
+            }
+            // Not given for custom buttons: a changed plugin must not turn one into a yes.
+            for no in [Yes, No, Ok, Cancel] {
+                assert!(!answered_yes(&no, ok), "{no:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_yes_right_after_the_question_opened_does_not_count() {
+        let ms = Duration::from_millis;
+        for (open, counts) in [(0, false), (300, false), (1499, false), (1500, true), (60_000, true)] {
+            assert_eq!(answer_counts(true, ms(open)), counts, "yes after {open} ms");
+            assert!(answer_counts(false, ms(open)), "no after {open} ms");
+        }
+    }
+
+    #[test]
+    fn key_changes_drop_an_old_biometric_enrolment() {
+        // Each command that can leave the open vault with another key, and its call that does.
+        let src = include_str!("vault.rs");
+        let missing: Vec<&str> = [
+            ("vault_create", ".create_vault("),
+            ("vault_open", ".open_vault("),
+            ("vault_open_accept_older", ".open_vault_accept_older("),
+            ("vault_reload", "::reload_outside("),
+            ("vault_reopen", "::reopen_outside("),
+            ("vault_change_password", "::change_password_outside("),
+        ]
+        .into_iter()
+        .filter(|(name, call)| {
+            let body = src.split(&format!("fn {name}(")).nth(1).and_then(|b| b.split("#[tauri::command").next()).unwrap();
+            let after = body.split(call).nth(1).unwrap();
+            !after.contains("biometric_after_key_change(&")
+        })
+        .map(|(name, _)| name)
+        .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        // Forgetting the mark goes through the function that drops the enrolment too.
+        assert!(!src.contains(".vault_forget_mark(") && src.contains("biometric::flow::forget_mark("));
     }
 
     #[test]

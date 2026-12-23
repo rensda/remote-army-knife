@@ -18,6 +18,8 @@ impl VaultService {
         settings.marks = self.settings.marks.clone();
         // So do the audit chain marks: they move only after a check (plan 13).
         settings.audit_marks = self.settings.audit_marks.clone();
+        // What the user acknowledged goes through the core's own question.
+        settings.audit_acks = self.settings.audit_acks.clone();
         // What this PC confirmed (M5) is the core's alone, as are the targets in `personal`.
         settings.binding_baseline = self.settings.binding_baseline.clone();
         // When the core last asked GitHub; the UI only switches the start check on or off.

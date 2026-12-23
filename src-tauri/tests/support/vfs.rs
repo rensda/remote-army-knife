@@ -63,6 +63,11 @@ pub struct Vfs {
     /// A hostile server: folder listings never end (SFTP READDIR never says EOF, `ls -lan`
     /// writes lines until the client goes away).
     pub endless_listing: bool,
+    /// A hostile server: the SFTP listing of the folder `.0` also has a folder named `.1`.
+    pub forged_name: Option<(String, String)>,
+    /// Somebody else on the server: right after the next removed file, the folder `.0` is
+    /// moved away and a symlink to `.1` takes its place.
+    pub swap: Option<(String, String)>,
 }
 
 impl Default for Vfs {
@@ -72,6 +77,8 @@ impl Default for Vfs {
             deny: vec![],
             now: 1_700_000_000,
             endless_listing: false,
+            forged_name: None,
+            swap: None,
         };
         v.mkdir_all(HOME);
         v
@@ -351,9 +358,20 @@ impl Vfs {
             Some(Node::Dir { .. }) => Err(VErr::IsDir),
             Some(_) => {
                 children.remove(&name);
+                if let Some((dir, target)) = self.swap.take() {
+                    self.rename(&dir, &format!("{dir}.old"))?;
+                    self.symlink(&dir, &target)?;
+                }
                 Ok(())
             }
         }
+    }
+
+    /// Like `rm -rf`: `path` with everything below it; a symlink itself, not its target.
+    pub fn remove_all(&mut self, path: &str) -> Result<(), VErr> {
+        let (parent, name) = self.split(path)?;
+        self.dir_children_mut(&parent)?.remove(&name);
+        Ok(())
     }
 
     pub fn rmdir(&mut self, path: &str) -> Result<(), VErr> {

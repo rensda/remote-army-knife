@@ -123,7 +123,7 @@ pub async fn files_rename(state: State<'_, AppState>, tab_id: String, dir: Strin
     file_fs(&state, &tab_id)?.rename(&a, &b).await.map_err(fs_err)
 }
 
-/// Recursive delete; returns the number of removed entries.
+/// Recursive delete; returns the number of removed entries (over SCP a folder counts as one).
 #[tauri::command]
 pub async fn files_delete(state: State<'_, AppState>, tab_id: String, paths: Vec<String>) -> Res<u64> {
     check_delete_paths(&paths)?;

@@ -24,6 +24,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
 use crate::kdf::derive_kek;
+use crate::store::MAX_VAULT_BYTES;
 use crate::{KdfParams, Protocol, VaultData, VaultError};
 
 pub(crate) const MAGIC: &[u8; 8] = b"RMVAULT\0";
@@ -204,7 +205,8 @@ impl std::io::Write for ByteCounter {
     }
 }
 
-/// Serialise, pad and encrypt `data`. Every call uses a fresh payload nonce.
+/// Serialise, pad and encrypt `data`. Every call uses a fresh payload nonce. A file above
+/// [`MAX_VAULT_BYTES`], which no RAK would read again, is refused: [`VaultError::Io`].
 pub(crate) fn encode(header: &Header, dek: &[u8; 32], data: &VaultData) -> Result<Vec<u8>, VaultError> {
     let mut out = header_bytes(header, &random::<24>());
 
@@ -212,11 +214,14 @@ pub(crate) fn encode(header: &Header, dek: &[u8; 32], data: &VaultData) -> Resul
     // would leave earlier, unwiped copies of the plaintext on the heap.
     let mut counter = ByteCounter(0);
     rmp_serde::encode::write_named(&mut counter, data).map_err(|_| VaultError::Serialization)?;
+    let padded_len = (4 + counter.0).div_ceil(PAD_BLOCK) * PAD_BLOCK;
+    if (PAYLOAD_OFFSET + padded_len + TAG_LEN) as u64 > MAX_VAULT_BYTES {
+        return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into());
+    }
     let mut msg = Zeroizing::new(Vec::with_capacity(counter.0));
     rmp_serde::encode::write_named(&mut *msg, data).map_err(|_| VaultError::Serialization)?;
     debug_assert_eq!(msg.len(), counter.0);
     let len = u32::try_from(msg.len()).map_err(|_| VaultError::Serialization)?;
-    let padded_len = (4 + msg.len()).div_ceil(PAD_BLOCK) * PAD_BLOCK;
     let mut plain = Zeroizing::new(Vec::with_capacity(padded_len));
     plain.extend_from_slice(&len.to_le_bytes());
     plain.extend_from_slice(&msg);

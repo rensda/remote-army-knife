@@ -13,10 +13,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence};
 use ironrdp_connector::{
-    ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind, ConnectorResult, Credentials,
-    MultitransportResult, ServerName,
+    custom_err, reason_err, ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorError, ConnectorErrorKind,
+    ConnectorResult, Credentials, MultitransportResult, ServerName,
 };
 use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
+use ironrdp_tokio::FramedWrite as _;
+use sspi::credssp::TsRequest;
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
@@ -34,6 +36,11 @@ pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Failed logins per connect.
 pub const MAX_AUTH_FAILURES: u32 = 3;
+/// The oldest CredSSP version RAK signs in to. Since version 5 (Windows update of March 2018)
+/// both sides prove with a hash over a nonce that they see the same TLS key. Before, the client
+/// sealed the key as it is: a server in the middle chooses those bytes in its certificate and can
+/// pass them on as a signed message of the user (CVE-2018-0886). Windows refuses it as well.
+pub const MIN_CREDSSP_VERSION: u32 = 5;
 
 pub type UpgradedFramed = ironrdp_tokio::TokioFramed<ironrdp_tls::TlsStream<TcpStream>>;
 
@@ -51,6 +58,8 @@ pub enum RdpError {
     NoPassword,
     /// Locked, disabled or expired account.
     AccountRestricted,
+    /// The server's CredSSP version is below [`MIN_CREDSSP_VERSION`].
+    CredsspOutdated,
     /// Internal detail for logs; only [`RdpError::code`] reaches the UI.
     Protocol(String),
     Disconnected,
@@ -72,6 +81,7 @@ impl RdpError {
             RdpError::AuthFailed => "rdp.auth_failed",
             RdpError::NoPassword => "rdp.no_password",
             RdpError::AccountRestricted => "rdp.account_restricted",
+            RdpError::CredsspOutdated => "rdp.credssp_outdated",
             RdpError::Protocol(_) => "rdp.protocol",
             RdpError::Disconnected => "rdp.disconnected",
             RdpError::HyperVVm => "rdp.hyperv_vm",
@@ -199,19 +209,35 @@ where
     }
 }
 
-/// The network client of the NTLM path: NTLM never contacts a KDC, so any request is an
-/// error. Kerberos runs through [`kerberos::credssp`] with its own [`kerberos::KdcClient`].
-struct NoNetwork;
+/// The detail of the protocol error of a server below [`MIN_CREDSSP_VERSION`].
+const OUTDATED_CREDSSP: &str = "the server's CredSSP version is too old";
 
-impl ironrdp_tokio::NetworkClient for NoNetwork {
-    async fn send(&mut self, _request: &ironrdp_connector::sspi::generator::NetworkRequest) -> ConnectorResult<Vec<u8>> {
-        Err(ironrdp_connector::general_err!("Kerberos is not supported"))
+/// Length of the signature at the beginning of the server's pubKeyAuth.
+const KEY_SIGNATURE: usize = 16;
+
+/// What sspi leaves out when it reads a CredSSP message of the server. sspi must not get a
+/// message this refuses: it answers it at once, or panics if the signature is cut off. That
+/// would end the task without a word to the tab, which would wait for ever.
+pub(super) fn check_credssp(message: &TsRequest) -> ConnectorResult<()> {
+    // A refused login comes first, so that a wrong password is shown as such.
+    message.check_error().map_err(credssp_err)?;
+    if message.version < MIN_CREDSSP_VERSION {
+        return Err(reason_err!("CredSSP", "{OUTDATED_CREDSSP}"));
     }
+    if message.pub_key_auth.as_ref().is_some_and(|key| key.len() < KEY_SIGNATURE) {
+        return Err(reason_err!("CredSSP", "the server's pubKeyAuth is too short"));
+    }
+    Ok(())
+}
+
+pub(super) fn credssp_err(e: sspi::Error) -> ConnectorError {
+    ConnectorError::new("CredSSP", ConnectorErrorKind::Credssp(e))
 }
 
 /// The connection after TLS: CredSSP with NTLM unless it is already done (Kerberos), then the rest
 /// of the sequence. The same steps as `ironrdp_tokio::connect_finalize` 0.14, whose future rustc
-/// cannot prove to be `Send` (it nests async closures), and `tokio::spawn` needs that.
+/// cannot prove to be `Send` (it nests async closures), and `tokio::spawn` needs that; and with
+/// [`check_credssp`] and [`kerberos::TsRequestHint`].
 async fn finalize<S>(
     mut connector: ClientConnector,
     framed: &mut ironrdp_tokio::Framed<S>,
@@ -223,8 +249,24 @@ where
 {
     let mut buf = ironrdp_core::WriteBuf::new();
     if connector.should_perform_credssp() {
-        let (sequence, request) = CredsspSequence::init_for_connector(&connector, server_name, server_public_key, CredsspAuth::Ntlm)?;
-        let sequence = ironrdp_tokio::perform_credssp_with_context(framed, &mut NoNetwork, &mut buf, sequence, request).await?;
+        let (mut sequence, mut request) =
+            CredsspSequence::init_for_connector(&connector, server_name, server_public_key, CredsspAuth::Ntlm)?;
+        loop {
+            // NTLM never contacts a KDC, so a request to the network is an error here. Kerberos
+            // runs through [`kerberos::credssp`].
+            let state = sequence.process_ts_request(request).resolve_to_result().map_err(credssp_err)?;
+            let more = matches!(state, sspi::credssp::ClientState::ReplyNeeded(_));
+            buf.clear();
+            if let Some(len) = sequence.handle_process_result(state, &mut buf)?.size() {
+                framed.write_all(&buf[..len]).await.map_err(|e| custom_err!("write all", e))?;
+            }
+            let Some(hint) = sequence.next_pdu_hint() else { break };
+            let hint = if more { &kerberos::TsRequestHint } else { hint };
+            let pdu = framed.read_by_hint(hint).await.map_err(|e| custom_err!("read frame by hint", e))?;
+            let Some(next) = sequence.decode_server_message(&pdu)? else { break };
+            check_credssp(&next)?;
+            request = next;
+        }
         connector.complete_credssp(sequence)?;
     }
     loop {
@@ -473,6 +515,7 @@ async fn attempt_inner(
         Err(CredsspFailure::Connector(e)) => match login_error(&e) {
             Some(LoginError::Retry) => Ok(Conn::Step(Step::AuthFailed)),
             Some(LoginError::Account) => Err(RdpError::AccountRestricted),
+            None if matches!(e.kind(), ConnectorErrorKind::Reason(why) if why == OUTDATED_CREDSSP) => Err(RdpError::CredsspOutdated),
             None => Err(RdpError::Protocol(e.to_string())),
         },
     }
@@ -708,6 +751,32 @@ mod review_tests {
     fn other_errors_are_not_login_errors() {
         assert_eq!(login_error(&credssp(sspi::ErrorKind::InvalidToken, None)), None);
         assert_eq!(login_error(&ConnectorError::new("x", ConnectorErrorKind::General)), None);
+    }
+
+    #[test]
+    fn an_old_credssp_version_is_refused_but_a_refused_login_comes_first() {
+        let message = |version, error_code| TsRequest { version, error_code, ..Default::default() };
+        for version in [5, 6, u32::MAX] {
+            assert!(check_credssp(&message(version, None)).is_ok(), "{version}");
+        }
+        for version in [0, 2, 4] {
+            for status in [None, Some(NStatusCode::SUCCESS)] {
+                let e = check_credssp(&message(version, status)).unwrap_err();
+                assert_eq!(login_error(&e), None, "{version}: not a wrong password");
+            }
+        }
+        for version in [3, 6] {
+            let e = check_credssp(&message(version, Some(NStatusCode::LOGON_FAILURE))).unwrap_err();
+            assert_eq!(login_error(&e), Some(LoginError::Retry), "{version}");
+        }
+        assert_eq!(RdpError::CredsspOutdated.code(), "rdp.credssp_outdated");
+    }
+
+    #[test]
+    fn a_public_key_without_a_whole_signature_is_refused() {
+        let check = |len| check_credssp(&TsRequest { version: 6, pub_key_auth: Some(vec![0; len]), ..Default::default() });
+        assert!(check(0).is_err() && check(15).is_err());
+        assert!(check(16).is_ok(), "sspi checks the rest");
     }
 
     #[test]

@@ -34,7 +34,7 @@ use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
 use super::VncParams;
 use crate::desktop::clipboard::LocalClipboard;
-use crate::desktop::frames::{FrameSink, Rect};
+use crate::desktop::frames::{FrameSink, Rect, Turn};
 use crate::ssh::manager::Closeable;
 
 pub const TCP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -723,6 +723,7 @@ pub fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
         clip: clip.clone(),
         updates: updates.clone(),
         closing: closing.clone(),
+        turn: Turn::default(),
     };
     let reader = tokio::spawn(reader_task.run());
 
@@ -754,6 +755,7 @@ struct ReaderTask<R> {
     clip: Arc<Mutex<Clip>>,
     updates: Arc<Updates>,
     closing: watch::Receiver<bool>,
+    turn: Turn,
 }
 
 impl<R: AsyncRead + Unpin> ReaderTask<R> {
@@ -811,6 +813,7 @@ impl<R: AsyncRead + Unpin> ReaderTask<R> {
         self.pause().await;
         let hdr: [u8; 12] = self.rd.exact(12).await?.try_into().expect("exact(12) returns 12 bytes");
         let r = parse_rect_header(&hdr);
+        self.turn.draw(u64::from(r.w) * u64::from(r.h)).await;
         let (fw, fh) = {
             let p = lock(&self.picture);
             (p.fb.width, p.fb.height)

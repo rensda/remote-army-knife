@@ -13,6 +13,7 @@ use ironrdp_cliprdr::pdu::{ClipboardProtocolVersion, FormatDataResponse, FormatL
 use ironrdp_connector::connection_activation::ConnectionActivationFactory;
 use ironrdp_connector::{ConnectionResult, DesktopSize};
 use ironrdp_core::{decode, encode_vec, Encode};
+use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
 use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::mcs::{McsMessage, SendDataIndication};
 use ironrdp_pdu::nego::SecurityProtocol;
@@ -206,6 +207,27 @@ fn share_control(share_control_pdu: ShareControlPdu) -> Vec<u8> {
     indication(IO_CHANNEL, encode_vec(&ShareControlHeader { share_control_pdu, pdu_source: 1002, share_id: SHARE_ID }).unwrap())
 }
 
+/// A fast-path message with one update, or a piece of one.
+pub fn fast_path(update_code: UpdateCode, fragmentation: Fragmentation, data: &[u8]) -> Vec<u8> {
+    let update = FastPathUpdatePdu { fragmentation, update_code, compression_flags: None, compression_type: None, data };
+    let body = encode_vec(&update).unwrap();
+    [encode_vec(&FastPathHeader::new(EncryptionFlags::empty(), body.len())).unwrap(), body].concat()
+}
+
+fn share_data(share_data_pdu: ShareDataPdu) -> Vec<u8> {
+    share_control(ShareControlPdu::Data(ShareDataHeader {
+        share_data_pdu,
+        stream_priority: ironrdp_pdu::rdp::headers::StreamPriority::Medium,
+        compression_flags: ironrdp_pdu::rdp::headers::CompressionFlags::empty(),
+        compression_type: ironrdp_pdu::rdp::client_info::CompressionType::K8,
+    }))
+}
+
+/// A slow-path message with one update.
+pub fn slow_path(data: &[u8]) -> Vec<u8> {
+    share_data(ShareDataPdu::Update(data.into()))
+}
+
 fn clip_message(pdu: &impl Encode) -> Vec<u8> {
     let body = encode_vec(pdu).unwrap();
     // Channel PDU header: total length, CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST.
@@ -324,13 +346,7 @@ impl Played {
         };
         let pdu = DemandActive { source_descriptor: "RDP".into(), capability_sets: vec![CapabilitySet::Bitmap(bitmap)] };
         self.send(&share_control(ShareControlPdu::ServerDemandActive(ServerDemandActive { pdu }))).await;
-        let font_map = ShareDataHeader {
-            share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
-            stream_priority: ironrdp_pdu::rdp::headers::StreamPriority::Medium,
-            compression_flags: ironrdp_pdu::rdp::headers::CompressionFlags::empty(),
-            compression_type: ironrdp_pdu::rdp::client_info::CompressionType::K8,
-        };
-        self.send(&share_control(ShareControlPdu::Data(font_map))).await;
+        self.send(&share_data(ShareDataPdu::FontMap(FontPdu::default()))).await;
     }
 
     pub fn close(&self) {

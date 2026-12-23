@@ -1,5 +1,5 @@
 //! The few shell commands the SCP backend sends, served from the in-memory [`Vfs`]:
-//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `mkdir`, `mv`, `rm -f`, `rmdir`,
+//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `mkdir`, `mv`, `rm -f`, `rm -rf`, `rmdir`,
 //! `scp -f P` (source) and `scp -t DIR` (sink).
 #![allow(dead_code)]
 
@@ -214,6 +214,10 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
         ["rm", "-f", "--", p] => {
             let r = vfs.lock().unwrap().remove(p);
             let r = if r == Err(VErr::NotFound) { Ok(()) } else { r };
+            simple(&out, "rm", p, r).await
+        }
+        ["rm", "-rf", "--", p] => {
+            let r = vfs.lock().unwrap().remove_all(p);
             simple(&out, "rm", p, r).await
         }
         ["mv", "-f", "--", a, b] => {

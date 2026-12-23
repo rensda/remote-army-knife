@@ -30,6 +30,8 @@ use rm_vault::Protocol;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use super::connect::{check_credssp, credssp_err};
+
 /// How long the KDC may take to accept a TCP connection before RAK uses NTLM.
 pub const KDC_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The DNS SRV lookup of the KDC (the system resolver; sspi asks with a 1 s timeout).
@@ -286,13 +288,10 @@ where
         }
         let pdu = framed.read_by_hint(&TsRequestHint).await.map_err(|e| custom_err!("read frame by hint", e))?;
         request = TsRequest::from_buffer(&pdu).map_err(|e| custom_err!("TsRequest", e))?;
+        check_credssp(&request)?;
     }
     connector.mark_credssp_as_done();
     Ok(())
-}
-
-fn credssp_err(e: sspi::Error) -> ConnectorError {
-    ConnectorError::new("CredSSP", ConnectorErrorKind::Credssp(e))
 }
 
 /// Run sspi until it has the next CredSSP message, sending its KDC requests. A refused login
@@ -300,11 +299,11 @@ fn credssp_err(e: sspi::Error) -> ConnectorError {
 /// failure is [`CredsspFailure::Kerberos`].
 async fn resolve(generator: &mut CredsspProcessGenerator<'_>) -> Result<ClientState, CredsspFailure> {
     let mut kdc = KdcClient;
-    let mut state = generator.start();
+    let mut state = guarded(|| generator.start())?;
     loop {
         match state {
             GeneratorState::Suspended(request) => match kdc.send(&request).await {
-                Ok(reply) => state = generator.resume(Ok(reply)),
+                Ok(reply) => state = guarded(|| generator.resume(Ok(reply)))?,
                 Err(e) if is_kdc_rejection(&e) => return Err(CredsspFailure::Connector(e)),
                 Err(e) => return Err(CredsspFailure::Kerberos(e.to_string())),
             },
@@ -315,14 +314,28 @@ async fn resolve(generator: &mut CredsspProcessGenerator<'_>) -> Result<ClientSt
     }
 }
 
+/// One step of sspi. picky-krb panics on a KDC reply whose DES3 part is too short, whatever
+/// encryption RAK asked for. That would end the task without a word to the tab, which would wait
+/// for ever; so it counts as a KDC that answers nonsense.
+fn guarded<T>(step: impl FnOnce() -> T) -> Result<T, CredsspFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
+        .map_err(|_| CredsspFailure::Kerberos("the KDC reply cannot be read".into()))
+}
+
+/// Finds the end of a CredSSP message of the server. IronRDP's own hint takes any other bytes for
+/// the beginning of one, and then every byte the server sends is kept until the attempt times out.
 #[derive(Clone, Copy, Debug)]
-struct TsRequestHint;
+pub(super) struct TsRequestHint;
+
+/// The longest beginning of a CredSSP message that tells its length: tag, `0x82`, two bytes.
+const TS_REQUEST_HEADER: usize = 4;
 
 impl ironrdp_pdu::PduHint for TsRequestHint {
     fn find_size(&self, bytes: &[u8]) -> ironrdp_core::DecodeResult<Option<(bool, usize)>> {
         match TsRequest::read_length(bytes) {
             Ok(length) => Ok(Some((true, length))),
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+            // sspi reports every error as "more bytes are needed".
+            Err(_) if bytes.len() < TS_REQUEST_HEADER => Ok(None),
             Err(e) => Err(ironrdp_core::other_err!("TsRequestHint", source: e)),
         }
     }

@@ -96,6 +96,7 @@
       "not_connected": "L'onglet n'est pas connecté.",
       "disconnected": "La session distante a été déconnectée.",
       "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré.",
+      "credssp_outdated": "Le serveur utilise une version obsolète et non sécurisée du protocole d'authentification CredSSP (CVE-2018-0886). Pour des raisons de sécurité, RAK ne s'y connecte pas. Le serveur doit être mis à jour (Windows : mars 2018 ou plus récent).",
       "hyperv_vm": "L’hôte Hyper-V a fermé la connexion. Vérifiez que l’ID de la VM est correct et que la VM est démarrée.\nÀ exécuter sur l’hôte : Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Échec de la connexion : nom d'utilisateur ou mot de passe incorrect. Le compte doit en outre appartenir au groupe Administrateurs Hyper-V sur l’hôte."
     },
@@ -789,7 +790,7 @@
     "kind_Credential": "Identifiants",
     "kind_KnownHost": "Hôte connu",
     "kind_Vault": "Coffre",
-    "warning_broken": "Le journal des modifications a été altéré : l’entrée {{seq}} ne correspond pas à sa somme de contrôle ou à l’entrée précédente.",
+    "warning_broken": "Le journal des modifications a été altéré : l’entrée {{seq}} ne correspond pas à sa somme de contrôle ou à l’entrée précédente, ou les entrées précédentes ont été supprimées.",
     "warning_markMissing": "Le journal des modifications a été raccourci ou réécrit : l’entrée {{seq}}, que cet ordinateur a déjà vue, est absente ou différente.",
     "acknowledge": "Avertissement vu",
     "acknowledge_each": "Chaque ordinateur confirme lui-même un avertissement.",

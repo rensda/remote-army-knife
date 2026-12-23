@@ -171,6 +171,12 @@ pub(super) fn stamp_of(f: &Fixture) -> FileStamp {
     rm_vault::file_stamp(&f.path()).unwrap()
 }
 
+/// Lets the time of files move on: it goes in steps (16 ms on Windows), and small vaults all
+/// have the same size, so the poll takes two states written within one step for the same.
+pub(crate) fn next_file_time() {
+    std::thread::sleep(std::time::Duration::from_millis(50));
+}
+
 /// What the background poll does: stamp, read, hand over.
 pub(super) fn poll(svc: &mut VaultService, p: &Path) -> RefreshOutcome {
     let stamp = rm_vault::file_stamp(p).unwrap();

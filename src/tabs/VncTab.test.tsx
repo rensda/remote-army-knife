@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import VncTab from "./VncTab";
 import { api, ApiError } from "../api";
+import Modal from "../components/Modal";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
@@ -114,6 +115,36 @@ test("connects_after_warning_without_tunnel", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
   expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1");
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+});
+
+// The server chooses when the login ends; what the user types next must not go to it, nor the clipboard.
+test("connected_does_not_take_the_keyboard_from_an_open_dialog", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ insecureAck: true }));
+  open();
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  const { unmount } = render(
+    <Modal title="Change master password">
+      <input aria-label="Current password" autoFocus />
+    </Modal>,
+  );
+  const field = screen.getByLabelText("Current password");
+  await userEvent.type(field, "correct-horse");
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
+    emit({ type: "connected", width: 800, height: 600, name: "QEMU", encrypted: false, tunnel: null });
+    await userEvent.keyboard("-battery");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("correct-horse-battery");
+    expect(api.vncInput).not.toHaveBeenCalled();
+    expect(api.vncClipboardPoll).not.toHaveBeenCalled();
+    // Not after the dialog is closed either: the focus also offers the clipboard, so it takes a click.
+    unmount();
+    await act(() => new Promise<void>((done) => setTimeout(done, 5)));
+    expect(desktop()).not.toHaveFocus();
+    expect(api.vncClipboardPoll).not.toHaveBeenCalled();
+  } finally {
+    hasFocus.mockRestore();
+  }
 });
 
 test("no_warning_with_tunnel", async () => {

@@ -13,7 +13,7 @@ use remote_manager_lib::rdp::session::RdpEvent;
 use remote_manager_lib::rdp::RdpParams;
 use remote_manager_lib::ssh::manager::Closeable;
 use rm_vault::RdpResolution;
-use support::rdp_server::{self_signed, start, Select};
+use support::rdp_server::{self, self_signed, start, FakeRdp, Select};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
@@ -289,7 +289,7 @@ async fn real_host_tls_without_credentials() {
 
 use support::fake_kdc::{
     self, CLOSE, KDC_ERR_CLIENT_REVOKED, KDC_ERR_PREAUTH_FAILED, KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_S_PRINCIPAL_UNKNOWN,
-    KRB_AP_ERR_SKEW,
+    KRB_AP_ERR_SKEW, SHORT_DES3,
 };
 
 /// The KDC refuses the password: the login fails as a wrong password (the user is asked
@@ -403,9 +403,111 @@ async fn rejected_cert_sends_no_credentials() {
     assert_eq!(server.bytes_after_tls(), 0);
 }
 
+// ----- the CredSSP exchange -------------------------------------------------------------------
+
+/// The server of a self-signed certificate that `ui` knows, and the end of the sign-in there.
+async fn sign_in(select: Select, params: impl Fn(u16) -> RdpParams, ui: TestUi) -> (FakeRdp, TestUi, Option<RdpError>) {
+    let cert = self_signed();
+    let ui = TestUi { known: Some(fingerprint(&cert.der)), ..ui };
+    let server = start(select, vec![cert]).await;
+    let r = connect(&params(server.port), (1024, 768), 100, &ui, no_channels()).await;
+    (server, ui, r.err())
+}
+
+#[tokio::test]
+async fn ntlm_signs_in_to_a_current_server() {
+    for version in [5, 6] {
+        let (server, ui, end) =
+            sign_in(Select::Credssp { version }, |port| params(port, Some(rdp_server::PASSWORD)), TestUi::default()).await;
+        assert_eq!(server.signed_in(), 1, "version {version}: {end:?}");
+        assert!(ui.log().is_empty(), "{:?}", ui.log());
+        // The server ends here, after the sign-in.
+        assert!(matches!(end, Some(RdpError::Protocol(_))), "{end:?}");
+    }
+}
+
+/// Below version 5 the client seals the key of the certificate as it is (CVE-2018-0886): a
+/// server in the middle could pass those bytes on as a signed message of the user.
+#[tokio::test]
+async fn an_old_credssp_version_is_refused_before_the_key_is_sealed() {
+    for version in [2, 3, 4] {
+        let (server, ui, end) =
+            sign_in(Select::Credssp { version }, |port| params(port, Some(rdp_server::PASSWORD)), TestUi::default()).await;
+        let sent = server.credssp();
+        assert!(sent.iter().all(|m| m.pub_key_auth.is_none()), "version {version}: the key was sealed");
+        assert_eq!(sent.len(), 1, "version {version}: nothing after the server's first answer");
+        assert_eq!(end, Some(RdpError::CredsspOutdated));
+        assert!(ui.log().is_empty(), "{:?}", ui.log());
+    }
+}
+
+#[tokio::test]
+async fn an_old_credssp_version_is_refused_with_kerberos_too() {
+    let kdc = fake_kdc::start(vec![KDC_ERR_PREAUTH_REQUIRED, KDC_ERR_S_PRINCIPAL_UNKNOWN]).await;
+    let ui = TestUi { kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let (server, ui, end) = sign_in(Select::Credssp { version: 4 }, |port| kerberos_params(port, Some("pw")), ui).await;
+    assert_eq!(end, Some(RdpError::CredsspOutdated));
+    assert!(!contains(&server.first_request(), b"NTLMSSP"));
+    assert_eq!(server.connections(), 1, "not tried again with NTLM");
+    assert_eq!((kdc.requests(), server.bytes_after_reply()), (0, 0), "nothing after the server's first answer");
+    assert!(ui.log().is_empty(), "{:?}", ui.log());
+}
+
+/// The server answers a wrong password with an error code, which is no matter of the version.
+#[tokio::test]
+async fn a_wrong_password_is_asked_again() {
+    let ui = TestUi { password: Some(rdp_server::PASSWORD), ..Default::default() };
+    let (server, ui, _) = sign_in(Select::Credssp { version: 6 }, |port| params(port, Some("wrong")), ui).await;
+    assert_eq!(ui.log(), ["password failed=1"]);
+    assert_eq!(server.signed_in(), 1);
+}
+
+/// sspi takes the first 16 bytes as the signature without looking at the length: the connection
+/// attempt would panic, and the tab would show "Connecting" for ever.
+#[tokio::test]
+async fn a_cut_proof_of_the_key_is_a_protocol_error() {
+    for len in [0, 4, 15, 16, 47] {
+        let params = |port| params(port, Some(rdp_server::PASSWORD));
+        let (server, ui, end) = sign_in(Select::CutKeyProof(len), params, TestUi::default()).await;
+        assert!(matches!(end, Some(RdpError::Protocol(_))), "{len} bytes: {end:?}");
+        assert_eq!((server.signed_in(), server.credssp().len()), (0, 2), "{len} bytes: no password for this server");
+        assert!(ui.log().is_empty(), "{:?}", ui.log());
+    }
+}
+
+/// Bytes that are no CredSSP message are no unfinished one: RAK ends the attempt at once and does
+/// not keep what else the server sends.
+#[tokio::test]
+async fn a_server_that_answers_with_anything_else_is_not_read_on() {
+    for kerberos in [false, true] {
+        let params = |port| if kerberos { kerberos_params(port, Some("pw")) } else { params(port, Some("pw")) };
+        let kdc = fake_kdc::start(vec![KDC_ERR_PREAUTH_REQUIRED]).await;
+        let ui = TestUi { kdc: Some(kdc.addr.to_string()), ..Default::default() };
+        let (server, ui, end) = sign_in(Select::Flood, params, ui).await;
+        assert!(matches!(end, Some(RdpError::Protocol(_))), "kerberos={kerberos}: {end:?}");
+        assert!(ui.log().is_empty(), "{:?}", ui.log());
+        // What the sockets hold; far below the 64 MB the server has.
+        assert!(server.flooded() < 32 << 20, "kerberos={kerberos}: {} bytes", server.flooded());
+    }
+}
+
+/// picky-krb panics on such a reply; the tab would show "Connecting" for ever. It is no refused
+/// login, so RAK goes on with NTLM as after any other useless reply of a KDC.
+#[tokio::test]
+async fn a_kdc_reply_that_cannot_be_read_falls_back_to_ntlm() {
+    let kdc = fake_kdc::start(vec![SHORT_DES3]).await;
+    let ui = TestUi { kdc: Some(kdc.addr.to_string()), ..Default::default() };
+    let params = |port| kerberos_params(port, Some(rdp_server::PASSWORD));
+    let (server, ui, end) = sign_in(Select::Credssp { version: 6 }, params, ui).await;
+    assert_eq!(kdc.requests(), 1);
+    assert_eq!((server.connections(), server.signed_in()), (2, 1), "{end:?}");
+    assert!(ui.log().is_empty(), "{:?}", ui.log());
+}
+
 // ----- the running session, against a server that does not read or goes silent --------------
 
-use support::rdp_session::{key, play, server_text, FakeClip, Played, Sent, EMPTY_UPDATE};
+use ironrdp_pdu::fast_path::{Fragmentation, UpdateCode};
+use support::rdp_session::{fast_path, key, play, server_text, slow_path, FakeClip, Played, Sent, EMPTY_UPDATE};
 
 /// What RAK sent apart from the keys of [`Played::stall`].
 fn without_stall_keys(sent: Vec<Sent>) -> Vec<Sent> {
@@ -616,4 +718,144 @@ async fn closing_ends_a_session_under_a_flood() {
         let gone = tokio::time::timeout(std::time::Duration::from_secs(3), p.events.recv()).await;
         assert_eq!(gone, Ok(None), "reactivating: {reactivating}, the session goes on");
     }
+}
+
+// ----- updates that are too large ----------------------------------------------------------
+
+fn protocol_error() -> RdpEvent {
+    RdpEvent::Error { code: "rdp.protocol".into() }
+}
+
+/// IronRDP alone would collect the pieces until the memory is used up.
+#[tokio::test]
+async fn an_update_in_pieces_without_an_end_ends_the_session() {
+    let mut p = play(None).await;
+    let piece = [0; 32_000];
+    p.send(&fast_path(UpdateCode::Bitmap, Fragmentation::First, &piece)).await;
+    let next = fast_path(UpdateCode::Bitmap, Fragmentation::Next, &piece);
+    for _ in 0..(65 << 20) / piece.len() {
+        if p.server.write_all(&next).await.is_err() {
+            break; // RAK has closed the connection.
+        }
+    }
+    assert_eq!(p.end_events().await, [protocol_error()]);
+}
+
+/// An update for 4 pixels in one row, uncompressed, 24 bits each.
+const FOUR_PIXELS: [u8; 34] = [
+    1, 0, 1, 0, // bitmap update, one rectangle:
+    0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 1, 0, 24, 0, 0, 0, 12, 0, // destination, width, height, depth, flags, length
+    1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, // blue, green, red
+];
+
+#[tokio::test]
+async fn an_update_in_pieces_is_drawn() {
+    let mut p = play(None).await;
+    let _ = p.frames.recv().await; // the desktop size
+    for (fragmentation, piece) in
+        [(Fragmentation::First, 0..5), (Fragmentation::Next, 5..5), (Fragmentation::Next, 5..30), (Fragmentation::Last, 30..34)]
+    {
+        p.send(&fast_path(UpdateCode::Bitmap, fragmentation, &FOUR_PIXELS[piece])).await;
+    }
+    assert_eq!(p.frames.recv().await, Some(four_pixels()));
+}
+
+/// What the UI gets for [`FOUR_PIXELS`].
+fn four_pixels() -> Vec<u8> {
+    [&[0, 0, 0, 0, 4, 0, 1, 0][..], &[3, 2, 1, 255].repeat(4)].concat()
+}
+
+#[tokio::test]
+async fn a_slow_path_update_is_drawn() {
+    let mut p = play(None).await;
+    let _ = p.frames.recv().await; // the desktop size
+    p.send(&slow_path(&FOUR_PIXELS)).await;
+    assert_eq!(p.frames.recv().await, Some(four_pixels()));
+}
+
+/// A bitmap update with `n` rectangles for the whole desktop, each 8192 pixels wide and
+/// compressed to nothing.
+fn wide_rectangles(n: u16) -> Vec<u8> {
+    let mut rect = Vec::new();
+    for field in [0, 0, 63, 47, 8192, 48, 24, 0x401, 0] {
+        rect.extend(u16::to_le_bytes(field));
+    }
+    [&[1, 0], &n.to_le_bytes()[..], &rect.repeat(usize::from(n))].concat()
+}
+
+#[tokio::test]
+async fn a_bitmap_update_with_too_many_large_rectangles_ends_the_session() {
+    let fast = fast_path(UpdateCode::Bitmap, Fragmentation::Single, &wide_rectangles(1800));
+    for update in [fast, slow_path(&wide_rectangles(800))] {
+        let mut p = play(None).await;
+        p.send(&update).await;
+        assert_eq!(p.end_events().await, [protocol_error()]);
+    }
+}
+
+/// The messages come in one read, so RAK does not have to wait for the next one.
+#[tokio::test]
+async fn large_bitmap_updates_leave_turns_for_other_tasks() {
+    let mut p = play(None).await;
+    let _ = p.frames.recv().await; // the desktop size
+    let update = fast_path(UpdateCode::Bitmap, Fragmentation::Single, &wide_rectangles(43));
+    p.send(&update.repeat(20)).await;
+    let (mut frames, mut turns) = (0, 0);
+    while frames < 20 {
+        frames += p.frames.recv_many(&mut Vec::new(), 20).await;
+        turns += 1;
+    }
+    assert!(turns > 15, "20 updates in {turns} turns");
+}
+
+// ----- surface commands, which RAK does not announce ----------------------------------------
+
+/// Set Surface Bits for the whole desktop with NSCodec: 11 bytes for each colour plane, however
+/// large it is.
+fn nscodec_picture() -> Vec<u8> {
+    let plane = [&[7, 7, 0xff][..], &(64 * 48 - 4u32).to_le_bytes(), &[7; 4]].concat();
+    let mut data = Vec::new();
+    for len in [11u32, 11, 11, 0] {
+        data.extend(len.to_le_bytes());
+    }
+    data.extend([1, 0, 0, 0]); // colour loss, no subsampling
+    data.extend(plane.repeat(3));
+    let mut command = Vec::new();
+    for field in [1, 0, 0, 64, 48] {
+        command.extend(u16::to_le_bytes(field)); // command, destination
+    }
+    command.extend([32, 0, 0, 1, 64, 0, 48, 0]); // depth, flags, reserved, codec, width, height
+    command.extend((data.len() as u32).to_le_bytes());
+    [command, data].concat()
+}
+
+const END_OF_FRAME: [u8; 8] = [4, 0, 1, 0, 9, 0, 0, 0];
+
+/// It would be drawn past the limit for bitmap updates.
+#[tokio::test]
+async fn a_picture_in_a_surface_command_ends_the_session() {
+    let mut p = play(None).await;
+    p.send(&fast_path(UpdateCode::SurfaceCommands, Fragmentation::Single, &nscodec_picture())).await;
+    assert_eq!(p.end_events().await, [protocol_error()]);
+}
+
+/// Together they would take many times their size in memory.
+#[tokio::test]
+async fn frame_markers_in_pieces_end_the_session() {
+    let mut p = play(None).await;
+    p.send(&fast_path(UpdateCode::SurfaceCommands, Fragmentation::First, &END_OF_FRAME.repeat(100))).await;
+    assert_eq!(p.end_events().await, [protocol_error()]);
+}
+
+/// It draws nothing. IronRDP knows Windows servers that leave out the frame's number.
+#[tokio::test]
+async fn a_lone_frame_marker_does_not_end_the_session() {
+    let mut p = play(None).await;
+    for marker in [&END_OF_FRAME[..], &END_OF_FRAME[..4]] {
+        p.send(&fast_path(UpdateCode::SurfaceCommands, Fragmentation::Single, marker)).await;
+    }
+    p.send(&fast_path(UpdateCode::Bitmap, Fragmentation::Single, &FOUR_PIXELS)).await;
+    let drawn = async { while p.frames.recv().await.expect("the session goes on") != four_pixels() {} };
+    tokio::time::timeout(std::time::Duration::from_secs(3), drawn).await.expect("the update after the markers is drawn");
+    assert!(p.events.try_recv().is_err(), "no event");
 }

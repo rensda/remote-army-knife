@@ -26,7 +26,7 @@ pub fn accept_older_question(file: u64, mark: u64, path: &str, format4: bool) ->
 /// [`accept_older_question`] for the vault file at `path` as it is now: with the format-4
 /// sentence when it is a team vault below format 4 (RAK 1.4), which the write-back converts.
 pub fn accept_older_question_for(file: u64, mark: u64, path: &Path) -> String {
-    let format4 = std::fs::read(path).is_ok_and(|b| rm_vault::is_old_team_file(&b));
+    let format4 = rm_vault::read_vault_file(path).is_ok_and(|b| rm_vault::is_old_team_file(&b));
     accept_older_question(file, mark, &display_path(path), format4)
 }
 
@@ -110,6 +110,7 @@ pub fn vault_create(app: AppHandle, state: State<'_, AppState>, path: PathBuf, p
     let r = state.create_vault(&path, &password, since);
     state.touch();
     if r.is_ok() {
+        biometric_after_key_change(&app, &state);
         let _ = app.emit("vault-unlocked", ());
     }
     r
@@ -124,6 +125,8 @@ pub fn vault_open(app: AppHandle, state: State<'_, AppState>, path: PathBuf, pas
     let r = state.open_vault(&path, &password, since);
     state.touch();
     if r.is_ok() {
+        // The password may be a new one, set by a colleague while this PC was locked.
+        biometric_after_key_change(&app, &state);
         let _ = app.emit("vault-unlocked", ());
     }
     r
@@ -162,6 +165,9 @@ pub async fn vault_open_accept_older(
         let state = handle.state::<AppState>();
         let r = state.open_vault_accept_older(&path, &password, expected_revision, since);
         state.touch();
+        if r.is_ok() {
+            biometric_after_key_change(&handle, &state);
+        }
         r
     })
     .await
@@ -407,6 +413,7 @@ pub fn forget_mark_question(path: &Path) -> String {
 
 /// This PC forgets its high-water marks of the vault file at `path`: the next open is a
 /// first contact (e.g. after the only copy was restored from a backup with an earlier key).
+/// Windows Hello or Touch ID is turned off for it.
 /// The core asks first in a native dialog of its own, so a script in the UI alone can never
 /// forget a mark; `path` must be one the core knows (picked, recent, recovery copy). `false`:
 /// the user said no, nothing changed.
@@ -417,7 +424,8 @@ pub async fn vault_forget_mark(app: AppHandle, window: tauri::Window, state: Sta
     if !native_confirm(&app, Some(&window), forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
         return Ok(false);
     }
-    state.svc().vault_forget_mark(&path)?;
+    let bio = app.state::<crate::biometric::Biometric>();
+    crate::biometric::flow::forget_mark(&state.svc, bio.provider.as_ref(), &path)?;
     Ok(true)
 }
 
@@ -454,9 +462,11 @@ pub fn vault_save_as_copy(state: State<'_, AppState>, dest: PathBuf) -> Res<()> 
 }
 
 #[tauri::command(async)]
-pub fn vault_reload(state: State<'_, AppState>, password: String) -> Res<()> {
+pub fn vault_reload(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
     let password = Zeroizing::new(password);
-    VaultService::reload_outside(|| state.svc(), &password)
+    let r = VaultService::reload_outside(|| state.svc(), &password);
+    biometric_after_key_change(&app, &state);
+    r
 }
 
 #[cfg(test)]
