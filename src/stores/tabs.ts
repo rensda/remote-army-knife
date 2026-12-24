@@ -18,6 +18,7 @@ export interface Tab {
   info?: {
     legacy?: boolean;
     message?: string;
+    /** Where the tab connects, as the core told it last (`connecting`); until then as the tree has it. */
     target?: string;
     mode?: "sftp" | "scp";
     /** RDP: how the certificate was accepted, desktop size, only scaled. */
@@ -26,6 +27,8 @@ export interface Tab {
     scaled?: boolean;
     /** VNC: name of the SSH tunnel session, view-only mode. */
     tunnel?: string;
+    /** VNC: where that session logs in, as the core told it. */
+    tunnelTarget?: string;
     viewOnly?: boolean;
     /** SSH/Telnet: file name of a running recording. */
     recording?: string | null;

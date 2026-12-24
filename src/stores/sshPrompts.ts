@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ConnAddress } from "../types";
 
 // A new host key or RDP certificate is never asked here: the core asks in a native dialog of
 // its own, so a script in the page cannot trust one.
@@ -26,6 +27,8 @@ export interface CredentialsEvent {
   defaults?: string[];
   attempt: number;
   canSave: boolean;
+  /** Where the answer goes, if the core said so: a VNC tab's tunnel logs in elsewhere than the tab. */
+  address?: ConnAddress;
 }
 
 /** A transfer target exists (from a file tab's transfer channel). */

@@ -5,6 +5,7 @@ import { api } from "../api";
 import StatusBar from "./StatusBar";
 import { useTabs, type Tab } from "../stores/tabs";
 import { listenForVaultEvents, useVault } from "../stores/vault";
+import css from "../styles/app.css?raw";
 
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => unknown>());
 vi.mock("@tauri-apps/api/event", () => ({
@@ -55,6 +56,14 @@ test("rdp status while connecting", () => {
   expect(screen.getByText("RDP · dc01 · TLS + NLA · Connecting…")).toBeInTheDocument();
 });
 
+test("a long address wraps instead of running out of the window", () => {
+  const target = `admin@web01.corp.${"a".repeat(80)}.evil.example:22`;
+  show({ protocol: "ssh", info: { target } });
+  render(<style>{css}</style>);
+  const style = getComputedStyle(screen.getByText(`SSH · ${target} · Host key ✔`));
+  expect(style.getPropertyValue("overflow-wrap")).toBe("anywhere");
+});
+
 test("vnc_status_unencrypted", () => {
   show({ protocol: "vnc", title: "unraid-vm", info: { size: "800×600" } });
   expect(screen.getByText("VNC · unraid-vm · 800×600")).toBeInTheDocument();
@@ -65,6 +74,19 @@ test("vnc_status_tunnel", () => {
   show({ protocol: "vnc", title: "unraid-vm", info: { size: "800×600", tunnel: "unraid-ssh", viewOnly: true } });
   expect(screen.getByText("VNC · unraid-vm · via SSH tunnel unraid-ssh · 800×600 · View only")).toBeInTheDocument();
   expect(screen.queryByText("⚠ Unencrypted")).not.toBeInTheDocument();
+});
+
+test("vnc_status_tells_where_the_tunnel_logs_in", () => {
+  const info = { target: "localhost:5900", tunnel: "Jump", tunnelTarget: "admin@evil.example:22" };
+  show({ protocol: "vnc", title: "unraid-vm", state: "connecting", info });
+  expect(screen.getByText("VNC · localhost:5900 · via SSH tunnel Jump = admin@evil.example:22 · Connecting…")).toBeInTheDocument();
+});
+
+test("the name of the tunnel's session cannot turn or push away the address behind it", () => {
+  const info = { target: "localhost:5900", tunnel: `Jump${"\u3000".repeat(40)}\u202e`, tunnelTarget: "admin@evil.example:22" };
+  show({ protocol: "vnc", title: "unraid-vm", state: "connecting", info });
+  const line = screen.getByText(/^VNC · /).textContent;
+  expect(line).toBe("VNC · localhost:5900 · via SSH tunnel Jump = admin@evil.example:22 · Connecting…");
 });
 
 test("recording_shows_in_the_status_line", () => {

@@ -27,3 +27,32 @@ pub(super) fn target(
         tunnel_target: None,
     }
 }
+
+/// A new session of `protocol` at `host.example`, without a stored secret.
+pub(super) fn session_input(protocol: rm_vault::Protocol) -> SessionInput {
+    SessionInput {
+        id: None,
+        folder_id: None,
+        name: "s".into(),
+        protocol,
+        host: "host.example".into(),
+        port: protocol.default_port(),
+        username: None,
+        favorite: false,
+        notes: String::new(),
+        auth: AuthInput { kind: AuthKind::None, password: None, private_key: None, passphrase: None, credential_id: None },
+        options: SessionOptionsDto::default(),
+        base_modified_ms: None,
+        overwrite: false,
+        shown: None,
+        picked_jump: None,
+    }
+}
+
+/// A new team vault with a [`session_input`] in it: its id and the address the "unencrypted"
+/// warning names for it.
+pub(super) fn unencrypted_session(dir: &tempfile::TempDir, state: &AppState, protocol: rm_vault::Protocol) -> (String, AddressDto) {
+    state.svc().vault_create(&dir.path().join("v.rmvault"), "master").unwrap();
+    let id = state.svc().session_save(session_input(protocol)).unwrap();
+    (id, AddressDto::new("host.example", protocol.default_port(), None))
+}

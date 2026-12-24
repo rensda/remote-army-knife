@@ -168,7 +168,7 @@ button.link {
   gap: 12px;
 }
 
-/* A login text sent by the server: a long word must not widen the dialog. */
+/* Text of a server (a login question, a path): a long word must not widen the dialog. */
 .server-text {
   overflow-wrap: anywhere;
 }
@@ -187,8 +187,11 @@ button.link {
   font-size: 16px;
 }
 
+/* Names and addresses a colleague sets: a long host wraps, so that its end, which tells whose
+   server it is, never lies outside the dialog. */
 .modal p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- notices ---------- */
@@ -449,6 +452,11 @@ button.link {
   color: var(--muted);
   font-size: 12px;
   flex: none;
+}
+
+/* The connection of the tab: a long host wraps like in the dialogs (.modal p). */
+.statusbar > span:first-child {
+  overflow-wrap: anywhere;
 }
 
 .statusbar .spacer {
@@ -837,15 +845,6 @@ textarea.masked {
   align-self: flex-start;
 }
 
-.button-like {
-  display: inline-block;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 6px 12px;
-  cursor: pointer;
-}
-
 /* ---------- pointer drag & drop (tree, tabs) ---------- */
 body.dragging,
 body.dragging * {
@@ -1115,9 +1114,22 @@ body.dragging * {
   pointer-events: none;
 }
 
-/* A tab window ("Open in new window") while the vault is locked. */
+/* A tab window ("Open in new window"), and its note while the vault is locked. */
 .detached-window .tab-area {
   position: relative;
+}
+
+.detached-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* As .locked-background. A cover alone is not enough: a dialog of the tab lies above it. */
+.detached-window.locked .detached-tabs,
+.detached-window.locked .statusbar {
+  visibility: hidden;
 }
 
 .detached-locked {

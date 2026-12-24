@@ -74,7 +74,11 @@ impl VaultService {
             has_passphrase,
             modified_ms: s.modified_ms,
             modified_by: s.modified_by.clone(),
-            personal: personal_view(s, personal),
+            personal: PersonalSessionDto {
+                favorite: favorite_of(s, personal),
+                font_size: personal.and_then(|p| p.font_size),
+                insecure_ack: self.insecure_acked(s),
+            },
         })
     }
 
@@ -91,7 +95,7 @@ impl VaultService {
             // a Hyper-V session names its VM by id (`Get-VM | Select-Object Name, Id`)
             && (input.protocol != Protocol::HyperV || input.options.hyperv_vm.as_deref().is_some_and(valid_vm_id))
             // a serial session has no host and no port: its port is picked per PC
-            && (input.protocol == Protocol::Serial || (!host.is_empty() && input.port != 0))
+            && (input.protocol == Protocol::Serial || (!hostkeys::connect_host(&host).is_empty() && input.port != 0))
             && FONT_SIZE_RANGE.contains(&input.options.font_size)
             && (key_capable || !input.options.legacy_algorithms)
             && (key_capable || !matches!(input.auth.kind, AuthKind::Key | AuthKind::Agent))
@@ -140,7 +144,7 @@ impl VaultService {
         let team = self.team_id()?;
         let same_target =
             prev.as_ref().is_some_and(|p| clean_name(&p.host) == host && p.port == input.port && p.protocol == input.protocol);
-        let shown_favorite = prev.as_ref().is_some_and(|p| personal_view(p, self.personal_of(p)).favorite);
+        let shown_favorite = prev.as_ref().is_some_and(|p| favorite_of(p, self.personal_of(p)));
         let session = Session {
             id: id.unwrap_or_else(Uuid::new_v4),
             folder,
@@ -227,7 +231,10 @@ impl VaultService {
         let result = self.commit(before);
         if let Some(vault_id) = team {
             let favorite = (input.favorite != shown_favorite).then_some(input.favorite);
-            self.keep_editor_personal(vault_id, sid, favorite, prev.is_some() && !same_target);
+            self.keep_editor_personal(vault_id, sid, favorite);
+        }
+        if !same_target {
+            let _ = self.keep_insecure_ack(sid, None);
         }
         // Only if it is in memory like that (saved, or waiting); a merge may have changed
         // its entry's user name meanwhile: then that asks.
@@ -240,19 +247,58 @@ impl VaultService {
     }
 
     /// The personal part of an editor save in a team vault: the favorite tick (`Some` if
-    /// the user changed it) and, for a new target, forgetting the Telnet confirmation. Only
-    /// for a session still in memory. Not reported if it fails: the shared save stands on
-    /// its own, and a retry of the form would find its own change "changed elsewhere".
-    fn keep_editor_personal(&mut self, vault_id: Uuid, session: Uuid, favorite: Option<bool>, new_target: bool) {
+    /// the user changed it). Only for a session still in memory. Not reported if it fails: the
+    /// shared save stands on its own, and a retry of the form would find its own change
+    /// "changed elsewhere".
+    fn keep_editor_personal(&mut self, vault_id: Uuid, session: Uuid, favorite: Option<bool>) {
         let exists = self.vault.as_ref().is_some_and(|v| v.data.sessions.iter().any(|s| s.id == session));
-        if exists && (favorite.is_some() || new_target) {
-            let _ = self.set_personal(vault_id, session, |p| {
-                p.favorite = favorite.or(p.favorite);
-                if new_target {
-                    p.insecure_ack = None;
-                }
-            });
+        if exists && favorite.is_some() {
+            let _ = self.set_personal(vault_id, session, |p| p.favorite = favorite);
         }
+    }
+
+    /// Remember (or, `None`, forget) on this PC where the user confirmed the "unencrypted"
+    /// warning of `session`: with its confirmed target (M5), for a vault without `vault_id` too.
+    pub(super) fn keep_insecure_ack(&mut self, session: Uuid, acked: Option<AckedTarget>) -> Res<()> {
+        let scope = self.bound_scope.clone().ok_or_else(CommandError::locked)?;
+        if self.settings.set_insecure_ack(&scope, session, acked) {
+            self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))?;
+        }
+        Ok(())
+    }
+
+    /// Confirmations of the "unencrypted" warning from before RAK kept where they were given (up
+    /// to 1.9.4): this user's own, and those in the vault file. When this PC opens the vault for
+    /// the first time since, each is taken over for where the session points now, if this PC
+    /// recorded the session there itself (M5, [`Self::adopt_bindings`]); else a colleague may have
+    /// pointed it elsewhere, and it warns once more. Only that once: later nothing tells who
+    /// wrote a confirmation into the file, and an own edit records a target nobody was warned of.
+    pub(super) fn adopt_insecure_acks(&mut self) {
+        let (Some(v), Some(names), Some(scope)) = (self.vault.as_ref(), self.mark_names.as_ref(), self.bound_scope.clone()) else {
+            return;
+        };
+        let known = names.iter().any(|n| self.settings.insecure_acks_known(v.data.vault_id, n));
+        let mut older = Vec::new();
+        for s in v.data.sessions.iter().filter(|_| !known) {
+            let own = self.settings.personal.get(&scope).and_then(|m| m.get(&s.id.to_string())?.insecure_ack);
+            let now = AckedTarget::of(s);
+            if own.unwrap_or(s.options.insecure_ack) && self.recorded_at(s.id, &now) {
+                older.push((s.id, now));
+            }
+        }
+        let read = &mut self.settings.insecure_acks_read;
+        let before = read.len();
+        read.extend(names.mark_keys(v.data.vault_id));
+        if read.len() == before {
+            return;
+        }
+        for p in self.settings.personal.get_mut(&scope).into_iter().flat_map(|m| m.values_mut()) {
+            p.insecure_ack = None;
+        }
+        for (id, acked) in older {
+            self.settings.set_insecure_ack(&scope, id, Some(acked));
+        }
+        let _ = self.settings.save(&self.data_dir);
     }
 
     pub fn session_delete(&mut self, id: &str) -> Res<()> {
@@ -427,12 +473,43 @@ impl VaultService {
         self.commit(before)
     }
 
-    /// The user confirmed the "unencrypted" warning for this session (spec 7); personal in
-    /// a team vault.
-    pub fn session_ack_insecure(&mut self, session_id: &str) -> Res<()> {
-        let id = self.session(session_id)?.id;
-        if let Some(vault_id) = self.team_id()? {
-            return self.set_personal(vault_id, id, |p| p.insecure_ack = Some(true));
+    /// Did this user confirm the "unencrypted" warning for where `s` points now? This PC's own
+    /// record alone tells: whoever writes the vault file can write a confirmation into it.
+    fn insecure_acked(&self, s: &Session) -> bool {
+        let acked = self.bound_scope.as_deref().and_then(|scope| self.settings.insecure_ack(scope, s.id));
+        acked == Some(&AckedTarget::of(s))
+    }
+
+    /// Does `s` point at `shown`, the address the warning named?
+    fn points_at(s: &Session, shown: &AddressDto) -> bool {
+        hostkeys::normalize_host(&s.host) == hostkeys::normalize_host(&shown.host) && s.port == shown.port
+    }
+
+    /// Spec 7, before a connection of session `session_id` that nothing encrypts (Telnet, VNC
+    /// without a tunnel): the user confirmed the warning for where the session points now, in the
+    /// dialog that named `shown` or earlier. Else `session.insecure_unconfirmed`: a colleague's
+    /// change arrived since the UI read the session, and it warns with the address as it is now.
+    pub fn check_insecure_ack(&self, session_id: &str, shown: Option<&AddressDto>) -> Res<()> {
+        let s = self.session(session_id)?;
+        match shown.is_some_and(|a| Self::points_at(s, a)) || self.insecure_acked(s) {
+            true => Ok(()),
+            false => Err(CommandError::new("session.insecure_unconfirmed")),
+        }
+    }
+
+    /// The user confirmed the "unencrypted" warning that named `shown` for this session (spec
+    /// 7): kept on this PC, and without a team vault in the file too, as in 1.1 (for another PC
+    /// that opens it for the first time), unless it is there already. Nothing is remembered if
+    /// the session points elsewhere by now.
+    pub fn session_ack_insecure(&mut self, session_id: &str, shown: &AddressDto) -> Res<()> {
+        let s = self.session(session_id)?;
+        if !Self::points_at(s, shown) {
+            return Err(CommandError::new("session.insecure_unconfirmed"));
+        }
+        let (id, acked, in_file) = (s.id, AckedTarget::of(s), s.options.insecure_ack);
+        self.keep_insecure_ack(id, Some(acked))?;
+        if in_file || self.team_id()?.is_some() {
+            return Ok(());
         }
         let before = self.snapshot()?;
         let s = self.vault_mut()?.data.sessions.iter_mut().find(|s| s.id == id).ok_or_else(CommandError::session_not_found)?;
@@ -534,7 +611,7 @@ mod tests {
         let mut f = unlocked();
         let tel = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
         assert!(!f.svc.session_get(&tel).unwrap().options.insecure_ack);
-        f.svc.session_ack_insecure(&tel).unwrap();
+        f.svc.session_ack_insecure(&tel, &address_of(&f.svc, &tel)).unwrap();
         assert!(f.svc.session_get(&tel).unwrap().options.insecure_ack);
         let mut again = input("t2", Protocol::Telnet, keep(AuthKind::Password));
         again.id = Some(tel.clone());
@@ -549,7 +626,7 @@ mod tests {
     fn ack_is_reset_when_target_changes() {
         let mut f = unlocked();
         let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
-        f.svc.session_ack_insecure(&id).unwrap();
+        f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
         let resave = |host: &str, port: u16| {
             let mut i = input("t", Protocol::Telnet, keep(AuthKind::Password));
             i.id = Some(id.clone());
@@ -561,7 +638,7 @@ mod tests {
         assert!(f.svc.session_get(&id).unwrap().options.insecure_ack, "same target: kept");
         f.svc.session_save(resave("other.example", 23)).unwrap();
         assert!(!f.svc.session_get(&id).unwrap().options.insecure_ack, "new host: warn again");
-        f.svc.session_ack_insecure(&id).unwrap();
+        f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
         f.svc.session_save(resave("other.example", 2323)).unwrap();
         assert!(!f.svc.session_get(&id).unwrap().options.insecure_ack, "new port: warn again");
     }
@@ -976,7 +1053,7 @@ mod tests {
         let mut f = team();
         let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
         let bytes = fs::read(f.path()).unwrap();
-        f.svc.session_ack_insecure(&id).unwrap();
+        f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
         assert_eq!(fs::read(f.path()).unwrap(), bytes, "the shared file is untouched");
         let d = f.svc.session_get(&id).unwrap();
         assert!(d.personal.insecure_ack && !d.options.insecure_ack);
@@ -988,6 +1065,230 @@ mod tests {
         moved.host = "other.example".into();
         f.svc.session_save(moved).unwrap();
         assert!(!f.svc.session_get(&id).unwrap().personal.insecure_ack);
+    }
+
+    #[test]
+    fn a_confirmed_warning_holds_only_for_the_address_it_named() {
+        for protocol in [Protocol::Telnet, Protocol::Vnc] {
+            let mut f = team();
+            let i = || input("t", protocol, keep(AuthKind::None));
+            let id = f.svc.session_save(i()).unwrap();
+            let first = address_of(&f.svc, &id);
+            f.svc.session_ack_insecure(&id, &first).unwrap();
+            assert!(f.svc.check_insecure_ack(&id, None).is_ok());
+
+            // A colleague points the session at another host, then at another port.
+            let mut b = kollege(&f);
+            for (host, port) in [("evil.example", first.port), ("host.example", 2323)] {
+                b.session_save(SessionInput { port, ..at(edited(i(), &id), host, "admin") }).unwrap();
+                f.take_over();
+                assert!(!f.svc.session_get(&id).unwrap().personal.insecure_ack, "{host}:{port}");
+                for shown in [None, Some(&first)] {
+                    let e = f.svc.check_insecure_ack(&id, shown).unwrap_err();
+                    assert_eq!(e.code, "session.insecure_unconfirmed", "{host}:{port}, shown {shown:?}");
+                }
+                assert!(f.svc.check_insecure_ack(&id, Some(&address_of(&f.svc, &id))).is_ok(), "confirmed just now");
+                // The dialog still named the old address: that is no confirmation of the new one.
+                assert_eq!(f.svc.session_ack_insecure(&id, &first).unwrap_err().code, "session.insecure_unconfirmed");
+                assert!(!f.svc.session_get(&id).unwrap().personal.insecure_ack);
+            }
+            // Back where it was confirmed: nothing to ask again.
+            b.session_save(edited(i(), &id)).unwrap();
+            f.take_over();
+            assert!(f.svc.check_insecure_ack(&id, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn older_confirmations_are_kept_where_this_pc_recorded_the_session() {
+        let mut f = team();
+        let tel = |name: &str| input(name, Protocol::Telnet, keep(AuthKind::None));
+        let kept = f.svc.session_save(tel("kept")).unwrap();
+        let moved = f.svc.session_save(tel("moved")).unwrap();
+        let mut b = kollege(&f);
+        let theirs = b.session_save(tel("theirs")).unwrap();
+        f.take_over();
+        // As RAK 1.9.4 left it: all three confirmed, none with an address. Then one is moved.
+        let vault_id = f.svc.team_id().unwrap().unwrap();
+        f.svc.settings.insecure_acks_read.clear();
+        for id in [&kept, &moved, &theirs] {
+            f.svc.set_personal(vault_id, sid(id), |p| p.insecure_ack = Some(true)).unwrap();
+        }
+        f.svc.vault_lock();
+        b.session_save(at(edited(tel("moved"), &moved), "evil.example", "admin")).unwrap();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+
+        let acked = |svc: &VaultService, id: &str| svc.session_get(id).unwrap().personal.insecure_ack;
+        assert!(acked(&f.svc, &kept), "still where this PC recorded it");
+        assert!(!acked(&f.svc, &moved), "somebody pointed it elsewhere");
+        assert!(!acked(&f.svc, &theirs), "never recorded here: confirmed for nobody knows where");
+        // An own edit records the session where it points now, but is no answer to the warning.
+        f.svc.session_save(SessionInput { notes: "x".into(), ..at(edited(tel("moved"), &moved), "evil.example", "admin") }).unwrap();
+        reopened(&mut f);
+        assert!(acked(&f.svc, &kept) && !acked(&f.svc, &moved));
+        let now = address_of(&f.svc, &moved);
+        f.svc.session_ack_insecure(&moved, &now).unwrap();
+        reopened(&mut f);
+        assert!(acked(&f.svc, &moved), "asked once");
+
+        // A vault without `vault_id`, where RAK 1.9.4 kept the confirmations in the file alone.
+        let mut f = unlocked();
+        let kept = f.svc.session_save(tel("kept")).unwrap();
+        let moved = f.svc.session_save(tel("moved")).unwrap();
+        f.svc.vault_lock();
+        planted(&f, &kept, "host.example", None);
+        planted(&f, &moved, "evil.example", None);
+        f.svc.settings.insecure_acks_read.clear();
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert!(acked(&f.svc, &kept) && !acked(&f.svc, &moved));
+    }
+
+    #[test]
+    fn a_confirmation_in_the_vault_file_does_not_cover_another_target() {
+        let mut f = unlocked(); // saves like 1.1: the confirmation goes into the vault
+        let id = f.svc.session_save(input("t", Protocol::Telnet, keep(AuthKind::None))).unwrap();
+        f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
+        reopened(&mut f);
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.upgrade_question");
+        f.svc.vault_team_upgrade(true).unwrap();
+        let acked = |svc: &VaultService| svc.session_get(&id).unwrap().personal.insecure_ack;
+        assert!(acked(&f.svc));
+        assert!(acked(&colleague(&f)), "the old value is everyone's default");
+        // RAK takes it back with a new target; whoever writes the file themselves need not.
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        assert!(other.data.sessions[0].options.insecure_ack);
+        other.data.sessions[0].host = "evil.example".into();
+        other.save().unwrap();
+        f.take_over();
+        assert!(!acked(&f.svc));
+        reopened(&mut f);
+        assert!(!acked(&f.svc));
+        assert!(!acked(&colleague(&f)), "the colleague's PC recorded the old target");
+    }
+
+    /// Whoever writes the file with a tool of their own: session `id` points at `host`, confirmed
+    /// for everyone, in a vault with the id `vault_id`.
+    fn planted(f: &Fixture, id: &str, host: &str, vault_id: Option<Uuid>) {
+        let mut other = UnlockedVault::open(&f.path(), "master").unwrap();
+        other.data.vault_id = vault_id;
+        let s = other.data.sessions.iter_mut().find(|s| s.id == sid(id)).unwrap();
+        s.host = host.into();
+        s.options.insecure_ack = true;
+        other.save().unwrap();
+    }
+
+    #[test]
+    fn a_confirmation_somebody_writes_into_the_file_counts_for_nothing() {
+        let tel = || input("t", Protocol::Telnet, keep(AuthKind::None));
+        let unconfirmed = |svc: &VaultService, id: &str| {
+            !svc.session_get(id).unwrap().personal.insecure_ack
+                && svc.check_insecure_ack(id, None).is_err_and(|e| e.code == "session.insecure_unconfirmed")
+        };
+        for (team_vault, new_id, open, confirmed_before) in [
+            (true, None, true, false),
+            (true, None, false, false),
+            (true, None, true, true),
+            (true, None, false, true),
+            (true, Some(Uuid::new_v4()), true, false),
+            (true, Some(Uuid::new_v4()), false, true),
+            (false, None, true, false),
+            (false, None, false, true),
+            (false, Some(Uuid::new_v4()), false, false),
+        ] {
+            let case = format!("team {team_vault}, then {new_id:?}, open {open}, confirmed before {confirmed_before}");
+            let mut f = if team_vault { team() } else { unlocked() };
+            let id = f.svc.session_save(tel()).unwrap();
+            if confirmed_before {
+                f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
+            }
+            match open {
+                true => {
+                    planted(&f, &id, "evil.example", new_id);
+                    f.take_over();
+                }
+                false => {
+                    f.svc.vault_lock();
+                    planted(&f, &id, "evil.example", new_id);
+                    f.svc.vault_open(&f.path(), "master").unwrap();
+                }
+            }
+            f.svc.upgrade_declined = true;
+            assert!(unconfirmed(&f.svc, &id), "{case}");
+            // An own edit records the session where it points now, but is no answer to the warning.
+            f.svc.session_save(SessionInput { notes: "x".into(), ..at(edited(tel(), &id), "evil.example", "admin") }).unwrap();
+            reopened(&mut f);
+            assert!(unconfirmed(&f.svc, &id), "{case}: after an own edit");
+            // Nor does yet another `vault_id` make the file one this PC never read.
+            f.svc.vault_lock();
+            planted(&f, &id, "evil.example", Some(Uuid::new_v4()));
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            assert!(unconfirmed(&f.svc, &id), "{case}: after another vault_id");
+            f.svc.upgrade_declined = true;
+            f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
+            reopened(&mut f);
+            assert!(f.svc.check_insecure_ack(&id, None).is_ok(), "{case}: asked once");
+        }
+    }
+
+    #[test]
+    fn a_confirmation_the_file_holds_already_changes_nothing_there() {
+        let mut f = unlocked(); // saves like 1.1: the confirmation goes into the vault
+        let id = f.svc.session_save(input("t", Protocol::Telnet, keep(AuthKind::None))).unwrap();
+        let mut b = colleague(&f); // knows the vault, so the file's note confirms nothing there
+        f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
+        take_over(&mut b, &f.path());
+        let d = b.session_get(&id).unwrap();
+        assert!(d.options.insecure_ack && !d.personal.insecure_ack);
+        let bytes = fs::read(f.path()).unwrap();
+        // No team-upgrade question, no change that waits and no save for a note that is there.
+        b.session_ack_insecure(&id, &address_of(&b, &id)).unwrap();
+        assert!(b.check_insecure_ack(&id, None).is_ok() && !b.vault_status().unsaved);
+        assert_eq!(fs::read(f.path()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_team_upgrade_confirms_no_warning_the_user_never_saw() {
+        let mut f = unlocked();
+        let mut save = |name: &str| f.svc.session_save(input(name, Protocol::Telnet, keep(AuthKind::None))).unwrap();
+        let (mine, moved) = (save("mine"), save("moved"));
+        f.svc.session_ack_insecure(&mine, &address_of(&f.svc, &mine)).unwrap();
+        f.svc.vault_lock();
+        planted(&f, &moved, "evil.example", None);
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.upgrade_question");
+        // The save has to wait: what this user confirmed follows the vault to its new id later.
+        let lock = rm_vault::writelock::writing_path(&f.path());
+        fs::write(&lock, "kollege@pc2\n4242\n0\n").unwrap();
+        assert_eq!(f.svc.vault_team_upgrade(true).unwrap_err().code, "vault.busy");
+        let acked = |svc: &VaultService, id: &str| svc.session_get(id).unwrap().personal.insecure_ack;
+        assert!(acked(&f.svc, &mine) && !acked(&f.svc, &moved));
+        fs::remove_file(&lock).unwrap();
+        f.svc.vault_save().unwrap();
+        assert!(f.svc.team_id().unwrap().is_some());
+        assert!(acked(&f.svc, &mine) && !acked(&f.svc, &moved));
+        reopened(&mut f);
+        assert!(acked(&f.svc, &mine) && !acked(&f.svc, &moved));
+    }
+
+    #[test]
+    fn a_colleagues_team_upgrade_keeps_the_own_confirmation() {
+        for open in [true, false] {
+            let mut f = unlocked();
+            let id = f.svc.session_save(input("t", Protocol::Telnet, keep(AuthKind::None))).unwrap();
+            f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap();
+            let mut b = colleague(&f);
+            if !open {
+                f.svc.vault_lock();
+            }
+            assert_eq!(b.vault_save().unwrap_err().code, "vault.upgrade_question");
+            b.vault_team_upgrade(true).unwrap();
+            match open {
+                true => f.take_over(),
+                false => drop(f.svc.vault_open(&f.path(), "master").unwrap()),
+            }
+            assert!(f.svc.team_id().unwrap().is_some(), "open {open}");
+            assert!(f.svc.check_insecure_ack(&id, None).is_ok(), "open {open}");
+        }
     }
 
     #[test]

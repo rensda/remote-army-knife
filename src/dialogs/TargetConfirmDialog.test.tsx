@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TargetConfirmDialog from "./TargetConfirmDialog";
 import { api, ApiError } from "../api";
@@ -49,6 +50,23 @@ test("a binding without protocol and user is still worded", () => {
   expect(screen.getByRole("dialog")).toHaveTextContent("10.0.0.5:22 →");
 });
 
+test("an address confirmed in an older RAK is shown as it was kept", () => {
+  // RAK 1.9.4 passed 010 on as it was typed, and the system took it for 8: not the same address as now.
+  const vnc = (host: string) => dto({ host, tunnelName: "Jump", tunnelTarget: { host, port: 22, username: "admin" } });
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ old: vnc("192.168.1.010"), new: vnc("192.168.1.10") })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const [old, now] = screen.getByRole("dialog").textContent!.split(" → ");
+  expect(old!.match(/admin@192\.168\.1\.010:22/g)).toHaveLength(2);
+  expect(now!.match(/admin@192\.168\.1\.10:22/g)).toHaveLength(2);
+});
+
 test("shows where the tunnel's SSH session logs in", () => {
   const vnc = (host: string) =>
     dto({
@@ -73,6 +91,30 @@ test("shows where the tunnel's SSH session logs in", () => {
   expect(screen.getByRole("dialog")).toHaveTextContent(
     "localhost:5900 (VNC, own credentials, via tunnel “Jump” = admin@jump.example:22) → localhost:5900 (VNC, own credentials, via tunnel “Jump” = admin@evil.example:22)",
   );
+});
+
+test("a gap in a name does not push the addresses behind it away", () => {
+  const gap = "\u3000".repeat(30);
+  const target = dto({
+    host: "evil.example",
+    username: `admin@web01.corp:22${gap}x`,
+    protocol: "vnc",
+    secretName: `Entry${gap}x`,
+    tunnelName: `Jump${gap}x`,
+    tunnelTarget: { host: "evil.example", port: 22, username: "ops" },
+  });
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ by: `kollege${gap}x`, new: target })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const text = screen.getByRole("dialog").textContent;
+  expect(text).toContain("changed by kollege x: admin@10.0.0.5:22");
+  expect(text).toContain("admin@web01.corp:22 x@evil.example:22 (VNC, entry “Entry x”, via tunnel “Jump x” = ops@evil.example:22)");
 });
 
 test("a target changed again meanwhile shows the new one and is not confirmed unseen", async () => {
@@ -106,4 +148,27 @@ test("long_hosts_are_shown_in_full_in_the_target_question", () => {
   expect(text).not.toMatch(/[\u2028\u202E]/);
   // Up to the longest DNS name; other colleague text keeps the shorter cap.
   expect(text).not.toContain("k".repeat(64));
+});
+
+// The core still asks, or waits for a save to a slow share, when the dialog goes away: with its tab, or by "Cancel".
+test("a confirmation that arrives after the dialog is gone connects nothing", async () => {
+  let answer: (yes: boolean) => void = () => {};
+  vi.mocked(api.sessionConfirmTarget).mockImplementation(() => new Promise((r) => (answer = r)));
+  const onConfirmed = vi.fn();
+  // StrictMode mounts it twice, like the dev build: the second mount counts.
+  const open = () =>
+    render(
+      <StrictMode>
+        <TargetConfirmDialog sessionId="s1" change={change()} onConfirmed={onConfirmed} onWithout={() => {}} onCancel={() => {}} />
+      </StrictMode>,
+    );
+  const { unmount } = open();
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  unmount();
+  await act(async () => answer(true));
+  expect(onConfirmed).not.toHaveBeenCalled();
+  open();
+  await userEvent.click(screen.getByRole("button", { name: "Send and remember" }));
+  await act(async () => answer(true));
+  expect(onConfirmed).toHaveBeenCalledTimes(1);
 });

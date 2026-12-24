@@ -25,6 +25,8 @@ export default defineConfig({
     // A test cut off at the 5 s default keeps running and clicks into the
     // next test's DOM, so one stall fails two tests. A hung test still fails.
     testTimeout: 30_000,
+    // Tests that check a rule of the app's own styles read them (`?raw`); others stay empty.
+    css: { include: /app\.css/ },
     // Only with `--coverage` (npm run test:coverage, coverage.yml). Report only, no thresholds.
     coverage: {
       provider: "v8",

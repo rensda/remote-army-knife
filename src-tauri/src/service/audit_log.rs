@@ -107,24 +107,24 @@ fn status_after(log: &[AuditEntry], pos: usize, mark: &ChainMark) -> Result<Chai
 }
 
 impl VaultService {
-    /// Where this PC keeps the audit chain mark of the open vault file: [`mark_key`] of the
-    /// file's `vault_id` (as last read or written) and its path. Looked up by the path alone
-    /// ([`Self::audit_mark`]), so a changed `vault_id` does not lose it.
-    fn audit_key(&self) -> Option<String> {
-        let (v, path) = (self.vault.as_ref()?, self.mark_path.as_deref()?);
-        Some(mark_key(v.base().vault_id, path))
+    /// This PC's audit chain mark of the open vault file, by its names under any `vault_id`
+    /// (the file's `vault_id` is whatever its last writer put there): the newest one.
+    fn audit_mark(&self) -> Option<ChainMark> {
+        let names = self.mark_names.as_ref()?;
+        names.iter().filter_map(|n| self.settings.audit_mark_for_path(n)).max_by_key(|m| m.seq)
     }
 
-    /// This PC's audit chain mark of the open vault file, by its path under any `vault_id`
-    /// (the file's `vault_id` is whatever its last writer put there).
-    fn audit_mark(&self) -> Option<ChainMark> {
-        self.settings.audit_mark_for_path(self.mark_path.as_deref()?)
+    /// Set the audit chain mark of the open vault file to `tip`, under the file's `vault_id` (as
+    /// last read or written) and each of its names. Returns whether anything changed.
+    fn set_audit_mark(&mut self, tip: ChainMark) -> bool {
+        let (Some(v), Some(names)) = (self.vault.as_ref(), self.mark_names.as_ref()) else { return false };
+        names.mark_keys(v.base().vault_id).into_iter().fold(false, |changed, key| self.settings.set_audit_mark(key, tip) | changed)
     }
 
     /// The breaks of the open vault file's log the user acknowledged on this PC.
-    fn audit_acks(&self) -> &[AuditAckDto] {
-        let acks = self.mark_path.as_ref().and_then(|p| self.settings.audit_acks.get(p));
-        acks.map_or(&[], Vec::as_slice)
+    fn audit_acks(&self) -> Vec<AuditAckDto> {
+        let names = self.mark_names.iter().flat_map(VaultNames::iter);
+        names.filter_map(|n| self.settings.audit_acks.get(n)).flatten().cloned().collect()
     }
 
     /// Plan 13 (spec 9.4): check the audit log of the file as last read or written against
@@ -133,15 +133,14 @@ impl VaultService {
     /// mark stays where it is, until the user acknowledges ([`Self::audit_acknowledge`]).
     /// After every open, take-over and own write.
     pub(super) fn check_audit(&mut self) {
-        let Some(key) = self.audit_key() else { return };
-        let Some(v) = self.vault.as_ref() else { return };
+        let (Some(v), Some(names)) = (self.vault.as_ref(), self.mark_names.as_ref()) else { return };
         let log = &v.base().audit;
-        let status = audit_status(log, self.audit_mark().as_ref(), self.audit_acks());
+        let status = audit_status(log, self.audit_mark().as_ref(), &self.audit_acks());
         let ends = log.first().map(|e| e.seq).zip(log.last().map(ChainMark::of));
         self.audit_warning = AuditWarningDto::of(status);
         if let (ChainStatus::Ok, Some((first_seq, tip))) = (status, ends) {
-            let pruned = self.settings.drop_pruned_audit_acks(path_of(&key), first_seq);
-            if self.settings.set_audit_mark(key, tip) || pruned {
+            let pruned = names.iter().fold(false, |any, n| self.settings.drop_pruned_audit_acks(n, first_seq) | any);
+            if self.set_audit_mark(tip) || pruned {
                 let _ = self.settings.save(&self.data_dir);
             }
         }
@@ -155,7 +154,6 @@ impl VaultService {
     pub fn audit_acknowledge(&mut self) -> Res<()> {
         self.vault()?;
         let found = self.audit_warning.clone().ok_or_else(CommandError::invalid)?;
-        self.audit_key().ok_or_else(CommandError::invalid)?;
         let remembered = self.audit_mark().map(|m| m.seq.to_string());
         let was_unsaved = self.unsaved;
         let mut fields = vec![
@@ -168,7 +166,7 @@ impl VaultService {
         let mut ack = None;
         if found.kind == "broken" {
             let log = &self.vault()?.base().audit;
-            if let (ChainStatus::Broken { .. }, Some(pos)) = audit_check(log, self.audit_mark().as_ref(), self.audit_acks()) {
+            if let (ChainStatus::Broken { .. }, Some(pos)) = audit_check(log, self.audit_mark().as_ref(), &self.audit_acks()) {
                 ack = acknowledgement(log, pos);
                 if let Some(h) = ack.as_ref().and_then(|a| a.before_hash.clone()) {
                     fields.push(audit::plain("before_hash", None, Some(h)));
@@ -193,12 +191,13 @@ impl VaultService {
             }
             return Err(e);
         }
-        let key = self.audit_key().ok_or_else(CommandError::invalid)?;
         if let Some(ack) = ack {
-            self.settings.add_audit_ack(path_of(&key), ack);
+            for name in self.mark_names.iter().flat_map(VaultNames::iter) {
+                self.settings.add_audit_ack(name, ack.clone());
+            }
         }
         if let Some(tip) = self.vault()?.base().audit.last().map(ChainMark::of) {
-            self.settings.set_audit_mark(key, tip);
+            self.set_audit_mark(tip);
             let _ = self.settings.save(&self.data_dir);
         }
         self.check_audit();
@@ -257,10 +256,12 @@ mod tests {
     use crate::service::test_support::*;
     use std::fs;
 
-    /// The audit chain mark this PC keeps for `f`'s vault (the only one in its settings).
+    /// The audit chain mark this PC keeps for `f`'s vault (the only one in its settings, the
+    /// same under each name of the file).
     fn audit_mark(f: &Fixture) -> Option<rm_vault::audit::ChainMark> {
-        assert!(f.svc.settings.audit_marks.len() <= 1, "{:?}", f.svc.settings.audit_marks);
-        f.svc.settings.audit_marks.values().next().and_then(crate::settings::AuditMarkDto::chain_mark)
+        let marks: Vec<_> = f.svc.settings.audit_marks.values().collect();
+        assert!(marks.iter().all(|m| *m == marks[0]), "{:?}", f.svc.settings.audit_marks);
+        marks.first().and_then(|m| m.chain_mark())
     }
 
     fn tip(f: &Fixture) -> rm_vault::audit::ChainMark {
@@ -550,7 +551,7 @@ mod tests {
         }
         // Kept in the settings file, and the UI cannot change it.
         let acks = f.svc.settings.audit_acks.clone();
-        assert_eq!(acks.values().map(Vec::len).collect::<Vec<_>>(), [1]);
+        assert!(!acks.is_empty() && acks.values().all(|a| a.len() == 1), "{acks:?}");
         assert_eq!(Settings::load(&f.data_dir).audit_acks, acks);
         f.svc.settings_set(Settings { audit_acks: Default::default(), ..f.svc.settings_get() }).unwrap();
         f.svc.vault_lock();

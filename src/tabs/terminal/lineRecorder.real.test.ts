@@ -4,7 +4,7 @@
  */
 import { Terminal } from "@xterm/xterm";
 import type { LogLine } from "../../types";
-import { LineRecorder } from "./lineRecorder";
+import { LEFT_OUT, LineRecorder, logSize, MAX_WAITING } from "./lineRecorder";
 
 const textOf = (line: LogLine) => (typeof line === "string" ? line : line.text);
 
@@ -13,13 +13,21 @@ function setup(opts: { cols?: number; rows?: number; scrollback?: number } = {})
   const sent: string[] = [];
   /** The lines with what stands around their cuts. */
   const raw: LogLine[] = [];
+  /** The characters in what goes to the core at once. */
+  const batches: number[] = [];
   const sink = (lines: LogLine[]) => {
+    batches.push(logSize(lines));
     raw.push(...lines);
     sent.push(...lines.map(textOf));
   };
   const rec = new LineRecorder(term, sink, { now: () => "16:40:12", batchMs: 60_000 });
   const write = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
-  return { term, sent, raw, rec, write };
+  /** Like the app: the recorder hears how much comes right before the terminal works through it. */
+  const receive = (data: string) => {
+    term.write("", () => rec.received(new TextEncoder().encode(data).length));
+    return write(data);
+  };
+  return { term, sent, raw, batches, rec, write, receive };
 }
 
 test("real_finished_lines_are_logged_once", async () => {
@@ -193,6 +201,16 @@ describe("a password that goes over a cut is seen whole", () => {
     expect(raw).toEqual([{ before: "", text: "GEHEIM-PAS", after: "S-WORT-123" }]);
   });
 
+  test("where_the_recorder_leaves_the_rest_of_a_line_out", async () => {
+    const { raw, rec, write } = setup({ cols: 10, rows: 5 });
+    // Leaves room for 21 characters: the third row is the last one.
+    rec.received(-(MAX_WAITING - 21) / 64);
+    await write(`${"x".repeat(25)}${PASSWORD}${"y".repeat(35)}\r\nnext\r\n`);
+    rec.stop();
+    expect(raw).toEqual([{ before: "", text: `${"x".repeat(25)}GEHEI`, after: `M-PASS-WORT-123${"y".repeat(35)}` }, LEFT_OUT]);
+    expect(unmasked(raw)).toEqual([]);
+  });
+
   test("at_the_edge_of_a_full_screen_program", async () => {
     const { raw, rec, write } = setup({ cols: 10, rows: 3 });
     await write("\x1b[?1049h\x1b[HGEHEIM-PAS\x1b[2;1HS-WORT-123\x1b[3;1Hmenu");
@@ -222,4 +240,79 @@ describe("a password that goes over a cut is seen whole", () => {
     rec.flush();
     expect(raw).toEqual(["first row.xend", "xend"]);
   });
+});
+
+describe("a server that has the same rows recorded over and over", () => {
+  /** Rows full of cells with as much in them as one keeps, wrapped into one line: 128,000 characters. */
+  const COLS = 100;
+  const ROWS = 40;
+  const screenful = `e${"\u0301".repeat(31)}`.repeat(COLS * ROWS);
+  const again = (times: number) => "\n\x1b[A".repeat(times);
+
+  async function overloaded() {
+    const all = setup({ cols: COLS, rows: ROWS });
+    await all.receive(`${screenful}\x1b[A`);
+    await all.receive(again(300));
+    return all;
+  }
+
+  test("is_cut_off_and_the_recording_says_so_once", async () => {
+    const { sent, raw, rec, receive } = await overloaded();
+    rec.flush();
+    const taken = logSize(raw);
+    // Without a limit it is 38 million characters here, for 1,200 bytes.
+    expect(taken).toBeGreaterThan(MAX_WAITING * 0.9);
+    expect(taken).toBeLessThan(MAX_WAITING * 1.1);
+    expect(sent.filter((l) => l === LEFT_OUT)).toHaveLength(1);
+    expect(sent.at(-1)).toBe(LEFT_OUT);
+    // From then on it grows with the output only.
+    for (let i = 0; i < 50; i++) await receive(again(100));
+    rec.flush();
+    expect(logSize(raw) - taken).toBeLessThan(50 * 400 * 100);
+    expect(sent.join("\n")).not.toContain(`${LEFT_OUT}\n${LEFT_OUT}`);
+  });
+
+  test("does_not_end_the_recording", async () => {
+    const { sent, rec, receive } = await overloaded();
+    for (let i = 0; i < 200; i++) await receive(`line ${i}\r\n`);
+    rec.stop();
+    expect(sent.at(-1)).toBe("line 199");
+    expect(sent.slice(sent.lastIndexOf(LEFT_OUT) + 1).length).toBeGreaterThan(100);
+  });
+
+  test("does_not_go_to_the_core_all_at_once", async () => {
+    const { batches, rec } = await overloaded();
+    rec.stop();
+    // One million characters, and the line that goes beyond.
+    expect(Math.max(...batches)).toBeLessThan(1_200_000);
+    expect(batches.length).toBeLessThan(15);
+  });
+
+  test("does_not_cost_the_message_after_it", async () => {
+    const { sent, rec, receive } = await overloaded();
+    const lines = Array.from({ length: 700 }, (_, i) => `line ${i} of the message after it`);
+    await receive(`\x1b[H\x1b[2J${lines.join("\r\n")}`);
+    rec.stop();
+    expect(sent.slice(sent.lastIndexOf(LEFT_OUT) + 1)).toEqual(lines);
+  });
+
+  test("full_screen_programs_are_left_out_too", async () => {
+    const { sent, rec, write } = setup();
+    rec.received(-MAX_WAITING / 64);
+    await write("\x1b[?1049hmenu\x1b[?1049l".repeat(3));
+    rec.stop();
+    expect(sent).toEqual([LEFT_OUT]);
+  });
+});
+
+// Each full row goes with 1,000 characters of the ones before it: far more than the limit in all.
+test("ordinary_output_is_never_left_out", async () => {
+  const { sent, raw, rec, receive } = setup({ cols: 40, rows: 24 });
+  const line = (i: number) => String(i).padEnd(40, ".");
+  const count = 20_000;
+  for (let i = 0; i < count; i += 400) await receive(Array.from({ length: 400 }, (_, k) => `${line(i + k)}\r\n`).join(""));
+  rec.stop();
+  expect(logSize(raw)).toBeGreaterThan(2 * MAX_WAITING);
+  expect(sent).toHaveLength(count);
+  expect(sent.every((text, i) => text === line(i))).toBe(true);
 });

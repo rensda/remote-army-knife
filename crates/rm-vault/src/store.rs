@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
-use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, Header, TEAM_VERSION};
+use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, next_revision, Header, TEAM_VERSION};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
 use crate::transient::{self, injected, Op, Patience};
@@ -249,9 +249,9 @@ pub fn read_vault_file(path: &Path) -> Result<Vec<u8>, VaultError> {
     read_at_most(path, MAX_VAULT_BYTES)?.ok_or(VaultError::Corrupt)
 }
 
-/// [`read_vault_file`], tried again while a scanner or sync client holds the file (see
-/// [`crate::transient`]).
-fn read_patiently(path: &Path) -> Result<Vec<u8>, VaultError> {
+/// [`read_vault_file`], tried again for up to two seconds while a scanner or sync client holds
+/// the file.
+pub fn read_patiently(path: &Path) -> Result<Vec<u8>, VaultError> {
     transient::retry(Op::Read, || read_at_most(path, MAX_VAULT_BYTES))?.ok_or(VaultError::Corrupt)
 }
 
@@ -399,25 +399,36 @@ impl UnlockedVault {
         floor: Option<Floor>,
         accept_revision: Option<u64>,
     ) -> Result<UnlockedVault, VaultError> {
-        Self::open_above_by(path, floor, accept_revision, |bytes| decode(bytes, password))
+        Self::open_above_by(path, password, |_| floor, accept_revision)
     }
 
-    /// [`Self::open_above`] with the vault key's [`UnlockKey`] instead of the master
+    /// [`Self::open_above`] where the floor depends on which vault lies at `path`: `floor` is
+    /// asked with the state of the file that is opened then ([`peek`]).
+    pub fn open_above_by(
+        path: &Path,
+        password: &str,
+        floor: impl FnOnce(&Floor) -> Option<Floor>,
+        accept_revision: Option<u64>,
+    ) -> Result<UnlockedVault, VaultError> {
+        Self::open_checked(path, floor, accept_revision, |bytes| decode(bytes, password))
+    }
+
+    /// [`Self::open_above_by`] with the vault key's [`UnlockKey`] instead of the master
     /// password (biometric unlock, spec 21): the same checks in the same order, the floor
     /// before the key is tried; only the key derivation is left out. A key of another (an
     /// earlier) master password is [`VaultError::WrongPasswordOrCorrupt`].
     pub fn open_above_with_key(
         path: &Path,
         key: &UnlockKey,
-        floor: Option<Floor>,
+        floor: impl FnOnce(&Floor) -> Option<Floor>,
         accept_revision: Option<u64>,
     ) -> Result<UnlockedVault, VaultError> {
-        Self::open_above_by(path, floor, accept_revision, |bytes| decode_with_kek(bytes, key.expose()))
+        Self::open_checked(path, floor, accept_revision, |bytes| decode_with_kek(bytes, key.expose()))
     }
 
-    fn open_above_by(
+    fn open_checked(
         path: &Path,
-        floor: Option<Floor>,
+        floor: impl FnOnce(&Floor) -> Option<Floor>,
         accept_revision: Option<u64>,
         decode: impl FnOnce(&[u8]) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError>,
     ) -> Result<UnlockedVault, VaultError> {
@@ -425,8 +436,9 @@ impl UnlockedVault {
         // Stamp first: should the file change while we read, the next poll reads it again.
         let stamp = file_stamp(path).ok();
         let bytes = read_patiently(path)?;
+        let theirs = peek(&bytes)?;
+        let floor = floor(&theirs);
         if let Some(f) = floor {
-            let theirs = peek(&bytes)?;
             let confirmed = accept_revision == Some(theirs.revision) && theirs.key == f.key;
             if f.refuses(&theirs) && !confirmed {
                 return Err(f.rolled_back(&theirs));
@@ -688,7 +700,7 @@ impl UnlockedVault {
         data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now });
         self.seal_audit(&mut data, now, Vec::new());
         let mut header = self.header.for_data(&data)?;
-        header.revision = revision + 1;
+        header.revision = next_revision(revision)?;
         let bytes = encode(&header, &self.dek, &data)?;
         write_atomic(&bak_path(&self.path), &previous)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
@@ -824,7 +836,7 @@ impl UnlockedVault {
         data.last_writer = Some(Writer { who: self.writer.clone(), at_ms: now });
         self.seal_audit(&mut data, now, vec![vault_event(AuditAction::WrittenBack, None)]);
         let mut header = self.header.for_data(&data)?;
-        header.revision = floor.revision.max(theirs.revision).saturating_add(1);
+        header.revision = next_revision(floor.revision.max(theirs.revision))?;
         let bytes = encode(&header, &self.dek, &data)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
         self.data = data;
@@ -878,7 +890,7 @@ impl UnlockedVault {
         // The event carries no value of any kind, and is chained only with this write.
         self.seal_audit(&mut data, now, vec![vault_event(AuditAction::PasswordChanged, None)]);
         let mut header = fresh.for_data(&data)?;
-        header.revision = self.header.revision + 1;
+        header.revision = next_revision(self.header.revision)?;
         let bytes = encode(&header, &dek, &data)?;
         write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
@@ -911,7 +923,7 @@ impl UnlockedVault {
         let v = UnlockedVault::open(path, old_password)?;
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut header = fresh.for_data(&v.data)?;
-        header.revision = v.header.revision + 1;
+        header.revision = next_revision(v.header.revision)?;
         let bytes = encode(&header, &dek, &v.data)?;
         write_atomic(path, &bytes)?;
         Ok(())
@@ -927,9 +939,11 @@ impl UnlockedVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::MAX_REVISION;
     use crate::model::{Folder, Uuid};
 
     fn team(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
         let p = dir.join("team.rmvault");
         let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         UnlockedVault::create_with(&p, "pw", KdfParams::MIN, data).unwrap();
@@ -950,6 +964,55 @@ mod tests {
         let mut n: Vec<String> = d.folders.iter().map(|f| f.name.clone()).collect();
         n.sort();
         n
+    }
+
+    /// The team vault at `p` with the revision `revision`, as anybody with the master password
+    /// can write it. Returns its bytes.
+    fn at_revision(p: &Path, revision: u64) -> Vec<u8> {
+        let v = UnlockedVault::open(p, "pw").unwrap();
+        let header = Header { revision, ..v.header.for_data(&v.data).unwrap() };
+        let bytes = encode(&header, &v.dek, &v.data).unwrap();
+        fs::write(p, &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_revision_no_vault_reaches_is_a_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [MAX_REVISION + 1, u64::MAX] {
+            let p = team(&dir.path().join(revision.to_string()));
+            let mut a = opened_by(&p, "a@pc1");
+            let bytes = at_revision(&p, revision);
+            // From the header alone, so before anybody could remember it as the newest state.
+            assert!(matches!(peek(&bytes), Err(VaultError::Corrupt)));
+            assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::Corrupt)));
+            assert!(matches!(a.refresh_from(&bytes, file_stamp(&p).unwrap()), Err(VaultError::Corrupt)));
+            assert!(a.floor().revision < 10, "the state it saw stays: {:?}", a.floor());
+        }
+    }
+
+    #[test]
+    fn no_write_goes_above_the_highest_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let older = fs::read(&p).unwrap();
+        let bytes = at_revision(&p, MAX_REVISION);
+        let mut a = opened_by(&p, "a@pc1");
+        assert_eq!(a.floor().revision, MAX_REVISION);
+        a.data.folders.push(folder("neu"));
+        assert!(matches!(a.save(), Err(VaultError::Corrupt)));
+        assert!(matches!(a.change_password("other", KdfParams::MIN), Err(VaultError::Corrupt)));
+        assert!(matches!(UnlockedVault::rekey_file(&p, "pw", "other", KdfParams::MIN), Err(VaultError::Corrupt)));
+        assert_eq!(fs::read(&p).unwrap(), bytes, "nothing written");
+        fs::write(&p, &older).unwrap();
+        assert!(matches!(a.write_back(), Err(VaultError::Corrupt)));
+        assert_eq!(fs::read(&p).unwrap(), older, "nothing written");
+        // The last one that still goes.
+        at_revision(&p, MAX_REVISION - 1);
+        let mut b = opened_by(&p, "b@pc2");
+        b.save().unwrap();
+        assert_eq!(b.floor().revision, MAX_REVISION);
+        assert!(UnlockedVault::open(&p, "pw").is_ok());
     }
 
     fn tmp_files(dir: &Path) -> Vec<String> {

@@ -3,13 +3,15 @@ import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import Modal from "../components/Modal";
 import { Switch } from "../components/Switch";
-import { dialogText } from "../lib/dialogText";
+import { dialogText, nameText } from "../lib/dialogText";
 import { useSshPrompts, type CredentialsEvent } from "../stores/sshPrompts";
 
 interface Props {
   event: CredentialsEvent;
-  /** Which connection asks, e.g. "admin@web01". */
+  /** Which connection asks: the name of the session, which a colleague can set. */
   title: string;
+  /** Where the answer really goes, `user@host:port`, ready to show. */
+  address?: string;
   /** The session uses a central entry: saving changes it for all its sessions. */
   sharedEntry?: { name: string; count: number } | null;
   onDone: () => void;
@@ -24,7 +26,7 @@ const PROMPT_MAX = 500;
 const serverText = (s: string | null | undefined, max: number) => dialogText((s ?? "").replace(/\s+/g, " ").trim(), max);
 
 /** Password, key passphrase or the server's keyboard-interactive prompts. */
-export default function CredentialDialog({ event, title, sharedEntry, onDone }: Props) {
+export default function CredentialDialog({ event, title, address, sharedEntry, onDone }: Props) {
   const { t } = useTranslation();
   const [values, setValues] = useState<string[]>(() => event.prompts.map((_, i) => event.defaults?.[i] ?? ""));
   const [save, setSave] = useState(false);
@@ -62,6 +64,7 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
     <Modal title={`${heading} – ${title}`} onClose={() => finish({ kind: "cancelled" })}>
       <form className="dialog-form" onSubmit={submit}>
         <div className="form-group">
+          {address && <p className="muted">{t("credentials.address", { address })}</p>}
           {event.attempt > 1 && <p className="warn-text">{t("credentials.attempt", { n: event.attempt })}</p>}
           {interactive && <p className="muted">{t("credentials.from_server")}</p>}
           {name && <p className="server-text">{name}</p>}
@@ -84,7 +87,9 @@ export default function CredentialDialog({ event, title, sharedEntry, onDone }: 
               checked={save}
               onChange={setSave}
               label={
-                sharedEntry ? t("credentials.save_shared", { name: sharedEntry.name, count: sharedEntry.count }) : t("credentials.save")
+                sharedEntry
+                  ? t("credentials.save_shared", { name: nameText(sharedEntry.name), count: sharedEntry.count })
+                  : t("credentials.save")
               }
             />
           )}

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
-use super::fs::{Entry, EntryKind, FsError, RemoteFs, TreeRoom, MAX_DEPTH};
+use super::fs::{Access, Entry, EntryKind, FsError, FsMode, RemoteFs, TreeRoom, Writer, MAX_DEPTH};
 use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name};
 
 const BUF: usize = 256 * 1024;
@@ -248,10 +248,11 @@ enum Stop {
 type R<T> = Result<T, Stop>;
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// A file or folder to transfer; `name` is already the (safe) target name.
+/// A file or folder to transfer; `name` is already the (safe) target name. `access` is the
+/// one on the server; not used for uploads.
 enum Node<S> {
-    File { src: S, name: String, size: u64, mtime: Option<i64> },
-    Dir { name: String, children: Vec<Node<S>> },
+    File { src: S, name: String, size: u64, mtime: Option<i64>, access: Option<Access> },
+    Dir { name: String, children: Vec<Node<S>>, access: Option<Access> },
 }
 
 impl<S> Node<S> {
@@ -312,6 +313,69 @@ fn mtime_of(m: &std::fs::Metadata) -> Option<i64> {
     m.modified().ok()?.duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok())
 }
 
+/// Who may do what with the local file `p`, or with the one a link leads to.
+#[cfg(unix)]
+fn local_access(p: &Path) -> Option<Access> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(p).ok()?;
+    Some(Access { mode: m.mode() & 0o777, uid: Some(m.uid()), gid: Some(m.gid()) })
+}
+#[cfg(not(unix))]
+fn local_access(_p: &Path) -> Option<Access> {
+    None
+}
+
+/// Create the file `p` for a download; it must not exist. It allows no more than the server's file
+/// (`remote`), whose group is another one than any group here, and than the local one it replaces
+/// (`old`). The user can always read and write it, and a server never makes it a program.
+#[cfg(unix)]
+async fn create_local_file(p: &Path, remote: Option<Access>, old: Option<Access>) -> std::io::Result<tokio::fs::File> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let allowed = remote.map_or(0o666, Access::mode_for_another_group);
+    let mode = |old: u32| (allowed & old & 0o666) | 0o600;
+    let start = mode(old.map_or(0o666, Access::mode_for_another_group));
+    let f = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(start).open(p).await?;
+    // Which group the file got is only known now. The one that `old` had may do what it could.
+    if let Some(old) = old.filter(|o| mode(o.mode) != start) {
+        if f.metadata().await.is_ok_and(|m| Some(m.gid()) == old.gid) {
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(mode(old.mode))).await;
+        }
+    }
+    Ok(f)
+}
+#[cfg(not(unix))]
+async fn create_local_file(p: &Path, _remote: Option<Access>, _old: Option<Access>) -> std::io::Result<tokio::fs::File> {
+    tokio::fs::OpenOptions::new().write(true).create_new(true).open(p).await
+}
+
+/// A new local folder that allows no more than the server's (`remote`), as for a file.
+#[cfg(unix)]
+async fn create_local_dir(p: &Path, remote: Option<Access>) -> std::io::Result<()> {
+    let mode = remote.map_or(0o777, Access::mode_for_another_group) | 0o700;
+    tokio::fs::DirBuilder::new().mode(mode).create(p).await
+}
+#[cfg(not(unix))]
+async fn create_local_dir(p: &Path, _remote: Option<Access>) -> std::io::Result<()> {
+    tokio::fs::create_dir(p).await
+}
+
+/// The `i`-th hidden temp name for an upload to `name`: `.name.rmpart`, `.name.1.rmpart`, …
+fn remote_part_name(mode: FsMode, name: &str, i: u32) -> String {
+    if mode == FsMode::Scp {
+        // `scp` writes to whatever has the name and follows a link there. So nobody may know the
+        // name before the file exists: it is random and not looked up before (`ps` would show it).
+        let id = getrandom::u64().expect("operating system RNG unavailable");
+        // The start of the name is enough to recognise the file and never makes it too long.
+        let start: String = name.chars().take(40).collect();
+        return format!(".{start}.{id:016x}{PART_SUFFIX}");
+    }
+    if i == 0 {
+        format!(".{name}{PART_SUFFIX}")
+    } else {
+        format!(".{name}.{i}{PART_SUFFIX}")
+    }
+}
+
 /// Walk local sources (blocking). Symlinks to files count as files; symlinks and
 /// junctions to directories are skipped (`std` reports both as symlinks).
 fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<Option<Node<PathBuf>>> {
@@ -326,7 +390,7 @@ fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<O
     };
     if md.file_type().is_symlink() {
         return Ok(match std::fs::metadata(p) {
-            Ok(t) if t.is_file() => Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t) }),
+            Ok(t) if t.is_file() => Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t), access: None }),
             _ => {
                 *skipped += 1;
                 None
@@ -334,7 +398,7 @@ fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<O
         });
     }
     if md.is_file() {
-        return Ok(Some(Node::File { src: p.to_path_buf(), name, size: md.len(), mtime: mtime_of(&md) }));
+        return Ok(Some(Node::File { src: p.to_path_buf(), name, size: md.len(), mtime: mtime_of(&md), access: None }));
     }
     if !md.is_dir() {
         *skipped += 1;
@@ -352,7 +416,7 @@ fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<O
             children.push(n);
         }
     }
-    Ok(Some(Node::Dir { name, children }))
+    Ok(Some(Node::Dir { name, children, access: None }))
 }
 
 impl<'a> Run<'a> {
@@ -449,10 +513,12 @@ impl<'a> Run<'a> {
                 return Ok(None);
             };
             match e.kind {
-                EntryKind::File => Ok(Some(Node::File { src: remote, name, size: e.size, mtime: e.modified })),
+                EntryKind::File => {
+                    Ok(Some(Node::File { src: remote, name, size: e.size, mtime: e.modified, access: Access::of(&e) }))
+                }
                 EntryKind::Symlink if e.link_target_kind == Some(EntryKind::File) => {
                     let t = self.fs.stat(&remote).await.map_err(remote_err(&e.name))?;
-                    Ok(Some(Node::File { src: remote, name, size: t.size, mtime: t.modified }))
+                    Ok(Some(Node::File { src: remote, name, size: t.size, mtime: t.modified, access: Access::of(&t) }))
                 }
                 EntryKind::Dir => {
                     if depth >= MAX_DEPTH {
@@ -473,7 +539,7 @@ impl<'a> Run<'a> {
                             children.push(n);
                         }
                     }
-                    Ok(Some(Node::Dir { name, children }))
+                    Ok(Some(Node::Dir { name, children, access: Access::of(&e) }))
                 }
                 // directory symlinks, dangling links, devices, sockets
                 _ => {
@@ -508,7 +574,7 @@ impl<'a> Run<'a> {
         Box::pin(async move {
             self.check()?;
             match n {
-                Node::Dir { name, children, .. } => {
+                Node::Dir { name, children, access } => {
                     self.file = name.clone();
                     let mut target = dir.join(name);
                     let mut merge = false;
@@ -527,16 +593,17 @@ impl<'a> Run<'a> {
                         }
                     }
                     if !merge {
-                        tokio::fs::create_dir(&target).await.map_err(|_| io_stop(LOCAL, name))?;
+                        create_local_dir(&target, *access).await.map_err(|_| io_stop(LOCAL, name))?;
                     }
                     for c in children {
                         self.down_node(c, &target).await?;
                     }
                     Ok(())
                 }
-                Node::File { src, name, size, mtime } => {
+                Node::File { src, name, size, mtime, access } => {
                     self.file = name.clone();
                     let mut target = dir.join(name);
+                    let mut old = None;
                     if local_exists(&target) {
                         match self.decide(name, false).await? {
                             ConflictChoice::Skip => {
@@ -544,7 +611,7 @@ impl<'a> Run<'a> {
                                 return Ok(());
                             }
                             ConflictChoice::Overwrite if local_is_dir(&target) => return Err(io_stop("files.exists", name)),
-                            ConflictChoice::Overwrite => {}
+                            ConflictChoice::Overwrite => old = local_access(&target),
                             _ => {
                                 let free = Self::free_local(dir, name).ok_or_else(|| io_stop("files.exists", name))?;
                                 target = dir.join(free);
@@ -552,7 +619,7 @@ impl<'a> Run<'a> {
                         }
                     }
                     debug_assert!(target.starts_with(dir));
-                    self.download_file(src, &target, *size, *mtime).await?;
+                    self.download_file(src, &target, *size, *mtime, *access, old).await?;
                     self.files += 1;
                     Ok(())
                 }
@@ -562,7 +629,7 @@ impl<'a> Run<'a> {
 
     /// Create a new part file next to `target` (`name.rmpart`, `name.1.rmpart`, …); never
     /// opens an existing file, so nothing of the user's is truncated or later deleted.
-    async fn create_local_part(&self, target: &Path) -> R<(PathBuf, tokio::fs::File)> {
+    async fn create_local_part(&self, target: &Path, remote: Option<Access>, old: Option<Access>) -> R<(PathBuf, tokio::fs::File)> {
         let base = target.file_name().unwrap_or_default().to_os_string();
         for i in 0..MAX_KEEP_BOTH {
             let mut name = base.clone();
@@ -571,7 +638,7 @@ impl<'a> Run<'a> {
             }
             name.push(PART_SUFFIX);
             let part = target.with_file_name(name);
-            match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
+            match create_local_file(&part, remote, old).await {
                 Ok(f) => return Ok((part, f)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => return Err(io_stop(LOCAL, &self.file)),
@@ -580,9 +647,17 @@ impl<'a> Run<'a> {
         Err(io_stop("files.exists", &self.file))
     }
 
-    async fn download_file(&mut self, remote: &str, target: &Path, _size: u64, mtime: Option<i64>) -> R<()> {
+    async fn download_file(
+        &mut self,
+        remote: &str,
+        target: &Path,
+        _size: u64,
+        mtime: Option<i64>,
+        access: Option<Access>,
+        old: Option<Access>,
+    ) -> R<()> {
         let mut reader = self.fs.open_read(remote).await.map_err(remote_err(&self.file.clone()))?;
-        let (part, mut f) = self.create_local_part(target).await?;
+        let (part, mut f) = self.create_local_part(target, access, old).await?;
         let r: R<()> = async {
             self.copy(&mut reader, &mut f, REMOTE, LOCAL).await?;
             f.flush().await.map_err(|_| io_stop(LOCAL, &self.file))?;
@@ -666,9 +741,10 @@ impl<'a> Run<'a> {
                     }
                     Ok(())
                 }
-                Node::File { src, name, size, mtime } => {
+                Node::File { src, name, size, mtime, .. } => {
                     self.file = name.clone();
                     let mut target = path::join(dir, name);
+                    let mut replaces = None;
                     match self.fs.lstat(&target).await {
                         Err(FsError::NotFound) => {}
                         Err(e) => return Err(remote_err(name)(e)),
@@ -677,14 +753,12 @@ impl<'a> Run<'a> {
                                 self.skip_node(n);
                                 return Ok(());
                             }
-                            ConflictChoice::Overwrite if existing.kind == EntryKind::Dir => {
-                                return Err(io_stop("files.exists", name))
-                            }
-                            ConflictChoice::Overwrite => {}
+                            ConflictChoice::Overwrite if self.never_replaced(&existing) => return Err(io_stop("files.exists", name)),
+                            ConflictChoice::Overwrite => replaces = self.access_of(&target, &existing).await?,
                             _ => target = path::join(dir, &self.free_remote(dir, name).await?),
                         },
                     }
-                    self.upload_file(src, &target, *size, *mtime).await?;
+                    self.upload_file(src, &target, *size, *mtime, replaces).await?;
                     self.files += 1;
                     Ok(())
                 }
@@ -692,47 +766,71 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// A free hidden temp name next to `target`: `.name.rmpart`, `.name.1.rmpart`, …
-    async fn free_remote_part(&self, target: &str) -> R<String> {
-        let (dir, name) = (path::parent(target), path::file_name(target).to_string());
+    /// A folder, and over SCP a link to one too: [`RemoteFs::replace`] would refuse it, but only
+    /// after the whole file was sent.
+    fn never_replaced(&self, existing: &Entry) -> bool {
+        let linked = self.fs.mode() == FsMode::Scp && existing.link_target_kind == Some(EntryKind::Dir);
+        existing.kind == EntryKind::Dir || linked
+    }
+
+    /// The access that a file in place of `existing` gets: the same, or for a link that of the
+    /// file it leads to. `None` = the server's default, as for any new file.
+    async fn access_of(&self, target: &str, existing: &Entry) -> R<Option<Access>> {
+        if existing.kind != EntryKind::Symlink {
+            return Ok(Access::of(existing));
+        }
+        match self.fs.stat(target).await {
+            // Leads to no file (some `ls` show a dangling link itself): nothing to protect.
+            Ok(t) if matches!(t.kind, EntryKind::Dir | EntryKind::Symlink) => Ok(None),
+            Err(FsError::NotFound) => Ok(None),
+            Ok(t) => Ok(Access::of(&t)),
+            Err(e) => Err(remote_err(&self.file)(e)),
+        }
+    }
+
+    /// Create a new hidden temp file next to `target`; never opens a file or link that is there.
+    async fn create_remote_part(&self, target: &str, size: u64, replaces: Option<Access>) -> R<(String, Writer)> {
+        let (dir, name) = (path::parent(target), path::file_name(target));
         for i in 0..MAX_KEEP_BOTH {
-            let cand = if i == 0 { format!(".{name}{PART_SUFFIX}") } else { format!(".{name}.{i}{PART_SUFFIX}") };
-            let p = path::join(&dir, &cand);
-            match self.fs.lstat(&p).await {
-                Err(FsError::NotFound) => return Ok(p),
-                Err(e) => return Err(remote_err(&name)(e)),
-                Ok(_) => {}
+            let part = path::join(&dir, &remote_part_name(self.fs.mode(), name, i));
+            match self.fs.open_write(&part, size, replaces).await {
+                Ok(w) => return Ok((part, w)),
+                Err(FsError::Exists) => {}
+                // SFTP does not say why. What had the name may be gone again: try one more.
+                Err(FsError::Io(_)) if i == 0 => {}
+                Err(e) => return Err(remote_err(&self.file)(e)),
             }
         }
-        Err(io_stop("files.exists", &name))
+        Err(io_stop("files.exists", &self.file))
     }
 
     /// Upload to a hidden temp file and rename it onto `target` only when complete, so
     /// an interrupted upload (cancel, closed tab, lost connection, quit) never leaves a
     /// truncated file under the real name, and an overwritten original survives.
-    async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>) -> R<()> {
-        let part = self.free_remote_part(target).await?;
-        let mut opened = false;
+    async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>, replaces: Option<Access>) -> R<()> {
+        let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
+        let (part, w) = self.create_remote_part(target, size, replaces).await?;
         let r: R<()> = async {
-            let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
-            let mut w = self.fs.open_write(&part, size).await.map_err(remote_err(&self.file.clone()))?;
-            opened = true;
+            let mut w = w;
             self.copy(&mut f, &mut w, LOCAL, REMOTE).await?;
             let cancel = self.cancel.clone();
+            let finish = async {
+                if let Some(t) = mtime {
+                    let _ = w.set_modified(t).await;
+                }
+                w.shutdown().await
+            };
             tokio::select! {
                 biased;
                 _ = cancel.wait() => return Err(Stop::Cancelled),
-                res = w.shutdown() => res.map_err(|_| io_stop(REMOTE, &self.file))?,
+                res = finish => res.map_err(|_| io_stop(REMOTE, &self.file))?,
             }
             drop(w);
-            if let Some(t) = mtime {
-                let _ = self.fs.set_modified(&part, t).await;
-            }
             self.check()?;
             self.fs.replace(&part, target).await.map_err(remote_err(&self.file.clone()))
         }
         .await;
-        if r.is_err() && opened {
+        if r.is_err() {
             let _ = self.fs.remove_file(&part).await;
         }
         r
@@ -864,6 +962,161 @@ mod tests {
         assert!(matches!(ui.events()[0], TransferEvent::Queued { id: i, direction: "down", .. } if i == id));
     }
 
+    #[cfg(unix)]
+    fn mode_of(p: &std::path::Path) -> u32 {
+        std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(p).unwrap()) & 0o7777
+    }
+
+    /// `want` for files or folders, less the umask of whoever runs the tests.
+    #[cfg(unix)]
+    fn with_umask(want: u32) -> u32 {
+        let probe = tempfile::tempdir().unwrap();
+        std::fs::create_dir(probe.path().join("d")).unwrap();
+        want & mode_of(&probe.path().join("d"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_download_allows_no_more_than_the_file_on_the_server() {
+        let fs = MemFs::new();
+        let files = [
+            (0o600, 0o600),
+            // The group on the server is not the one here, which has other members.
+            (0o640, 0o600),
+            (0o660, 0o600),
+            (0o644, 0o644),
+            (0o664, 0o644),
+            (0o666, 0o666),
+            (0o400, 0o600),
+            (0, 0o600),
+            // never a program, and nothing special
+            (0o755, 0o644),
+            (0o6755, 0o644),
+        ];
+        for (mode, _) in files {
+            fs.v().put(&format!("/d/{mode:o}"), b"x", mode);
+        }
+        fs.v().symlink("/d/link", "/d/600").unwrap();
+        // The user can always write into a downloaded folder.
+        let folders = [("open", 0o777, 0o777), ("group", 0o2750, 0o700), ("private", 0o700, 0o700), ("read-only", 0o555, 0o755)];
+        for (name, mode, _) in folders {
+            fs.v().put(&format!("/d/{name}/f"), b"x", 0o600);
+            fs.v().set_access(&format!("/d/{name}"), mode, (1000, 1000)).unwrap();
+        }
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (15, 0));
+        for (mode, want) in files {
+            assert_eq!(mode_of(&local.path().join(format!("d/{mode:o}"))), with_umask(want), "{mode:o}");
+        }
+        assert_eq!(mode_of(&local.path().join("d/link")), 0o600);
+        for (name, mode, want) in folders {
+            assert_eq!(mode_of(&local.path().join("d").join(name)), with_umask(want), "{mode:o}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_private_file_is_private_while_it_is_downloaded() {
+        let fs = MemFs::new();
+        fs.v().put("/key", &vec![1u8; 50 * 1024 * 1024], 0o600);
+        fs.knobs.lock().unwrap().delay = Some(Duration::from_millis(2));
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/key".into()], local_dir: local.path().to_path_buf() });
+        ui.wait_progress(id).await;
+        assert_eq!(mode_of(&local.path().join("key.rmpart")), 0o600);
+        q.cancel(id);
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
+        assert!(all_files(local.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overwritten_local_file_keeps_the_stricter_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        for (old, remote, want) in [
+            (0o600, 0o644, 0o600),
+            (0o644, 0o600, 0o600),
+            (0o640, 0o604, 0o600),
+            (0o400, 0o644, 0o600),
+            (0o644, 0o644, 0o644),
+            (0o755, 0o644, 0o644),
+        ] {
+            for linked in [false, true] {
+                let (target, behind) = (local.path().join("f"), local.path().join("behind"));
+                let _ = (std::fs::remove_file(&target), std::fs::remove_file(&behind));
+                let there = if linked { &behind } else { &target };
+                std::fs::write(there, b"old").unwrap();
+                std::fs::set_permissions(there, std::fs::Permissions::from_mode(old)).unwrap();
+                if linked {
+                    std::os::unix::fs::symlink(&behind, &target).unwrap();
+                }
+                fs.v().put("/r/f", b"new", remote);
+                let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, false)]);
+                let q = queue(&fs, &ui);
+                let id = q.enqueue(Job::Download { sources: vec!["/r/f".into()], local_dir: local.path().to_path_buf() });
+                assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+                assert_eq!(std::fs::read(&target).unwrap(), b"new");
+                assert_eq!(mode_of(&target), with_umask(want), "{old:o} replaced by {remote:o}, linked={linked}");
+            }
+        }
+    }
+
+    /// The new file has the user's group or the folder's, not always the one of the old file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_overwritten_local_file_keeps_the_rights_of_its_group_only_for_that_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let local = tempfile::tempdir().unwrap();
+        let old = local.path().join("old");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let same = local_access(&old).unwrap();
+        let other = Access { gid: same.gid.map(|g| g + 1), ..same };
+        let remote = |mode| Some(Access { mode, uid: Some(0), gid: Some(0) });
+        for (i, (remote, old, want)) in
+            [(remote(0o644), same, 0o640), (remote(0o644), other, 0o600), (remote(0o640), same, 0o600), (None, same, 0o640)]
+                .into_iter()
+                .enumerate()
+        {
+            let new = local.path().join(i.to_string());
+            create_local_file(&new, remote, Some(old)).await.unwrap();
+            assert_eq!(mode_of(&new), want, "case {i}");
+        }
+    }
+
+    /// Not every server tells the mode; then a file is as open as any other new one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_download_without_a_mode_gets_the_default() {
+        let fs = MemFs::new();
+        fs.v().put("/d/f", b"x", 0o600);
+        fs.knobs.lock().unwrap().made_up = Some(|_| {
+            vec![Entry {
+                name: "f".into(),
+                kind: EntryKind::File,
+                size: 1,
+                modified: None,
+                mode: None,
+                link_target_kind: None,
+                uid: None,
+                gid: None,
+            }]
+        });
+        let ui = Arc::new(TestUi::default());
+        let local = tempfile::tempdir().unwrap();
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Download { sources: vec!["/d".into()], local_dir: local.path().to_path_buf() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 0));
+        assert_eq!(mode_of(&local.path().join("d/f")), with_umask(0o666));
+    }
+
     #[tokio::test]
     async fn upload_tree_creates_dirs_and_files() {
         let fs = MemFs::new();
@@ -895,6 +1148,8 @@ mod tests {
             modified: None,
             mode: Some(0o100644),
             link_target_kind: None,
+            uid: None,
+            gid: None,
         };
         fs.knobs.lock().unwrap().extra.insert("/d".into(), vec![fake("../evil"), fake("a/b"), fake("..\\evil2")]);
         let ui = Arc::new(TestUi::default());
@@ -991,6 +1246,64 @@ mod tests {
         assert_eq!(finished(ui.wait_end(id).await), (1, 0));
         assert_eq!(fs.v().read("/home/u/.a.txt.rmpart").unwrap(), b"someone else's");
         assert_eq!(fs.v().read("/home/u/a.txt").unwrap(), b"new");
+    }
+
+    /// Somebody who may write in the folder puts a link where the temp file goes: the next name
+    /// is taken. The server's answer does not tell this from a full disk, which ends the job.
+    #[tokio::test]
+    async fn a_name_that_is_taken_meanwhile_is_not_the_end_of_an_upload() {
+        let fs = MemFs::new();
+        fs.v().put("/victim", b"keep", 0o644);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("a.txt"), b"new").unwrap();
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let upload = || q.enqueue(Job::Upload { sources: vec![local.path().join("a.txt")], remote_dir: "/home/u".into() });
+
+        fs.v().plant = Some(("/home/u/.a.txt.rmpart".into(), "/victim".into()));
+        assert_eq!(finished(ui.wait_end(upload()).await), (1, 0));
+        assert_eq!(fs.v().read("/victim").unwrap(), b"keep");
+        assert_eq!(remote_names(&fs, "/home/u"), [".a.txt.rmpart", "a.txt"], "the link and the uploaded file");
+        assert_eq!(fs.v().lstat("/home/u/a.txt").unwrap().kind, crate::files::memfs::vfs::VKind::File);
+        fs.v().remove("/home/u/.a.txt.rmpart").unwrap();
+        fs.v().remove("/home/u/a.txt").unwrap();
+
+        // The link is gone again when RAK asks what has the name.
+        fs.knobs.lock().unwrap().fail_create = 1;
+        assert_eq!(finished(ui.wait_end(upload()).await), (1, 0));
+        assert_eq!(remote_names(&fs, "/home/u"), ["a.txt"]);
+        fs.v().remove("/home/u/a.txt").unwrap();
+
+        fs.knobs.lock().unwrap().fail_create = 5;
+        assert!(matches!(ui.wait_end(upload()).await, TransferEvent::Failed { code, .. } if code == "files.remote_io"));
+        assert!(remote_names(&fs, "/home/u").is_empty());
+        assert_eq!(fs.knobs.lock().unwrap().fail_create, 3, "does not try every name");
+    }
+
+    #[tokio::test]
+    async fn an_upload_the_server_has_no_room_for_removes_its_part_file() {
+        let fs = MemFs::new();
+        fs.v().put("/home/u/big.bin", b"original", 0o644);
+        fs.knobs.lock().unwrap().fail_write_after = Some(300_000);
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("big.bin"), vec![1u8; 1024 * 1024]).unwrap();
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, false)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("big.bin")], remote_dir: "/home/u".into() });
+        assert!(matches!(ui.wait_end(id).await, TransferEvent::Failed { code, .. } if code == "files.remote_io"));
+        assert_eq!(remote_names(&fs, "/home/u"), ["big.bin"]);
+        assert_eq!(fs.v().read("/home/u/big.bin").unwrap(), b"original");
+    }
+
+    #[test]
+    fn temp_names_over_scp_cannot_be_guessed() {
+        assert_eq!(remote_part_name(FsMode::Sftp, "a.txt", 0), ".a.txt.rmpart");
+        assert_eq!(remote_part_name(FsMode::Sftp, "a.txt", 2), ".a.txt.2.rmpart");
+        let (a, b) = (remote_part_name(FsMode::Scp, "a.txt", 0), remote_part_name(FsMode::Scp, "a.txt", 0));
+        assert_ne!(a, b);
+        assert!(a.starts_with(".a.txt.") && a.ends_with(PART_SUFFIX) && a.len() == ".a.txt.".len() + 16 + PART_SUFFIX.len(), "{a}");
+        // Any name the server takes still has room for the rest.
+        assert!(remote_part_name(FsMode::Scp, &"\u{1F600}".repeat(63), 0).len() < 255);
     }
 
     #[tokio::test]
@@ -1177,7 +1490,16 @@ mod tests {
         fs.v().mkdir_all("/d");
         fs.knobs.lock().unwrap().made_up = Some(|dir| {
             let (kind, count) = if dir == "/d" { (EntryKind::Dir, 100) } else { (EntryKind::File, 20_000) };
-            let entry = |i| Entry { name: format!("{i}"), kind, size: 1, modified: None, mode: None, link_target_kind: None };
+            let entry = |i| Entry {
+                name: format!("{i}"),
+                kind,
+                size: 1,
+                modified: None,
+                mode: None,
+                link_target_kind: None,
+                uid: None,
+                gid: None,
+            };
             (0..count).map(entry).collect()
         });
         let ui = Arc::new(TestUi::default());
@@ -1223,6 +1545,8 @@ mod tests {
             modified: None,
             mode: Some(0o40755),
             link_target_kind: None,
+            uid: None,
+            gid: None,
         };
         fs.knobs.lock().unwrap().extra.insert("/d".into(), vec![forged("../victim"), forged(".."), forged("")]);
         assert_eq!(crate::files::fs::remove_recursive(&fs, "/d").await.unwrap(), 2, "the forged entries do not exist");

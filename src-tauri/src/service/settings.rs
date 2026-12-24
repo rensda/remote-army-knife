@@ -22,6 +22,7 @@ impl VaultService {
         settings.audit_acks = self.settings.audit_acks.clone();
         // What this PC confirmed (M5) is the core's alone, as are the targets in `personal`.
         settings.binding_baseline = self.settings.binding_baseline.clone();
+        settings.insecure_acks_read = self.settings.insecure_acks_read.clone();
         // So are the serial ports it may open: the core asks natively first.
         settings.approved_serial_ports = self.settings.approved_serial_ports.clone();
         settings.key_pins = self.settings.key_pins.clone();
@@ -108,7 +109,7 @@ mod tests {
         let mut f = team();
         let stale = f.svc.settings_get();
         let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:a").unwrap();
+        f.svc.session_key_seen(&web, TrustKind::SshHostKey, "host.example", 22, "SHA256:a").unwrap();
         f.svc.settings_set(Settings { favorites_collapsed: true, ..stale }).unwrap();
         let mine = |svc: &VaultService| svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
         assert_eq!(mine(&f.svc).as_deref(), Some("SHA256:a"), "a UI copy does not make it forget them");
@@ -135,10 +136,13 @@ mod tests {
         let id = f.svc.session_save(ssh("web")).unwrap();
         f.svc.session_set_favorite(&id, true).unwrap();
         let baseline = f.svc.settings_get().binding_baseline;
-        assert_eq!(baseline.len(), 1, "M5: taken over when it was created");
+        let names = f.svc.mark_names.as_ref().unwrap().iter().count();
+        assert_eq!(baseline.len(), names, "M5: taken over when it was created");
+        assert_eq!(f.svc.settings_get().insecure_acks_read, baseline, "so is what the file holds of confirmed warnings");
         let from_ui = Settings {
             personal: Default::default(),
             binding_baseline: Default::default(),
+            insecure_acks_read: Default::default(),
             approved_serial_ports: ["/dev/pts/3".to_string()].into(),
             ..f.svc.settings_get()
         };
@@ -147,6 +151,7 @@ mod tests {
         assert!(f.svc.tree().unwrap().sessions[0].favorite);
         assert_eq!(Settings::load(&f.data_dir).personal, f.svc.settings_get().personal);
         assert_eq!(Settings::load(&f.data_dir).binding_baseline, baseline, "only the core changes it");
+        assert_eq!(Settings::load(&f.data_dir).insecure_acks_read, baseline);
     }
 
     #[test]

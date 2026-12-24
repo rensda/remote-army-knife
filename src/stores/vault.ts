@@ -125,9 +125,9 @@ export function keepsChange(e: unknown): boolean {
 }
 
 const LOCKED: VaultStatus = { unlocked: false, path: null, name: null, recovery: null };
+/** Locks this window heard of so far: an answer asked for before the newest one is about the closed vault. */
+let locks = 0;
 
-/** The core's status after a lock (it may report a recovery copy). */
-const lockedStatus = () => api.vaultStatus().catch(() => LOCKED);
 const EMPTY_TREE: TreeDto = { folders: [], sessions: [] };
 /** Nothing of the closed vault stays on screen. */
 const CLEARED = {
@@ -141,6 +141,14 @@ const CLEARED = {
   biometricOff: null,
 };
 
+/** The core has locked the vault: close it here, then show what the core reports (a recovery copy). */
+async function closeVault() {
+  const mine = ++locks;
+  useVault.setState({ status: LOCKED, tree: EMPTY_TREE, ...CLEARED });
+  const status = await api.vaultStatus().catch(() => LOCKED);
+  if (mine === locks && !useVault.getState().status.unlocked) useVault.setState({ status });
+}
+
 /** `{file, mark}` of a rolled-back payload or error, else null. */
 function rollbackOf(v: { file?: unknown; mark?: unknown } | null | undefined): Rollback | null {
   return v && typeof v.file === "number" && typeof v.mark === "number" ? { file: v.file, mark: v.mark } : null;
@@ -150,13 +158,14 @@ export const useVault = create<VaultStore>((set, get) => {
   /** A saving call: flags a change left waiting, refreshes afterwards. `answering`: it
    *  answers the save-problem dialog. Once saved, the other windows hear it. */
   async function saving<T>(fn: () => Promise<T>, answering: boolean): Promise<T> {
+    const mine = locks;
     const waited = get().status.unsaved === true;
     let result: T;
     try {
       result = await fn();
     } catch (e) {
       const problem = e instanceof ApiError ? saveProblemOf(e.code) : null;
-      if (problem) {
+      if (problem && mine === locks) {
         const rollback = rollbackOf(e as ApiError);
         set({ saveProblem: problem, problemWho: (e as ApiError).who, ...(rollback ? { rollback } : {}) });
       }
@@ -188,14 +197,16 @@ export const useVault = create<VaultStore>((set, get) => {
     biometricOff: null,
     dismissWeakPassword: () => set({ weakPassword: false }),
     refresh: async () => {
+      const mine = locks;
       const status = await api.vaultStatus();
       const tree = status.unlocked ? await api.tree() : EMPTY_TREE;
+      if (mine !== locks) return;
       // Nothing waits in the core any more (written back, here or in another window): no hint.
       set({ status, tree, ...(status.unsaved ? {} : { rollback: null }) });
     },
     lock: async () => {
       await api.vaultLock();
-      set({ status: await lockedStatus(), tree: EMPTY_TREE, ...CLEARED });
+      await closeVault();
     },
     loadSettings: async () => {
       const settings = await api.settingsGet();
@@ -229,11 +240,7 @@ export const useVault = create<VaultStore>((set, get) => {
 
 /** React to the core locking the vault on its own (idle, Win+L, suspend). */
 export function listenForAutoLock(): Promise<() => void> {
-  return listen("vault-locked", async () => {
-    useVault.setState({ status: LOCKED, tree: EMPTY_TREE, ...CLEARED });
-    const status = await lockedStatus();
-    if (!useVault.getState().status.unlocked) useVault.setState({ status });
-  });
+  return listen("vault-locked", closeVault);
 }
 
 /**
@@ -245,6 +252,7 @@ export function listenForAutoLock(): Promise<() => void> {
 export function listenForVaultEvents(): Promise<() => void> {
   const subs = [
     listen<LastRefresh | null>("vault-refreshed", async (e) => {
+      const mine = locks;
       // The core takes a file over only above the mark: a rollback shown before is over.
       // One reported while refreshing (a save refused meanwhile) stays.
       const rollbackShown = useVault.getState().saveProblem === "rolledBack";
@@ -253,7 +261,7 @@ export function listenForVaultEvents(): Promise<() => void> {
         .getState()
         .refresh()
         .catch(() => {});
-      useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
+      if (mine === locks) useVault.setState({ lastRefresh: { by: e.payload?.by ?? null, at: e.payload?.at ?? Date.now() } });
     }),
     // A save wrote format version 4 over an older file: older RAK versions refuse it now.
     listen("vault-format-raised", () => useVault.setState({ formatRaised: { at: Date.now() } })),

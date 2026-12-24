@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { dialogText, hostText } from "../lib/dialogText";
+import { dialogText, urlHostText } from "../lib/dialogText";
 import type { HostKeyChangedEvent } from "../stores/sshPrompts";
 
 interface Props {
@@ -47,7 +47,7 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
 
   return (
     <Modal title={t("hostkey.title_changed")} onClose={onDone} width={560}>
-      <p className="error-text">{t("hostkey.text_changed", { host: hostText(event.host), port: event.port })}</p>
+      <p className="error-text">{t("hostkey.text_changed", { host: urlHostText(event.host), port: event.port })}</p>
       {changedBy && (
         <p className="warn-text">
           {changedBy === "?" ? t("hostkey.changed_by_unknown") : t("hostkey.changed_by", { by: dialogText(changedBy) })}

@@ -1,6 +1,7 @@
 import { api, ApiError } from "../../api";
 
-type ConnectArgs = Parameters<typeof api.sshConnect>[0];
+/** `acknowledged` is for Telnet only, the others leave it out. */
+type ConnectArgs = Parameters<typeof api.telnetConnect>[0];
 
 /** The core commands behind one terminal tab (SSH, Telnet and serial share the terminal). */
 export interface TerminalBackend {

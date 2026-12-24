@@ -83,6 +83,7 @@ impl VaultService {
                 self.conflicts.clear();
                 self.follow_vault_id(id_before);
                 self.follow_binding_scope();
+                self.forget_deleted_keys();
                 self.raise_mark();
                 self.check_audit();
                 Ok(())
@@ -104,8 +105,9 @@ impl VaultService {
     /// read or wrote ([`UnlockedVault::floor`]: checked against the mark, or written by us).
     /// It only rises; the settings are written when it does.
     pub(super) fn raise_mark(&mut self) {
-        let (Some(v), Some(path)) = (self.vault.as_ref(), self.mark_path.as_deref()) else { return };
-        if self.settings.raise_mark(mark_key(v.data.vault_id, path), v.floor()) {
+        let (Some(v), Some(names)) = (self.vault.as_ref(), self.mark_names.as_ref()) else { return };
+        let (keys, floor) = (names.mark_keys(v.data.vault_id), v.floor());
+        if keys.into_iter().fold(false, |raised, key| self.settings.raise_mark(key, floor) | raised) {
             let _ = self.settings.save(&self.data_dir);
         }
     }
@@ -135,16 +137,21 @@ impl VaultService {
     /// move to its new [`binding_scope`], which counts as taken over (M5). Its other sessions
     /// ask; nothing new is confirmed.
     pub(super) fn follow_binding_scope(&mut self) {
-        let (Some(v), Some(path), Some(before)) = (self.vault.as_ref(), self.mark_path.as_deref(), self.bound_scope.as_deref())
+        let (Some(v), Some(names), Some(before)) = (self.vault.as_ref(), self.mark_names.as_ref(), self.bound_scope.as_deref())
         else {
             return;
         };
-        let now = binding_scope(v.data.vault_id, path);
+        let now = binding_scope(v.data.vault_id, names.resolved());
         if now == before {
             return;
         }
         self.settings.carry_bindings(before, &now, true);
-        self.settings.binding_baseline.insert(mark_key(v.data.vault_id, path));
+        // Nor does their copy stay under the file's other names ([`Self::copy_bindings_by_name`]).
+        for name in names.iter().filter(|n| *n != names.resolved()) {
+            self.settings.personal.remove(&binding_scope(None, name));
+        }
+        self.settings.binding_baseline.extend(names.mark_keys(v.data.vault_id));
+        self.settings.insecure_acks_read.extend(names.mark_keys(v.data.vault_id));
         self.bound_scope = Some(now);
         let _ = self.settings.save(&self.data_dir);
     }
@@ -158,11 +165,12 @@ impl VaultService {
     /// confirmed target of is no first contact, even if the record of having taken it over is
     /// lost (an older settings file, a hand edit): sessions without a confirmed target ask.
     pub(super) fn adopt_bindings(&mut self) {
-        let (Some(v), Some(path)) = (self.vault.as_ref(), self.mark_path.clone()) else { return };
+        let (Some(v), Some(names)) = (self.vault.as_ref(), self.mark_names.clone()) else { return };
         let id = v.data.vault_id;
-        let scope = binding_scope(id, &path);
-        if !self.settings.has_binding_baseline(id, &path) {
-            let earlier = self.settings.baseline_scopes_at(&path);
+        let scope = binding_scope(id, names.resolved());
+        if !self.settings.has_binding_baseline(id, names.resolved()) {
+            // In the order of the names: a copy may be behind ([`Self::copy_bindings_by_name`]).
+            let earlier: Vec<String> = names.iter().flat_map(|n| self.settings.baseline_scopes_at(n)).collect();
             if earlier.is_empty() {
                 if !self.settings.has_bindings(&scope) {
                     let now: Vec<(Uuid, Binding)> = v.data.sessions.iter().map(|s| (s.id, self.binding_now(s))).collect();
@@ -178,10 +186,29 @@ impl VaultService {
         }
         // A vault that was moved here brings the keys this PC trusted along: they stay known at
         // this path, also should somebody give the file another `vault_id` later ([`Self::pin_scopes`]).
-        let mut changed = self.settings.carry_key_pins(&scope, &binding_scope(None, &path), false);
+        let mut changed = false;
+        for name in names.iter() {
+            changed |= self.settings.carry_key_pins(&scope, &binding_scope(None, name), false);
+        }
         self.bound_scope = Some(scope);
-        changed |= self.settings.binding_baseline.insert(mark_key(id, &path));
+        for key in names.mark_keys(id) {
+            changed |= self.settings.binding_baseline.insert(key);
+        }
         if changed {
+            let _ = self.settings.save(&self.data_dir);
+        }
+    }
+
+    /// A vault without `vault_id` is closed: what this PC confirmed for it is kept by the resolved
+    /// name of its file, and copied to the other names now. When the user's drive letter or link
+    /// leads to a new server, only those are known.
+    pub(super) fn copy_bindings_by_name(&mut self) {
+        let (Some(scope), Some(names)) = (self.bound_scope.as_deref(), self.mark_names.as_ref()) else { return };
+        if scope != binding_scope(None, names.resolved()) {
+            return;
+        }
+        let copied = |any, name| self.settings.copy_personal(scope, &binding_scope(None, name)) | any;
+        if names.iter().fold(false, copied) {
             let _ = self.settings.save(&self.data_dir);
         }
     }
@@ -246,7 +273,12 @@ impl VaultService {
             for (session, p) in personal {
                 // What this PC confirmed (M5) moved there with the save; it stays.
                 let slot = self.settings.personal_session_mut(id, session);
-                *slot = PersonalSession { binding: slot.binding.take(), log_folder: slot.log_folder.take(), ..p };
+                *slot = PersonalSession {
+                    binding: slot.binding.take(),
+                    insecure_ack_for: slot.insecure_ack_for.take(),
+                    log_folder: slot.log_folder.take(),
+                    ..p
+                };
             }
             let _ = self.settings.save(&self.data_dir);
         }
@@ -566,7 +598,7 @@ mod tests {
         let mut f = unlocked();
         let id = f.svc.session_save(input("t", Protocol::Telnet, pw("x"))).unwrap();
         reopened(&mut f);
-        assert_eq!(f.svc.session_ack_insecure(&id).unwrap_err().code, "vault.upgrade_question");
+        assert_eq!(f.svc.session_ack_insecure(&id, &address_of(&f.svc, &id)).unwrap_err().code, "vault.upgrade_question");
         f.svc.vault_team_upgrade(true).unwrap();
         assert!(!UnlockedVault::open(&f.path(), "master").unwrap().data.sessions[0].options.insecure_ack);
         assert!(f.svc.session_get(&id).unwrap().personal.insecure_ack);

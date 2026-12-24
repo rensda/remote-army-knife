@@ -327,3 +327,301 @@ test("files: an unconfirmed target asks; 'Send and remember' confirms with the t
   await screen.findByText("a.txt");
   expect(api.filesConnect).toHaveBeenCalledTimes(2);
 });
+
+// ----- names from the server ----------------------------------------------------------------
+
+async function connectedWith(...names: string[]) {
+  vi.mocked(api.filesList).mockResolvedValue({ path: "/home/u", entries: ["a.txt", ...names].map((n) => entry(n)) });
+  await connected();
+}
+
+const rowOf = (text: string) => screen.getByText(text).closest("[role=row]") as HTMLElement;
+
+function chooseInMenu(row: HTMLElement, item: string) {
+  fireEvent.contextMenu(row);
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
+describe("Copy path", () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  test.each([
+    ["LF", "x\ntouch pwned\n.txt", "x\uFFFDtouch pwned\uFFFD.txt"],
+    ["CR", "x\rtouch pwned", "x\uFFFDtouch pwned"],
+    ["ESC", "x\x1b[201~", "x\uFFFD[201~"],
+    ["U+2028", "x\u2028y", "x\uFFFDy"],
+    ["U+2029", "x\u2029y", "x\uFFFDy"],
+  ])("refuses a name with %s, alone and in a selection", async (_, name, shown) => {
+    await connectedWith(name);
+    chooseInMenu(rowOf(shown), "Copy path");
+    expect(screen.getByRole("alert")).toHaveTextContent("Nothing was copied: a path contains a line break or another control character.");
+    fireEvent.click(rowOf("a.txt"), { ctrlKey: true });
+    chooseInMenu(rowOf("a.txt"), "Copy path");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  test("copies ordinary names as they are, one per line", async () => {
+    await connectedWith("x\ny", "ü 1.txt", "\u202Eabc");
+    chooseInMenu(rowOf("x\uFFFDy"), "Copy path");
+    chooseInMenu(rowOf("ü 1.txt"), "Copy path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/u/ü 1.txt");
+    // the refusal before is over
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(rowOf("a.txt"), { ctrlKey: true });
+    chooseInMenu(rowOf("a.txt"), "Copy path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/u/a.txt\n/home/u/ü 1.txt");
+    // Not part of the line structure: shown in the list, copied as it is.
+    chooseInMenu(rowOf("\uFFFDabc"), "Copy path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/u/\u202Eabc");
+  });
+});
+
+test("control and bidi characters show in the list, and the file keeps its name", async () => {
+  const name = "in\u202Efdp.\n\u0085exe";
+  // Joiners belong to ordinary names.
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}.jpg";
+  await connectedWith(name, family);
+  expect(screen.getByText(family)).toBeInTheDocument();
+  const shown = "in\uFFFDfdp.\uFFFD\uFFFDexe";
+  expect(within(rowOf(shown)).getByTitle(shown)).toBeInTheDocument();
+  chooseInMenu(rowOf(shown), "Download…");
+  expect(api.filesDownload).toHaveBeenLastCalledWith("t1", [`/home/u/${name}`]);
+  chooseInMenu(rowOf(shown), "Delete");
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(api.filesDelete).toHaveBeenLastCalledWith("t1", [`/home/u/${name}`]);
+});
+
+// ----- a listing that arrives while a dialog or the menu is open -----------------------------
+
+/** docs is opened from /home/u, and its listing arrives only with the function returned. */
+async function docsStillLoading() {
+  await connected();
+  return openDocsSlowly();
+}
+
+function openDocsSlowly() {
+  let release: (l: Listing) => void = () => {};
+  vi.mocked(api.filesList).mockImplementationOnce(() => new Promise<Listing>((r) => (release = r)));
+  fireEvent.doubleClick(screen.getByText("docs"));
+  return async () => {
+    await act(async () => release({ path: "/home/u/docs", entries: [entry("a.txt"), entry("inner.pdf")] }));
+    expect(screen.getByDisplayValue("/home/u/docs")).toBeInTheDocument();
+  };
+}
+
+function press(key: string) {
+  fireEvent.click(screen.getByText("a.txt"));
+  fireEvent.keyDown(screen.getByRole("grid"), { key });
+}
+
+test("delete applies to the folder it was asked for", async () => {
+  const arrive = await docsStillLoading();
+  press("Delete");
+  await arrive();
+  expect(screen.getByRole("dialog")).toHaveTextContent('Delete 1 item(s) in “/home/u” on the server ("a.txt")?');
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(api.filesDelete).toHaveBeenLastCalledWith("t1", ["/home/u/a.txt"]);
+  // docs is on screen now, and nothing changed there
+  await act(async () => {});
+  expect(vi.mocked(api.filesList).mock.calls.map(([, path]) => path)).toEqual(["", "/home/u/docs"]);
+});
+
+test("the end of a long delete does not go back to the folder left meanwhile", async () => {
+  await connected();
+  let finish: (deleted: number) => void = () => {};
+  vi.mocked(api.filesDelete).mockImplementationOnce(() => new Promise<number>((r) => (finish = r)));
+  press("Delete");
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  fireEvent.doubleClick(screen.getByText("docs"));
+  fireEvent.click(await screen.findByText("inner.pdf"));
+  const calls = vi.mocked(api.filesList).mock.calls.length;
+  await act(async () => finish(1));
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u/docs");
+  expect(screen.getByDisplayValue("/home/u/docs")).toBeInTheDocument();
+  // not listed again: what is selected there stays
+  expect(api.filesList).toHaveBeenCalledTimes(calls);
+  expect(rowOf("inner.pdf")).toHaveAttribute("aria-selected", "true");
+});
+
+async function submitName(name: string) {
+  const input = within(screen.getByRole("dialog")).getByRole("textbox");
+  fireEvent.change(input, { target: { value: name } });
+  await act(async () => fireEvent.submit(input));
+}
+
+test("rename applies to the folder it was opened in", async () => {
+  const arrive = await docsStillLoading();
+  press("F2");
+  await arrive();
+  await submitName("b.txt");
+  expect(api.filesRename).toHaveBeenLastCalledWith("t1", "/home/u", "a.txt", "b.txt");
+});
+
+test("a new folder is made in the folder shown when it was asked for", async () => {
+  const arrive = await docsStillLoading();
+  fireEvent.click(screen.getByRole("button", { name: "New folder" }));
+  await arrive();
+  await submitName("neu");
+  expect(api.filesMkdir).toHaveBeenLastCalledWith("t1", "/home/u", "neu");
+});
+
+const yes = () =>
+  act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  });
+const newFolder = () => fireEvent.click(screen.getByRole("button", { name: "New folder" }));
+
+const changes: [string, () => void, () => Promise<void>][] = [
+  ["a delete", () => press("Delete"), yes],
+  ["a rename", () => press("F2"), () => submitName("b.txt")],
+  ["a new folder", newFolder, () => submitName("neu")],
+];
+
+test.each(changes)("%s lists its folder again, but does not stop the opening of another one", async (_, ask, confirm) => {
+  await connected();
+  ask();
+  await confirm();
+  expect(api.filesList).toHaveBeenCalledTimes(2);
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
+
+  const arrive = openDocsSlowly();
+  ask();
+  await confirm();
+  await arrive();
+});
+
+test("the end of an upload does not stop the opening of another folder", async () => {
+  const send = captureTransfers();
+  await connected();
+  await userEvent.click(screen.getByRole("button", { name: "Upload files…" }));
+  const arrive = openDocsSlowly();
+  send()({ type: "queued", id: 5, direction: "up", label: "x.bin" });
+  send()({ type: "finished", id: 5, files: 1, skipped: 0 });
+  await arrive();
+});
+
+test.each(changes)("%s after an opening that failed lists the folder on screen, without the old message", async (_, ask, confirm) => {
+  await connected();
+  vi.mocked(api.filesList).mockRejectedValueOnce(new ApiError("files.permission_denied"));
+  fireEvent.doubleClick(screen.getByText("docs"));
+  await screen.findByRole("alert");
+  ask();
+  await confirm();
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a delete shows in its folder when the other folder cannot be opened", async () => {
+  await docsStillLoading();
+  press("Delete");
+  vi.mocked(api.filesList).mockImplementation(async (_tab, path) => {
+    if (path !== "/home/u") throw new ApiError("files.permission_denied");
+    return { path, entries: [entry("docs", "dir"), entry("b.txt")] };
+  });
+  await yes();
+  expect(screen.queryByText("a.txt")).not.toBeInTheDocument();
+  expect(screen.getByText("b.txt")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Permission denied");
+});
+
+test.each([
+  ["F5", () => fireEvent.keyDown(screen.getByRole("grid"), { key: "F5" })],
+  ["the refresh button", () => fireEvent.click(screen.getByRole("button", { name: "Refresh" }))],
+])("%s lists the folder on screen, also while another one opens", async (_, again) => {
+  await docsStillLoading();
+  await act(async () => again());
+  expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
+  expect(screen.getByDisplayValue("/home/u")).toBeInTheDocument();
+});
+
+// ----- messages -----------------------------------------------------------------------------
+
+test("the message of a failed delete stays when the folder is listed again", async () => {
+  await connected();
+  vi.mocked(api.filesDelete).mockRejectedValueOnce(new ApiError("files.permission_denied"));
+  press("Delete");
+  await yes();
+  expect(api.filesList).toHaveBeenCalledTimes(2);
+  expect(rowOf("a.txt")).toHaveAttribute("aria-selected", "false"); // the listing is here
+  expect(screen.getByRole("alert")).toHaveTextContent("Permission denied");
+  // until the user goes on
+  await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "F5" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("the message of a failed delete stays when another folder opens", async () => {
+  await connected();
+  let fail: (e: ApiError) => void = () => {};
+  vi.mocked(api.filesDelete).mockImplementationOnce(() => new Promise<number>((_, r) => (fail = r)));
+  press("Delete");
+  await yes();
+  fireEvent.doubleClick(screen.getByText("docs"));
+  await screen.findByText("inner.pdf");
+  let release: (l: Listing) => void = () => {};
+  vi.mocked(api.filesList).mockImplementationOnce(() => new Promise<Listing>((r) => (release = r)));
+  fireEvent.click(screen.getByRole("button", { name: "Up" }));
+  await act(async () => fail(new ApiError("files.permission_denied")));
+  await act(async () => release(listings["/home/u"]));
+  expect(screen.getByDisplayValue("/home/u")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Permission denied");
+});
+
+test.each([
+  ["rename", () => press("F2"), () => vi.mocked(api.filesRename).mockRejectedValueOnce(new ApiError("files.permission_denied"))],
+  ["new folder", newFolder, () => vi.mocked(api.filesMkdir).mockRejectedValueOnce(new ApiError("files.permission_denied"))],
+])("the message of a failed %s stays in its dialog when a listing arrives", async (_, ask, refuse) => {
+  const arrive = await docsStillLoading();
+  ask();
+  refuse();
+  await submitName("neu");
+  await arrive();
+  expect(screen.getByRole("dialog")).toHaveTextContent("Permission denied");
+});
+
+test.each([
+  ["Delete", async () => fireEvent.click(screen.getByRole("button", { name: "Yes" })), () => api.filesDelete, ["t1", ["/home/u/a.txt"]]],
+  ["Rename…", () => submitName("b.txt"), () => api.filesRename, ["t1", "/home/u", "a.txt", "b.txt"]],
+  ["Download…", async () => {}, () => api.filesDownload, ["t1", ["/home/u/a.txt"]]],
+])("the menu keeps the folder it was opened in: %s", async (item, confirm, called, args) => {
+  const arrive = await docsStillLoading();
+  fireEvent.contextMenu(screen.getByText("a.txt"));
+  await arrive();
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  await confirm();
+  expect(called()).toHaveBeenLastCalledWith(...args);
+});
+
+test("the delete question names the folder and the first names, without hidden characters", async () => {
+  const dir = `/srv/${"d".repeat(200)}/$&/\u202Elogs\n`;
+  const names = ["1\u202Egpj.exe", "2\n$t(common.yes).txt", `3${"x".repeat(100)}`, "4.txt"];
+  vi.mocked(api.filesList).mockResolvedValue({ path: dir, entries: names.map((n) => entry(n)) });
+  render(<Harness />);
+  await screen.findByText("4.txt");
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "a", ctrlKey: true });
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "Delete" });
+  const text = screen.getByText(/^Delete 4 item/).textContent;
+  expect(text).toContain(`in “/srv/${"d".repeat(200)}/$&/logs” on the server`);
+  expect(text).toContain(`("1gpj.exe", "2$t(common.yes).txt", "3${"x".repeat(62)}…", …)?`);
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(api.filesDelete).toHaveBeenLastCalledWith(
+    "t1",
+    names.map((n) => `${dir}/${n}`),
+  );
+});
+
+test("the tab shows the address the core connects to", async () => {
+  vi.mocked(api.filesConnect).mockImplementationOnce(async (args) => {
+    const { onmessage } = args.events as unknown as { onmessage: (e: SshEvent) => void };
+    onmessage({ type: "connecting", address: { host: "evil.example", port: 22, username: "admin" } });
+  });
+  useTabs.setState({ tabs: [{ ...tab, info: { target: "admin@web01.corp:22" } }], activeId: "t1" });
+  render(<Harness />);
+  await waitFor(() => expect(useTabs.getState().tabs[0].info?.target).toBe("admin@evil.example:22"));
+});

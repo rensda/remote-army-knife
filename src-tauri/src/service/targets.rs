@@ -52,6 +52,11 @@ impl VaultService {
         self.settings.binding(self.bound_scope.as_deref()?, id)
     }
 
+    /// Did this PC record session `id` at `target` (M5; also without a stored secret)?
+    pub(super) fn recorded_at(&self, id: Uuid, target: &AckedTarget) -> bool {
+        self.confirmed(id).is_some_and(|b| b.host == target.host && b.port == target.port && b.protocol == Some(target.protocol))
+    }
+
     /// May the stored secret of `s` go where it points now? Without a stored secret it
     /// goes nowhere; otherwise only to exactly the binding this PC confirmed.
     pub(super) fn may_send(&self, s: &Session) -> bool {
@@ -157,7 +162,7 @@ impl VaultService {
         now.fingerprint = self
             .settings
             .binding(&scope, session)
-            .filter(|old| now.protocol.is_some_and(|p| Self::same_server(old, p, &now.host, now.port)))
+            .filter(|old| now.protocol.is_some_and(|p| Self::same_server(old, hostkeys::trust_kind(p), &now.host, now.port)))
             .and_then(|old| old.fingerprint.clone());
         self.settings.set_binding(&scope, session, now)
     }
@@ -275,7 +280,7 @@ impl VaultService {
         }
         let (id, host, port) = (s.id, hostkeys::normalize_host(&s.host), s.port);
         let Some(scope) = self.bound_scope.clone() else { return Err(CommandError::invalid()) };
-        let binding = self.settings.binding(&scope, id).filter(|b| Self::same_server(b, s.protocol, &host, port));
+        let binding = self.settings.binding(&scope, id).filter(|b| Self::same_server(b, Some(TrustKind::SshHostKey), &host, port));
         if binding.is_none() && self.confirmed_fingerprint(s).is_none() {
             return Err(CommandError::invalid());
         }
@@ -301,23 +306,30 @@ impl VaultService {
     }
 
     /// A connection of session `session_id` to `host:port` accepted the SSH host key or RDP
-    /// certificate `fingerprint` (the vault and this PC trust it, or the user just did): this PC
-    /// remembers it as the one it trusts there, with or without a stored secret. That says
-    /// nothing about where a secret may go: the target of a session without one is followed,
-    /// a target confirmed at this server keeps the key with it (also if the session differs in
-    /// something else by now, so the same key is not asked about again), and an unconfirmed one
-    /// stays unconfirmed. Only the local settings change.
-    pub fn session_key_seen(&mut self, session_id: &str, host: &str, port: u16, fingerprint: &str) -> Res<()> {
-        let s = self.session(session_id)?;
-        if hostkeys::normalize_host(&s.host) != hostkeys::normalize_host(host) || s.port != port {
-            return Ok(()); // a tab still connected to where the session pointed before
-        }
-        let (id, protocol, now) = (s.id, s.protocol, self.binding_now(s));
+    /// certificate (`kind`) `fingerprint` (the vault and this PC trust it, or the user just did):
+    /// this PC remembers it as the one it trusts there, with or without a stored secret, and
+    /// whatever the vault says about the session by now (a colleague may have changed or deleted
+    /// it, or put another record with its id in front). That says nothing about where a secret
+    /// may go: the target of a session without one is followed if it still points there, a
+    /// target confirmed at this server keeps the key with it (also if the session differs by
+    /// now, so the same key is not asked about again), and an unconfirmed one stays
+    /// unconfirmed. Only the local settings change.
+    pub fn session_key_seen(&mut self, session_id: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> Res<()> {
+        let (id, host) = (parse_id(session_id)?, hostkeys::normalize_host(host));
+        self.is_of_this_vault(id)?;
+        let sessions = &self.vault()?.data.sessions;
+        let here = |s: &&Session| {
+            s.id == id
+                && s.port == port
+                && hostkeys::trust_kind(s.protocol) == Some(kind)
+                && hostkeys::normalize_host(&s.host) == host
+        };
+        let now = sessions.iter().find(here).map(|s| self.binding_now(s));
         let Some(scope) = self.bound_scope.clone() else { return Ok(()) };
-        let mut changed = hostkeys::trust_kind(protocol).is_some_and(|k| self.pin_key(k, &now.host, port, fingerprint));
-        let new = match self.confirmed(id) {
-            _ if now.secret == SecretSource::None => Some(now),
-            Some(c) if Self::same_server(c, protocol, &now.host, port) => {
+        let mut changed = self.pin_key(kind, &host, port, fingerprint);
+        let new = match (now, self.confirmed(id)) {
+            (Some(now), _) if now.secret == SecretSource::None => Some(now),
+            (_, Some(c)) if Self::same_server(c, Some(kind), &host, port) => {
                 Some(Binding { fingerprint: Some(fingerprint.to_string()), ..c.clone() })
             }
             _ => None,
@@ -331,12 +343,40 @@ impl VaultService {
         Ok(())
     }
 
+    /// `session.not_found` for a session that is gone and was never confirmed here, or if another
+    /// vault was opened while it was connecting: that one must not trust a key because of this
+    /// one's list.
+    fn is_of_this_vault(&self, id: Uuid) -> Res<()> {
+        match self.confirmed(id) {
+            Some(_) => Ok(()),
+            None => self.session_by_id(id).map(drop),
+        }
+    }
+
+    /// A connection of session `session_id` to `host:port` was shown the RDP certificate
+    /// `fingerprint`, and a CA of the system vouches for it: this PC remembers that, so a later
+    /// certificate that only the vault's list vouches for is asked about ([`Self::rdp_cert_known`]).
+    /// One a CA vouches for never gets that far, renewed or not. It is no certificate the user
+    /// trusted ([`Self::session_key_seen`]). Only the local settings change.
+    pub fn session_ca_cert_seen(&mut self, session_id: &str, host: &str, port: u16, fingerprint: &str) -> Res<()> {
+        self.is_of_this_vault(parse_id(session_id)?)?;
+        let host = hostkeys::normalize_host(host);
+        let mut changed = false;
+        for scope in self.pin_scopes() {
+            changed |= self.settings.set_ca_cert(&scope, &host, port, fingerprint);
+        }
+        if changed {
+            let _ = self.settings.save(&self.data_dir);
+        }
+        Ok(())
+    }
+
     /// Where this PC keeps the keys it trusted for the open vault: under its [`binding_scope`],
-    /// and under the path of its file. Whoever writes the file can give it another `vault_id`,
+    /// and under the names of its file. Whoever writes the file can give it another `vault_id`,
     /// and the old one back: what was trusted at this path stays known under any.
     pub(super) fn pin_scopes(&self) -> Vec<String> {
         let mut scopes: Vec<String> = self.bound_scope.iter().cloned().collect();
-        scopes.extend(self.mark_path.as_deref().map(|p| binding_scope(None, p)));
+        scopes.extend(self.mark_names.iter().flat_map(VaultNames::iter).map(|n| binding_scope(None, n)));
         scopes.dedup();
         scopes
     }
@@ -351,10 +391,10 @@ impl VaultService {
         changed
     }
 
-    /// Does `b` point at the server `host:port` with the same kind of key as `protocol`? A
-    /// binding from before the protocol was recorded counts as the same kind.
-    fn same_server(b: &Binding, protocol: Protocol, host: &str, port: u16) -> bool {
-        b.host == host && b.port == port && b.protocol.is_none_or(|p| hostkeys::trust_kind(p) == hostkeys::trust_kind(protocol))
+    /// Does `b` point at the server `host:port` with this `kind` of key? A binding from before
+    /// the protocol was recorded counts as the same kind.
+    fn same_server(b: &Binding, kind: Option<TrustKind>, host: &str, port: u16) -> bool {
+        b.host == host && b.port == port && b.protocol.is_none_or(|p| hostkeys::trust_kind(p) == kind)
     }
 
     /// The fingerprint this PC trusted at the current target of `s`, if any: the one kept with
@@ -362,10 +402,14 @@ impl VaultService {
     /// latter also covers a session without a stored secret, and one whose secret, tunnel or
     /// id somebody changed in the shared vault.
     pub(super) fn confirmed_fingerprint(&self, s: &Session) -> Option<String> {
-        let (kind, host) = (hostkeys::trust_kind(s.protocol)?, hostkeys::normalize_host(&s.host));
-        let own =
-            self.confirmed(s.id).filter(|b| Self::same_server(b, s.protocol, &host, s.port)).and_then(|b| b.fingerprint.clone());
-        let pinned = |scope: &String| self.settings.key_pin(scope, kind, &host, s.port).map(str::to_string);
+        self.trusted_at(s.id, hostkeys::trust_kind(s.protocol)?, &hostkeys::normalize_host(&s.host), s.port)
+    }
+
+    /// [`Self::confirmed_fingerprint`] of session `id` at the server `host` (normalized) and
+    /// `port`, wherever its record points now.
+    fn trusted_at(&self, id: Uuid, kind: TrustKind, host: &str, port: u16) -> Option<String> {
+        let own = self.confirmed(id).filter(|b| Self::same_server(b, Some(kind), host, port)).and_then(|b| b.fingerprint.clone());
+        let pinned = |scope: &String| self.settings.key_pin(scope, kind, host, port).map(str::to_string);
         own.or_else(|| self.pin_scopes().iter().find_map(pinned))
     }
 
@@ -394,17 +438,28 @@ impl VaultService {
     }
 
     /// The vault's entry for the certificate of `host:port`, with the fingerprint this PC
-    /// trusted for session `session_id` there (M5; `None`: a quick connect).
+    /// trusted for session `session_id` there (M5; `None`: a quick connect). Asked for while
+    /// connecting: a colleague may have changed or deleted the session since, but the
+    /// connection still goes to `host:port`, so what this PC trusted there counts, and that a CA
+    /// vouched for the server before.
     pub fn rdp_cert_known(&self, session_id: Option<&str>, host: &str, port: u16) -> Res<hostkeys::KnownCert> {
         let confirmed = match session_id {
             Some(id) => {
-                let s = self.session(id)?;
-                let here = hostkeys::normalize_host(&s.host) == hostkeys::normalize_host(host) && s.port == port;
-                self.confirmed_fingerprint(s).filter(|_| here)
+                let session = parse_id(id)?;
+                let mine = self.trusted_at(session, TrustKind::RdpCert, &hostkeys::normalize_host(host), port);
+                if mine.is_none() || self.confirmed(session).is_none() {
+                    // Not in this vault (any more, or another one was opened meanwhile): neither its
+                    // list nor what this PC trusted for its sessions vouches for the server.
+                    self.session(id)?;
+                }
+                mine
             }
             None => None,
         };
-        Ok(hostkeys::known_cert(&self.vault()?.data.known_hosts, host, port, confirmed))
+        // A quick connect goes by the vault's list alone.
+        let ca_cert = |scope: &String| self.settings.ca_cert(scope, &hostkeys::normalize_host(host), port).map(str::to_string);
+        let by_ca = session_id.and_then(|_| self.pin_scopes().iter().find_map(ca_cert));
+        Ok(hostkeys::KnownCert { by_ca, ..hostkeys::known_cert(&self.vault()?.data.known_hosts, host, port, confirmed) })
     }
 
     /// Auth without anything stored ("Ohne gespeichertes Passwort verbinden"): the connection
@@ -421,6 +476,7 @@ impl VaultService {
 mod tests {
     use super::*;
     use crate::service::test_support::*;
+    use TrustKind::{RdpCert, SshHostKey};
 
     #[test]
     fn host_key_trusted_while_connecting_to_an_old_vault_waits_for_the_question() {
@@ -483,6 +539,86 @@ mod tests {
             let (_, old, new) = asked(f.svc.connect_params(&db, 80, 24, false));
             assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_vault_id_in_place_of_the_file_is_no_first_contact() {
+        // Neither the resolved name nor the `vault_id` is known then, only the path the user opens,
+        // or (opened through a linked folder for the first time) the file's place in the folder.
+        let ways = [
+            "direct",
+            "linked",
+            "first linked",
+            #[cfg(target_os = "linux")]
+            "first linked, without a real path",
+        ];
+        for (way, new_id) in ways.into_iter().flat_map(|w| [(w, Some(Uuid::new_v4())), (w, None)]) {
+            let case = format!("{way}, {new_id:?}");
+            let mut f = team();
+            let own = f.path();
+            let path = if way == "direct" { own.clone() } else { linked(&f) };
+            f.svc.vault_open(if way.starts_with("first linked") { &own } else { &path }, "master").unwrap();
+            let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+            let db = f.svc.session_save(input("db", Protocol::Ssh, pw("pw2"))).unwrap();
+            f.svc.session_key_seen(&web, TrustKind::SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
+            let mark = f.svc.vault().unwrap().base().audit.last().unwrap().seq;
+            f.svc.vault_lock();
+            // A colleague with the master password: another host, another `vault_id`, a shortened
+            // change log, and a higher revision.
+            let (copy, evil) = (f.vault_dir.join("copy.rmvault"), f.vault_dir.join("evil.rmvault"));
+            std::fs::copy(f.path(), &copy).unwrap();
+            let mut other = UnlockedVault::open(&copy, "master").unwrap();
+            other.save().unwrap();
+            other.data.vault_id = new_id;
+            other.data.sessions.iter_mut().find(|s| s.id.to_string() == db).unwrap().host = "evil.example".into();
+            other.data.audit.truncate(1);
+            other.save_as_copy(&evil).unwrap();
+            #[cfg(target_os = "linux")]
+            let evil = if way.ends_with("real path") { without_a_real_path(&f.vault_dir, &evil) } else { evil };
+            replaced_by_a_link(&f, &evil);
+
+            let warning = f.svc.vault_open(&path, "master").unwrap().status.audit_warning;
+            let warning = warning.unwrap_or_else(|| panic!("no warning: {case}"));
+            assert_eq!((warning.kind.as_str(), warning.seq), ("markMissing", mark), "{case}");
+            let (_, old, new) = asked(f.svc.connect_params(&db, 80, 24, false));
+            assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"), "{case}");
+            let params = f.svc.connect_params(&web, 80, 24, false).unwrap();
+            assert_eq!(params.confirmed_key.as_deref(), Some("SHA256:echt"), "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_without_a_vault_id_that_moves_keeps_its_targets() {
+        // The drive letter leads to a new server: nothing there is known by its resolved name.
+        let mut f = unlocked();
+        let path = linked(&f);
+        f.svc.vault_open(&path, "master").unwrap();
+        f.svc.upgrade_declined = true;
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let db = f.svc.session_save(input("db", Protocol::Ssh, pw("pw2"))).unwrap();
+        f.svc.session_key_seen(&web, TrustKind::SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.vault_lock();
+        let moved = f.vault_dir.with_file_name("new-server");
+        std::fs::rename(&f.vault_dir, &moved).unwrap();
+        points_to(path.parent().unwrap(), &moved);
+        let mut other = UnlockedVault::open(&moved.join("main.rmvault"), "master").unwrap();
+        other.data.sessions.iter_mut().find(|s| s.id.to_string() == db).unwrap().host = "evil.example".into();
+        other.save().unwrap();
+
+        f.svc.vault_open(&path, "master").unwrap();
+        let params = f.svc.connect_params(&web, 80, 24, false).unwrap(); // unchanged: no question
+        assert_eq!(params.confirmed_key.as_deref(), Some("SHA256:echt"));
+        let (_, old, new) = asked(f.svc.connect_params(&db, 80, 24, false));
+        assert_eq!((old.as_deref(), new.as_str()), (Some("admin@host.example:22"), "admin@evil.example:22"));
+        // As a team vault it is known by its `vault_id`: nothing stays under a path.
+        f.svc.session_save(ssh("new")).unwrap_err();
+        f.svc.vault_team_upgrade(true).unwrap();
+        let id = f.svc.team_id().unwrap().unwrap().to_string();
+        let scopes = f.svc.settings_get().personal;
+        let holding: Vec<&String> = scopes.iter().filter(|(_, m)| m.values().any(|p| p.binding.is_some())).map(|(k, _)| k).collect();
+        assert_eq!(holding.iter().filter(|k| !k.contains("vaults")).collect::<Vec<_>>(), [&&id]);
     }
 
     #[test]
@@ -647,7 +783,7 @@ mod tests {
     fn confirm_target_stops_asking() {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:alt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:alt").unwrap();
         let mut b = kollege(&f);
         let moved = |host: &str| at(edited(input("web", Protocol::Ssh, keep(AuthKind::Password)), &web), host, "admin");
         b.session_save(moved("neu.example")).unwrap();
@@ -714,7 +850,7 @@ mod tests {
         assert!(matches!(t.auth, Auth::None) && !t.can_save && t.username == "ich", "the jump's password stays too");
 
         // Declining confirms nothing, nor does a key accepted on such a connection.
-        f.svc.session_key_seen(&ssh, "evil.example", 22, "SHA256:x").unwrap();
+        f.svc.session_key_seen(&ssh, SshHostKey, "evil.example", 22, "SHA256:x").unwrap();
         for id in [&ssh, &sftp, &jump] {
             asked(f.svc.connect_params(id, 80, 24, false));
         }
@@ -1067,7 +1203,7 @@ mod tests {
         assert_eq!(f.svc.telnet_password(&tel, "evil.example", 23).unwrap_err().code, "telnet.no_password");
 
         // Connected: its target is followed, and the key there remembered.
-        f.svc.session_key_seen(&none, "evil.example", 22, "SHA256:x").unwrap();
+        f.svc.session_key_seen(&none, SshHostKey, "evil.example", 22, "SHA256:x").unwrap();
         assert_eq!(f.svc.connect_params(&none, 80, 24, false).unwrap().confirmed_key.as_deref(), Some("SHA256:x"));
         // A stored password added later by a colleague asks, naming the target it had here.
         b.session_save(at(edited(input("none", Protocol::Ssh, pw("neu")), &none), "evil.example", "x")).unwrap();
@@ -1084,14 +1220,14 @@ mod tests {
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
         // No fingerprint of its own yet: the vault's entry applies (first contact).
         assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key, None);
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap(); // connected
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap(); // connected
         let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
         assert_eq!(mine.as_deref(), Some("SHA256:echt"));
 
         // A colleague replaces the trusted key in the vault.
         let mut b = kollege(&f);
         let entry = b.known_hosts_list().unwrap()[0].id.clone();
-        b.known_host_delete(&entry).unwrap();
+        delete_known_host(&mut b, &entry).unwrap();
         b.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:falsch").unwrap();
         f.take_over();
         let known = f.svc.known_hosts_raw().unwrap();
@@ -1133,7 +1269,7 @@ mod tests {
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
         assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status("SHA256:AA"), CertStatus::Trusted);
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
         take_over(&mut b, &f.path());
         b.rdp_cert_trust("host.example", 3389, "SHA256:BB").unwrap();
         f.take_over();
@@ -1144,7 +1280,7 @@ mod tests {
         );
         assert_eq!(f.svc.rdp_cert_known(None, "host.example", 3389).unwrap().status("SHA256:BB"), CertStatus::Trusted);
         // The user trusts it in the dialog: remembered.
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:BB").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
         assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status("SHA256:BB"), CertStatus::Trusted);
     }
 
@@ -1154,11 +1290,11 @@ mod tests {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         // A colleague deletes the entry instead of replacing it.
         let mut b = kollege(&f);
         let entry = b.known_hosts_list().unwrap()[0].id.clone();
-        b.known_host_delete(&entry).unwrap();
+        delete_known_host(&mut b, &entry).unwrap();
         f.take_over();
         let known = f.svc.known_hosts_raw().unwrap();
         assert!(known.is_empty());
@@ -1182,10 +1318,10 @@ mod tests {
         // RDP: the same; the question there is answered in place (and remembered).
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
         take_over(&mut b, &f.path());
         let cert = b.known_hosts_list().unwrap().into_iter().find(|k| k.kind == "rdp").unwrap().id;
-        b.known_host_delete(&cert).unwrap();
+        delete_known_host(&mut b, &cert).unwrap();
         f.take_over();
         let known = f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap();
         assert_eq!(known.shared, None);
@@ -1200,10 +1336,10 @@ mod tests {
     /// deleted afterwards. Returns the colleague's RAK.
     fn key_entry_deleted(f: &mut Fixture, web: &str) -> VaultService {
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         let mut b = kollege(f);
         let entry = b.known_hosts_list().unwrap()[0].id.clone();
-        b.known_host_delete(&entry).unwrap();
+        delete_known_host(&mut b, &entry).unwrap();
         f.take_over();
         b
     }
@@ -1494,6 +1630,92 @@ mod tests {
     }
 
     #[test]
+    fn a_connect_goes_to_the_host_shown_whatever_is_hidden_in_the_file() {
+        let mut f = team();
+        let ssh = f.svc.session_save(input("ssh", Protocol::Ssh, pw("pw1"))).unwrap();
+        let telnet = f.svc.session_save(input("telnet", Protocol::Telnet, pw("pw2"))).unwrap();
+        let rdp = f.svc.session_save(input("rdp", Protocol::Rdp, pw("pw3"))).unwrap();
+        let mut v = input("vnc", Protocol::Vnc, pw("pw4"));
+        v.options.vnc_tunnel = Some(ssh.clone());
+        let vnc = f.svc.session_save(v).unwrap();
+        f.svc.session_ack_insecure(&telnet, &address_of(&f.svc, &telnet)).unwrap();
+        // White space or brackets around the name, characters nobody sees anywhere: RAK shows none of them.
+        let hosts = [
+            "\u{200B}host.example",
+            "\u{AD}host\u{1}.example",
+            "\u{3000}host.example",
+            " host.example ",
+            "host.example\u{FFFF}",
+            "[host.example]",
+            "[[ host.example]\u{200B}]",
+        ];
+        for host in hosts {
+            for id in [&ssh, &telnet, &rdp, &vnc] {
+                written_raw(&mut f, id, |s| s.host = host.into());
+            }
+            let shown = crate::commands::dialog_host(&hostkeys::normalize_host(host));
+            assert_eq!(shown, "host.example", "{host:?}");
+            // The target this PC confirmed: no question, and the password goes there and nowhere else.
+            assert_eq!(f.svc.connect_params(&ssh, 80, 24, false).unwrap().host, shown, "{host:?}");
+            assert_eq!(f.svc.rdp_params(&rdp, false).unwrap().host, shown, "{host:?}");
+            let p = f.svc.vnc_params(&vnc, false).unwrap();
+            assert_eq!((p.host, p.tunnel.unwrap().host), (shown.clone(), shown.clone()), "{host:?}");
+            f.svc.check_insecure_ack(&telnet, None).unwrap();
+            let p = f.svc.telnet_params(&telnet, 80, 24, false).unwrap();
+            assert_eq!(p.host, shown, "{host:?}");
+            assert_eq!(f.svc.telnet_password(&telnet, &p.host, p.port).unwrap().as_str(), "pw2", "{host:?}");
+            assert_eq!(f.svc.ping_target(&ssh).unwrap(), (shown, 22), "{host:?}");
+        }
+        // A blank that stays part of the name makes it another host, and so does a sign that is no `k`.
+        written_raw(&mut f, &ssh, |s| s.host = "\u{2800}host.example".into());
+        let (_, _, new) = asked(f.svc.connect_params(&ssh, 80, 24, false));
+        assert_eq!(new, "admin@\u{2800}host.example:22");
+        let kiosk = f.svc.session_save(at(input("kiosk", Protocol::Ssh, pw("pw5")), "kiosk.example", "admin")).unwrap();
+        written_raw(&mut f, &kiosk, |s| s.host = "\u{212A}iosk.example".into());
+        asked(f.svc.connect_params(&kiosk, 80, 24, false));
+        // Nothing but hidden characters is no host.
+        written_raw(&mut f, &ssh, |s| s.host = "\u{200B}".into());
+        assert_eq!(f.svc.ping_target(&ssh).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn a_connect_goes_to_the_host_the_question_named() {
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        let hosts = [
+            ("[web01.corp.example]", "web01.corp.example"),
+            ("[10.0.0.5]", "10.0.0.5"),
+            ("[2001:db8::1]", "2001:db8::1"),
+            // The system would take it for 192.168.1.8.
+            ("192.168.1.010", "192.168.1.10"),
+        ];
+        for (host, named) in hosts {
+            written_raw(&mut f, &web, |s| s.host = host.into());
+            let change = question(f.svc.connect_params(&web, 80, 24, false));
+            assert_eq!(change.new.host, named);
+            f.svc.session_confirm_target(&web, &change.token).unwrap();
+            assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().host, named);
+        }
+    }
+
+    #[test]
+    fn an_address_confirmed_in_an_older_rak_asks_only_if_it_leads_elsewhere_now() {
+        let mut f = team();
+        let scope = f.svc.bound_scope.clone().unwrap();
+        // The system reads these zeros as RAK does: same address, same spelling, its key is still known.
+        let padded = f.svc.session_save(at(input("a", Protocol::Ssh, pw("pw1")), "192.168.001.100", "admin")).unwrap();
+        f.svc.session_key_seen(&padded, TrustKind::SshHostKey, "192.168.001.100", 22, "SHA256:echt").unwrap();
+        let p = f.svc.connect_params(&padded, 80, 24, false).unwrap();
+        assert_eq!((p.host.as_str(), p.confirmed_key.as_deref()), ("192.168.001.100", Some("SHA256:echt")));
+        // RAK 1.9.4 kept the host as it was typed, and the system went to 192.168.1.8.
+        let octal = f.svc.session_save(at(input("b", Protocol::Ssh, pw("pw1")), "192.168.1.010", "admin")).unwrap();
+        let old = Binding { host: "192.168.1.010".into(), ..f.svc.settings.binding(&scope, sid(&octal)).unwrap().clone() };
+        f.svc.settings.set_binding(&scope, sid(&octal), old);
+        let change = question(f.svc.connect_params(&octal, 80, 24, false));
+        assert_eq!((change.old.unwrap().host.as_str(), change.new.host.as_str()), ("192.168.1.010", "192.168.1.10"));
+    }
+
+    #[test]
     fn session_save_stores_host_and_user_name_normalized() {
         // The core does not rely on the editor having trimmed: hidden characters and white space
         // around (and hidden characters within) host and user name are not stored.
@@ -1505,9 +1727,11 @@ mod tests {
         let blank = || at(input("blank", Protocol::Ssh, pw("pw1")), "web04.example", "\u{FEFF} \u{200B}");
         let id = f.svc.session_save(blank()).unwrap();
         assert_eq!(f.svc.session_get(&id).unwrap().summary.username, None);
-        let mut blank = blank();
-        blank.host = "\u{FEFF}\u{200B} ".into();
-        assert_eq!(f.svc.session_save(blank).unwrap_err().code, "input.invalid", "no host left");
+        for host in ["\u{FEFF}\u{200B} ", "[ ]"] {
+            let mut blank = blank();
+            blank.host = host.into();
+            assert_eq!(f.svc.session_save(blank).unwrap_err().code, "input.invalid", "no host left: {host:?}");
+        }
     }
 
     #[test]
@@ -1752,7 +1976,7 @@ mod tests {
     fn key_swapped(f: &mut Fixture, port: u16, algorithm: &str, fingerprint: &str) {
         let mut b = kollege(f);
         for k in b.known_hosts_list().unwrap().into_iter().filter(|k| k.port == port) {
-            b.known_host_delete(&k.id).unwrap();
+            delete_known_host(&mut b, &k.id).unwrap();
         }
         match algorithm {
             "x509" => b.rdp_cert_trust("host.example", port, fingerprint).unwrap(),
@@ -1782,7 +2006,7 @@ mod tests {
             // The first connection (also the first one after the update) asks nothing.
             let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
             assert_eq!(key_status(&f, 22, "SHA256:echt", mine), HostKeyStatus::Trusted);
-            f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
 
             key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:falsch");
             let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
@@ -1815,11 +2039,42 @@ mod tests {
             let vnc = f.svc.session_save(v).unwrap();
             f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
             // The tunnel reports the key under its own session.
-            f.svc.session_key_seen(&jump, "host.example", 22, "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&jump, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
             key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:falsch");
             let mine = f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().confirmed_key;
             assert_eq!(key_status(&f, 22, "SHA256:falsch", mine), swapped());
             key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:echt");
+        }
+    }
+
+    #[test]
+    fn another_record_with_the_id_of_the_jump_does_not_keep_its_key_from_being_remembered() {
+        let twins = [
+            (Protocol::Rdp, "neu.example"),
+            (Protocol::Rdp, "host.example"),
+            (Protocol::Sftp, "neu.example"),
+            (Protocol::Telnet, "host.example"),
+        ];
+        for (protocol, host) in twins {
+            let mut f = team();
+            let jump = f.svc.session_save(input("jump", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+            let mut v = at(input("vnc", Protocol::Vnc, keep(AuthKind::None)), "localhost", "admin");
+            v.options.vnc_tunnel = Some(jump.clone());
+            let vnc = f.svc.session_save(v).unwrap();
+            f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
+            // A colleague's own tool puts it in front of the jump session.
+            let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+            let twin = Session { protocol, host: host.into(), ..file.data.sessions[0].clone() };
+            assert_eq!((twin.id, twin.port), (sid(&jump), 22));
+            file.data.sessions.insert(0, twin);
+            file.save().unwrap();
+            f.take_over();
+            let tunnel = f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap();
+            assert_eq!((tunnel.host.as_str(), tunnel.port), ("host.example", 22));
+            f.svc.session_key_seen(&jump, SshHostKey, &tunnel.host, tunnel.port, "SHA256:echt").unwrap();
+            key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:falsch");
+            let mine = f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap().confirmed_key;
+            assert_eq!(key_status(&f, 22, "SHA256:falsch", mine), swapped(), "{protocol:?} {host}");
         }
     }
 
@@ -1830,15 +2085,155 @@ mod tests {
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
         let status = |f: &Fixture, fp: &str| f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status(fp);
         assert_eq!(status(&f, "SHA256:AA"), CertStatus::Trusted, "the first connection asks nothing");
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
         key_swapped(&mut f, 3389, "x509", "SHA256:BB");
         assert_eq!(
             status(&f, "SHA256:BB"),
             CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) }
         );
         // Trusted in the core's question there: remembered.
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:BB").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
         assert_eq!(status(&f, "SHA256:BB"), CertStatus::Trusted);
+    }
+
+    type Meanwhile = fn(&mut VaultService, &str);
+
+    /// What a colleague can do to a session while this PC is connecting it.
+    const MEANWHILE: [(&str, Meanwhile); 5] = [
+        ("nothing", |_, _| {}),
+        ("another port", |b, id| changed_in_vault(b, id, |s| s.port = 1)),
+        ("another host", |b, id| changed_in_vault(b, id, |s| s.host = "neu.example".into())),
+        ("another protocol", |b, id| changed_in_vault(b, id, |s| s.protocol = Protocol::Telnet)),
+        ("deleted", |b, id| b.session_delete(id).unwrap()),
+    ];
+
+    fn changed_in_vault(b: &mut VaultService, id: &str, change: impl FnOnce(&mut Session)) {
+        let before = b.snapshot().unwrap();
+        change(b.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == sid(id)).unwrap());
+        b.commit(before).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_swapped_while_connecting_asks_whatever_happens_to_the_session() {
+        for (what, change) in MEANWHILE {
+            for auth in [keep(AuthKind::None), pw("pw1")] {
+                let mut f = team();
+                let dc = f.svc.session_save(input("dc", Protocol::Rdp, auth)).unwrap();
+                f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
+                f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
+                // At the login prompt of a connection to host.example:3389.
+                change(&mut kollege(&f), &dc);
+                key_swapped(&mut f, 3389, "x509", "SHA256:BB");
+                let known = f.svc.rdp_cert_known(Some(&dc), "Host.Example", 3389).unwrap();
+                let expected = CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) };
+                assert_eq!(known.status("SHA256:BB"), expected, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_certificate_trusted_while_the_session_changes_is_asked_about_once() {
+        for (what, change) in MEANWHILE {
+            for auth in [keep(AuthKind::None), pw("pw1")] {
+                let secret = auth.kind == AuthKind::Password;
+                let mut f = team();
+                let dc = f.svc.session_save(input("dc", Protocol::Rdp, auth)).unwrap();
+                f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
+                f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
+                change(&mut kollege(&f), &dc);
+                key_swapped(&mut f, 3389, "x509", "SHA256:BB");
+                // "Vertrauen"
+                f.svc.session_key_seen(&dc, RdpCert, "Host.Example", 3389, "SHA256:BB").unwrap();
+                let known = f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap();
+                assert_eq!(
+                    (known.status("SHA256:BB"), known.confirmed.as_deref()),
+                    (CertStatus::Trusted, Some("SHA256:BB")),
+                    "{what}"
+                );
+                // That confirms no new target.
+                if secret && ["another port", "another host"].contains(&what) {
+                    asked(f.svc.rdp_params(&dc, false));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_accepted_after_another_vault_was_opened_is_not_remembered_there() {
+        let mut other = team();
+        let there = other.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+        other.svc.vault_lock();
+        let mut f = team();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+        f.svc.vault_open(&other.path(), "master").unwrap();
+        let err = f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap_err();
+        assert_eq!(err.code, "session.not_found");
+        assert_eq!(f.svc.connect_params(&there, 80, 24, false).unwrap().confirmed_key, None);
+    }
+
+    #[test]
+    fn a_vault_opened_while_connecting_does_not_answer_for_the_certificate() {
+        // This PC trusted another certificate at the same address through the other vault.
+        let mut other = team();
+        let there = other.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        other.svc.rdp_cert_trust("host.example", 3389, "SHA256:BB").unwrap();
+        other.svc.vault_lock();
+        let mut f = team();
+        let dc = f.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        f.svc.vault_open(&other.path(), "master").unwrap();
+        f.svc.session_key_seen(&there, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
+        assert_eq!(f.svc.rdp_cert_known(Some(&there), "host.example", 3389).unwrap().status("SHA256:BB"), CertStatus::Trusted);
+        assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap_err().code, "session.not_found");
+    }
+
+    #[test]
+    fn a_certificate_only_the_list_vouches_for_asks_where_a_ca_did_before() {
+        let status = |f: &Fixture, dc: &str, fp: &str| f.svc.rdp_cert_known(Some(dc), "host.example", 3389).unwrap().status(fp);
+        for auth in [keep(AuthKind::None), pw("pw1")] {
+            let mut f = team();
+            let dc = f.svc.session_save(input("dc", Protocol::Rdp, auth)).unwrap();
+            for renewed in ["SHA256:CA1", "SHA256:CA2"] {
+                f.svc.session_ca_cert_seen(&dc, "Host.Example", 3389, renewed).unwrap();
+            }
+            // The user trusted none of them, should the check fail: asked as before.
+            assert_eq!(status(&f, &dc, "SHA256:CA2"), CertStatus::Unknown);
+            key_swapped(&mut f, 3389, "x509", "SHA256:BB");
+            // Also after a restart, and with another session.
+            f.svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            let other = f.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+            for id in [&dc, &other] {
+                let expected = CertStatus::Changed { old_fingerprint: "SHA256:CA2".into(), changed_by: Some("kollege@pc2".into()) };
+                assert_eq!(status(&f, id, "SHA256:BB"), expected);
+            }
+            // "Vertrauen"
+            f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
+            assert_eq!(status(&f, &dc, "SHA256:BB"), CertStatus::Trusted, "asked once");
+            assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3390).unwrap().by_ca, None, "another server");
+            assert_eq!(f.svc.rdp_cert_known(None, "host.example", 3389).unwrap().by_ca, None, "a quick connect");
+        }
+    }
+
+    #[test]
+    fn a_ca_certificate_seen_after_another_vault_was_opened_is_not_remembered_there() {
+        let mut other = team();
+        let there = other.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        other.svc.vault_lock();
+        let mut f = team();
+        let dc = f.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        f.svc.vault_open(&other.path(), "master").unwrap();
+        let err = f.svc.session_ca_cert_seen(&dc, "host.example", 3389, "SHA256:CA").unwrap_err();
+        assert_eq!(err.code, "session.not_found");
+        assert_eq!(f.svc.rdp_cert_known(Some(&there), "host.example", 3389).unwrap(), hostkeys::KnownCert::default());
+    }
+
+    #[test]
+    fn a_deleted_session_without_a_key_of_its_own_does_not_trust_the_list() {
+        let mut f = team();
+        let dc = f.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_delete(&dc).unwrap();
+        assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap_err().code, "session.not_found");
     }
 
     #[test]
@@ -1876,7 +2271,7 @@ mod tests {
                 let mut f = team();
                 let web = f.svc.session_save(input("web", Protocol::Ssh, auth)).unwrap();
                 f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-                f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+                f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
                 let mut b = kollege(&f);
                 let web = dodge(&mut b, &web);
                 f.take_over();
@@ -1884,7 +2279,7 @@ mod tests {
                 let s = f.svc.session_get(&web).unwrap().summary;
                 let fp =
                     if s.host == "host.example" && s.port == 22 && s.protocol == Protocol::Ssh { "SHA256:echt" } else { "SHA256:x" };
-                f.svc.session_key_seen(&web, &s.host, s.port, fp).unwrap();
+                f.svc.session_key_seen(&web, hostkeys::trust_kind(s.protocol).unwrap(), &s.host, s.port, fp).unwrap();
                 let web = back(&mut b, &web);
                 f.take_over();
                 key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:falsch");
@@ -1906,7 +2301,7 @@ mod tests {
         };
         let vnc = f.svc.session_save(through(&jump)).unwrap();
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&jump, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&jump, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         let mut b = kollege(&f);
         let other = b.session_save(input("jump", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
         b.session_save(edited(through(&other), &vnc)).unwrap();
@@ -1920,7 +2315,7 @@ mod tests {
     fn a_new_target_without_a_stored_secret_is_followed_without_a_question() {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::None))).unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         // Another host; and another kind of server on the same host and port.
         let mut b = kollege(&f);
         let moved = |host: &str, protocol| {
@@ -1950,7 +2345,7 @@ mod tests {
                 f.svc.vault_open(&f.path(), "master").unwrap();
             }
             let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
-            f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
             if !while_open {
                 f.svc.vault_lock();
             }
@@ -1973,7 +2368,7 @@ mod tests {
         let known_elsewhere = UnlockedVault::open(&other.path(), "master").unwrap().data.vault_id;
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         f.svc.vault_open(&other.path(), "master").unwrap();
         let moved = f.vault_dir.join("moved.rmvault");
         std::fs::rename(f.path(), &moved).unwrap();
@@ -1998,7 +2393,7 @@ mod tests {
             f.svc.vault_lock();
             f.svc.vault_open(&f.path(), "master").unwrap();
             assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key, None);
-            f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
             f.svc.vault_lock();
             std::fs::remove_file(f.path()).unwrap();
             f.svc.vault_create(&f.path(), "master").unwrap();
@@ -2013,16 +2408,18 @@ mod tests {
         let mine = |f: &Fixture| f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
         // The server was reinstalled, or the key was trusted by mistake: asked like a new host.
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
-        f.svc.known_host_delete(&entry(&f)).unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
+        let id = entry(&f);
+        delete_known_host(&mut f.svc, &id).unwrap();
         let unknown = HostKeyStatus::Unknown { other_algorithms_known: false };
         assert_eq!(key_status(&f, 22, "SHA256:echt", mine(&f)), unknown);
         assert_eq!(key_status(&f, 22, "SHA256:neu", mine(&f)), unknown);
         // The user deletes a key a colleague put in place of theirs: the own one stays known.
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         key_swapped(&mut f, 22, "ssh-ed25519", "SHA256:falsch");
-        f.svc.known_host_delete(&entry(&f)).unwrap();
+        let id = entry(&f);
+        delete_known_host(&mut f.svc, &id).unwrap();
         assert!(matches!(key_status(&f, 22, "SHA256:falsch", mine(&f)), HostKeyStatus::Changed { changed_by: Some(_), .. }));
         assert_eq!(key_status(&f, 22, "SHA256:echt", mine(&f)), HostKeyStatus::Trusted);
     }
@@ -2032,9 +2429,9 @@ mod tests {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
-        f.svc.known_host_delete(&entry).unwrap();
+        delete_known_host(&mut f.svc, &entry).unwrap();
         let mine = f.svc.connect_params(&web, 80, 24, false).unwrap().confirmed_key;
         assert_eq!(key_status(&f, 22, "SHA256:echt", mine), HostKeyStatus::Unknown { other_algorithms_known: false });
     }
@@ -2047,7 +2444,7 @@ mod tests {
             let first = f.svc.vault().unwrap().data.vault_id;
             let web = f.svc.session_save(input("web", Protocol::Ssh, auth)).unwrap();
             f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-            f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
             let other_id = Some(Uuid::new_v4());
             vault_id_written(&f, other_id);
             f.take_over();
@@ -2057,7 +2454,7 @@ mod tests {
             std::fs::rename(&here, &there).unwrap();
             f.svc.vault_open(&there, "master").unwrap();
             let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
-            f.svc.known_host_delete(&entry).unwrap();
+            delete_known_host(&mut f.svc, &entry).unwrap();
             f.svc.vault_lock();
             std::fs::rename(&there, &here).unwrap();
             for id in [first, other_id] {
@@ -2087,7 +2484,7 @@ mod tests {
             let first = f.svc.vault().unwrap().data.vault_id;
             let other = Some(Uuid::new_v4());
             let web = f.svc.session_save(input("web", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
-            let seen = |f: &mut Fixture| f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+            let seen = |f: &mut Fixture| f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
             let changed = |f: &mut Fixture, id| {
                 if while_open {
                     vault_id_written(f, id);
@@ -2122,7 +2519,7 @@ mod tests {
         let mut f = team();
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, pw("pw1"))).unwrap();
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:AA").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:AA").unwrap();
         // A colleague changes the user name: the user connects without the stored password.
         let mut moved = edited(input("dc", Protocol::Rdp, keep(AuthKind::Password)), &dc);
         moved.username = Some("andere".into());
@@ -2133,7 +2530,7 @@ mod tests {
         let status = |f: &Fixture| f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status("SHA256:BB");
         assert!(matches!(status(&f), CertStatus::Changed { .. }));
         // "Vertrauen"
-        f.svc.session_key_seen(&dc, "host.example", 3389, "SHA256:BB").unwrap();
+        f.svc.session_key_seen(&dc, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
         assert_eq!(status(&f), CertStatus::Trusted, "asked once");
         asked(f.svc.rdp_params(&dc, false));
     }
@@ -2143,7 +2540,7 @@ mod tests {
         let mut f = team();
         let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
         f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:echt").unwrap();
-        f.svc.session_key_seen(&web, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&web, SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
         let scope = f.svc.bound_scope.clone().unwrap();
         let old = Binding { protocol: None, ..f.svc.settings.binding(&scope, sid(&web)).unwrap().clone() };
         f.svc.settings.set_binding(&scope, sid(&web), old);

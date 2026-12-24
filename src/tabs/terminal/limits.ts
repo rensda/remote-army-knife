@@ -12,7 +12,15 @@ interface Internals {
       };
     };
     _oscLinkService: LinkStore;
+    /** The lines of the screen and the scrollback. */
+    buffer?: { lines: { get(y: number): BufferLine | undefined } };
   };
+}
+
+interface BufferLine {
+  /** Adds a mark to what is in the cell. */
+  addCodepointToCell(x: number, code: number, width: number): void;
+  getString(x: number): string;
 }
 
 /** xterm's own store for the targets of hyperlinks (OSC 8). */
@@ -57,6 +65,31 @@ export function limitWork(term: Terminal): void {
   limitList(104, 256);
 
   Object.assign(core._oscLinkService, linkStore());
+  limitCells(core.buffer?.lines.get(0));
+}
+
+/**
+ * Characters in one cell: a letter with the marks and joiners after it, which take no room of
+ * their own. Real text needs far fewer; Unicode's stream-safe format allows 30 marks in a row.
+ */
+const CELL_CHARS = 32;
+
+/** The kinds of line that already have the limit. */
+const limitedLines = new WeakSet<object>();
+
+/**
+ * Leaves out what does not fit: the more a cell holds, the slower the page draws it.
+ * The limit is where xterm.js adds a mark to a cell, in the class of its lines, so it is set once
+ * and holds for all terminals. An xterm.js without that method still works, but has no limit.
+ */
+function limitCells(line: BufferLine | undefined): void {
+  const kind = line && (Object.getPrototypeOf(line) as Partial<BufferLine>);
+  const add = kind?.addCodepointToCell;
+  if (!add || limitedLines.has(kind)) return;
+  limitedLines.add(kind);
+  kind.addCodepointToCell = function (this: BufferLine, x, code, width) {
+    if (this.getString(x).length < CELL_CHARS) add.call(this, x, code, width);
+  };
 }
 
 /**
@@ -112,7 +145,14 @@ const PIECE = 1024;
 /** Give output of the server to the terminal in pieces, so that the page also gets its turn between them. */
 export function writeOutput(term: Pick<Terminal, "write">, output: Uint8Array, done: () => void): void {
   let at = 0;
-  for (; at + PIECE < output.length; at += PIECE) term.write(output.subarray(at, at + PIECE));
+  while (at + PIECE < output.length) {
+    // Not through a character of several bytes: xterm.js 6.0.0 loses some of those (\u2013, \u901a).
+    let end = at + PIECE;
+    while (end > at && (output[end]! & 0xc0) === 0x80) end--;
+    if (end === at) end = at + PIECE;
+    term.write(output.subarray(at, end));
+    at = end;
+  }
   term.write(output.subarray(at), done);
 }
 

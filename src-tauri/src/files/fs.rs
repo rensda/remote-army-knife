@@ -43,6 +43,35 @@ pub struct Entry {
     pub mode: Option<u32>,
     /// For symlinks: what the target is (`None` = dangling or not a symlink).
     pub link_target_kind: Option<EntryKind>,
+    /// Numeric owner and group, if the server says; for [`Access`], not shown. No group if the
+    /// file is known to have an ACL.
+    #[serde(skip)]
+    pub uid: Option<u32>,
+    #[serde(skip)]
+    pub gid: Option<u32>,
+}
+
+/// Who may do what with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// Permission bits only: setuid, setgid and sticky never pass to other content.
+    pub mode: u32,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+}
+
+impl Access {
+    /// `None` if the server says nothing about it.
+    pub fn of(e: &Entry) -> Option<Access> {
+        Some(Access { mode: e.mode? & 0o777, uid: e.uid, gid: e.gid })
+    }
+
+    /// The mode for a file that has, or may have, another group. The members of either group are
+    /// "others" for the other one, so group and others only keep what both could do.
+    pub fn mode_for_another_group(self) -> u32 {
+        let both = (self.mode >> 3) & self.mode & 0o7;
+        (self.mode & 0o700) | (both << 3) | both
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,8 +170,16 @@ impl TreeRoom {
     }
 }
 
+/// A new file on the server while it is written.
+#[async_trait]
+pub trait RemoteFile: AsyncWrite + Send + Unpin {
+    /// After the last write, before `shutdown()`. Through the open file: its path could lead to
+    /// another one by now.
+    async fn set_modified(&mut self, unix: i64) -> Result<(), FsError>;
+}
+
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
-pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;
+pub type Writer = Box<dyn RemoteFile>;
 
 /// A remote file system. All paths are absolute POSIX paths.
 #[async_trait]
@@ -170,9 +207,15 @@ pub trait RemoteFs: Send + Sync {
     /// of removed entries; where the server deletes them in one go, the folder counts as one.
     async fn remove_tree(&self, dir: &str) -> Result<u64, FsError>;
     async fn open_read(&self, path: &str) -> Result<Reader, FsError>;
-    /// Create or truncate. The file is complete only after a successful `shutdown()`.
-    async fn open_write(&self, path: &str, size: u64) -> Result<Writer, FsError>;
-    async fn set_modified(&self, path: &str, unix: i64) -> Result<(), FsError>;
+    /// Create a file; `Exists` if anything has that name, also a link. SCP cannot do that and
+    /// writes to what is there, so over SCP `path` must be a name nobody else can know. The
+    /// file is complete only after a successful `shutdown()`.
+    ///
+    /// `replaces`: the access of the file whose place it will take. The new one never allows
+    /// anybody more, also not while it is written, and gets the same owner, group and mode as
+    /// far as the server lets RAK do that. `None` = the server's default for new files. An ACL is
+    /// lost, and SFTP does not show it: then the mode may allow the group more than the ACL did.
+    async fn open_write(&self, path: &str, size: u64, replaces: Option<Access>) -> Result<Writer, FsError>;
 }
 
 /// Delete `path` and everything below it. Symlinks are removed, never followed.
@@ -249,8 +292,19 @@ mod tests {
 
     fn files(count: usize, name_len: usize) -> Vec<Entry> {
         let name = "x".repeat(name_len);
-        let entry = Entry { name, kind: EntryKind::File, size: 1, modified: None, mode: None, link_target_kind: None };
+        let entry =
+            Entry { name, kind: EntryKind::File, size: 1, modified: None, mode: None, link_target_kind: None, uid: None, gid: None };
         vec![entry; count]
+    }
+
+    #[test]
+    fn another_group_gets_nothing_new() {
+        for (mode, want) in
+            [(0o600, 0o600), (0o640, 0o600), (0o644, 0o644), (0o664, 0o644), (0o775, 0o755), (0o604, 0o600), (0o400, 0o400)]
+        {
+            let access = Access { mode, uid: None, gid: None };
+            assert_eq!(access.mode_for_another_group(), want, "{mode:o}");
+        }
     }
 
     #[test]

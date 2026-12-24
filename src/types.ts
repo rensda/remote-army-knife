@@ -92,7 +92,8 @@ export interface SessionOptions {
   fontSize: number;
   theme: TerminalTheme;
   charset: Charset;
-  /** Telnet: "unencrypted" warning confirmed (set only by the core). */
+  /** Telnet, VNC: the vault's own note that the "unencrypted" warning was confirmed (set only by
+   *  the core). Whether to warn this user tells `PersonalSession.insecureAck`. */
   insecureAck?: boolean;
   /** RDP (missing in older data → core defaults: fit, 32, on). */
   rdpResolution?: RdpResolution;
@@ -190,6 +191,7 @@ export interface PersonalSession {
   favorite: boolean;
   /** Zoom saved from the tab menu; null = `options.fontSize`. */
   fontSize: number | null;
+  /** The "unencrypted" warning was confirmed for where the session points now. */
   insecureAck: boolean;
 }
 
@@ -423,7 +425,18 @@ export interface BiometricStatus {
 
 import type { PromptEvent } from "./stores/sshPrompts";
 
-/** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
+/**
+ * Where a tab really connects, told by the core with every attempt (and again once logged in, if
+ * the login settles the user). A serial port stands where the host does, with port 0.
+ */
+export interface ConnAddress {
+  host: string;
+  port: number;
+  username?: string;
+}
+
+export const sameAddress = (a: ConnAddress | null, b: ConnAddress) => a !== null && a.host === b.host && a.port === b.port;
+
 /** Where a session sends its stored secret (`session.target_unconfirmed`); the UI words it. */
 export interface TargetDto {
   host: string;
@@ -445,8 +458,9 @@ export interface TargetChange {
   token: string;
 }
 
+/** Events of an SSH tab (see src-tauri/src/ssh/tauri_ui.rs). */
 export type SshEvent =
-  | { type: "connecting" }
+  | { type: "connecting"; address: ConnAddress }
   | PromptEvent
   | { type: "connected"; legacy: boolean; mode?: FileMode }
   | { type: "closed"; reason: "server" | "network" | "user"; exitStatus?: number | null; message?: string | null }
@@ -554,9 +568,9 @@ export type RdpResolution = { mode: "fit" } | { mode: "fixed"; width: number; he
 
 /** Events of an RDP tab (core → UI). */
 export type RdpEvent =
-  | { type: "connecting" }
+  | { type: "connecting"; address: ConnAddress }
   | { type: "credentials"; promptId: number; username: string; failed: number }
-  | { type: "connected"; width: number; height: number; cert: "ca" | "pinned" }
+  | { type: "connected"; width: number; height: number; cert: "ca" | "pinned"; address: ConnAddress }
   | { type: "resizable" }
   | { type: "resized"; width: number; height: number }
   | { type: "pointer"; visible: boolean }
@@ -575,7 +589,8 @@ export type RdpInput =
 
 /** Events of a VNC tab (core → UI). */
 export type VncEvent =
-  | { type: "connecting" }
+  /** `tunnel`: where the SSH session logs in that it tunnels through. */
+  | { type: "connecting"; address: ConnAddress; tunnel?: ConnAddress }
   /** `username`: not null = the prompt also asks for the user (Mac sign-in), pre-filled. */
   | { type: "credentials"; promptId: number; failed: number; username: string | null }
   | { type: "connected"; width: number; height: number; name: string; encrypted: boolean; tunnel: string | null }

@@ -210,6 +210,7 @@ pub struct SessionDetail {
 
 /// The values of a session that belong to this user. In a team vault they come from the
 /// local settings, falling back to the vault's values; otherwise they are the vault's.
+/// `insecure_ack`: the "unencrypted" warning was confirmed for where the session points now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalSessionDto {
@@ -256,6 +257,25 @@ impl Drop for AuthInput {
         self.password.zeroize();
         self.private_key.zeroize();
         self.passphrase.zeroize();
+    }
+}
+
+/// Where a tab connects. The core tells it with every connect, from the vault as it is then: what
+/// the UI read earlier may be out of date, a colleague can change a session of an open tab. A
+/// serial port stands where the host does, with port 0 (as in the header of a recording).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressDto {
+    pub host: String,
+    pub port: u16,
+    /// The user name RAK logs in with, if it knows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+}
+
+impl AddressDto {
+    pub fn new(host: &str, port: u16, username: Option<&str>) -> Self {
+        AddressDto { host: host.to_string(), port, username: username.filter(|u| !u.is_empty()).map(str::to_string) }
     }
 }
 

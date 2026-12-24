@@ -170,6 +170,23 @@ test("duplicate_opens_a_second_tab_of_the_same_session", async () => {
   expect(tabs[1].id).not.toBe("t0");
 });
 
+test("a_duplicate_does_not_take_over_an_address_the_session_no_longer_has", async () => {
+  withTabs(1, "disconnected");
+  const s = { id: "s1", folderId: null, name: "web01", protocol: "vnc" as const, port: 5900, username: "admin" };
+  useVault.setState({
+    // A colleague changed the host after the tab connected.
+    tree: { folders: [], sessions: [{ ...s, host: "evil.example", favorite: false, authKind: "none" }] },
+  });
+  useTabs.setState({
+    tabs: [{ id: "t0", sessionId: "s1", protocol: "vnc", title: "web01", state: "connected", info: { target: "admin@web01.corp:5900" } }],
+  });
+  vi.mocked(api.sessionGet).mockReturnValue(new Promise(() => {}));
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /web01/ }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+  expect(useTabs.getState().tabs.map((x) => x.info?.target)).toEqual(["admin@web01.corp:5900", "admin@evil.example:5900"]);
+});
+
 test("open_in_new_window_moves_the_tab_to_its_own_window", async () => {
   withTabs(2);
   render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
@@ -945,4 +962,11 @@ test("the Enter that starts a VNC quick connect does not answer its own question
   expect(api.vncConnect).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
   expect(api.vncConnect).toHaveBeenCalledTimes(1);
+});
+
+test("a quick connect to an IPv6 address shows it in brackets from the start", async () => {
+  withTabs(0);
+  render(<MainWindow onNewVault={() => {}} onOpenVault={() => {}} />);
+  await userEvent.type(screen.getByRole("searchbox"), "vnc [[2001:db8::1]:5901{Enter}");
+  expect(useTabs.getState().tabs.map((tab) => tab.info?.target)).toEqual(["[2001:db8::1]:5901"]);
 });

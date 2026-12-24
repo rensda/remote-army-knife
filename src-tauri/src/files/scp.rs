@@ -14,7 +14,7 @@ use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::oneshot;
 
-use super::fs::{Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
+use super::fs::{Access, Entry, EntryKind, FsError, FsMode, Reader, RemoteFile, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
 use super::{ls, path};
 use crate::ssh::client::{ClientHandler, Established};
 use crate::ssh::link::Released;
@@ -22,6 +22,15 @@ use crate::ssh::link::Released;
 /// Buffer between the caller and the channel task.
 const PIPE: usize = 256 * 1024;
 const MAX_LINE: usize = 4096;
+
+/// For `sh -c`: succeeds if `mv` does not know the option `-T`. Both commands in it fail; an
+/// unknown option makes the one difference. The error of a real `mv` would not do: it has names in
+/// it that others chose. `sh` compares, and the exit status is the answer, so that nothing counts
+/// that the login shell prints.
+pub const MV_LACKS_T: &str = r#"[ "$(mv -T 2>&1)" != "$(mv 2>&1)" ]"#;
+
+/// For `sh -c`: `mv` without `-T`, but not into a folder that is there by now, or a link to one.
+pub const LOOK_AND_MV: &str = r#"[ ! -d "$2" ] || { echo "File exists" >&2; exit 1; }; mv -f -- "$1" "$2""#;
 
 fn protocol_error() -> FsError {
     FsError::Io("scp.protocol".into())
@@ -37,12 +46,13 @@ fn io_err(e: FsError) -> io::Error {
 
 /// POSIX shell quoting: `'…'`, with `'` written as `'\''`. Backslashes are refused:
 /// some login shells (fish) treat `\'` inside single quotes as an escape, which would
-/// let a crafted file name end the quote and run commands.
+/// let a crafted file name end the quote and run commands. csh and tcsh replace `!` even inside
+/// single quotes, so it stands outside, as `'\!'`.
 pub fn quote(arg: &str) -> Result<String, FsError> {
     if arg.contains(['\n', '\r', '\0', '\\']) {
         return Err(FsError::Unsupported);
     }
-    Ok(format!("'{}'", arg.replace('\'', "'\\''")))
+    Ok(format!("'{}'", arg.replace('\'', "'\\''").replace('!', "'\\!'")))
 }
 
 /// Error text of a failed command (stderr or an scp error line) → error code.
@@ -199,6 +209,46 @@ impl ScpFs {
         e.name = path::file_name(p).to_string();
         Ok(e)
     }
+
+    /// The mode for a new file in `dir` that replaces one with the access `old`. It has to be
+    /// right from the start: `chgrp` and `chmod` take a path, which could lead elsewhere by then.
+    async fn mode_in(&self, dir: &str, old: Access) -> u32 {
+        let other = old.mode_for_another_group();
+        if other == old.mode || old.gid.is_none() {
+            return other;
+        }
+        // New files get the folder's group on a BSD, and elsewhere if the folder has the setgid
+        // bit; otherwise the group of the login. Only if it is the same one either way:
+        let Ok(d) = self.ls_one(dir, true).await else { return other };
+        let setgid = d.mode.is_some_and(|m| m & 0o2000 != 0);
+        if d.gid == old.gid && (setgid || self.login_group().await == old.gid) {
+            old.mode
+        } else {
+            other
+        }
+    }
+
+    /// Give `from` the name `to`, which the caller has just looked at. Somebody else could have put
+    /// a folder there since, or a link to one. With `-T`, `mv` never moves into it; only where it
+    /// does not know the option (it is not in POSIX) a last look right before has to do.
+    async fn move_to(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let (from, to) = (quote(from)?, quote(to)?);
+        let mut moved = self.run(&format!("mv -fT -- {from} {to}")).await;
+        if moved.is_err() && !self.mv_knows_t().await {
+            moved = self.run(&format!("sh -c '{LOOK_AND_MV}' sh {from} {to}")).await;
+        }
+        moved.map(|_| ())
+    }
+
+    /// Whether `mv` has the option `-T`; also yes if there is no answer.
+    async fn mv_knows_t(&self) -> bool {
+        self.run(&format!("sh -c '{MV_LACKS_T}'")).await.is_err()
+    }
+
+    async fn login_group(&self) -> Option<u32> {
+        let out = self.run("id -g").await.ok()?;
+        String::from_utf8_lossy(&out).trim().parse().ok()
+    }
 }
 
 /// Absolute paths for scp (which knows no `--`): never starts with `-`.
@@ -262,18 +312,27 @@ impl RemoteFs for ScpFs {
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
         // `mv` would move *into* an existing directory or replace a file.
-        if self.ls_one(to, false).await.is_ok() {
-            return Err(FsError::Exists);
+        match self.ls_one(to, false).await {
+            Ok(_) => Err(FsError::Exists),
+            Err(FsError::NotFound) => self.move_to(from, to).await,
+            // There could be one.
+            Err(e) => Err(e),
         }
-        self.run(&format!("mv -- {} {}", quote(from)?, quote(to)?)).await.map(|_| ())
     }
 
     async fn replace(&self, from: &str, to: &str) -> Result<(), FsError> {
-        // Never onto a directory: `mv` would move the file into it.
-        if matches!(self.ls_one(to, false).await, Ok(e) if e.kind == EntryKind::Dir) {
-            return Err(FsError::Exists);
+        // Never onto a directory or a link to one: `mv` would move the file into it.
+        let mut there = self.ls_one(to, false).await;
+        if matches!(&there, Ok(e) if e.kind == EntryKind::Symlink) {
+            there = self.ls_one(to, true).await;
         }
-        self.run(&format!("mv -f -- {} {}", quote(from)?, quote(to)?)).await.map(|_| ())
+        match there {
+            Ok(e) if e.kind == EntryKind::Dir => return Err(FsError::Exists),
+            Ok(_) | Err(FsError::NotFound) => {}
+            // It could be one.
+            Err(e) => return Err(e),
+        }
+        self.move_to(from, to).await
     }
 
     async fn remove_file(&self, p: &str) -> Result<(), FsError> {
@@ -330,14 +389,19 @@ impl RemoteFs for ScpFs {
         Ok(Box::new(ScpReader { pipe: caller, done: Some(rx) }))
     }
 
-    async fn open_write(&self, p: &str, size: u64) -> Result<Writer, FsError> {
+    async fn open_write(&self, p: &str, size: u64, replaces: Option<Access>) -> Result<Writer, FsError> {
         let name = path::file_name(p);
         if !path::valid_remote_name(name) || name.contains('\n') {
             return Err(FsError::Unsupported);
         }
-        let (mut input, out) = self.open(&format!("scp -t {}", scp_path(&path::parent(p))?)).await?;
+        let dir = path::parent(p);
+        let mode = match replaces {
+            Some(old) => self.mode_in(&dir, old).await,
+            None => 0o644,
+        };
+        let (mut input, out) = self.open(&format!("scp -t {}", scp_path(&dir)?)).await?;
         input.ack().await?;
-        out.data(format!("C0644 {size} {name}\n").as_bytes()).await?;
+        out.data(format!("C{mode:04o} {size} {name}\n").as_bytes()).await?;
         input.ack().await?;
 
         let (caller, mut pipe) = tokio::io::duplex(PIPE);
@@ -372,10 +436,6 @@ impl RemoteFs for ScpFs {
             let _ = tx.send(r);
         });
         Ok(Box::new(ScpWriter { pipe: caller, done: Some(rx) }))
-    }
-
-    async fn set_modified(&self, _p: &str, _unix: i64) -> Result<(), FsError> {
-        Err(FsError::Unsupported)
     }
 }
 
@@ -419,6 +479,13 @@ struct ScpWriter {
     done: Option<Done>,
 }
 
+#[async_trait]
+impl RemoteFile for ScpWriter {
+    async fn set_modified(&mut self, _unix: i64) -> Result<(), FsError> {
+        Err(FsError::Unsupported)
+    }
+}
+
 impl AsyncWrite for ScpWriter {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.pipe).poll_write(cx, buf)
@@ -441,6 +508,7 @@ mod tests {
         assert_eq!(quote("a").unwrap(), "'a'");
         assert_eq!(quote("it's").unwrap(), "'it'\\''s'");
         assert_eq!(quote("a b").unwrap(), "'a b'");
+        assert_eq!(quote("a!#:2").unwrap(), "'a'\\!'#:2'");
         assert_eq!(quote("$(rm -rf ~)").unwrap(), "'$(rm -rf ~)'");
         assert_eq!(quote("a\nb").unwrap_err(), FsError::Unsupported);
         assert_eq!(quote("a\0b").unwrap_err(), FsError::Unsupported);
@@ -464,5 +532,32 @@ mod tests {
         assert_eq!(map_failure("mkdir: cannot create directory '/x': File exists"), FsError::Exists);
         assert_eq!(map_failure("ls: cannot open directory '/root': Permission denied"), FsError::PermissionDenied);
         assert!(matches!(map_failure("something else"), FsError::Io(_)));
+    }
+
+    /// The test server only knows the scripts by name; here a real `sh` runs them.
+    #[cfg(unix)]
+    #[test]
+    fn scripts_for_servers_without_mv_t() {
+        let sh = |script: &str, args: &[&std::path::Path]| {
+            let out = std::process::Command::new("sh").args(["-c", script, "sh"]).args(args).output().unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let lacks_t = |mv: &str| sh(&format!("mv() {{ {mv}; }}; {MV_LACKS_T}"), &[]).0;
+        assert!(!lacks_t("echo usage >&2; return 1"));
+        assert!(lacks_t(r#"[ "$1" != -T ] || echo "illegal option -- T" >&2; echo usage >&2; return 1"#));
+
+        let d = tempfile::tempdir().unwrap();
+        let [from, to, dir, link] = ["it's $(a) \"b\"", "new", "dir", "link"].map(|n| d.path().join(n));
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink("dir", &link).unwrap();
+        std::fs::write(&from, "abc").unwrap();
+        for taken in [&dir, &link] {
+            let (moved, error) = sh(LOOK_AND_MV, &[&from, taken]);
+            assert!(!moved);
+            assert_eq!(map_failure(&error), FsError::Exists);
+        }
+        assert!(sh(LOOK_AND_MV, &[&from, &to]).0);
+        assert_eq!(std::fs::read(&to).unwrap(), b"abc");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     }
 }

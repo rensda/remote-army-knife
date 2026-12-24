@@ -7,6 +7,7 @@ import { api, ApiError } from "../api";
 import { ConfirmDialog, FolderDialog } from "../dialogs/SimpleDialogs";
 import { errorKey } from "../i18n";
 import ContextMenu, { type MenuItem } from "../layout/ContextMenu";
+import { addressText, dialogText } from "../lib/dialogText";
 import { fileDropTarget } from "../lib/fileDrop";
 import { isInputMethodKey } from "../lib/inputMethod";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -21,7 +22,18 @@ import { isDirLike, sortEntries, type SortDir, type SortKey } from "./files/sort
 import TransferList from "./files/TransferList";
 import { useTabCommand } from "../stores/tabCommands";
 
-type Dialog = { kind: "mkdir" } | { kind: "rename"; name: string } | { kind: "delete"; names: string[] } | null;
+/** `dir`: the folder it was opened in. A listing still loading then can arrive while it is open. */
+type Dialog =
+  | { kind: "mkdir"; dir: string }
+  | { kind: "rename"; dir: string; name: string }
+  | { kind: "delete"; dir: string; names: string[] }
+  | null;
+
+/** So many names stand in the question before a deletion. */
+const NAMES_SHOWN = 3;
+
+/** Not in a copied path: pasted into a shell, a line break in a name starts a command. */
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
 interface DropPayload {
   dropId: number;
@@ -37,6 +49,8 @@ export default function FileTab({ tab }: { tab: Tab }) {
   const [path, setPath] = useState<string | null>(null);
   const pathRef = useRef<string | null>(null);
   const listSeq = useRef(0);
+  /** The folder requested last, while its listing is under way. */
+  const openingRef = useRef<string | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,10 +71,13 @@ export default function FileTab({ tab }: { tab: Tab }) {
   const report = (e: unknown) => setError(e instanceof ApiError ? e.code : "unknown");
 
   const list = useCallback(
-    async (p: string) => {
+    async (p: string, keepMessage = false) => {
       // Only the newest request may update the view (fast double-clicks, Home while loading).
       const mine = ++listSeq.current;
+      openingRef.current = p;
       setLoading(true);
+      // Not when the listing arrives: a message reported meanwhile (a failed delete) stays.
+      if (!keepMessage) setError(null);
       try {
         const l = await api.filesList(tab.id, p);
         if (mine !== listSeq.current) return;
@@ -70,16 +87,30 @@ export default function FileTab({ tab }: { tab: Tab }) {
         setEntries(l.entries);
         setSelected(new Set());
         anchor.current = null;
-        setError(null);
       } catch (e) {
         if (mine !== listSeq.current) return;
         report(e);
         setPathInput(pathRef.current ?? "");
       } finally {
-        if (mine === listSeq.current) setLoading(false);
+        if (mine === listSeq.current) {
+          openingRef.current = null;
+          setLoading(false);
+        }
       }
     },
     [tab.id],
+  );
+
+  /** After a change in `dir`: list it again if it is still on screen, but do not stop the opening of another folder. */
+  const reload = useCallback(
+    async (dir: string) => {
+      if (dir !== pathRef.current) return;
+      const next = openingRef.current ?? dir;
+      await list(next, true);
+      // The other folder could not be opened: the change is still to be shown.
+      if (next !== dir && dir === pathRef.current && openingRef.current === null) await list(dir, true);
+    },
+    [list],
   );
 
   const endedByUser = useRef(false);
@@ -103,14 +134,14 @@ export default function FileTab({ tab }: { tab: Tab }) {
       if (e.type === "finished" || e.type === "failed" || e.type === "cancelled") {
         const dir = uploads.current.get(e.id);
         uploads.current.delete(e.id);
-        if (dir !== undefined && dir === pathRef.current) void list(dir);
+        if (dir !== undefined) void reload(dir);
       }
     };
     const prompts = useSshPrompts.getState();
     events.onmessage = (e) => {
       switch (e.type) {
         case "connecting":
-          update(tab.id, { state: "connecting", info: { message: undefined } });
+          update(tab.id, { state: "connecting", info: { message: undefined, target: addressText(e.address) } });
           break;
         case "credentials":
           prompts.push(tab.id, e);
@@ -157,7 +188,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
       });
     // `confirm` is a new object on every render; the two members it uses are stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.id, tab.sessionId, tab.target, update, list, t, confirm.handle, confirm.withoutStored]);
+  }, [tab.id, tab.sessionId, tab.target, update, list, reload, t, confirm.handle, confirm.withoutStored]);
   startRef.current = connect;
 
   useEffect(() => {
@@ -201,7 +232,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
   }, [tab.id]);
 
   const pathOf = (name: string) => joinPath(path ?? "/", name);
-  const refresh = () => path !== null && void list(path);
+  const refresh = () => pathRef.current !== null && void list(pathRef.current);
 
   const open = (e: Entry) => {
     if (isDirLike(e)) void list(pathOf(e.name));
@@ -209,6 +240,21 @@ export default function FileTab({ tab }: { tab: Tab }) {
   };
   const download = (names: string[]) => {
     if (names.length) api.filesDownload(tab.id, names.map(pathOf)).catch(report);
+  };
+  const askNewFolder = () => path !== null && setDialog({ kind: "mkdir", dir: path });
+  const askRename = (name: string) => path !== null && setDialog({ kind: "rename", dir: path, name });
+  const askDelete = (names: string[]) => path !== null && setDialog({ kind: "delete", dir: path, names });
+  const deleteQuestion = (dir: string, names: string[]) => {
+    const shown = names.slice(0, NAMES_SHOWN).map((n) => `"${dialogText(n)}"`);
+    if (names.length > NAMES_SHOWN) shown.push("…");
+    // The folder in full: the end of a path matters most.
+    return t("files.delete_confirm", { count: names.length, folder: dialogText(dir, Infinity), names: shown.join(", ") });
+  };
+  const copyPaths = (names: string[]) => {
+    const paths = names.map(pathOf);
+    const refused = paths.some((p) => CONTROL.test(p));
+    setError(refused ? "files.copy_control" : null);
+    if (!refused) navigator.clipboard.writeText(paths.join("\n")).catch(() => {});
   };
   const upload = (folders: boolean) => {
     if (path === null) return;
@@ -254,10 +300,10 @@ export default function FileTab({ tab }: { tab: Tab }) {
         if (path) void list(parentPath(path));
         break;
       case "Delete":
-        if (names.length) setDialog({ kind: "delete", names });
+        if (names.length) askDelete(names);
         break;
       case "F2":
-        if (names.length === 1) setDialog({ kind: "rename", name: names[0] });
+        if (names.length === 1) askRename(names[0]);
         break;
       case "F5":
         refresh();
@@ -286,16 +332,13 @@ export default function FileTab({ tab }: { tab: Tab }) {
       items.push({ label: t("files.download"), onSelect: () => download(names) });
       items.push({
         label: t("files.rename"),
-        onSelect: () => setDialog({ kind: "rename", name: entry.name }),
+        onSelect: () => askRename(entry.name),
         disabled: names.length !== 1,
       });
-      items.push({
-        label: t("files.copy_path"),
-        onSelect: () => navigator.clipboard.writeText(names.map(pathOf).join("\n")).catch(() => {}),
-      });
-      items.push({ label: t("files.delete"), onSelect: () => setDialog({ kind: "delete", names }), danger: true, separatorBefore: true });
+      items.push({ label: t("files.copy_path"), onSelect: () => copyPaths(names) });
+      items.push({ label: t("files.delete"), onSelect: () => askDelete(names), danger: true, separatorBefore: true });
     } else {
-      items.push({ label: t("files.new_folder"), onSelect: () => setDialog({ kind: "mkdir" }) });
+      items.push({ label: t("files.new_folder"), onSelect: askNewFolder });
       items.push({ label: t("files.upload_files"), onSelect: () => upload(false) });
       items.push({ label: t("files.upload_folder"), onSelect: () => upload(true) });
       items.push({ label: t("files.refresh"), onSelect: refresh, separatorBefore: true });
@@ -350,7 +393,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
             if (e.key === "Escape") setPathInput(path ?? "");
           }}
         />
-        <button disabled={!connected} onClick={() => setDialog({ kind: "mkdir" })}>
+        <button disabled={!connected} onClick={askNewFolder}>
           {t("files.new_folder")}
         </button>
         <button disabled={!connected} onClick={() => upload(false)}>
@@ -397,33 +440,43 @@ export default function FileTab({ tab }: { tab: Tab }) {
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
       {confirm.dialog}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
-      {dialog?.kind === "mkdir" && path !== null && (
+      {dialog?.kind === "mkdir" && (
         <FolderDialog
           title={t("files.new_folder_title")}
           initial=""
           onSubmit={async (name) => {
-            await api.filesMkdir(tab.id, path, name);
-            refresh();
+            setError(null);
+            await api.filesMkdir(tab.id, dialog.dir, name);
+            void reload(dialog.dir);
           }}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "rename" && path !== null && (
+      {dialog?.kind === "rename" && (
         <FolderDialog
           title={t("files.rename_title")}
           initial={dialog.name}
           onSubmit={async (to) => {
-            if (to !== dialog.name) await api.filesRename(tab.id, path, dialog.name, to);
-            refresh();
+            setError(null);
+            if (to !== dialog.name) await api.filesRename(tab.id, dialog.dir, dialog.name, to);
+            void reload(dialog.dir);
           }}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === "delete" && (
         <ConfirmDialog
-          text={t("files.delete_confirm", { count: dialog.names.length })}
+          text={deleteQuestion(dialog.dir, dialog.names)}
           onConfirm={() => {
-            api.filesDelete(tab.id, dialog.names.map(pathOf)).catch(report).finally(refresh);
+            const { dir, names } = dialog;
+            setError(null);
+            api
+              .filesDelete(
+                tab.id,
+                names.map((n) => joinPath(dir, n)),
+              )
+              .catch(report)
+              .finally(() => reload(dir));
           }}
           onClose={() => setDialog(null)}
         />

@@ -1,9 +1,11 @@
 //! All vault logic behind the Tauri commands, testable without a window.
 
 use std::cell::{RefCell, RefMut};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, AuditPolicy, ChainMark, ChainStatus, PendingEntry};
@@ -18,7 +20,7 @@ use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
 use crate::settings::{
-    binding_scope, canonical_path, mark_key, path_of, AuditAckDto, Binding, Jump, LogFolder, PersonalSession, SecretSource, Settings,
+    binding_scope, AckedTarget, AuditAckDto, Binding, FileMarks, Jump, LogFolder, PersonalSession, SecretSource, Settings, VaultNames,
 };
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
@@ -42,6 +44,8 @@ mod settings;
 mod targets;
 #[cfg(test)]
 pub(crate) mod test_support;
+
+pub use biometric::BiometricTarget;
 
 type Res<T> = Result<T, CommandError>;
 
@@ -137,10 +141,11 @@ fn while_deriving() {
 #[cfg(not(test))]
 fn while_deriving() {}
 
-/// What an open needs from the service: the mark of the file, the back-off before this
-/// attempt, and which vault (none) the service held when the attempt began.
+/// What an open needs from the service: the names of the file and its marks under them, the
+/// back-off before this attempt, and which vault (none) the service held when the attempt began.
 struct OpenPlan {
-    mark: Option<Floor>,
+    names: VaultNames,
+    marks: FileMarks,
     delay: Duration,
     epoch: u64,
 }
@@ -191,6 +196,19 @@ pub struct TrustKeyQuestion {
     pub in_vault: bool,
 }
 
+/// What the core's own question before a known host is deleted names
+/// ([`VaultService::known_host_question`]). Only an entry that is exactly this is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownHostQuestion {
+    /// The entry (not shown): another vault may hold the same key.
+    pub id: Uuid,
+    pub kind: TrustKind,
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    pub fingerprint: String,
+}
+
 /// What the core's own question about a session's recording folder names
 /// ([`VaultService::session_log_dir_question`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +250,8 @@ pub struct VaultService {
     data_dir: PathBuf,
     settings: Settings,
     vault: Option<UnlockedVault>,
+    /// Whether `vault` is there, for those who cannot wait for the service lock.
+    unlocked: Arc<AtomicBool>,
     /// Counts every vault put in or taken out: a step that derived a key without the service
     /// lock tells by it whether the vault it began with is still the one held.
     epoch: u64,
@@ -269,11 +289,14 @@ pub struct VaultService {
     format_raised: bool,
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
+    /// Known hosts deleted here while a colleague changed them (or the master password): this PC
+    /// forgets their keys once the delete is saved ([`Self::known_host_delete`]).
+    deletes_in_conflict: Vec<KnownHostQuestion>,
     /// Deleted records that saves brought back because something still uses them (names),
     /// until [`Self::take_restored`].
     restored: Vec<String>,
-    /// The open vault file's [`canonical_path`], the path part of its high-water mark.
-    mark_path: Option<String>,
+    /// The open vault file's names, the path parts of its high-water marks.
+    mark_names: Option<VaultNames>,
     /// The content of the backup picked for "Aus Sicherung wiederherstellen" (opened and
     /// checked), until the user confirms or cancels, picks again, or the vault is locked.
     /// Dropping it wipes its secrets. With its revision, for the audit log.
@@ -366,8 +389,10 @@ fn keeps_change(e: &VaultError) -> bool {
 /// session. A favorite, Telnet confirmation or zoom changed since the file was read (the
 /// change that asked the question) becomes the user's own value, and the record in memory
 /// gets the file's value back, so it is not written for everyone; the rest of that change
-/// stays shared. Favorites and confirmations already in the file stay everyone's default
-/// and become the user's own values as well. The editor's font size of a session new in
+/// stays shared. The user's own confirmation is not returned: this PC keeps it already
+/// ([`VaultService::session_ack_insecure`]). Favorites already in the file stay everyone's
+/// default and become the user's own values as well; confirmations there stay the default of a
+/// PC that opens the vault for the first time. The editor's font size of a session new in
 /// this change is shared, like any editor save in a team vault.
 fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
     let in_file: HashMap<Uuid, (bool, bool, u16)> =
@@ -383,10 +408,7 @@ fn take_personal_out(v: &mut UnlockedVault) -> Vec<(Uuid, PersonalSession)> {
         } else if s.favorite {
             p.favorite = Some(true);
         }
-        if s.options.insecure_ack {
-            p.insecure_ack = Some(true);
-            s.options.insecure_ack = ack;
-        }
+        s.options.insecure_ack &= ack;
         if s.options.font_size != font_size {
             p.font_size = Some(s.options.font_size);
             s.options.font_size = font_size;
@@ -523,13 +545,9 @@ fn auth_kind(a: &Auth) -> AuthKind {
     }
 }
 
-/// The user's own values of `s`: `p` (team vault, local settings) where set, else the vault's.
-fn personal_view(s: &Session, p: Option<&PersonalSession>) -> PersonalSessionDto {
-    PersonalSessionDto {
-        favorite: p.and_then(|p| p.favorite).unwrap_or(s.favorite),
-        font_size: p.and_then(|p| p.font_size),
-        insecure_ack: p.and_then(|p| p.insecure_ack).unwrap_or(s.options.insecure_ack),
-    }
+/// The user's own star of `s`: `p` (team vault, local settings) if set, else the vault's.
+fn favorite_of(s: &Session, p: Option<&PersonalSession>) -> bool {
+    p.and_then(|p| p.favorite).unwrap_or(s.favorite)
 }
 
 fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
@@ -541,7 +559,7 @@ fn summary(s: &Session, p: Option<&PersonalSession>) -> SessionSummary {
         host: s.host.clone(),
         port: s.port,
         username: s.username.clone(),
-        favorite: personal_view(s, p).favorite,
+        favorite: favorite_of(s, p),
         auth_kind: auth_kind(&s.auth),
         credential_id: match s.auth {
             Auth::Credential { id } => Some(id.to_string()),
@@ -641,6 +659,7 @@ impl VaultService {
             data_dir,
             settings,
             vault: None,
+            unlocked: Arc::default(),
             epoch: 0,
             failed_attempts: 0,
             kdf_override,
@@ -653,8 +672,9 @@ impl VaultService {
             format4_accepted: false,
             audit_warning: None,
             conflicts: Vec::new(),
+            deletes_in_conflict: Vec::new(),
             restored: Vec::new(),
-            mark_path: None,
+            mark_names: None,
             format_raised: false,
             picked_backup: None,
             bound_scope: None,
@@ -699,12 +719,18 @@ impl VaultService {
         self.import_pending = None;
         self.refused = None;
         self.vault = Some(v);
+        self.unlocked.store(true, Ordering::SeqCst);
         self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn remember(&mut self, path: &Path) {
         self.settings.push_recent(path.to_path_buf());
         let _ = self.settings.save(&self.data_dir);
+    }
+
+    /// Whether a vault is unlocked, kept up to date and readable without the service lock.
+    pub fn unlocked_flag(&self) -> Arc<AtomicBool> {
+        self.unlocked.clone()
     }
 
     pub fn failed_attempts(&self) -> u32 {

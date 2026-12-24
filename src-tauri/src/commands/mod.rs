@@ -32,11 +32,10 @@ use crate::rdp::session::{self as rdp_session, RdpEvent};
 use crate::rdp::tauri_ui::{forget_credentials, tab_after_failure, RdpTab, TauriRdpUi};
 use crate::serial::client::connect as serial_connect_raw;
 use crate::serial::SerialTab;
-use crate::service::VaultService;
+use crate::service::{KnownHostQuestion, VaultService};
 use crate::settings::Settings;
 use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
-use crate::ssh::manager::ConnManager;
-use crate::ssh::manager::SshManager;
+use crate::ssh::manager::{Closeable, ConnManager, Reservation, SshManager};
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};
 use crate::telnet::tauri_ui::{TauriTermUi, TelnetTab};
@@ -83,6 +82,8 @@ pub use vnc::*;
 
 pub struct AppState {
     pub svc: Mutex<VaultService>,
+    /// [`VaultService::unlocked_flag`] of `svc`.
+    pub unlocked: Arc<std::sync::atomic::AtomicBool>,
     /// Held for a whole open or create, which derive their key without the service lock:
     /// attempts never overlap, so each waits the back-off of the failures before it.
     pub unlock_gate: Mutex<()>,
@@ -105,6 +106,8 @@ pub struct AppState {
     pub last_log_pick: Mutex<Option<PathBuf>>,
     /// Tab windows ("Open in new window") by window label, until the window closes.
     pub tab_windows: Mutex<std::collections::HashMap<String, TabWindowSpec>>,
+    /// The last known size of each window by label, see [`AppState::note_window_event`].
+    pub window_sizes: Mutex<std::collections::HashMap<String, tauri::PhysicalSize<u32>>>,
     /// WebView2 data folder (portable: next to the exe); every window uses the same.
     pub webview_dir: Mutex<Option<PathBuf>>,
     /// The vault file path last chosen in the core's own dialog, per purpose (`"open"`,
@@ -142,24 +145,19 @@ pub fn pick_purpose(purpose: &str) -> Option<&'static str> {
 
 /// May a command use `path` for `purpose`? `"open"`: the path chosen with `vault_pick_existing`,
 /// one of the recent vaults, or the pending recovery copy. Every other purpose: only the path
-/// chosen for exactly that purpose. Paths compare as the marks do (case on Windows, `\\?\`,
-/// trailing dot).
+/// chosen for exactly that purpose. Paths compare as text (case on Windows, `\\?\`); the UI sends
+/// back the one it got from the core. `path` is never looked up: on Windows merely that logs in
+/// to the host of `\\host\share` with the user's NTLM credentials.
 pub fn path_allowed(state: &AppState, purpose: &str, path: &Path, settings: &Settings, recovery: Option<&Path>) -> bool {
-    // Never file I/O under the lock: copy the pick, release, then compare.
     let picked = state.picked.lock().unwrap_or_else(|e| e.into_inner()).get(purpose).cloned();
     let mut candidates: Vec<&Path> = picked.as_deref().into_iter().collect();
     if purpose == "open" {
         candidates.extend(settings.recent_vaults.iter().map(PathBuf::as_path));
         candidates.extend(recovery);
     }
-    let raw = |p: &Path| crate::settings::fold_path_case(&p.to_string_lossy(), cfg!(windows));
-    let given = raw(path);
-    // The normal case: the UI sends the exact string. No disk access (a share may be slow).
-    if candidates.iter().any(|p| raw(p) == given) {
-        return true;
-    }
-    let want = crate::settings::canonical_path(path);
-    candidates.iter().any(|p| crate::settings::canonical_path(p) == want)
+    let text = |p: &Path| crate::settings::canonical_text(&p.to_string_lossy(), cfg!(windows));
+    let given = text(path);
+    candidates.iter().any(|p| text(p) == given)
 }
 
 /// `path` without the `\\?\` prefix (`\\?\UNC\` becomes `\\`), as a person knows it; the
@@ -192,18 +190,37 @@ pub fn dialog_text(s: &str, max: usize) -> String {
     clean[..max.saturating_sub(1)].iter().chain(std::iter::once(&'…')).collect()
 }
 
-/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`]. A name with
-/// non-ASCII characters is followed by its ASCII (`xn--`) form, so a look-alike domain shows.
+/// A host name for a native dialog: [`dialog_text`] up to [`DIALOG_HOST_MAX`], a gap in it as one
+/// space. A name with non-ASCII characters is followed by its ASCII (`xn--`) form, so a look-alike
+/// domain shows, also one that differs only by a blank which the text itself does not show.
 pub fn dialog_host(s: &str) -> String {
-    let shown = dialog_text(s, DIALOG_HOST_MAX);
-    // Cut short (longer than any DNS name): the "…" is no part of a name to convert.
-    let cut = dialog_text(s, usize::MAX).chars().count() > DIALOG_HOST_MAX;
-    if shown.is_ascii() || cut {
+    // As the core stores it and connects to it. This is converted, not the shown text, which has lost
+    // what is blank.
+    let given = crate::text::clean_name(s);
+    let shown = crate::text::closed_off(dialog_text(&crate::text::single_spaced(&given), DIALOG_HOST_MAX));
+    if given.is_ascii() {
         return shown;
     }
-    match idna::domain_to_ascii(&shown) {
-        Ok(ascii) => format!("{shown} ({ascii})"),
-        Err(_) => format!("{shown} (ungültiger internationaler Name / invalid international name)"),
+    // Not converted: a name longer than any DNS name.
+    let convert = given.chars().count() <= DIALOG_HOST_MAX;
+    // Only if it stands for this very name: the conversion leaves some characters out (Hangul fillers,
+    // variation selectors) and makes plain letters of others (wide, bold or raised ones), so the result
+    // can be the ASCII form of the host this one only reads like. A part typed as `xn--` is the same name.
+    let unicode = |label: &str| if label.is_ascii() { idna::domain_to_unicode(label).0 } else { label.to_string() };
+    let name = crate::hostkeys::normalize_host(&given).split('.').map(unicode).collect::<Vec<_>>().join(".");
+    let same = |ascii: &str| idna::domain_to_unicode(ascii).0 == name;
+    match convert.then(|| idna::domain_to_ascii(&given)) {
+        Some(Ok(ascii)) if same(&ascii) => format!("{shown} ({})", crate::text::single_spaced(&ascii)),
+        _ => format!("{shown} (ungültiger internationaler Name / invalid international name)"),
+    }
+}
+
+/// [`dialog_host`] in front of a port: an IPv6 address in brackets.
+pub fn dialog_url_host(s: &str) -> String {
+    let host = dialog_host(s);
+    match host.contains(':') {
+        true => format!("[{host}]"),
+        false => host,
     }
 }
 
@@ -243,20 +260,49 @@ fn answered_yes(answer: &MessageDialogResult, ok: &str) -> bool {
     matches!(answer, MessageDialogResult::Custom(label) if label == ok)
 }
 
-/// How long a question is open before a yes counts.
+/// When the last native question or file dialog of RAK closed, whichever window it belonged to,
+/// or a window of RAK uncovered what is under it ([`AppState::note_window_event`]).
+static DIALOG_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A native question or file dialog has just closed: the first thing in the callback of each.
+/// Returns when the one before it did.
+fn native_dialog_closed() -> Option<Instant> {
+    DIALOG_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).replace(Instant::now())
+}
+
+/// How long a question that opened at `opened` and was answered at `answered` could be read.
+/// `closed`: when another native dialog closed last. That one may have covered the question, or
+/// come before it: macOS shows a second sheet of a window only once the first is gone.
+fn readable_for(opened: Instant, closed: Option<Instant>, answered: Instant) -> Duration {
+    answered.saturating_duration_since(closed.map_or(opened, |c| c.max(opened)))
+}
+
+/// How long a question can be read before a yes counts.
 const YES_AFTER: Duration = Duration::from_millis(1500);
 
-/// Whether the answer `yes`, given when the question had been open for `open`, counts. A no
-/// always does. A yes right away was typed for something else: Tab and Enter, as for a completion
-/// in a terminal, press the button `ok` too.
+/// Whether the answer `yes`, given when the question had been readable for `open`
+/// ([`readable_for`]), counts. A no always does. A yes right away was typed for something else:
+/// Tab and Enter, as for a completion in a terminal, press the button `ok` too, and so does the
+/// second click of a double click that answered the dialog on top.
 fn answer_counts(yes: bool, open: Duration) -> bool {
     !yes || open >= YES_AFTER
+}
+
+/// The question that opened at `opened` closes with `answer`: whether that is the button `ok`, and
+/// how long it could be read.
+fn question_closed(answer: &MessageDialogResult, ok: &str, opened: Instant) -> (bool, Duration) {
+    (answered_yes(answer, ok), readable_for(opened, native_dialog_closed(), Instant::now()))
 }
 
 /// The core's own warning; `true` only if the user pressed the button `ok` ([`question_buttons`]).
 /// A yes that came too early ([`answer_counts`]) shows the same question again. A callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
 pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
+    native_answer(app, parent, text, ok, cancel).await.0
+}
+
+/// [`native_confirm`], and how long the question could be read when it was answered.
+async fn native_answer(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> (bool, Duration) {
     loop {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let mut dialog =
@@ -269,11 +315,11 @@ pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Windo
         let label = ok.to_string();
         let opened = Instant::now();
         dialog.show_with_result(move |answer| {
-            let _ = tx.send((answered_yes(&answer, &label), opened.elapsed()));
+            let _ = tx.send(question_closed(&answer, &label, opened));
         });
-        let Ok((yes, open)) = rx.await else { return false };
+        let Ok((yes, open)) = rx.await else { return (false, Duration::ZERO) };
         if answer_counts(yes, open) {
-            return yes;
+            return (yes, open);
         }
     }
 }
@@ -353,6 +399,58 @@ impl AppState {
         self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     }
 
+    fn window_open(&self, label: &str) -> bool {
+        label == "main" || self.tab_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(label)
+    }
+
+    /// The tab window `label` was closed. That does not unmount its tabs, so what they run ends
+    /// here: pings, connections (or what a failed one left, with its password) and recordings.
+    pub fn close_window(&self, label: &str) {
+        // First: what a command of this window still starts finds it closed, see `reserve`.
+        self.forget_tab_window(label);
+        self.pings.stop_window(label);
+        self.ssh.close_window(label);
+        self.files.close_window(label);
+        self.telnet.close_window(label);
+        self.serial.close_window(label);
+        self.rdp.close_window(label);
+        self.vnc.close_window(label);
+        self.logs.stop_window(label, "tab closed", crate::platform::local_time());
+    }
+
+    /// [`ConnManager::reserve`] for a tab of the window `window`; a window that is closed gets a
+    /// reservation that starts nothing.
+    fn reserve<C: Closeable>(&self, conns: &ConnManager<C>, window: &str, tab: &str) -> Reservation<C> {
+        let place = conns.reserve(window, tab);
+        // Only now: a window that closes from here on finds the reservation.
+        if !self.window_open(window) {
+            conns.close_window(window);
+        }
+        place
+    }
+
+    /// A window of RAK can cover a native question of another window as well, and a script in the
+    /// page can close it, or end its full screen, at the first click of a double click.
+    pub fn note_window_event(&self, label: &str, event: &tauri::WindowEvent) {
+        if self.window_uncovers(label, event) {
+            native_dialog_closed();
+        }
+    }
+
+    /// Whether `event` may have uncovered what is under the window. Linux reports the size with
+    /// every move too: one that did not change is none.
+    fn window_uncovers(&self, label: &str, event: &tauri::WindowEvent) -> bool {
+        let mut sizes = self.window_sizes.lock().unwrap_or_else(|e| e.into_inner());
+        match event {
+            tauri::WindowEvent::Resized(size) => sizes.insert(label.to_string(), *size) != Some(*size),
+            tauri::WindowEvent::Destroyed => {
+                sizes.remove(label);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a clipboard poll of a remote desktop may read the local clipboard: only while the
     /// window that asks has the focus, else the server got what the user copies in other
     /// programs, and never behind the lock screen. The UI stops polling by itself, but which
@@ -366,6 +464,14 @@ impl AppState {
                 Err(TryLockError::Poisoned(e)) => e.into_inner().vault_status().unlocked,
                 Err(TryLockError::WouldBlock) => false,
             }
+    }
+
+    /// Whether a paste may read the local clipboard now, on the same terms. The core cannot tell a
+    /// paste from a script in the page that asks, but that gets nothing in the background and
+    /// nothing behind the lock screen. Does not need the service, which a save to a slow share
+    /// holds for seconds: a paste must not be skipped then, nor come after what is typed next.
+    pub fn may_paste(&self, window_focused: impl FnOnce() -> bool) -> bool {
+        self.unlocked.load(std::sync::atomic::Ordering::SeqCst) && window_focused()
     }
 
     pub fn lock_vault(&self) {
@@ -462,6 +568,7 @@ impl AppState {
         // One broker for terminal and file tabs: `prompt_answer` serves both.
         let prompts = Prompts::default();
         AppState {
+            unlocked: svc.unlocked_flag(),
             svc: Mutex::new(svc),
             unlock_gate: Mutex::new(()),
             last_activity: Mutex::new(Instant::now()),
@@ -477,6 +584,7 @@ impl AppState {
             log_dir: Mutex::new(std::env::temp_dir().join("RAK-logs")),
             last_log_pick: Mutex::new(None),
             tab_windows: Mutex::new(std::collections::HashMap::new()),
+            window_sizes: Mutex::new(std::collections::HashMap::new()),
             webview_dir: Mutex::new(None),
             picked: Mutex::new(std::collections::HashMap::new()),
             picked_backup: Mutex::new(None),
@@ -638,14 +746,58 @@ mod tests {
         assert!(!state.may_share_clipboard(true), "behind the lock screen");
     }
 
-    /// The commands need a real window, so this only checks what both have the poll ask (before
-    /// and after it reads, see the tests of the sessions).
     #[test]
-    fn clipboard_polls_ask_before_they_read() {
+    fn a_paste_needs_the_focus_and_an_unlocked_vault_but_not_the_service() {
+        let (dir, state) = state();
+        assert!(!state.may_paste(|| true), "no vault open");
+        state.create_vault(&dir.path().join("v.rmvault"), "master", state.locks_so_far()).unwrap();
+        assert!(state.may_paste(|| true));
+        assert!(!state.may_paste(|| false), "another program has the focus");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let busy = state.svc();
+            s.spawn(|| tx.send(state.may_paste(|| true)));
+            let during_a_save = rx.recv_timeout(Duration::from_secs(5));
+            drop(busy);
+            assert_eq!(during_a_save, Ok(true), "neither lost nor late");
+        });
+        state.lock_vault();
+        assert!(!state.may_paste(|| true), "behind the lock screen");
+        state.open_vault(&dir.path().join("v.rmvault"), "master", state.locks_so_far()).unwrap();
+        assert!(state.may_paste(|| true), "unlocked again");
+    }
+
+    /// The commands need a real window, so this only checks what they ask: the polls before and
+    /// after they read (see the tests of the sessions), the paste right before.
+    #[test]
+    fn clipboard_polls_and_pastes_ask_before_they_read() {
         for (name, src) in [("rdp", include_str!("rdp.rs")), ("vnc", include_str!("vnc.rs"))] {
             let body = src.split(&format!("pub fn {name}_clipboard_poll(")).nth(1).unwrap().split("\n}\n").next().unwrap();
             let asks = ".clipboard_poll(|| state.may_share_clipboard(crate::platform::window_focused(&window)))";
             assert!(body.contains(asks), "{name}");
+        }
+        let body = include_str!("credentials.rs").split("fn clipboard_read_text(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains(".may_paste(|| crate::platform::window_focused(&window))"), "{body}");
+        assert!(body.contains("read_text(may_read)"), "{body}");
+    }
+
+    /// The commands need a real window, so this only checks that none waits for the service lock
+    /// before the manager knows the tab (what that is for, see the tests of the manager).
+    #[test]
+    fn connect_commands_reserve_the_tab_before_they_wait() {
+        for (name, src) in [
+            ("ssh", include_str!("ssh.rs")),
+            ("files", include_str!("files.rs")),
+            ("telnet", include_str!("telnet.rs")),
+            ("serial", include_str!("serial.rs")),
+            ("rdp", include_str!("rdp.rs")),
+            ("vnc", include_str!("vnc.rs")),
+        ] {
+            let body = src.split(&format!("pub fn {name}_connect(")).nth(1).unwrap().split("\n}\n").next().unwrap();
+            let before = body.split("state.svc()").next().unwrap();
+            let reserves = format!("let place = state.reserve(&state.{name}, window.label(), &tab_id);");
+            assert!(before.contains(&reserves), "{name}");
+            assert!(body.contains("place.start"), "{name}");
         }
     }
 
@@ -731,6 +883,103 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_right_after_another_dialog_closed_does_not_count() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Opened first, then for four seconds under (or, on macOS, behind) another one.
+        for (closed, answered, counts) in
+            [(None, 1499, false), (None, 1500, true), (Some(4000), 4200, false), (Some(4000), 5499, false), (Some(4000), 5500, true)]
+        {
+            let open = readable_for(start, closed.map(|c| start + ms(c)), start + ms(answered));
+            assert_eq!(answer_counts(true, open), counts, "closed {closed:?}, answered {answered}");
+        }
+        // One that closed before the question opened changes nothing.
+        assert_eq!(readable_for(start + ms(100), Some(start), start + ms(1600)), ms(1500));
+        assert_eq!(readable_for(start, Some(start + ms(9)), start + ms(5)), ms(0), "answered while the other one closes");
+    }
+
+    #[test]
+    fn a_dialog_that_closed_is_known_to_the_next_answer() {
+        let start = Instant::now();
+        native_dialog_closed();
+        let before = native_dialog_closed();
+        assert!(before.is_some_and(|t| t >= start), "whichever dialog closed since");
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_does_not_answer_the_question_below() {
+        let yes = MessageDialogResult::Custom("Vertrauen".into());
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+        // The question on top, then the one it covered.
+        question_closed(&MessageDialogResult::Custom("Hier aufzeichnen".into()), "Hier aufzeichnen", long_ago);
+        let (yes, open) = question_closed(&yes, "Vertrauen", long_ago);
+        assert!(yes && !answer_counts(yes, open), "{open:?}");
+    }
+
+    #[test]
+    fn a_window_that_closes_or_changes_its_size_may_uncover_a_question() {
+        use tauri::{PhysicalPosition, PhysicalSize, WindowEvent};
+        let (_d, state) = state();
+        let size = |w, h| WindowEvent::Resized(PhysicalSize::new(w, h));
+        state.window_uncovers("tab-1", &size(800, 600));
+        assert!(!state.window_uncovers("tab-1", &size(800, 600)), "only moved, on Linux");
+        state.window_uncovers("main", &size(1280, 800));
+        assert!(!state.window_uncovers("tab-1", &size(800, 600)), "another window has its own size");
+        assert!(state.window_uncovers("tab-1", &size(400, 600)), "for example the end of full screen");
+        assert!(!state.window_uncovers("tab-1", &WindowEvent::Focused(false)));
+        assert!(!state.window_uncovers("tab-1", &WindowEvent::Moved(PhysicalPosition::new(1, 1))));
+        assert!(state.window_uncovers("tab-1", &WindowEvent::Destroyed));
+        let start = Instant::now();
+        state.note_window_event("tab-1", &WindowEvent::Destroyed);
+        assert!(native_dialog_closed().is_some_and(|t| t >= start));
+        let asked = "|window, event| window.state::<AppState>().note_window_event(window.label(), event))";
+        assert!(include_str!("../lib.rs").contains(&format!(".on_window_event({asked}")));
+    }
+
+    /// The files under `dir`, in the root folder of the project, whose names end with `ending`.
+    fn sources(dir: &str, ending: &str) -> Vec<(PathBuf, String)> {
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(dir)];
+        let mut found = Vec::new();
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.to_string_lossy().ends_with(ending) {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    found.push((p, text));
+                }
+            }
+        }
+        found
+    }
+
+    /// A file dialog can cover a question or hold it up as well.
+    #[test]
+    fn every_native_question_and_file_dialog_tells_that_it_closed() {
+        let calls = ["pick_file", "pick_files", "pick_folder", "pick_folders", "save_file", "show_with_result"];
+        let mut found = 0;
+        for (p, text) in sources("src-tauri/src", ".rs") {
+            for call in calls {
+                for after in text.split(&format!(".{call}(")).skip(1) {
+                    let body = after.strip_prefix("move |r| {").or_else(|| after.strip_prefix("move |answer| {"));
+                    let first = body.unwrap_or_default().trim_start();
+                    let told = match call {
+                        "show_with_result" => first.starts_with("let _ = tx.send(question_closed(&answer, &label, opened));"),
+                        _ => first.starts_with("native_dialog_closed();"),
+                    };
+                    assert!(told, "{call} in {}", p.display());
+                    found += 1;
+                }
+            }
+        }
+        assert!(found >= 10, "{found}");
+        // The web view's own file dialog tells nobody.
+        for (p, text) in sources("src", ".tsx") {
+            assert!(!text.contains("type=\"file\""), "{}", p.display());
+        }
+    }
+
+    #[test]
     fn key_changes_drop_an_old_biometric_enrolment() {
         // Each command that can leave the open vault with another key, and its call that does.
         let src = include_str!("vault.rs");
@@ -753,6 +1002,23 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?}");
         // Forgetting the mark goes through the function that drops the enrolment too.
         assert!(!src.contains(".vault_forget_mark(") && src.contains("biometric::flow::forget_mark("));
+    }
+
+    #[test]
+    fn vault_questions_reach_for_the_file_off_the_async_workers() {
+        // On a share that hangs, each of these calls blocks its thread until the timeout.
+        let src = include_str!("vault.rs");
+        for (name, call) in [
+            ("vault_open_accept_older", "accept_older_question_now("),
+            ("vault_open_accept_older", ".open_vault_accept_older("),
+            ("vault_forget_mark", "display_path("),
+            ("vault_forget_mark", "::forget_mark("),
+        ] {
+            let body = src.split(&format!("fn {name}(")).nth(1).and_then(|b| b.split("#[tauri::command").next()).unwrap();
+            let (before, _) = body.split_once(call).unwrap();
+            let job = before.rsplit_once("spawn_blocking(").map(|(_, job)| job);
+            assert!(job.is_some_and(|j| !j.contains(".await")), "{name}: {call}");
+        }
     }
 
     #[test]
@@ -781,17 +1047,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tab_windows_remember_their_tab_until_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
-        let spec = crate::dto::TabWindowSpec {
+    fn tab_window() -> TabWindowSpec {
+        TabWindowSpec {
             protocol: rm_vault::Protocol::Rdp,
             title: "dc01".into(),
             session_id: None,
             target: Some(crate::dto::TabTarget { host: "dc01".into(), port: 3389, user: None }),
             kind: None,
-        };
+        }
+    }
+
+    #[test]
+    fn tab_windows_remember_their_tab_until_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let spec = tab_window();
         let label = state.remember_tab_window(spec.clone());
         assert!(label.starts_with("tab-"));
         assert_eq!(state.tab_window_spec(&label), Some(spec.clone()), "reload of the window gets it again");
@@ -799,6 +1069,54 @@ mod tests {
         state.forget_tab_window(&label);
         assert_eq!(state.tab_window_spec(&label), None);
         assert_eq!(state.tab_window_spec("main"), None);
+    }
+
+    #[tokio::test]
+    async fn a_closed_tab_window_ends_every_kind_of_connection() {
+        use std::future::pending;
+        let (_dir, state) = state();
+        macro_rules! left_open {
+            ($($conns:ident),*) => {
+                [$({
+                    let label = state.remember_tab_window(tab_window());
+                    let place = |window: &str, tab: &str| state.reserve(&state.$conns, window, tab);
+                    place("main", "other").start(pending::<Result<_, ()>>(), |_| {});
+                    place(&label, "tab").start(pending::<Result<_, ()>>(), |_| {});
+                    assert_eq!(state.$conns.active(), 2);
+                    // Its connect command still waits for the service lock.
+                    let waiting = place(&label, "waiting");
+                    state.close_window(&label);
+                    waiting.start(pending::<Result<_, ()>>(), |_| {});
+                    let closed = state.$conns.active();
+                    // This one had not even begun when the window closed.
+                    place(&label, "late").start(pending::<Result<_, ()>>(), |_| {});
+                    (stringify!($conns), closed, state.$conns.active())
+                }),*]
+            };
+        }
+        let left = left_open!(ssh, files, telnet, serial, rdp, vnc);
+        assert!(left.iter().all(|(_, closed, late)| (*closed, *late) == (1, 1)), "only the one of the main window: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_closed_tab_window_leaves_no_password_of_a_failed_connection() {
+        let (_dir, state) = state();
+        let label = state.remember_tab_window(tab_window());
+        let failed = || async { Ok::<_, ()>(RdpTab { conn: None, session_id: None, creds: creds() }) };
+        state.reserve(&state.rdp, &label, "r").start(failed(), |_| {});
+        state.reserve(&state.rdp, "main", "m").start(failed(), |_| {});
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        state.close_window(&label);
+        assert!(state.rdp.with("r", |_| ()).is_none());
+        assert_eq!(state.rdp.with("m", |t| t.creds.is_empty()), Some(false));
+    }
+
+    /// The event needs a real window, so this only checks that it is handled.
+    #[test]
+    fn a_window_that_is_gone_is_closed_in_the_core() {
+        let src = include_str!("../lib.rs");
+        let handler = src.split("WindowEvent::Destroyed =>").nth(1).unwrap().split("_ => {}").next().unwrap();
+        assert!(handler.contains(".close_window(&label)"), "{handler}");
     }
 
     #[test]
@@ -812,6 +1130,7 @@ mod tests {
             host: "router".into(),
             port: 23,
             user: None,
+            window: "main".into(),
         };
         let at = crate::platform::local_time();
         let path = state.logs.start("t1", &target, dir.path(), Vec::new(), at, "1.1.0").unwrap();
@@ -1005,6 +1324,48 @@ mod tests {
     }
 
     #[test]
+    fn dialog_host_tells_a_host_with_a_blank_from_the_one_it_reads_like() {
+        assert_eq!(dialog_host("\u{2800}web01.corp.example"), "web01.corp.example (xn--web01-rs3c.corp.example)");
+        // Characters that are blank or have no width: the conversion refuses some and just leaves out others.
+        let blanks = "\u{115F}\u{1160}\u{2800}\u{3164}\u{FFA0}\u{FFFC}\u{13441}\u{13442}\u{1D159}\u{34F}\u{FE0F}\u{E0100}\u{FFF0}";
+        for c in blanks.chars() {
+            for real in ["web01.corp", "WEB01.corp", "b\u{FC}cher.example"] {
+                for host in [format!("{c}{real}"), format!("{real}{c}"), format!("{real} {c}")] {
+                    let shown = dialog_host(&host);
+                    assert_ne!(shown, dialog_host(real), "{host:?}");
+                    assert!(shown.contains("xn--") || shown.ends_with("invalid international name)"), "{host:?}: {shown:?}");
+                }
+            }
+        }
+        let long = dialog_host(&format!("{}web01.corp", "\u{2800}".repeat(DIALOG_HOST_MAX)));
+        assert_eq!(long, "web01.corp (ungültiger internationaler Name / invalid international name)");
+        // White space around a name is no part of the host (`clean_name`).
+        assert_eq!(dialog_host("\u{3000}web01.corp\u{A0}"), "web01.corp");
+    }
+
+    #[test]
+    fn dialog_host_does_not_name_the_host_a_look_alike_is_converted_to() {
+        // Wide, bold and raised letters, the Kelvin sign, a wide full stop, and `u` with its dots apart:
+        // the conversion makes the plain name of each, but RAK connects to the name as it is.
+        for host in [
+            "\u{FF57}eb01.corp",
+            "\u{1D430}eb01.corp",
+            "contºso.com",
+            "ban\u{212A}.example",
+            "web01\u{3002}corp",
+            "bu\u{308}cher.example",
+        ] {
+            let shown = dialog_host(host);
+            assert_eq!(shown, format!("{host} (ungültiger internationaler Name / invalid international name)"));
+        }
+        // The same name in capitals keeps its form.
+        assert_eq!(dialog_host("BÜCHER.example"), "BÜCHER.example (xn--bcher-kva.example)");
+        assert_eq!(dialog_host("straße.example"), "straße.example (xn--strae-oqa.example)");
+        // So does one with a part typed in that form.
+        assert_eq!(dialog_host("bücher.XN--bcher-kva.example"), "bücher.XN--bcher-kva.example (xn--bcher-kva.xn--bcher-kva.example)");
+    }
+
+    #[test]
     fn dialog_host_marks_names_that_are_no_valid_idn() {
         // A label starting with a combining mark is no valid IDN label.
         let shown = dialog_host("\u{0301}x.example");
@@ -1027,5 +1388,27 @@ mod tests {
         assert!(path_allowed(&state, "open", Path::new(unc), &s, None));
         assert_eq!(path_allowed(&state, "open", Path::new(&unc.to_uppercase()), &s, None), cfg!(windows));
         assert!(t.elapsed() < std::time::Duration::from_millis(500), "exact string: no canonicalize");
+    }
+
+    /// Whoever finds out that another name means the picked file has looked it up on disk.
+    #[test]
+    fn a_path_from_the_page_is_never_looked_up() {
+        let (d, state) = state();
+        let picked = d.path().join("v.rmvault");
+        std::fs::write(&picked, b"x").unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        let other = d.path().join("sub").join("..").join("v.rmvault");
+        assert!(other.exists());
+        for purpose in ["open", "create", "export", "copy", "audit-export", "sessions-export", "sessions-import"] {
+            state.remember_pick(purpose, picked.clone());
+            assert!(state.check_path(purpose, &picked).is_ok(), "{purpose}");
+            assert_eq!(state.check_path(purpose, &other).unwrap_err().code, "input.path_not_chosen", "{purpose}");
+        }
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link.rmvault");
+            std::os::unix::fs::symlink(&picked, &link).unwrap();
+            assert_eq!(state.check_path("open", &link).unwrap_err().code, "input.path_not_chosen");
+        }
     }
 }

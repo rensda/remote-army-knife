@@ -38,7 +38,8 @@
     "session": {
       "not_found": "Die Sitzung existiert nicht mehr.",
       "changed_elsewhere": "Die Sitzung wurde inzwischen anderswo geändert.",
-      "target_unconfirmed": "Nicht verbunden: Das Ziel dieser Session wurde auf diesem PC nicht bestätigt."
+      "target_unconfirmed": "Nicht verbunden: Das Ziel dieser Session wurde auf diesem PC nicht bestätigt.",
+      "insecure_unconfirmed": "Nicht verbunden: Die unverschlüsselte Verbindung zu dieser Adresse wurde nicht bestätigt."
     },
     "folder": {
       "not_found": "Der Ordner existiert nicht mehr."
@@ -56,6 +57,7 @@
     "ssh": {
       "host_key_changed": "Der Server-Schlüssel hat sich geändert. Verbindung blockiert.",
       "host_key_rejected": "Der Server-Schlüssel wurde nicht akzeptiert.",
+      "key_too_costly": "Der private Schlüssel wurde nicht verwendet: Ihn zu öffnen würde weit mehr Rechenzeit oder Speicher kosten als üblich, oder er ist beschädigt. Den Schlüssel mit den üblichen Einstellungen neu speichern und wieder in der Sitzung hinterlegen.",
       "auth_failed": "Anmeldung fehlgeschlagen.",
       "no_auth_methods": "Der Server bietet keine Anmeldeart an, die dieses Programm unterstützt.",
       "cancelled": "Anmeldung abgebrochen.",
@@ -76,7 +78,8 @@
       "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
       "too_deep": "Die Ordner sind zu tief verschachtelt (mehr als 100 Ebenen).",
       "too_many": "Der Ordner hat zu viele Einträge zum Anzeigen (mehr als 100.000), oder der Server beendet die Auflistung nicht.",
-      "tree_too_large": "Zu viele Dateien und Unterordner für einen Vorgang (mehr als 1.000.000), oder ihre Pfade sind zusammen zu lang. Nehmen Sie die Ordner oder ihre Unterordner einzeln."
+      "tree_too_large": "Zu viele Dateien und Unterordner für einen Vorgang (mehr als 1.000.000), oder ihre Pfade sind zusammen zu lang. Nehmen Sie die Ordner oder ihre Unterordner einzeln.",
+      "copy_control": "Es wurde nichts kopiert: Ein Pfad enthält einen Zeilenumbruch oder ein anderes Steuerzeichen."
     },
     "telnet": {
       "unreachable": "Der Server ist nicht erreichbar.",
@@ -503,7 +506,8 @@
     "paste_title": "Mehrere Zeilen einfügen?",
     "paste_text": "Sie fügen gleich {{count}} Zeilen ein. Jede Zeile kann als Befehl ausgeführt werden.",
     "paste_more": "… und {{count}} weitere Zeilen",
-    "paste": "Einfügen"
+    "paste": "Einfügen",
+    "paste_inactive": "Nichts eingefügt: RAK liest die Zwischenablage nur, solange sein Fenster aktiv ist. Bitte in das Terminal klicken und erneut einfügen."
   },
   "hostkey": {
     "title_changed": "Warnung: Der Server-Schlüssel hat sich geändert",
@@ -520,6 +524,7 @@
     "title_passphrase": "Schlüssel-Passphrase",
     "title_interactive": "Anmeldung",
     "from_server": "Die folgenden Texte stammen vom Server, nicht von RAK. Geben Sie hier nie Ihr Master-Passwort ein.",
+    "address": "Verbindung mit {{address}}",
     "attempt": "Versuch {{n}} von 3",
     "save": "Passwort im Tresor speichern",
     "save_shared": "In „{{name}}“ speichern – gilt für alle {{count}} Sessions mit diesem Eintrag"
@@ -557,7 +562,7 @@
     "loading": "Wird geladen…",
     "new_folder_title": "Neuer Ordner",
     "rename_title": "Umbenennen",
-    "delete_confirm": "{{count}} Element(e) auf dem Server löschen? Ordner werden mit allem Inhalt gelöscht. Das lässt sich nicht rückgängig machen.",
+    "delete_confirm": "{{count}} Element(e) in „{{folder}}“ auf dem Server löschen ({{names}})? Ordner werden mit allem Inhalt gelöscht. Das lässt sich nicht rückgängig machen.",
     "scp_mode": "SCP-Modus: Der Server bietet kein SFTP an. Änderungszeiten werden nicht angezeigt.",
     "open_files": "Dateitransfer öffnen (SFTP)",
     "drop_here": "Dateien hier ablegen, um sie nach {{folder}} hochzuladen",

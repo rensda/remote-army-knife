@@ -5,6 +5,7 @@ import { limitWork, onTerminalData, writeOutput } from "./limits";
 const COLS = 20;
 const ROWS = 6;
 
+/** Not limited is xterm.js alone, but for the limit of a cell: once set, it is for all terminals. */
 function terminal(limited: boolean) {
   const term = new Terminal({ cols: COLS, rows: ROWS, scrollback: 100, allowProposedApi: true });
   if (limited) limitWork(term);
@@ -12,6 +13,9 @@ function terminal(limited: boolean) {
 }
 
 const write = (term: Terminal, data: string) => new Promise<void>((resolve) => term.write(data, resolve));
+
+const writeAll = (term: Terminal, data: string) =>
+  new Promise<void>((resolve) => writeOutput(term, new TextEncoder().encode(data), resolve));
 
 /** Everything in the buffer and where the cursor is. */
 function state(term: Terminal) {
@@ -73,11 +77,62 @@ test("a pile of marks counts in full also when the last character is not in the 
   const term = terminal(true);
   type Input = { print(data: Uint32Array, start: number, end: number): void };
   const print = vi.spyOn((term as unknown as { _core: { _inputHandler: Input } })._core._inputHandler, "print");
-  const pile = `x${"\u0301".repeat(COLS * 3 - 1)}`;
+  const pile = `x${"\u0301".repeat(COLS - 1)}`;
   // Without line wrap a wide character is left out in the last column, and xterm.js repeats a cell further left.
   await write(term, `\x1b[1;${COLS - 2}H${pile}\x1b[?7l\x1b[1;${COLS}H\u4e00\x1b[500b`);
   const [, start, end] = print.mock.lastCall!;
   expect(end - start).toBe(COLS * ROWS);
+});
+
+/** Characters in the fullest cell. */
+function longestCell(term: Terminal): number {
+  const b = term.buffer.active;
+  let longest = 0;
+  for (let y = 0; y < b.length; y++)
+    for (let x = 0; x < term.cols; x++) longest = Math.max(longest, b.getLine(y)!.getCell(x)!.getChars().length);
+  return longest;
+}
+
+test.each([
+  ["a mark", "\u0301"],
+  ["a joiner", "\u200d"],
+  ["a Hangul vowel", "\u1160"],
+])("a cell repeated into itself does not grow: %s", async (_name, mark) => {
+  const term = terminal(true);
+  // Without line wrap the wide character is left out in the last column. xterm.js then repeats the
+  // cell with the marks, and adds them to the same cell: twice the text each time.
+  await write(term, `\x1b[?7l\x1b[999C\x1b[2D${mark}${mark}\u4e00\x1b[9999b${"\u4e00\x1b[b".repeat(16)}`);
+  expect(longestCell(term)).toBe(32);
+});
+
+test("a cell takes a limited number of marks, and what comes after them is shown", async () => {
+  const term = terminal(true);
+  await writeAll(term, `x${"\u0301".repeat(32 * 1024)}y\u0301`);
+  expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe(`x${"\u0301".repeat(31)}y\u0301`);
+});
+
+test.each([
+  ["emoji joined to a family", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}."],
+  ["emoji with a skin colour, a variant and a joiner", "\u{1f3f3}\ufe0f\u200d\u{1f308} \u{1f44d}\u{1f3fd} 1\ufe0f\u20e3"],
+  ["flags, one of them spelled with tags", "\u{1f1e9}\u{1f1ea} \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}."],
+  ["Thai", "\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48 \u0e19\u0e49\u0e33"],
+  ["Hindi", "\u0939\u093f\u0928\u094d\u0926\u0940 \u0915\u094d\u0937\u0947"],
+  ["Arabic with marks", "\u0628\u0650\u0633\u0652\u0645\u0650 \u0671\u0644\u0644\u0651\u064e\u0647\u0650"],
+  ["Hangul in parts", "\u1112\u1161\u11ab\u1100\u1173\u11af"],
+  ["as many marks as stream-safe text has", `a${"\u0301".repeat(30)}b`],
+])("real text is shown in full: %s", async (_name, text) => {
+  const term = terminal(true);
+  await write(term, text);
+  expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe(text);
+});
+
+test("the limit of a cell is set once, however many terminals are opened", () => {
+  type Line = { addCodepointToCell: unknown };
+  const add = () => {
+    const term = terminal(true) as unknown as { _core: { buffer: { lines: { get(y: number): Line } } } };
+    return term._core.buffer.lines.get(0).addCodepointToCell;
+  };
+  expect(add()).toBe(add());
 });
 
 // Counts that take xterm.js alone some seconds; the highest is two billion.
@@ -160,7 +215,7 @@ test("output is written in small pieces and reported once, when all of it is on 
   const write = term.write.bind(term);
   term.write = (data, done) => (sizes.push(data.length), write(data, done));
   const done = vi.fn();
-  // Cuts through characters and sequences do no harm.
+  // A cut through a sequence does no harm.
   const text = "\x1b[1m\u20ac\x1b[m\r\n".repeat(400) + "end";
   const bytes = new TextEncoder().encode(text);
   await new Promise<void>((resolve) =>
@@ -171,6 +226,22 @@ test("output is written in small pieces and reported once, when all of it is on 
   expect(done.mock.calls).toEqual([["end"]]);
   expect(term.buffer.active.getLine(50)!.translateToString(true)).toBe("\u20ac");
   for (const size of [0, 1, 1024, 1025]) await new Promise<void>((resolve) => writeOutput(term, new Uint8Array(size), resolve));
+});
+
+test("no character gets lost where output is cut into pieces", async () => {
+  // Dashes, quotes, an emoji of several parts, Chinese and Japanese: xterm.js loses a character with a
+  // byte 0x80 that is cut behind it.
+  const term = terminal(true);
+  term.resize(80, ROWS);
+  const line = (i: number) => `${"x".repeat(i % 11)}\u2013\u201e\u201c\u2026\u901a\u6025\u3002\u{1F469}\u200D\u{1F4BB}\u20ac\u00e0`;
+  const lines = Array.from({ length: 90 }, (_, i) => line(i));
+  await new Promise<void>((resolve) => writeOutput(term, new TextEncoder().encode(lines.join("\r\n")), resolve));
+  const buffer = term.buffer.active;
+  expect(lines.map((_, i) => buffer.getLine(i)!.translateToString(true))).toEqual(lines);
+  // Bytes that are no UTF-8 at all still go out whole.
+  const sizes: number[] = [];
+  writeOutput({ write: (data) => void sizes.push(data.length) }, new Uint8Array(3000).fill(0x80), () => {});
+  expect(sizes).toEqual([1024, 1024, 952]);
 });
 
 test("answers to one output go to the core in one call, in order; typing goes at once", async () => {

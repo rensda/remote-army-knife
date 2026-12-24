@@ -40,6 +40,7 @@ allow-wildcard-paths = true
 deny = [
   { crate = "ironrdp-displaycontrol", deny-multiple-versions = true },
   { crate = "picky-krb", deny-multiple-versions = true },
+  { crate = "pkcs8", deny-multiple-versions = true },
 ]
 
 [sources]

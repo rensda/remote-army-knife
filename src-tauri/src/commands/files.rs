@@ -57,6 +57,7 @@ pub fn files_connect(
     transfers: Channel<TransferEvent>,
     without_stored_secret: Option<bool>,
 ) -> Res<()> {
+    let place = state.reserve(&state.files, window.label(), &tab_id);
     let (params, known) = {
         let svc = state.svc();
         let params = match (&session_id, quick) {
@@ -72,23 +73,21 @@ pub fn files_connect(
         tab: tab_id.clone(),
         window: window.label().to_string(),
         session_id,
-        target: (params.host.clone(), params.port),
+        address: AddressDto::new(&params.host, params.port, Some(&params.username)),
         prompts: prompts.clone(),
         events,
         data: None,
         timed_out: Default::default(),
     });
-    ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
     let ui2 = ui.clone();
-    let tab = tab_id.clone();
     let prompts2 = prompts.clone();
-    state.files.start(
-        tab_id,
+    place.start(
         async move {
+            ui.send(SshEvent::Connecting { address: ui.address.clone() });
             let conn = establish(&params, known, ui.clone()).await?;
             let fs = open_remote_fs(&conn).await.map_err(|e| SshError::Protocol(e.code().to_string()))?;
-            let tui = Arc::new(TauriTransferUi { tab, prompts, channel: transfers });
+            let tui = Arc::new(TauriTransferUi { tab: tab_id, prompts, channel: transfers });
             let queue = TransferQueue::new(fs.clone(), tui);
             // Before the watcher, which reports the end.
             ui.send(SshEvent::Connected { legacy: params.legacy, mode: Some(fs.mode().as_str()) });
@@ -156,10 +155,12 @@ pub async fn files_upload_pick(
     }
     if folders {
         dialog.pick_folders(move |r| {
+            native_dialog_closed();
             let _ = tx.send(r);
         });
     } else {
         dialog.pick_files(move |r| {
+            native_dialog_closed();
             let _ = tx.send(r);
         });
     }
@@ -203,6 +204,7 @@ pub async fn files_download(app: AppHandle, state: State<'_, AppState>, tab_id: 
         dialog = dialog.set_parent(&w);
     }
     dialog.pick_folder(move |r| {
+        native_dialog_closed();
         let _ = tx.send(r);
     });
     let Some(local_dir) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };

@@ -7,13 +7,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use remote_manager_lib::hostkeys;
+use remote_manager_lib::prompts::Prompts;
 use remote_manager_lib::ssh::client::{
     connect, establish, ConnectParams, ConnectionInfo, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason,
     HostKeyQuestion, SshError, SshUi,
 };
+use remote_manager_lib::ssh::manager::SshManager;
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
 use support::*;
 use zeroize::Zeroizing;
+
+/// The attempt, and each prompt with its echo.
+type Asked = (u8, Vec<(String, bool)>);
 
 #[derive(Default)]
 struct TestUi {
@@ -24,6 +29,8 @@ struct TestUi {
     /// How long the "user" looks at the fingerprint.
     host_key_delay: Duration,
     requests: Mutex<Vec<(String, u8, bool)>>,
+    /// The server's own questions to the user.
+    prompts: Mutex<Vec<Asked>>,
     output: Mutex<Vec<u8>>,
     /// Calls of `output`: each is one message to the UI.
     chunks: Mutex<usize>,
@@ -45,6 +52,12 @@ impl TestUi {
             replies.into_iter().map(|r| r.map(|v| CredentialReply { values: vec![Zeroizing::new(v.to_string())], save })).collect();
         Arc::new(TestUi { trust: true, replies: Mutex::new(q), ..Default::default() })
     }
+    /// Answers several prompts at once.
+    fn answering(replies: &[&[&str]]) -> Arc<Self> {
+        let values = |r: &&[&str]| r.iter().map(|v| Zeroizing::new(v.to_string())).collect();
+        let q = replies.iter().map(|r| Some(CredentialReply { values: values(r), save: false })).collect();
+        Arc::new(TestUi { trust: true, replies: Mutex::new(q), ..Default::default() })
+    }
     fn out(&self) -> Vec<u8> {
         self.output.lock().unwrap().clone()
     }
@@ -63,6 +76,9 @@ impl SshUi for TestUi {
             CredentialKind::Passphrase => "passphrase".to_string(),
             CredentialKind::Interactive { .. } => "interactive".to_string(),
         };
+        if let CredentialKind::Interactive { prompts, .. } = &r.kind {
+            self.prompts.lock().unwrap().push((r.attempt, prompts.clone()));
+        }
         self.requests.lock().unwrap().push((kind, r.attempt, r.can_save));
         let next = self.replies.lock().unwrap().pop_front();
         match next {
@@ -224,6 +240,87 @@ async fn keyboard_interactive_uses_stored_password() {
     assert!(ui.requests.lock().unwrap().is_empty());
 }
 
+const CODE: (&str, bool, &str) = ("Verification code: ", false, "123456");
+
+/// Log in with the stored password where the server asks these questions, and the user knows
+/// `replies`. Returns the result, what the user was asked, and what the server got.
+async fn interactive_login(
+    interactive: Vec<Vec<(&'static str, bool, &'static str)>>,
+    replies: &[&[&str]],
+) -> (Result<(), SshError>, Vec<Asked>, Vec<(String, String)>) {
+    let s = start(ServerOptions { methods: Methods::KeyboardInteractive, interactive, ..Default::default() }).await;
+    let ui = TestUi::answering(replies);
+    let login = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone());
+    let result = tokio::time::timeout(Duration::from_secs(10), login).await;
+    let asked = ui.prompts.lock().unwrap().clone();
+    let answers = s.shared.answers.lock().unwrap().clone();
+    let result = result.unwrap_or_else(|_| panic!("login hangs; user asked {asked:?}, server got {answers:?}"));
+    (result.map(|_| ()), asked, answers)
+}
+
+fn texts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_time_code_is_asked_after_the_stored_password() {
+    let (result, asked, answers) = interactive_login(vec![vec![("Password: ", false, PASSWORD)], vec![CODE]], &[&["123456"]]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(asked, [(1, vec![("Verification code: ".to_string(), false)])], "only for the code");
+    assert_eq!(answers, texts(&[("Password: ", PASSWORD), ("Verification code: ", "123456")]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn password_and_one_time_code_in_one_request_are_both_asked() {
+    let (result, asked, _) = interactive_login(vec![vec![("Password: ", false, PASSWORD), CODE]], &[&[PASSWORD, "123456"]]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(asked, [(1, vec![("Password: ".to_string(), false), ("Verification code: ".to_string(), false)])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_one_time_code_counts_as_the_first_attempt() {
+    let ask = || vec![vec![("Password: ", false, PASSWORD)], vec![CODE]];
+    let (result, asked, _) = interactive_login(ask(), &[&["000000"], &[PASSWORD], &["123456"]]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(asked.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 2, 2]);
+
+    let (result, asked, _) = interactive_login(ask(), &[&["0"], &["0"], &["0"]]).await;
+    assert_eq!(result, Err(SshError::AuthFailed));
+    assert_eq!(asked.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+/// OpenSSH hangs up after `MaxAuthTries` wrong attempts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_hangs_up_after_a_wrong_code_means_login_failed() {
+    let interactive = vec![vec![("Password: ", false, PASSWORD)], vec![CODE]];
+    let opts = ServerOptions { methods: Methods::KeyboardInteractive, interactive, max_auth_attempts: 2, ..Default::default() };
+    let s = start(opts).await;
+    let ui = TestUi::with_replies(vec![Some("000000")], false);
+    let login = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone());
+    let result = tokio::time::timeout(Duration::from_secs(10), login).await.expect("login hangs");
+    assert_eq!(result.unwrap_err(), SshError::AuthFailed);
+    assert_eq!(ui.requests.lock().unwrap().len(), 1, "the server allowed no second attempt");
+}
+
+/// The stored password answers a single hidden prompt in the first request, nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_gets_the_stored_password_into_no_other_prompt() {
+    let hidden = ("Password: ", false, "typed");
+    let echoed = ("Password: ", true, "typed");
+    for first in [vec![echoed], vec![hidden, hidden], vec![hidden, echoed], vec![echoed, hidden]] {
+        let typed: &[&str] = if first.len() == 1 { &["typed"] } else { &["typed", "typed"] };
+        let (result, _, answers) =
+            interactive_login(vec![first.clone(), vec![hidden], vec![echoed]], &[typed, &["typed"], &["typed"]]).await;
+        assert_eq!(result, Ok(()), "{first:?}");
+        assert!(answers.iter().all(|a| a.1 == "typed"), "{first:?}: {answers:?}");
+    }
+    let first = ("Password: ", false, PASSWORD);
+    let (result, _, answers) =
+        interactive_login(vec![vec![], vec![first], vec![hidden], vec![echoed]], &[&["typed"], &["typed"]]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(answers.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), [PASSWORD, "typed", "typed"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_stored_password_prompts_then_gives_up() {
     let s = start(ServerOptions::default()).await;
@@ -269,6 +366,23 @@ async fn ppk_key_with_passphrase_prompts_for_passphrase() {
     let auth = Auth::Key { private_key: Secret::new(ppk_key()), passphrase: None };
     connect(params(s.port, auth), known_for(&s), ui.clone()).await.unwrap();
     assert_eq!(ui.requests.lock().unwrap()[0].0, "passphrase");
+}
+
+/// A colleague can put any key into a shared session. The panic left the tab connecting for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_breaks_the_decoder_ends_the_attempt() {
+    let s = start(ServerOptions { methods: Methods::PublicKey, ..Default::default() }).await;
+    let ui = TestUi::trusting();
+    let auth = Auth::Key { private_key: Secret::new(scrypt_zero_key()), passphrase: Some(Secret::new("123".into())) };
+    let manager = SshManager::new(Prompts::default());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    manager.reserve("main", "t1").start(connect(params(s.port, auth), known_for(&s), ui.clone()), move |e| {
+        let _ = tx.send(e);
+    });
+    let err = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("still connecting").unwrap();
+    assert_eq!(err, SshError::KeyTooCostly);
+    assert_eq!(manager.active(), 0);
+    assert!(ui.requests.lock().unwrap().is_empty(), "no passphrase helps");
 }
 
 #[tokio::test(flavor = "multi_thread")]

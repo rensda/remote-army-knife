@@ -986,6 +986,9 @@ fn same_revision_other_key_is_a_rollback() {
     let r = UnlockedVault::open_above(&p, "neu", Some(floor), Some(theirs.revision));
     assert!(matches!(r, Err(VaultError::RolledBack { other_key: true, .. })), "never with another key");
     assert!(UnlockedVault::open_above(&p, "neu", None, None).is_ok(), "first contact: nothing is checked");
+    // Which floor applies may depend on the file.
+    let own = |file: &Floor| if *file == theirs { None } else { panic!("{file:?}") };
+    assert!(UnlockedVault::open_above_by(&p, "neu", own, None).is_ok());
 }
 
 #[test]

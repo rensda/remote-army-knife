@@ -30,8 +30,8 @@ pub fn log_dir_question(q: &crate::service::LogDirQuestion) -> String {
 }
 
 /// Whether an answer about a recording folder is remembered. A yes always is ([`native_confirm`]
-/// takes none that came too early); a no right after the question opened was typed for the
-/// terminal (Enter), so the next recording asks again.
+/// takes none that came too early); a no right after the question could be read (`open`) was typed
+/// for the terminal (Enter) or meant for the dialog on top, so the next recording asks again.
 fn log_dir_answer(yes: bool, open: Duration) -> Option<bool> {
     (yes || open >= YES_AFTER).then_some(yes)
 }
@@ -62,21 +62,44 @@ where
     }
 }
 
-/// Start recording a terminal tab. The folder is the session's, if this PC allowed it, or the
-/// default folder, or — with `choose_folder` ("Start Session Log" from the tab menu) — the one
-/// the user picks in a native dialog opened here: a path never comes from the UI. A folder of
-/// the session that nobody at this PC set or allowed is asked about in a native dialog while
-/// the recording already runs ([`settle_log_dir`]). The stored secrets of the session are
-/// masked in every line.
-#[tauri::command]
-pub async fn terminal_log_start(
-    app: AppHandle,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    tab_id: String,
-    target: crate::terminal_log::LogTarget,
+/// Open the recording file of `tab` in `dir`, unless its window was closed meanwhile (the folder
+/// dialog stays open without it): `log.cancelled`.
+fn open_log(
+    state: &AppState,
+    tab: &str,
+    target: &crate::terminal_log::LogTarget,
+    dir: &Path,
+    secrets: Vec<Zeroizing<String>>,
+) -> Res<PathBuf> {
+    let started = state.logs.start(tab, target, dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"));
+    let path = started.map_err(|_| CommandError::new("log.start_failed"))?;
+    // Only now: a window that closes from here on finds the recording.
+    if !state.window_open(&target.window) {
+        state.logs.stop(tab, "tab closed", crate::platform::local_time());
+        return Err(CommandError::new("log.cancelled"));
+    }
+    Ok(path)
+}
+
+/// The part of [`terminal_log_start`] without windows: `pick` shows the folder dialog, opened in
+/// the folder it gets (`None`: cancelled). Returns the file, and whether the session's own
+/// folder still has to be asked about.
+async fn start_log<F>(
+    state: &AppState,
+    tab_id: &str,
+    target: &crate::terminal_log::LogTarget,
     choose_folder: bool,
-) -> Res<String> {
+    pick: impl FnOnce(PathBuf) -> F,
+) -> Res<(PathBuf, bool)>
+where
+    F: std::future::Future<Output = Option<PathBuf>>,
+{
+    let check_unlocked = || match state.svc().vault_status().unlocked {
+        true => Ok(()),
+        false => Err(CommandError::locked()),
+    };
+    // Also for a tab without a session, which needs nothing from the vault.
+    check_unlocked()?;
     let (dir, unanswered, secrets, name) = match target.session_id.as_deref() {
         Some(id) => {
             let svc = state.svc();
@@ -89,6 +112,37 @@ pub async fn terminal_log_start(
     let default_dir = dir.unwrap_or_else(|| state.log_dir.lock().unwrap_or_else(|e| e.into_inner()).clone());
     let dir = if choose_folder {
         let start = state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(default_dir);
+        let Some(picked) = pick(start).await else {
+            return Err(CommandError::new("log.cancelled"));
+        };
+        // The dialog stays open when the vault locks.
+        check_unlocked()?;
+        *state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(picked.clone());
+        picked
+    } else {
+        default_dir
+    };
+    let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target.clone() };
+    Ok((open_log(state, tab_id, &target, &dir, secrets)?, unanswered))
+}
+
+/// Start recording a terminal tab. The folder is the session's, if this PC allowed it, or the
+/// default folder, or — with `choose_folder` ("Start Session Log" from the tab menu) — the one
+/// the user picks in a native dialog opened here: a path never comes from the UI. A folder of
+/// the session that nobody at this PC set or allowed is asked about in a native dialog while
+/// the recording already runs ([`settle_log_dir`]). The stored secrets of the session are
+/// masked in every line. Refused while the vault is locked: a recording started then would write
+/// down what the lock screen hides (one that already runs goes on, see [`AppState::lock_vault`]).
+#[tauri::command]
+pub async fn terminal_log_start(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    tab_id: String,
+    target: crate::terminal_log::LogTarget,
+    choose_folder: bool,
+) -> Res<String> {
+    let pick = |start: PathBuf| {
         let _ = std::fs::create_dir_all(&start);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let mut dialog = app.dialog().file().set_directory(&start);
@@ -96,28 +150,19 @@ pub async fn terminal_log_start(
             dialog = dialog.set_parent(&w);
         }
         dialog.pick_folder(move |r| {
+            native_dialog_closed();
             let _ = tx.send(r);
         });
-        let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
-            return Err(CommandError::new("log.cancelled"));
-        };
-        *state.last_log_pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(picked.clone());
-        picked
-    } else {
-        default_dir
+        async { rx.await.ok().flatten().and_then(|p| p.into_path().ok()) }
     };
-    let target = crate::terminal_log::LogTarget { session_name: name.or(target.session_name.clone()), ..target };
-    let path = state
-        .logs
-        .start(&tab_id, &target, &dir, secrets, crate::platform::local_time(), env!("CARGO_PKG_VERSION"))
-        .map_err(|_| CommandError::new("log.start_failed"))?;
+    let target = crate::terminal_log::LogTarget { window: window.label().to_string(), ..target };
+    let (path, unanswered) = start_log(&state, &tab_id, &target, choose_folder, pick).await?;
     if let (true, Some(id)) = (unanswered, target.session_id) {
         let (app, path) = (app.clone(), path.clone());
         tauri::async_runtime::spawn(async move {
             let ask = |text: String| async {
-                let opened = Instant::now();
-                let yes = native_confirm(&app, Some(&window), text, "Hier aufzeichnen", "Standardordner").await;
-                log_dir_answer(yes, opened.elapsed())
+                let (yes, open) = native_answer(&app, Some(&window), text, "Hier aufzeichnen", "Standardordner").await;
+                log_dir_answer(yes, open)
             };
             settle_log_dir(&app.state::<AppState>(), &tab_id, &id, &path, ask).await;
         });
@@ -199,6 +244,7 @@ mod tests {
             host: "h".into(),
             port: 22,
             user: None,
+            window: "main".into(),
         };
         let at = crate::platform::local_time();
         let secrets = state.svc().session_log_secrets(&session).unwrap();
@@ -265,6 +311,7 @@ mod tests {
                 host: tab.into(),
                 port: 23,
                 user: None,
+                window: "main".into(),
             };
             self.state.logs.start(tab, &target, &self.default, Vec::new(), crate::platform::local_time(), "1.1.0").unwrap()
         }
@@ -285,6 +332,33 @@ mod tests {
         fn recordings(&self, dir: &Path) -> usize {
             std::fs::read_dir(dir).unwrap().count()
         }
+    }
+
+    #[test]
+    fn a_recording_ends_with_its_window_and_none_starts_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(VaultService::new(dir.path().join("data"), Some(KdfParams::MIN)));
+        let spec =
+            TabWindowSpec { protocol: rm_vault::Protocol::Telnet, title: "h".into(), session_id: None, target: None, kind: None };
+        let target = crate::terminal_log::LogTarget {
+            session_id: None,
+            session_name: None,
+            protocol: "telnet".into(),
+            host: "h".into(),
+            port: 23,
+            user: None,
+            window: state.remember_tab_window(spec),
+        };
+        let path = open_log(&state, "t1", &target, dir.path(), Vec::new()).unwrap();
+        state.close_window(&target.window);
+        assert!(!state.logs.is_recording("t1"));
+        assert!(std::fs::read_to_string(path).unwrap().ends_with("(tab closed)\r\n"));
+        // The folder dialog was still open.
+        assert_eq!(open_log(&state, "t1", &target, dir.path(), Vec::new()).unwrap_err().code, "log.cancelled");
+        assert!(!state.logs.is_recording("t1"));
+        // The main window is no tab window.
+        let main = crate::terminal_log::LogTarget { window: "main".into(), ..target };
+        assert!(open_log(&state, "t1", &main, dir.path(), Vec::new()).is_ok());
     }
 
     #[tokio::test]
@@ -329,6 +403,50 @@ mod tests {
         assert_eq!(r.recordings(&r.folder), 0);
         r.state.svc().vault_open(&r.dir.path().join("v.rmvault"), "pw").unwrap();
         assert!(r.state.svc().session_log_dir_question(&r.session).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_locked_vault_starts_no_recording_and_ends_none() {
+        let r = colleagues_folder();
+        *r.state.log_dir.lock().unwrap() = r.default.clone();
+        // A quick connect: no session, so nothing else needs the vault.
+        let target = crate::terminal_log::LogTarget {
+            session_id: None,
+            session_name: None,
+            protocol: "ssh".into(),
+            host: "h".into(),
+            port: 22,
+            user: None,
+            window: "main".into(),
+        };
+        let picked = r.dir.path().join("picked");
+        let choose = |_| async { Some(picked.clone()) };
+        let code = |e: Res<(PathBuf, bool)>| e.unwrap_err().code;
+        let (running, _) = start_log(&r.state, "t1", &target, false, choose).await.unwrap();
+
+        // Locked while the folder dialog was open: the folder chosen then counts for nothing.
+        let lock_meanwhile = |_| async {
+            r.state.lock_vault();
+            Some(picked.clone())
+        };
+        assert_eq!(code(start_log(&r.state, "t2", &target, true, lock_meanwhile).await), "vault.locked");
+        assert_eq!(*r.state.last_log_pick.lock().unwrap(), None);
+
+        // Locked from the start: no dialog at all.
+        let no_dialog = |_| async { panic!("asked for a folder") };
+        assert_eq!(code(start_log(&r.state, "t2", &target, true, no_dialog).await), "vault.locked");
+        assert_eq!(code(start_log(&r.state, "t1", &target, false, choose).await), "vault.locked");
+        assert!(!picked.exists());
+
+        // The one that ran goes on.
+        r.state.log_write("t1", &["after the lock".into()]).unwrap();
+        assert!(std::fs::read_to_string(running).unwrap().contains("after the lock"));
+        assert_eq!(r.recordings(&r.default), 1);
+
+        r.state.svc().vault_open(&r.dir.path().join("v.rmvault"), "pw").unwrap();
+        let (path, _) = start_log(&r.state, "t2", &target, true, choose).await.unwrap();
+        assert_eq!(path.parent(), Some(picked.as_path()));
+        assert_eq!(*r.state.last_log_pick.lock().unwrap(), Some(picked.clone()));
     }
 
     #[test]

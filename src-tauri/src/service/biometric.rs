@@ -2,40 +2,43 @@
 
 use super::*;
 
+/// What an enrolment needs of the open vault: its file, its `vault_id` and names (together the
+/// settings keys of the enrolment), and what checks the master password against its key.
+pub struct BiometricTarget {
+    pub path: PathBuf,
+    pub vault_id: Option<Uuid>,
+    pub names: VaultNames,
+    pub check: rm_vault::KeyCheck,
+}
+
 impl VaultService {
     /// Open the vault file at `path` with its unlock key: the way of [`Self::vault_open`]
     /// (settings-reset refusal, back-off, mark, epoch, lock file, bindings, audit), only
     /// without the key derivation. Never takes over an older file.
     pub fn vault_open_with_key(&mut self, path: &Path, key: &rm_vault::UnlockKey) -> Res<OpenResult> {
         let cell = RefCell::new(self);
-        Self::open_with_key_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), path, key)
+        let names = VaultNames::resolve_patiently(path);
+        Self::open_with_key_outside(|| RefMut::map(cell.borrow_mut(), |s| &mut **s), path, names, key)
     }
 
     /// [`Self::vault_open_with_key`] with the service behind `svc`, as
-    /// [`Self::open_outside`]: the back-off runs without its lock.
+    /// [`Self::open_outside`]: the back-off runs without its lock. `names`: those of the file at
+    /// `path` ([`VaultNames::resolve`]).
     pub fn open_with_key_outside<G: DerefMut<Target = VaultService>>(
         svc: impl Fn() -> G,
         path: &Path,
+        names: std::io::Result<VaultNames>,
         key: &rm_vault::UnlockKey,
     ) -> Res<OpenResult> {
-        let canonical = canonical_path(path);
-        unlock_outside(
-            svc,
-            |s| s.open_begin(&canonical),
-            |plan| {
-                std::thread::sleep(plan.delay);
-                UnlockedVault::open_above_with_key(path, key, plan.mark, None)
-            },
-            |s, plan, opened| s.open_finish(path, &canonical, None, plan, opened),
-        )
+        let open = |marks: &FileMarks| UnlockedVault::open_above_with_key(path, key, |file| marks.floor_for(&file.key), None);
+        Self::open_outside_by(svc, path, names, None, open)
     }
 
-    /// The open vault for biometric enrolment: its file, its mark key ([`mark_key`]) and
-    /// what checks the master password against its key. `vault.locked` if none is open.
-    pub fn biometric_target(&self) -> Res<(PathBuf, String, rm_vault::KeyCheck)> {
+    /// The open vault for biometric enrolment. `vault.locked` if none is open.
+    pub fn biometric_target(&self) -> Res<BiometricTarget> {
         let v = self.vault()?;
-        let canonical = self.mark_path.clone().unwrap_or_else(|| canonical_path(v.path()));
-        Ok((v.path().to_path_buf(), mark_key(v.data.vault_id, &canonical), v.key_check()))
+        let names = self.mark_names.clone().unwrap_or_else(|| VaultNames::given(v.path()));
+        Ok(BiometricTarget { path: v.path().to_path_buf(), vault_id: v.data.vault_id, names, check: v.key_check() })
     }
 
     /// Change the biometric enrolments in the settings and write them. The core alone

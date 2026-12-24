@@ -104,7 +104,7 @@ mod tests {
         v.data.folders.push(folder());
         v.save().unwrap();
         let key = v.key_check().unlock_key("pw").unwrap();
-        let w = UnlockedVault::open_above_with_key(&p, &key, Some(v.floor()), None).unwrap();
+        let w = UnlockedVault::open_above_with_key(&p, &key, |_| Some(v.floor()), None).unwrap();
         assert_eq!(w.data, v.data);
         assert_eq!(w.floor(), v.floor());
         // The other versions' wraps are prepared as with the password: a save can switch.
@@ -137,11 +137,11 @@ mod tests {
         let old_print = v.key_check().fingerprint();
         v.change_password("new password", KdfParams::MIN).unwrap();
         assert_ne!(v.key_check().fingerprint(), old_print);
-        assert!(matches!(UnlockedVault::open_above_with_key(&p, &old, None, None), Err(VaultError::WrongPasswordOrCorrupt)));
+        assert!(matches!(UnlockedVault::open_above_with_key(&p, &old, |_| None, None), Err(VaultError::WrongPasswordOrCorrupt)));
         // Nor does it open the rotated .bak.
-        assert!(UnlockedVault::open_above_with_key(&bak_path(&p), &old, None, None).is_err());
+        assert!(UnlockedVault::open_above_with_key(&bak_path(&p), &old, |_| None, None).is_err());
         let new = v.key_check().unlock_key("new password").unwrap();
-        UnlockedVault::open_above_with_key(&p, &new, None, None).unwrap();
+        UnlockedVault::open_above_with_key(&p, &new, |_| None, None).unwrap();
     }
 
     #[test]
@@ -155,7 +155,7 @@ mod tests {
         // Any key at all: the rollback is told from the header.
         let junk = UnlockKey::from_bytes(Zeroizing::new([7u8; 32]));
         assert!(matches!(
-            UnlockedVault::open_above_with_key(&p, &junk, Some(v.floor()), None),
+            UnlockedVault::open_above_with_key(&p, &junk, |_| Some(v.floor()), None),
             Err(VaultError::RolledBack { other_key: false, .. })
         ));
     }
@@ -167,7 +167,7 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let (_q, w) = vault(other.path());
         let theirs = w.key_check().unlock_key("pw").unwrap();
-        assert!(matches!(UnlockedVault::open_above_with_key(&p, &theirs, None, None), Err(VaultError::WrongPasswordOrCorrupt)));
+        assert!(matches!(UnlockedVault::open_above_with_key(&p, &theirs, |_| None, None), Err(VaultError::WrongPasswordOrCorrupt)));
     }
 
     #[test]

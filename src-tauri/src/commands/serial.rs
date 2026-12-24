@@ -134,15 +134,16 @@ pub fn serial_connect(
     events: Channel<SshEvent>,
 ) -> Res<()> {
     let _ = (cols, rows); // a serial line has no window size
+    let place = state.reserve(&state.serial, window.label(), &tab_id);
     let unapproved = state.svc().serial_port_to_approve(&session_id, None)?;
     // Nothing to ask: a missing port is the answer of the command itself.
     let ready = if unapproved.is_none() { Some(state.svc().serial_params(&session_id)?) } else { None };
     let ui = Arc::new(TauriTermUi { events, data });
-    ui.send(SshEvent::Connecting);
     let ui2 = ui.clone();
-    state.serial.start(
-        tab_id,
+    place.start(
         async move {
+            let connecting = |port: &str| SshEvent::Connecting { address: AddressDto::new(port, 0, None) };
+            ui.send(connecting(unapproved.as_deref().or(ready.as_ref().map(|p| p.port.as_str())).unwrap_or_default()));
             // Asked as part of the connect: closing the tab ends it, and a yes given after that
             // opens nothing.
             if let Some(p) = unapproved {
@@ -152,7 +153,12 @@ pub fn serial_connect(
             }
             let params = match ready {
                 Some(params) => params,
-                None => app.state::<AppState>().svc().serial_params(&session_id)?,
+                None => {
+                    let params = app.state::<AppState>().svc().serial_params(&session_id)?;
+                    // Another port may have been chosen while the question was open.
+                    ui.send(connecting(&params.port));
+                    params
+                }
             };
             let conn = serial_connect_raw(params, ui.clone()).await.map_err(|e| CommandError::new(e.code()))?;
             Ok(SerialTab { conn, session_id })

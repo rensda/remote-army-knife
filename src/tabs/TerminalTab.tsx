@@ -11,15 +11,16 @@ import { errorKey } from "../i18n";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { keepsChange, useVault } from "../stores/vault";
-import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
+import { DEFAULT_OPTIONS, sameAddress, type ConnAddress, type SessionDetail, type SessionOptions, type SshEvent } from "../types";
 import { focusTab } from "./focusTab";
 import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import SerialPortDialog from "../dialogs/SerialPortDialog";
 import { terminalBackend } from "./terminal/backend";
-import { LineRecorder, logSize, MAX_WAITING } from "./terminal/lineRecorder";
+import { LEFT_OUT, LineRecorder, logSize, MAX_WAITING } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
+import { addressText, hostText } from "../lib/dialogText";
 import { isInputMethodKey } from "../lib/inputMethod";
 import { isMac, primaryMod } from "../lib/platform";
 import { limitWork, onTerminalData, writeOutput } from "./terminal/limits";
@@ -43,9 +44,12 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
   const search = useRef<SearchAddon | null>(null);
   const [options, setOptions] = useState<SessionOptions | null>(tab.sessionId ? null : DEFAULT_OPTIONS);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
-  /** Telnet: the "unencrypted" question is open. */
-  const [warning, setWarning] = useState(false);
-  const acknowledged = useRef(false);
+  /** Telnet: the "unencrypted" question is open, for this address. */
+  const [warning, setWarning] = useState<ConnAddress | null>(null);
+  /** Telnet: where the user confirmed it in this tab. */
+  const acknowledged = useRef<ConnAddress | null>(null);
+  /** Where the connection really goes, as the core told it. */
+  const address = useRef<ConnAddress | null>(null);
   /** Serial: this PC has no port for the session yet; the picker is open. */
   const [portDialog, setPortDialog] = useState(false);
   /** Serial: the user just picked a port; the next result decides whether "not found" asks again. */
@@ -70,8 +74,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       .sessionGet(tab.sessionId)
       .then((d) => {
         setDetail(d);
-        // The core applies neither personal value itself.
-        acknowledged.current = d.personal.insecureAck || d.options.insecureAck === true;
+        // The core does not apply the personal value itself.
         baseFontSize.current = d.personal.fontSize ?? d.options.fontSize;
         setOptions(d.options);
       })
@@ -88,9 +91,13 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
    * left of the last one must not get into the next one, or end it.
    */
   const logChain = useRef<Promise<void>>(Promise.resolve());
+  /** Set while recorded lines are on their way into the open file. */
+  const writing = useRef<Promise<void> | null>(null);
   /** Output of the current connection. The end of an older one must not stop a new recording. */
   const output = useRef<Channel<ArrayBuffer> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The last paste got nothing, because the window was not active. Apart from `notice`: a paste must not hide that one. */
+  const [pasteInactive, setPasteInactive] = useState(false);
   const optionsRef = useRef<SessionOptions | null>(options);
   optionsRef.current = options;
   const detailRef = useRef<SessionDetail | null>(detail);
@@ -128,7 +135,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           // As long as the user takes to choose a folder, and a server can send a lot meanwhile.
           if (waiting > MAX_WAITING) return;
           waiting += logSize(lines);
-          if (waiting > MAX_WAITING) lines = ["[lines left out]"];
+          if (waiting > MAX_WAITING) lines = [LEFT_OUT];
         }
         queueLog(async () => {
           if (file === "none") return;
@@ -137,8 +144,16 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
             setNotice(t("errors.log.write_failed"));
           });
         });
+        if (file !== "open") return;
+        const written = logChain.current;
+        writing.current = written;
+        void written.then(() => {
+          if (writing.current === written) writing.current = null;
+        });
       });
       recorder.current = r;
+      // Now: the tab may be connected elsewhere when it is this job's turn.
+      const at = address.current;
       queueLog(async () => {
         const d = detailRef.current;
         try {
@@ -148,9 +163,9 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
               sessionId: tab.sessionId,
               sessionName: d?.name ?? null,
               protocol: isSerial ? "serial" : isTelnet ? "telnet" : "ssh",
-              host: d?.host ?? tab.target?.host ?? "",
-              port: d?.port ?? tab.target?.port ?? 0,
-              user: d?.username ?? tab.target?.user ?? null,
+              host: at?.host ?? d?.host ?? tab.target?.host ?? "",
+              port: at?.port ?? d?.port ?? tab.target?.port ?? 0,
+              user: at?.username ?? d?.username ?? tab.target?.user ?? null,
             },
             chooseFolder,
           );
@@ -229,8 +244,14 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         });
         return;
       }
+      // In order with the output, but before it: the first message after an overload is recorded.
+      if (recorder.current) tm.write("", () => recorder.current?.received(bytes.length));
       writeOutput(tm, bytes, () => {
-        backend.ack(tab.id, bytes.length).catch(() => {});
+        const ack = () => void backend.ack(tab.id, bytes.length).catch(() => {});
+        // Else a server that is faster than the disk of the recording fills the memory. A serial
+        // line cannot be made to wait: what RAK does not read there is lost.
+        if (writing.current && !isSerial) void writing.current.then(ack);
+        else ack();
       });
     };
     const events = new Channel<SshEvent>();
@@ -238,7 +259,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     events.onmessage = (e) => {
       switch (e.type) {
         case "connecting":
-          update(tab.id, { state: "connecting", info: { message: undefined } });
+          address.current = e.address;
+          update(tab.id, {
+            state: "connecting",
+            info: { message: undefined, target: isSerial ? hostText(e.address.host) : addressText(e.address) },
+          });
           break;
         case "credentials":
           prompts.push(tab.id, e);
@@ -289,9 +314,15 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         data,
         events,
         withoutStoredSecret: confirm.withoutStored.current || undefined,
+        acknowledged: acknowledged.current ?? undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
+        // The session was changed after the warning named its address: warn again, with the new one.
+        if (err instanceof ApiError && err.code === "session.insecure_unconfirmed") {
+          startRef.current();
+          return;
+        }
         const picked = pickedJustNow.current;
         pickedJustNow.current = false;
         // Serial: no port for this PC yet, or the saved one is not found. Not a failure, the picker asks.
@@ -304,34 +335,47 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       });
     // `confirm` is a new object on every render; the two members it uses are stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.id, tab.sessionId, tab.target, update, t, backend, confirm.handle, confirm.withoutStored]);
+  }, [tab.id, tab.sessionId, tab.target, isSerial, update, t, backend, confirm.handle, confirm.withoutStored]);
 
-  /** Connect, but for Telnet first ask (spec 7): once per stored session, always for quick connect. */
-  const start = useCallback(() => {
-    if (isTelnet && !(tab.sessionId && acknowledged.current)) {
-      setWarning(true);
-      return;
-    }
-    connect();
-  }, [isTelnet, tab.sessionId, connect]);
-  startRef.current = start;
-
-  const confirmInsecure = () => {
-    setWarning(false);
+  /**
+   * Connect, but for Telnet first ask (spec 7): once per stored session and address, always for
+   * quick connect. The session is read again: a colleague may have changed it since the tab opened.
+   */
+  const start = useCallback(async () => {
+    if (!isTelnet) return connect();
+    let to: ConnAddress = tab.target ?? { host: tab.title, port: 23 };
     if (tab.sessionId) {
-      acknowledged.current = true;
+      try {
+        const d = await api.sessionGet(tab.sessionId);
+        setDetail(d);
+        to = { host: d.host, port: d.port };
+        if (d.personal.insecureAck || sameAddress(acknowledged.current, to)) return connect();
+      } catch (e) {
+        update(tab.id, { state: "disconnected" });
+        setFailure(e instanceof ApiError ? e.code : "unknown");
+        return;
+      }
+    }
+    setWarning(to);
+  }, [isTelnet, tab.id, tab.sessionId, tab.target, tab.title, connect, update]);
+  startRef.current = () => void start();
+
+  const confirmInsecure = (shown: ConnAddress) => {
+    setWarning(null);
+    if (tab.sessionId) {
+      acknowledged.current = shown;
       // may ask the team-upgrade question (save-problem dialog)
       const id = tab.sessionId;
       useVault
         .getState()
-        .mutate(() => api.sessionAckInsecure(id))
+        .mutate(() => api.sessionAckInsecure(id, shown))
         .catch(() => {});
     }
     connect();
   };
 
   const cancelInsecure = () => {
-    setWarning(false);
+    setWarning(null);
     setFailure(null);
     update(tab.id, { state: "disconnected", info: { message: t("telnet.not_connected") } });
   };
@@ -370,7 +414,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
 
   const doPaste = useCallback(async () => {
     // From the core: WKWebView's readText() needs a click on a "Paste" bubble every time.
-    pasteSafely(await api.clipboardReadText().catch(() => ""));
+    const text = await api.clipboardReadText().catch(() => "");
+    // The core gives nothing to a window without the focus, and on macOS a right click leaves it
+    // with the other program.
+    setPasteInactive(!text && !document.hasFocus());
+    pasteSafely(text);
   }, [pasteSafely]);
 
   // Create the terminal once options are known; connect right away.
@@ -468,7 +516,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     });
     ro.observe(host.current);
 
-    start();
+    void start();
 
     return () => {
       hostEl.removeEventListener("paste", onNativePaste, true);
@@ -527,7 +575,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
       setFailure(null);
       update(tab.id, { state: "disconnected", info: { message: t("tabmenu.ended") } });
     } else if (cmd === "reconnect" && tab.state === "disconnected" && unlocked) {
-      start();
+      void start();
     }
   });
 
@@ -580,10 +628,16 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         }}
       />
       {zoomHint && <div className="terminal-zoom">{zoomHint}</div>}
-      {notice && (
+      {(notice || pasteInactive) && (
         <div className="terminal-notice" role="status">
-          <span>{notice}</span>
-          <button onClick={() => setNotice(null)} aria-label={t("common.close")}>
+          <span>{[notice, pasteInactive && t("terminal.paste_inactive")].filter(Boolean).join(" ")}</span>
+          <button
+            onClick={() => {
+              setNotice(null);
+              setPasteInactive(false);
+            }}
+            aria-label={t("common.close")}
+          >
             ✕
           </button>
         </div>
@@ -592,7 +646,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         <div className="terminal-overlay">
           <p>{failure ? t(errorKey(failure)) : (tab.info?.message ?? t("terminal.disconnected"))}</p>
           {unlocked ? (
-            <button className="primary" onClick={start}>
+            <button className="primary" onClick={() => void start()}>
               {t("terminal.reconnect")}
             </button>
           ) : (
@@ -618,11 +672,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
         />
       )}
       {warning && (
-        <InsecureWarningDialog
-          target={detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 23}`}
-          onConnect={confirmInsecure}
-          onCancel={cancelInsecure}
-        />
+        <InsecureWarningDialog target={addressText(warning)} onConnect={() => confirmInsecure(warning)} onCancel={cancelInsecure} />
       )}
       {preview && pasteText && (
         <Modal title={t("terminal.paste_title")} onClose={() => setPasteText(null)}>

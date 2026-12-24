@@ -256,6 +256,7 @@ pub fn run() {
             commands::tree,
             commands::session_get,
             commands::session_save,
+            commands::key_file_load,
             commands::session_delete,
             commands::session_duplicate,
             commands::session_move,
@@ -405,15 +406,17 @@ pub fn run() {
             // predefined items have ids we cannot know up front).
             let _ = app.emit_to("main", "app-menu", serde_json::json!({ "id": event.id().as_ref() }));
         })
+        .on_window_event(|window, event| window.state::<AppState>().note_window_event(window.label(), event))
         .on_window_event(|window, event| match event {
             WindowEvent::DragDrop(e) => on_drag_drop(window, e),
             WindowEvent::Destroyed => {
-                window.state::<AppState>().forget_tab_window(window.label());
-                // Closing a window does not unmount its tabs: their pings end here.
-                window.state::<AppState>().pings.stop_window(window.label());
+                let (app, label) = (window.app_handle().clone(), window.label().to_string());
                 // The main window is the app: closing it closes the tab windows too.
-                if window.label() == "main" {
-                    window.app_handle().exit(0);
+                if label == "main" {
+                    app.exit(0);
+                } else {
+                    // Not on this thread, which all windows need: a recording may be on a slow share.
+                    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().close_window(&label));
                 }
             }
             _ => {}

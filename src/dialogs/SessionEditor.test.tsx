@@ -14,6 +14,7 @@ vi.mock("../api", async (orig) => {
       ...real.api,
       sessionGet: vi.fn(async (): Promise<SessionDetail> => Promise.reject(new Error("no session given"))),
       sessionSave: vi.fn(async () => "new-id"),
+      keyFileLoad: vi.fn(async (): Promise<string | null> => null),
       revealSecret: vi.fn(async () => "s3cret"),
       copySecret: vi.fn(async () => {}),
       vaultStatus: vi.fn(async () => ({ unlocked: true, path: "p", name: "n" })),
@@ -276,8 +277,8 @@ test("tunnel_picker_shows_where_each_ssh_session_logs_in", async () => {
           sessions[0],
           // The central entry's user name is the one it logs in with.
           { ...jump, name: "jump", authKind: "credential", credentialId: "c1" },
-          // Hidden characters (here right-to-left) cannot make the line read differently.
-          { ...jump, id: "ssh-3", name: "a\u202Eb", host: "evil\u202E.example", username: null },
+          // Hidden characters (here right-to-left) and wide gaps cannot make the line read differently.
+          { ...jump, id: "ssh-3", name: "a\u202E\u3000\u3000b", host: "evil\u202E.example", username: null },
         ],
       } as never,
     }),
@@ -287,7 +288,7 @@ test("tunnel_picker_shows_where_each_ssh_session_logs_in", async () => {
   const names = within(screen.getByLabelText("SSH tunnel"))
     .getAllByRole("option")
     .map((o) => o.textContent);
-  expect(names.slice(1)).toEqual(["unraid-ssh (root@192.168.1.17:22)", "jump (CORP\\admin@10.0.0.5:2222)", "ab (evil.example:2222)"]);
+  expect(names.slice(1)).toEqual(["unraid-ssh (root@192.168.1.17:22)", "jump (CORP\\admin@10.0.0.5:2222)", "a b (evil.example:2222)"]);
 });
 
 test("a save says where the tunnel logged in when it was picked", async () => {
@@ -423,6 +424,25 @@ test("log_options_only_for_ssh_and_telnet", async () => {
   await user.selectOptions(screen.getByLabelText("Protocol"), "rdp");
   await user.click(screen.getByRole("tab", { name: "Advanced" }));
   expect(screen.queryByLabelText("Session Log on every connection")).not.toBeInTheDocument();
+});
+
+test("a_key_file_is_picked_in_the_cores_dialog", async () => {
+  const user = userEvent.setup();
+  render(<SessionEditor target={{ sessionId: null, folderId: null }} folders={[]} onClose={() => {}} />);
+  await user.click(screen.getByRole("tab", { name: "Login" }));
+  await user.selectOptions(screen.getByLabelText("Login method"), "key");
+  const load = screen.getByRole("button", { name: "Load from file…" });
+  const key = screen.getByLabelText("Private key");
+  // Loaded, then cancelled, then a file that cannot be read: the key stays.
+  vi.mocked(api.keyFileLoad).mockResolvedValueOnce("-----BEGIN KEY-----");
+  await user.click(load);
+  expect(key).toHaveValue("-----BEGIN KEY-----");
+  await user.click(load);
+  expect(key).toHaveValue("-----BEGIN KEY-----");
+  vi.mocked(api.keyFileLoad).mockRejectedValueOnce(new ApiError("files.local_io"));
+  await user.click(load);
+  expect(await screen.findByText("Could not read or write the file on this computer.")).toBeInTheDocument();
+  expect(key).toHaveValue("-----BEGIN KEY-----");
 });
 
 test("switching_back_to_own_credentials_keeps_the_key_setup", async () => {

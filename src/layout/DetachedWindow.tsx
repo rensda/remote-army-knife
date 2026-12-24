@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, installActivityTracking } from "../api";
 import ConflictDialog from "../components/ConflictDialog";
 import { isAppShortcut } from "../lib/appMenu";
+import { addressText } from "../lib/dialogText";
 import { PaneActive } from "../lib/paneActive";
 import { isMac } from "../lib/platform";
 import { tabCommands } from "../stores/tabCommands";
@@ -22,7 +23,7 @@ import { tabMenuItems } from "./tabMenu";
 /**
  * A window of its own for one tab ("Open in new window"), e.g. on a second monitor. It
  * connects by itself; the vault and the connections live in the core, shared with the main
- * window. While the vault is locked the window is covered; unlocking happens in the main
+ * window. While the vault is locked the window shows only a note; unlocking happens in the main
  * window. Background refreshes and save problems are shown here as well. Closing the last tab
  * closes the window.
  */
@@ -70,7 +71,7 @@ export default function DetachedWindow() {
           title: spec.title,
           state: "placeholder",
           target: spec.target ?? undefined,
-          info: { target: spec.target ? `${spec.target.host}:${spec.target.port}` : undefined },
+          info: { target: spec.target ? addressText(spec.target) : undefined },
         });
         setOpened(true);
       })
@@ -101,6 +102,10 @@ export default function DetachedWindow() {
   }, [opened, tabs.tabs.length]);
 
   const locked = !status.unlocked;
+  // As in the main window: the menu could still end the session or start a recording.
+  useEffect(() => {
+    if (locked) setMenu(null);
+  }, [locked]);
   const active = tabs.tabs.find((x) => x.id === tabs.activeId);
 
   const openTabMenu = (tab: Tab, x: number, y: number) =>
@@ -132,21 +137,23 @@ export default function DetachedWindow() {
     });
 
   return (
-    <div className="main-window detached-window">
+    <div className={`main-window detached-window${locked ? " locked" : ""}`}>
       {isMac() && <MacDragStrip />}
       <main className="tab-area">
-        <TabBar onTabContextMenu={openTabMenu} />
-        <div className="tab-content" inert={locked || undefined}>
-          {tabs.tabs.map((tb) => {
-            const R = tb.kind === "ping" ? PingTab : tabRenderers[tb.protocol];
-            return (
-              <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
-                <PaneActive.Provider value={tb.id === tabs.activeId}>
-                  <R tab={tb} />
-                </PaneActive.Provider>
-              </div>
-            );
-          })}
+        <div className="detached-tabs" inert={locked || undefined}>
+          <TabBar onTabContextMenu={openTabMenu} />
+          <div className="tab-content">
+            {tabs.tabs.map((tb) => {
+              const R = tb.kind === "ping" ? PingTab : tabRenderers[tb.protocol];
+              return (
+                <div key={tb.id} role="tabpanel" className="tab-pane" hidden={tb.id !== tabs.activeId}>
+                  <PaneActive.Provider value={!locked && tb.id === tabs.activeId}>
+                    <R tab={tb} />
+                  </PaneActive.Provider>
+                </div>
+              );
+            })}
+          </div>
         </div>
         {locked && (
           <div className="detached-locked" role="status">

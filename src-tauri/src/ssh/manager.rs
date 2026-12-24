@@ -22,14 +22,22 @@ impl Closeable for SshConnection {
 }
 
 enum Entry<C> {
-    Connecting { generation: u64, task: JoinHandle<()> },
-    Connected { generation: u64, conn: C },
+    Connecting { id: ConnId, task: JoinHandle<()> },
+    Connected { id: ConnId, conn: C },
+}
+
+/// What tells one connection of a tab from the next, and whose tab it is.
+#[derive(Clone, PartialEq)]
+struct ConnId {
+    generation: u64,
+    /// Label of the window the connect command came from.
+    window: String,
 }
 
 impl<C: Closeable> Entry<C> {
-    fn generation(&self) -> u64 {
+    fn id(&self) -> &ConnId {
         match self {
-            Entry::Connecting { generation, .. } | Entry::Connected { generation, .. } => *generation,
+            Entry::Connecting { id, .. } | Entry::Connected { id, .. } => id,
         }
     }
     fn shut_down(self) {
@@ -43,6 +51,20 @@ impl<C: Closeable> Entry<C> {
 struct Inner<C> {
     next_generation: u64,
     tabs: HashMap<String, Entry<C>>,
+    /// The tabs whose connect command has not started the connection yet
+    /// ([`ConnManager::reserve`]).
+    reserved: HashMap<String, ConnId>,
+}
+
+impl<C> Inner<C> {
+    /// Take the reservation of `tab` out, if it is still `id`.
+    fn take_reserved(&mut self, tab: &str, id: &ConnId) -> bool {
+        let ours = self.reserved.get(tab) == Some(id);
+        if ours {
+            self.reserved.remove(tab);
+        }
+        ours
+    }
 }
 
 pub struct ConnManager<C> {
@@ -59,9 +81,26 @@ impl<C> Clone for ConnManager<C> {
 /// Terminal connections.
 pub type SshManager = ConnManager<SshConnection>;
 
+/// The right to start the next connection of a tab. Dropped without a start (the connect command
+/// failed), it leaves everything as it was.
+pub struct Reservation<C: Closeable> {
+    conns: ConnManager<C>,
+    tab: String,
+    id: ConnId,
+}
+
+impl<C: Closeable> Drop for Reservation<C> {
+    fn drop(&mut self) {
+        self.conns.lock().take_reserved(&self.tab, &self.id);
+    }
+}
+
 impl<C: Closeable> ConnManager<C> {
     pub fn new(prompts: Prompts) -> Self {
-        ConnManager { inner: Arc::new(Mutex::new(Inner { next_generation: 0, tabs: HashMap::new() })), prompts }
+        ConnManager {
+            inner: Arc::new(Mutex::new(Inner { next_generation: 0, tabs: HashMap::new(), reserved: HashMap::new() })),
+            prompts,
+        }
     }
 
     pub fn prompts(&self) -> &Prompts {
@@ -72,56 +111,18 @@ impl<C: Closeable> ConnManager<C> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Run `connect` for `tab` (replacing any previous connection of that tab). On
-    /// success the connection is kept; on failure `on_error` is called.
-    pub fn start<F, Er, E>(&self, tab: String, connect: F, on_error: E)
-    where
-        F: Future<Output = Result<C, Er>> + Send + 'static,
-        Er: Send + 'static,
-        E: FnOnce(Er) + Send + 'static,
-    {
-        self.start_with_hook(tab, connect, on_error, |_| {});
-    }
-
-    /// Like [`ConnManager::start`]; `on_connected` runs right after the connection was
-    /// stored, while the manager is still locked, so nothing (e.g. `each`) can slip in
-    /// between storing and the hook.
-    pub fn start_with_hook<F, Er, E, H>(&self, tab: String, connect: F, on_error: E, on_connected: H)
-    where
-        F: Future<Output = Result<C, Er>> + Send + 'static,
-        Er: Send + 'static,
-        E: FnOnce(Er) + Send + 'static,
-        H: FnOnce(&C) + Send + 'static,
-    {
-        self.close(&tab);
+    /// To be called first in a connect command (`window`: the label of the window it came from):
+    /// it can wait long for the service lock (a save to a slow share), and a tab closed meanwhile
+    /// has no entry yet that [`Self::close`] could remove. It removes the reservation, and
+    /// nothing starts then. An entry the tab has stays until the start: a reconnect takes its
+    /// password from there.
+    #[must_use]
+    pub fn reserve(&self, window: &str, tab: &str) -> Reservation<C> {
         let mut g = self.lock();
         g.next_generation += 1;
-        let generation = g.next_generation;
-        let me = self.clone();
-        let key = tab.clone();
-        // Spawned while holding the lock: the task's first lock waits until the entry exists.
-        let task = tokio::spawn(async move {
-            let result = connect.await;
-            let mut g = me.lock();
-            let ours = g.tabs.get(&key).is_some_and(|e| e.generation() == generation);
-            match result {
-                Ok(conn) if ours => {
-                    g.tabs.insert(key.clone(), Entry::Connected { generation, conn });
-                    if let Some(Entry::Connected { conn, .. }) = g.tabs.get(&key) {
-                        on_connected(conn);
-                    }
-                }
-                Ok(conn) => conn.close(),
-                Err(e) => {
-                    if ours {
-                        g.tabs.remove(&key);
-                    }
-                    drop(g);
-                    on_error(e);
-                }
-            }
-        });
-        g.tabs.insert(tab, Entry::Connecting { generation, task });
+        let id = ConnId { generation: g.next_generation, window: window.to_string() };
+        g.reserved.insert(tab.to_string(), id.clone());
+        Reservation { conns: self.clone(), tab: tab.to_string(), id }
     }
 
     /// Run `f` on the tab's connection, if it is connected.
@@ -132,17 +133,35 @@ impl<C: Closeable> ConnManager<C> {
         }
     }
 
-    /// Close the tab's connection (or abort connecting) and cancel its open questions.
+    /// Close the tab's connection (or abort connecting, also a connect command that has not come
+    /// to the start) and cancel its open questions.
     pub fn close(&self, tab: &str) {
         self.prompts.cancel_tab(tab);
-        let entry = self.lock().tabs.remove(tab);
+        let entry = {
+            let mut g = self.lock();
+            g.reserved.remove(tab);
+            g.tabs.remove(tab)
+        };
         if let Some(e) = entry {
             e.shut_down();
         }
     }
 
     pub fn close_all(&self) {
-        let tabs: Vec<String> = self.lock().tabs.keys().cloned().collect();
+        self.close_where(|_| true);
+    }
+
+    /// The window `label` is gone (closed without its tabs unmounting): close all its tabs.
+    pub fn close_window(&self, label: &str) {
+        self.close_where(|id| id.window == label);
+    }
+
+    fn close_where(&self, which: impl Fn(&ConnId) -> bool) {
+        let tabs: Vec<String> = {
+            let g = self.lock();
+            let all = g.tabs.iter().map(|(t, e)| (t, e.id())).chain(&g.reserved);
+            all.filter(|(_, id)| which(id)).map(|(t, _)| t.clone()).collect()
+        };
         for t in tabs {
             self.close(&t);
         }
@@ -159,6 +178,80 @@ impl<C: Closeable> ConnManager<C> {
 
     pub fn active(&self) -> usize {
         self.lock().tabs.len()
+    }
+}
+
+impl<C: Closeable> Reservation<C> {
+    /// Run `connect` for the tab (replacing any previous connection of that tab). On success
+    /// the connection is kept; on failure `on_error` is called. Nothing at all happens if the
+    /// tab or its window was closed since [`ConnManager::reserve`], or the tab connects again.
+    pub fn start<F, Er, E>(self, connect: F, on_error: E)
+    where
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
+    {
+        self.start_with_hook(connect, on_error, |_| {});
+    }
+
+    /// Like [`Self::start`]; `on_connected` runs right after the connection was stored, while
+    /// the manager is still locked, so nothing (e.g. `each`) can slip in between storing and
+    /// the hook.
+    pub fn start_with_hook<F, Er, E, H>(self, connect: F, on_error: E, on_connected: H)
+    where
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
+        H: FnOnce(&C) + Send + 'static,
+    {
+        let id = self.id.clone();
+        // One lock from here to the new entry: a close comes before or after, never in between.
+        let mut g = self.conns.lock();
+        if !g.take_reserved(&self.tab, &id) {
+            return;
+        }
+        self.conns.prompts.cancel_tab(&self.tab);
+        if let Some(old) = g.tabs.remove(&self.tab) {
+            old.shut_down();
+        }
+        let me = self.conns.clone();
+        let (key, mine) = (self.tab.clone(), id.clone());
+        // Spawned while holding the lock: the task's first lock waits until the entry exists.
+        let task = tokio::spawn(async move {
+            let result = connect.await;
+            let mut g = me.lock();
+            let ours = g.tabs.get(&key).is_some_and(|e| *e.id() == mine);
+            match result {
+                Ok(conn) if ours => {
+                    g.tabs.insert(key.clone(), Entry::Connected { id: mine, conn });
+                    if let Some(Entry::Connected { conn, .. }) = g.tabs.get(&key) {
+                        on_connected(conn);
+                    }
+                }
+                Ok(conn) => conn.close(),
+                Err(e) => {
+                    if ours {
+                        g.tabs.remove(&key);
+                    }
+                    drop(g);
+                    on_error(e);
+                }
+            }
+        });
+        g.tabs.insert(self.tab.clone(), Entry::Connecting { id, task });
+    }
+}
+
+/// For tests: a connect command of the main window that has nothing to wait for.
+#[cfg(test)]
+impl<C: Closeable> ConnManager<C> {
+    pub fn start<F, Er, E>(&self, tab: String, connect: F, on_error: E)
+    where
+        F: Future<Output = Result<C, Er>> + Send + 'static,
+        Er: Send + 'static,
+        E: FnOnce(Er) + Send + 'static,
+    {
+        self.reserve("main", &tab).start(connect, on_error);
     }
 }
 
@@ -248,6 +341,66 @@ mod tests {
         assert_eq!(m.with("t1", |_| 1), Some(1));
         m.close("t1");
         assert_eq!(m.with("t1", |_| 1), None);
+        m.close_all();
+    }
+
+    #[tokio::test]
+    async fn nothing_starts_for_a_tab_closed_while_its_connect_command_waited() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        for close in [|m: &ConnManager<Dummy>| m.close("t1"), |m: &ConnManager<Dummy>| m.close_all()] {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let place = m.reserve("main", "t1");
+            close(&m);
+            let connect = async move {
+                let _ = tx.send(());
+                Ok::<_, SshError>(Dummy)
+            };
+            place.start(connect, |_| {});
+            assert_eq!(m.active(), 0);
+            assert!(rx.await.is_err(), "the connect ran");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_window_closes_its_tabs_and_no_others() {
+        let prompts = Prompts::default();
+        let m: ConnManager<Dummy> = ConnManager::new(prompts.clone());
+        for (window, tab) in [("tab-1", "a"), ("tab-1", "b"), ("tab-2", "c")] {
+            m.reserve(window, tab).start(async { Ok::<_, SshError>(Dummy) }, |_| {});
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Still connecting, and in a connect command that waits.
+        m.reserve("tab-1", "d").start(std::future::pending(), |_: SshError| {});
+        let place = m.reserve("tab-1", "e");
+        let (id, _answer) = prompts.ask("d");
+        m.close_window("tab-1");
+        place.start(std::future::pending(), |_: SshError| {});
+        assert_eq!(m.active(), 1);
+        assert_eq!(m.with("c", |_| 1), Some(1));
+        assert!(!prompts.answer(id, PromptAnswer::Cancelled), "question still open");
+    }
+
+    #[tokio::test]
+    async fn a_connect_command_that_fails_leaves_the_tab_as_it_was() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        m.start("t1".into(), async { Ok::<_, SshError>(Dummy) }, |_| {});
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let place = m.reserve("main", "t1");
+        assert_eq!(m.with("t1", |_| 1), Some(1), "a reconnect takes its password from the old entry");
+        drop(place);
+        assert_eq!(m.with("t1", |_| 1), Some(1));
+        assert!(m.lock().reserved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_last_connect_command_of_a_tab_wins() {
+        let m: ConnManager<Dummy> = ConnManager::new(Prompts::default());
+        let (first, second, third) = (m.reserve("main", "t1"), m.reserve("main", "t1"), m.reserve("main", "t1"));
+        drop(first);
+        second.start(async { Ok::<_, SshError>(Dummy) }, |_| {});
+        assert_eq!(m.active(), 0);
+        third.start(std::future::pending(), |_: SshError| {});
+        assert_eq!(m.active(), 1);
         m.close_all();
     }
 }

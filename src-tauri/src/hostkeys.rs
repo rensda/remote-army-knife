@@ -20,11 +20,39 @@ pub enum HostKeyStatus {
     },
 }
 
-/// Lowercase, trimmed, IPv6 without brackets — one spelling per host.
+/// The host RAK connects to: as [`clean_name`](crate::text::clean_name) leaves it, without the
+/// brackets an IPv6 address may stand in. They are no part of any other name either. The numbers of an
+/// IPv4 address are decimal, as a person reads them: the system takes `010` for 8. One it reads the
+/// same way (`001`) keeps its zeros, for keys and confirmed targets are kept under that spelling.
+pub fn connect_host(host: &str) -> String {
+    let clean = crate::text::clean_name(host);
+    let mut h = clean.as_str();
+    // Until none is left: the same name again when it is taken through here twice.
+    while let Some(inner) = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        h = inner.trim();
+    }
+    let digits = h.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let another_in_octal = |n: &str| {
+        let decimal = n.trim_start_matches('0');
+        decimal.len() < n.len() && (decimal.len() > 1 || decimal > "7")
+    };
+    // A number alone can be the name of a PC.
+    if !digits || !h.trim_end_matches('.').contains('.') || !h.split('.').any(another_in_octal) {
+        return h.to_string();
+    }
+    let numbers = h.split('.').map(|n| match n.trim_start_matches('0') {
+        "" if !n.is_empty() => "0",
+        rest => rest,
+    });
+    numbers.collect::<Vec<_>>().join(".")
+}
+
+/// [`connect_host`] in lowercase: one spelling per host. Letter by letter, for a whole word would get
+/// the Greek final sigma, which makes another name. The Kelvin sign stays: its lowercase is the letter
+/// `k`, but RAK connects to the name as it is, and that is another one too.
 pub fn normalize_host(host: &str) -> String {
-    let h = host.trim();
-    let h = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
-    h.to_lowercase()
+    let lower = |part: &str| part.chars().flat_map(char::to_lowercase).collect::<String>();
+    connect_host(host).split('\u{212A}').map(lower).collect::<Vec<_>>().join("\u{212A}")
 }
 
 /// What a server of `protocol` proves its identity with; `None`: nothing RAK could check.
@@ -123,22 +151,30 @@ pub struct KnownCert {
     pub shared_by: Option<String>,
     /// The fingerprint this PC trusted at this target last.
     pub confirmed: Option<String>,
+    /// The fingerprint of the certificate a CA of the system last vouched for there on this PC.
+    pub by_ca: Option<String>,
 }
 
 impl KnownCert {
     /// Compare a presented certificate fingerprint. Unlike SSH, a change is not blocked; the
     /// caller asks the user (spec 7). As in [`check_confirmed`]: a certificate that is not the
     /// one this PC trusted is `Changed` with `changed_by` set also when the vault trusts it or
-    /// has no entry any more; exactly the one this PC trusted is fine without an entry.
+    /// has no entry any more; exactly the one this PC trusted is fine without an entry. Where a CA
+    /// vouched for the server before (`by_ca`), this is no first contact: another certificate that
+    /// only the vault trusts is `Changed` too. `by_ca` itself makes none trusted.
     pub fn status(&self, fingerprint: &str) -> CertStatus {
         let drifted = |mine: &String, by: Option<&String>| CertStatus::Changed {
             old_fingerprint: mine.clone(),
             changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
         };
+        // What this PC knows besides the vault's entry.
+        let own = self.confirmed.as_ref().or(self.by_ca.as_ref());
         match (&self.shared, &self.confirmed) {
             (Some(k), _) if k != fingerprint => CertStatus::Changed { old_fingerprint: k.clone(), changed_by: None },
-            (Some(_), Some(mine)) if mine != fingerprint => drifted(mine, self.shared_by.as_ref()),
-            (Some(_), _) => CertStatus::Trusted,
+            (Some(_), _) => match own.filter(|own| *own != fingerprint) {
+                Some(own) => drifted(own, self.shared_by.as_ref()),
+                None => CertStatus::Trusted,
+            },
             (None, Some(mine)) if mine == fingerprint => CertStatus::Trusted,
             (None, Some(mine)) => drifted(mine, None),
             (None, None) => CertStatus::Unknown,
@@ -150,7 +186,12 @@ impl KnownCert {
 pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<String>) -> KnownCert {
     let host = normalize_host(host);
     let entry = known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host);
-    KnownCert { shared: entry.map(|k| k.fingerprint_sha256.clone()), shared_by: entry.and_then(|k| k.modified_by.clone()), confirmed }
+    KnownCert {
+        shared: entry.map(|k| k.fingerprint_sha256.clone()),
+        shared_by: entry.and_then(|k| k.modified_by.clone()),
+        confirmed,
+        by_ca: None,
+    }
 }
 
 /// Compare a presented RDP certificate fingerprint with the one remembered for host:port.
@@ -203,8 +244,8 @@ pub async fn ask_trust(
 /// Text of the core's question before this PC trusts an SSH host key it has never seen at
 /// `host:port` (German, English). The answer goes to the vault, for the whole team.
 pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &str, other_algorithms_known: bool) -> String {
-    use crate::commands::{dialog_host, dialog_text, DIALOG_NAME_MAX};
-    let host = dialog_host(host);
+    use crate::commands::{dialog_text, dialog_url_host, DIALOG_NAME_MAX};
+    let host = dialog_url_host(host);
     let algorithm = dialog_text(algorithm, DIALOG_NAME_MAX);
     let fingerprint = dialog_text(fingerprint, DIALOG_FINGERPRINT_MAX);
     let (other_de, other_en) = match other_algorithms_known {
@@ -228,8 +269,8 @@ pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &
 /// that no trusted authority confirms and that it has never seen at `host:port` (German,
 /// English). `name_mismatch`: the certificate is issued for another name.
 pub fn first_cert_question(host: &str, port: u16, fingerprint: &str, name_mismatch: bool) -> String {
-    use crate::commands::{dialog_host, dialog_text};
-    let host = dialog_host(host);
+    use crate::commands::{dialog_text, dialog_url_host};
+    let host = dialog_url_host(host);
     let fingerprint = dialog_text(fingerprint, DIALOG_FINGERPRINT_MAX);
     let (name_de, name_en) = match name_mismatch {
         true => ("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.", "\nThe certificate is not issued for this host's name."),
@@ -361,6 +402,30 @@ mod tests {
     fn normalize() {
         assert_eq!(normalize_host(" Web01.Example "), "web01.example");
         assert_eq!(normalize_host("[fe80::1]"), "fe80::1");
+        assert_eq!(normalize_host("\u{200B}[Fe80\u{1}::1]\u{FEFF} "), "fe80::1", "hidden characters");
+        // Brackets are no part of any host, however many. Normalized twice it is the same name.
+        for host in ["[Web01]", "[[Web01]]", " [ [Web01\u{3000}]\u{200B}] "] {
+            assert_eq!(normalize_host(host), "web01", "{host:?}");
+            assert_eq!(connect_host(host), "Web01", "{host:?}");
+        }
+        assert_eq!((connect_host("[web01").as_str(), connect_host("[ ]").as_str()), ("[web01", ""));
+        // The numbers of an IPv4 address are decimal, as a person reads them.
+        for (host, read) in
+            [("192.168.1.010", "192.168.1.10"), ("[010.000.0.0005]", "10.0.0.5"), ("10.010.", "10.10."), ("10.0.0.08", "10.0.0.8")]
+        {
+            assert_eq!((connect_host(host).as_str(), normalize_host(host).as_str()), (read, read), "{host:?}");
+        }
+        // Any other name keeps its zeros, also a PC that is called by a number alone, and an address the
+        // system reads the same way.
+        for host in ["10.0.0.0", "192.168.001.100", "10.007.00.1", "0815", "0815.", "010.example", "web.010", "2001:0db8::0010", "."]
+        {
+            assert_eq!(connect_host(host), host);
+        }
+        // Unicode lowers the Kelvin sign to `k`: no other character passes for an ASCII one.
+        let not_ascii = |c: &char| !c.is_ascii() && !crate::text::hidden_char(*c) && !c.is_whitespace();
+        assert_eq!(('\u{80}'..=char::MAX).filter(not_ascii).find(|c| normalize_host(&c.to_string()).is_ascii()), None);
+        assert_eq!(normalize_host("B\u{DC}CHER\u{212A}K.example"), "b\u{FC}cher\u{212A}k.example");
+        assert_eq!(normalize_host("\u{39F}\u{3A3}-1.example"), "\u{3BF}\u{3C3}-1.example", "no final sigma");
     }
 
     #[test]
@@ -417,6 +482,26 @@ mod tests {
         assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
         assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
         assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
+    }
+
+    #[test]
+    fn a_cert_only_the_vault_trusts_is_changed_where_a_ca_vouched_for_another_one() {
+        let mut e = rdp("dc", 3389, "SHA256:BB");
+        e.modified_by = Some("kollege@pc2".into());
+        let after_ca = |known: &[KnownHost], confirmed: Option<&str>| KnownCert {
+            by_ca: Some("SHA256:CA".into()),
+            ..known_cert(known, "dc", 3389, confirmed.map(str::to_string))
+        };
+        let vault = [e];
+        assert_eq!(
+            after_ca(&vault, None).status("SHA256:BB"),
+            CertStatus::Changed { old_fingerprint: "SHA256:CA".into(), changed_by: Some("kollege@pc2".into()) }
+        );
+        assert_eq!(after_ca(&vault, Some("SHA256:BB")).status("SHA256:BB"), CertStatus::Trusted, "trusted here: asked once");
+        // The CA's certificate itself, once the check fails: as without the CA.
+        assert_eq!(after_ca(&[], None).status("SHA256:CA"), CertStatus::Unknown);
+        assert_eq!(after_ca(&[], None).status("SHA256:BB"), CertStatus::Unknown);
+        assert_eq!(after_ca(&[rdp("dc", 3389, "SHA256:CA")], None).status("SHA256:CA"), CertStatus::Trusted);
     }
 
     #[test]
@@ -586,6 +671,8 @@ mod tests {
         assert!(other.contains("anderen Typs") && other.contains("another type"), "{other}");
         // A look-alike name shows its ASCII form.
         assert!(first_key_question("bänk.example", 22, "ssh-ed25519", &fp, false).contains("xn--"));
+        let v6 = first_key_question("2001:db8::1", 22, "ssh-ed25519", &fp, false);
+        assert!(v6.contains("zu [2001:db8::1]:22.") && v6.contains("to [2001:db8::1]:22."), "{v6}");
     }
 
     #[test]
@@ -601,6 +688,8 @@ mod tests {
         assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
         let mismatch = first_cert_question("10.0.0.5", 3389, &fp, true);
         assert!(mismatch.contains("Namen dieses Hosts") && mismatch.contains("this host's name"), "{mismatch}");
+        let v6 = first_cert_question("2001:db8::1", 3389, &fp, false);
+        assert!(v6.contains("von [2001:db8::1]:3389 ist") && v6.contains("of [2001:db8::1]:3389 is"), "{v6}");
     }
 
     #[test]

@@ -183,19 +183,25 @@ pub async fn off_runtime<T: Send + 'static>(
     tokio::time::timeout(limit, run).await.ok().flatten()
 }
 
-/// The clipboard text for a paste.
-pub async fn read_text() -> Option<String> {
+/// The clipboard text for a paste, if `may_read` says so right before.
+pub async fn read_text(may_read: impl FnOnce() -> bool + Send + 'static) -> Option<String> {
     static TURN: Semaphore = Semaphore::const_new(1);
-    paste(&TURN, COMMAND_LIMIT, || SystemClipboard.get_text()).await
+    paste(&TURN, COMMAND_LIMIT, may_read, || SystemClipboard.get_text()).await
 }
 
 /// Unlike in [`off_runtime`], the turn ends when the command gives up and not with `read`. On
 /// Wayland a program that hangs can hold its reader for ever, and what the user copies in another
-/// program meanwhile must still be pasted.
-async fn paste(turn: &'static Semaphore, limit: Duration, read: impl FnOnce() -> Option<String> + Send + 'static) -> Option<String> {
+/// program meanwhile must still be pasted. `may_read` runs off the runtime too: on Linux and macOS
+/// a window has to ask the main thread for its focus.
+async fn paste(
+    turn: &'static Semaphore,
+    limit: Duration,
+    may_read: impl FnOnce() -> bool + Send + 'static,
+    read: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<String> {
     let run = async {
         let _turn = turn.acquire().await.ok()?;
-        tokio::task::spawn_blocking(read).await.ok().flatten()
+        tokio::task::spawn_blocking(|| if may_read() { read() } else { None }).await.ok().flatten()
     };
     tokio::time::timeout(limit, run).await.ok().flatten()
 }
@@ -330,8 +336,20 @@ mod tests {
             let _ = hang.recv();
             None
         };
-        assert_eq!(paste(&TURN, Duration::from_millis(20), hung).await, None);
-        assert_eq!(paste(&TURN, COMMAND_LIMIT, || Some("copied since".into())).await.as_deref(), Some("copied since"));
+        assert_eq!(paste(&TURN, Duration::from_millis(20), || true, hung).await, None);
+        assert_eq!(paste(&TURN, COMMAND_LIMIT, || true, || Some("copied since".into())).await.as_deref(), Some("copied since"));
+    }
+
+    #[tokio::test]
+    async fn a_paste_that_may_not_read_leaves_the_clipboard_alone() {
+        static TURN: Semaphore = Semaphore::const_new(1);
+        let (read, was_read) = channel();
+        let clipboard = move || {
+            read.send(()).unwrap();
+            Some("copied in another program".into())
+        };
+        assert_eq!(paste(&TURN, COMMAND_LIMIT, || false, clipboard).await, None);
+        assert!(was_read.try_recv().is_err());
     }
 }
 

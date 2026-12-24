@@ -8,7 +8,7 @@ use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode, Version,
 };
 
-use super::vfs::{Meta, VErr, Vfs};
+use super::vfs::{Meta, Modes, VErr, Vfs};
 
 pub type SharedVfs = Arc<Mutex<Vfs>>;
 
@@ -38,6 +38,29 @@ impl SftpHandler {
     fn vfs(&self) -> std::sync::MutexGuard<'_, Vfs> {
         self.vfs.lock().unwrap()
     }
+
+    fn change(&self, path: &str, a: &FileAttributes) -> Result<(), StatusCode> {
+        let mut v = self.vfs();
+        if let Some(t) = a.mtime {
+            v.set_mtime(path, i64::from(t)).map_err(code)?;
+        }
+        if v.modes == Modes::Fixed && (a.permissions.is_some() || a.uid.is_some()) {
+            return Err(StatusCode::OpUnsupported);
+        }
+        if let Some(mode) = a.permissions {
+            v.chmod(path, mode & 0o7777).map_err(code)?;
+        }
+        if let (Some(uid), Some(gid), true) = (a.uid, a.gid, v.modes != Modes::KeepsOwner) {
+            v.chown(path, (uid, gid)).map_err(code)?;
+        }
+        Ok(())
+    }
+
+    fn attrs(&self, m: &Meta) -> FileAttributes {
+        let silent = self.vfs().modes == Modes::Silent;
+        let known = |n| (!silent).then_some(n);
+        FileAttributes { uid: known(m.uid), gid: known(m.gid), permissions: known(m.mode), ..attrs(m) }
+    }
 }
 
 fn code(e: VErr) -> StatusCode {
@@ -51,9 +74,9 @@ fn code(e: VErr) -> StatusCode {
 fn attrs(m: &Meta) -> FileAttributes {
     FileAttributes {
         size: Some(m.size),
-        uid: Some(1000),
+        uid: Some(m.uid),
         user: None,
-        gid: Some(1000),
+        gid: Some(m.gid),
         group: None,
         permissions: Some(m.mode),
         atime: Some(m.mtime as u32),
@@ -80,20 +103,12 @@ impl russh_sftp::server::Handler for SftpHandler {
         Ok(Version::new())
     }
 
-    async fn open(
-        &mut self,
-        id: u32,
-        filename: SftpString,
-        pflags: OpenFlags,
-        _attrs: FileAttributes,
-    ) -> Result<Handle, Self::Error> {
+    async fn open(&mut self, id: u32, filename: SftpString, pflags: OpenFlags, attrs: FileAttributes) -> Result<Handle, Self::Error> {
         {
             let mut v = self.vfs();
             if pflags.contains(OpenFlags::CREATE) {
-                if pflags.contains(OpenFlags::EXCLUDE) && v.exists(&filename) {
-                    return Err(StatusCode::Failure);
-                }
-                v.create(&filename, pflags.contains(OpenFlags::TRUNCATE)).map_err(code)?;
+                let mode = attrs.permissions.filter(|_| v.modes != Modes::Fixed).unwrap_or(0o666);
+                v.create(&filename, pflags.contains(OpenFlags::EXCLUDE), mode).map_err(code)?;
             } else {
                 v.read(&filename).map_err(code)?;
             }
@@ -125,31 +140,30 @@ impl russh_sftp::server::Handler for SftpHandler {
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
         let m = self.vfs().lstat(&path).map_err(code)?;
-        Ok(Attrs { id, attrs: attrs(&m) })
+        Ok(Attrs { id, attrs: self.attrs(&m) })
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
         let m = self.vfs().stat(&path).map_err(code)?;
-        Ok(Attrs { id, attrs: attrs(&m) })
+        Ok(Attrs { id, attrs: self.attrs(&m) })
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
         let Some(Open::File(path)) = self.handles.get(&key(&handle)) else { return Err(StatusCode::Failure) };
         let m = self.vfs().stat(path).map_err(code)?;
-        Ok(Attrs { id, attrs: attrs(&m) })
+        Ok(Attrs { id, attrs: self.attrs(&m) })
     }
 
     async fn setstat(&mut self, id: u32, path: SftpString, a: FileAttributes) -> Result<Status, Self::Error> {
-        if let Some(t) = a.mtime {
-            self.vfs().set_mtime(&path, i64::from(t)).map_err(code)?;
-        }
+        self.vfs().setstat_paths.push(path.clone());
+        self.change(&path, &a)?;
         Ok(ok(id))
     }
 
     async fn fsetstat(&mut self, id: u32, handle: SftpHandle, a: FileAttributes) -> Result<Status, Self::Error> {
         let Some(Open::File(path)) = self.handles.get(&key(&handle)) else { return Err(StatusCode::Failure) };
-        let path = path.clone();
-        self.setstat(id, path, a).await
+        self.change(path, &a)?;
+        Ok(ok(id))
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
@@ -177,7 +191,8 @@ impl russh_sftp::server::Handler for SftpHandler {
             return Err(StatusCode::Eof);
         }
         *sent = true;
-        let files = entries.iter().map(|(n, m)| File { filename: n.clone(), longname: n.clone(), attrs: attrs(m) }).collect();
+        let entries = std::mem::take(entries);
+        let files = entries.iter().map(|(n, m)| File { filename: n.clone(), longname: n.clone(), attrs: self.attrs(m) }).collect();
         Ok(Name { id, files })
     }
 

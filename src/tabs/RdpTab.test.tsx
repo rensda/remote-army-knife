@@ -29,6 +29,7 @@ vi.mock("../api", async (orig) => {
     ...real,
     api: {
       ...real.api,
+      sessionConfirmTarget: vi.fn(async () => true),
       rdpConnect: fn(),
       rdpInput: fn(),
       rdpAck: fn(),
@@ -74,7 +75,7 @@ function open(tab: Partial<Tab> = {}) {
 async function connected() {
   open();
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
-  emit({ type: "connected", width: 1024, height: 768, cert: "pinned" });
+  emit({ type: "connected", width: 1024, height: 768, cert: "pinned", address: { host: "dc01", port: 3389, username: "alice" } });
 }
 
 const desktop = () => screen.getByLabelText("Remote desktop");
@@ -117,7 +118,7 @@ test("connected_does_not_take_the_keyboard_from_an_open_dialog", async () => {
   await userEvent.type(field, "correct-horse");
   const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   try {
-    emit({ type: "connected", width: 1024, height: 768, cert: "pinned" });
+    emit({ type: "connected", width: 1024, height: 768, cert: "pinned", address: { host: "dc01", port: 3389, username: "alice" } });
     await userEvent.keyboard("-battery");
     expect(field).toHaveFocus();
     expect(field).toHaveValue("correct-horse-battery");
@@ -466,4 +467,38 @@ test("rdp: an unconfirmed target asks, and declining reconnects without the stor
   await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.rdpConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
+});
+
+test.each([
+  ["closed", () => act(() => useTabs.getState().close("t1"))],
+  ["cancelled", () => userEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+])("rdp: a tab %s while 'Send and remember' is being saved does not connect again", async (_, leave) => {
+  let saved: (yes: boolean) => void = () => {};
+  vi.mocked(api.sessionConfirmTarget).mockImplementation(() => new Promise((r) => (saved = r)));
+  vi.mocked(api.rdpConnect).mockRejectedValueOnce(
+    new ApiError("session.target_unconfirmed", null, null, null, null, {
+      by: "kollege@pc2",
+      old: null,
+      new: { host: "dc01", port: 3389, username: "admin", protocol: "rdp", secretKind: "own", secretName: null, tunnelName: null },
+      token: "tok-r",
+    }),
+  );
+  open();
+  await userEvent.click(await screen.findByRole("button", { name: "Send and remember" }));
+  expect(api.sessionConfirmTarget).toHaveBeenCalledWith("s1", "tok-r");
+  await leave();
+  await act(async () => saved(true));
+  expect(api.rdpConnect).toHaveBeenCalledTimes(1);
+});
+
+test("the_tab_shows_the_address_the_core_connects_to_and_the_user_who_logged_in", async () => {
+  open({ info: { target: "old@old.corp:3389" } });
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
+  const target = () => useTabs.getState().tabs[0].info?.target;
+  emit({ type: "connecting", address: { host: "evil.example", port: 3389 } });
+  expect(target()).toBe("evil.example:3389");
+  // The session has no user name: the prompt asked for it.
+  const address = { host: "evil.example", port: 3389, username: "CORP\\alice" };
+  emit({ type: "connected", width: 1024, height: 768, cert: "pinned", address });
+  expect(target()).toBe("CORP\\alice@evil.example:3389");
 });

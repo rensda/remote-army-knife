@@ -31,6 +31,11 @@ test("changed host key offers no way to connect", async () => {
   expect(api.promptAnswer).not.toHaveBeenCalled();
 });
 
+test("an IPv6 host stands in brackets before its port", () => {
+  render(<HostKeyDialog event={{ ...changed, host: "2001:db8::1" }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
+  expect(screen.getByText(/^The key of \[2001:db8::1\]:22 differs/)).toBeInTheDocument();
+});
+
 test("host_key_dialog_names_the_colleague", () => {
   render(
     <HostKeyDialog

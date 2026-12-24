@@ -211,6 +211,7 @@ async fn no_secret_reaches_the_disk() {
         host: "127.0.0.1".into(),
         port: server.port,
         user: Some(USER.into()),
+        window: "main".into(),
     };
     logs.start("t1", &target, &log_dir, svc.session_log_secrets(&id).unwrap(), at, "test").unwrap();
     let ui = Arc::new(Ui::default());

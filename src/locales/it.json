@@ -38,7 +38,8 @@
     "session": {
       "not_found": "La sessione non esiste più.",
       "changed_elsewhere": "Nel frattempo la sessione è stata modificata altrove.",
-      "target_unconfirmed": "Non connesso: la destinazione di questa sessione non è stata confermata su questo PC."
+      "target_unconfirmed": "Non connesso: la destinazione di questa sessione non è stata confermata su questo PC.",
+      "insecure_unconfirmed": "Non connesso: la connessione non cifrata a questo indirizzo non è stata confermata."
     },
     "folder": {
       "not_found": "La cartella non esiste più."
@@ -56,6 +57,7 @@
     "ssh": {
       "host_key_changed": "La chiave del server è cambiata. Connessione bloccata.",
       "host_key_rejected": "La chiave del server non è stata accettata.",
+      "key_too_costly": "La chiave privata non è stata usata: aprirla richiederebbe molto più tempo di calcolo o memoria del solito, oppure la chiave è danneggiata. Salva di nuovo la chiave con le impostazioni abituali e inseriscila di nuovo nella sessione.",
       "auth_failed": "Accesso non riuscito.",
       "no_auth_methods": "Il server non offre alcun metodo di accesso supportato.",
       "cancelled": "Accesso annullato.",
@@ -76,7 +78,8 @@
       "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
       "too_deep": "Le cartelle sono annidate troppo in profondità (oltre 100 livelli).",
       "too_many": "La cartella ha troppe voci da mostrare (oltre 100.000), oppure il server non termina l’elenco.",
-      "tree_too_large": "Troppi file e sottocartelle per una sola operazione (oltre 1.000.000), oppure i loro percorsi sono nel complesso troppo lunghi. Elabora le cartelle o le loro sottocartelle una alla volta."
+      "tree_too_large": "Troppi file e sottocartelle per una sola operazione (oltre 1.000.000), oppure i loro percorsi sono nel complesso troppo lunghi. Elabora le cartelle o le loro sottocartelle una alla volta.",
+      "copy_control": "Non è stato copiato nulla: un percorso contiene un’interruzione di riga o un altro carattere di controllo."
     },
     "telnet": {
       "unreachable": "Il server non è raggiungibile.",
@@ -503,7 +506,8 @@
     "paste_title": "Incollare più righe?",
     "paste_text": "Stai per incollare {{count}} righe. Ogni riga può essere eseguita come comando.",
     "paste_more": "… e altre {{count}} righe",
-    "paste": "Incolla"
+    "paste": "Incolla",
+    "paste_inactive": "Non è stato incollato nulla: RAK legge gli appunti solo quando la sua finestra è attiva. Fai clic nel terminale e incolla di nuovo."
   },
   "hostkey": {
     "title_changed": "Attenzione: la chiave del server è cambiata",
@@ -520,6 +524,7 @@
     "title_passphrase": "Passphrase della chiave",
     "title_interactive": "Accesso",
     "from_server": "I testi seguenti provengono dal server, non da RAK. Non inserire mai qui la password principale.",
+    "address": "Connessione a {{address}}",
     "attempt": "Tentativo {{n}} di 3",
     "save": "Salva la password nella cassaforte",
     "save_shared": "Salva in «{{name}}»: vale per tutte le {{count}} sessioni che la usano"
@@ -557,7 +562,7 @@
     "loading": "Caricamento…",
     "new_folder_title": "Nuova cartella",
     "rename_title": "Rinomina",
-    "delete_confirm": "Eliminare {{count}} elemento/i sul server? Le cartelle vengono eliminate con tutto il loro contenuto. L’operazione non può essere annullata.",
+    "delete_confirm": "Eliminare {{count}} elemento/i in «{{folder}}» sul server ({{names}})? Le cartelle vengono eliminate con tutto il loro contenuto. L’operazione non può essere annullata.",
     "scp_mode": "Modalità SCP: il server non offre SFTP. Le date di modifica non vengono mostrate.",
     "open_files": "Apri trasferimento file (SFTP)",
     "drop_here": "Rilascia qui i file per caricarli in {{folder}}",

@@ -62,8 +62,10 @@ pub async fn copy_secret(state: State<'_, AppState>, id: String, field: SecretFi
 
 /// Text for pasting into a terminal. Read here and not with `navigator.clipboard.readText()`:
 /// WKWebView (macOS) answers that with a "Paste" bubble the user must click on every paste.
-/// Empty when the clipboard holds no text, or when the program that owns it hangs.
+/// Empty when the clipboard holds no text, when the program that owns it hangs, or when this
+/// window may not have it now ([`AppState::may_paste`]).
 #[tauri::command]
-pub async fn clipboard_read_text() -> String {
-    crate::desktop::clipboard::read_text().await.unwrap_or_default()
+pub async fn clipboard_read_text(app: AppHandle, window: tauri::Window) -> String {
+    let may_read = move || app.state::<AppState>().may_paste(|| crate::platform::window_focused(&window));
+    crate::desktop::clipboard::read_text(may_read).await.unwrap_or_default()
 }

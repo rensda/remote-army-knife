@@ -2,6 +2,7 @@
 //! questions wait for `prompt_answer`.
 
 use async_trait::async_trait;
+use rm_vault::TrustKind;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager};
@@ -11,6 +12,7 @@ use super::client::{
     ConnectionInfo, CredentialKind, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
 };
 use crate::commands::{save_in_background, AppState};
+use crate::dto::AddressDto;
 use crate::hostkeys::{ask_trust_in_core, first_key_question};
 use crate::prompts::{PromptAnswer, Prompts, PROMPT_TIMEOUT};
 
@@ -25,7 +27,10 @@ pub struct PromptDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SshEvent {
-    Connecting,
+    /// The first event of every attempt: `address` is where this one goes.
+    Connecting {
+        address: AddressDto,
+    },
     HostKeyChanged {
         host: String,
         port: u16,
@@ -43,6 +48,8 @@ pub enum SshEvent {
         prompts: Vec<PromptDto>,
         attempt: u8,
         can_save: bool,
+        /// Where the answer goes: not the tab's own address for the tunnel of a VNC tab.
+        address: AddressDto,
     },
     Connected {
         legacy: bool,
@@ -66,9 +73,9 @@ pub struct TauriSshUi {
     /// Label of the window the connect came from: the host-key question attaches to it.
     pub window: String,
     pub session_id: Option<String>,
-    /// Host and port this connection goes to (a password typed for it is saved only to a
-    /// session still pointing there).
-    pub target: (String, u16),
+    /// Where this connection goes (a password typed for it is saved only to a session still
+    /// pointing there).
+    pub address: AddressDto,
     pub prompts: Prompts,
     pub events: Channel<SshEvent>,
     /// Terminal output; `None` for file tabs.
@@ -169,6 +176,7 @@ impl SshUi for TauriSshUi {
                 prompts,
                 attempt: r.attempt,
                 can_save: r.can_save,
+                address: self.address.clone(),
             })
             .await;
         match a {
@@ -206,7 +214,7 @@ impl SshUi for TauriSshUi {
 
     fn password_to_save(&self, password: Zeroizing<String>) {
         if let Some(id) = &self.session_id {
-            let (host, port) = (&self.target.0, self.target.1);
+            let (host, port) = (&self.address.host, self.address.port);
             save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, None, &password));
         }
     }
@@ -214,8 +222,36 @@ impl SshUi for TauriSshUi {
     fn host_key_accepted(&self, host: &str, port: u16, fingerprint: &str) {
         // M5: the key this PC trusts at the session's target (only the local settings change).
         if let Some(id) = &self.session_id {
-            let _ = self.app.state::<AppState>().svc().session_key_seen(id, host, port, fingerprint);
+            let _ = self.app.state::<AppState>().svc().session_key_seen(id, TrustKind::SshHostKey, host, port, fingerprint);
         }
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[test]
+    fn events_tell_the_address_of_the_connection() {
+        let address = AddressDto::new("web01", 22, Some("admin"));
+        let web01 = serde_json::json!({ "host": "web01", "port": 22, "username": "admin" });
+        let j = serde_json::to_value(SshEvent::Connecting { address: address.clone() }).unwrap();
+        assert_eq!(j, serde_json::json!({ "type": "connecting", "address": web01 }));
+        let j = serde_json::to_value(SshEvent::Credentials {
+            prompt_id: 1,
+            kind: "password",
+            name: None,
+            instructions: None,
+            prompts: Vec::new(),
+            attempt: 1,
+            can_save: false,
+            address,
+        })
+        .unwrap();
+        assert_eq!(j["address"], web01);
+        // Telnet logs nobody in, a serial port has no network port.
+        let j = serde_json::to_value(SshEvent::Connecting { address: AddressDto::new("COM3", 0, None) }).unwrap();
+        assert_eq!(j["address"], serde_json::json!({ "host": "COM3", "port": 0 }));
     }
 }
 

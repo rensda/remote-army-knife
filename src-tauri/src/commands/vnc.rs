@@ -41,9 +41,25 @@ where
     Ok((conn, login))
 }
 
+/// Parameters of a stored session for a connect of its tab: like [`telnet_stored`], but through a
+/// tunnel nothing is unencrypted and nothing to confirm.
+fn vnc_stored(
+    svc: &VaultService,
+    id: &str,
+    without_stored_secret: bool,
+    acknowledged: Option<&AddressDto>,
+) -> Res<crate::vnc::VncParams> {
+    let params = svc.vnc_params(id, without_stored_secret)?;
+    if params.tunnel.is_none() {
+        svc.check_insecure_ack(id, acknowledged)?;
+    }
+    Ok(params)
+}
+
 /// Open (or re-open) the VNC connection of a tab, directly or through the session's SSH
 /// tunnel. Questions of the tunnel's SSH login arrive on `tunnel_events` as `SshEvent`s. The
 /// tunnel's session is checked as well (M5); `without_stored_secret` as in [`ssh_connect`], for both.
+/// `acknowledged` as in [`telnet_connect`], for a connection without a tunnel.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn vnc_connect(
@@ -57,12 +73,14 @@ pub fn vnc_connect(
     events: Channel<VncEvent>,
     tunnel_events: Channel<SshEvent>,
     without_stored_secret: Option<bool>,
+    acknowledged: Option<AddressDto>,
 ) -> Res<()> {
+    let place = state.reserve(&state.vnc, window.label(), &tab_id);
     let without_stored_secret = without_stored_secret.unwrap_or(false);
     let mut params = {
         let svc = state.svc();
         match (&session_id, quick) {
-            (Some(id), _) => svc.vnc_params(id, without_stored_secret)?,
+            (Some(id), _) => vnc_stored(&svc, id, without_stored_secret, acknowledged.as_ref())?,
             (None, Some(q)) => svc.quick_vnc_params(&q.host, q.port)?,
             (None, None) => return Err(CommandError::invalid()),
         }
@@ -81,11 +99,13 @@ pub fn vnc_connect(
     let prompts = state.vnc.prompts().clone();
     let ui = Arc::new(TauriVncUi { tab: tab_id.clone(), prompts: prompts.clone(), events });
     let window = window.label().to_string();
-    ui.send(VncEvent::Connecting);
     let lock_app = app.clone();
-    state.vnc.start_with_hook(
-        tab_id.clone(),
+    place.start_with_hook(
         async move {
+            ui.send(VncEvent::Connecting {
+                address: AddressDto::new(&params.host, params.port, params.username.as_deref()),
+                tunnel: params.tunnel.as_ref().map(|t| AddressDto::new(&t.host, t.port, Some(&t.username))),
+            });
             let opened = match params.tunnel.clone() {
                 None => {
                     vnc_open(crate::vnc::client::tcp_factory(params.host.clone(), params.port), &params, ui.clone(), frames).await
@@ -93,10 +113,10 @@ pub fn vnc_connect(
                 Some(ssh) => {
                     let ssh_ui = Arc::new(TauriSshUi {
                         app: app.clone(),
-                        tab: tab_id.clone(),
+                        tab: tab_id,
                         window,
                         session_id: params.tunnel_session_id.clone(),
-                        target: (ssh.host.clone(), ssh.port),
+                        address: AddressDto::new(&ssh.host, ssh.port, Some(&ssh.username)),
                         prompts,
                         events: tunnel_events,
                         data: None,
@@ -117,8 +137,8 @@ pub fn vnc_connect(
                     let opened = vnc_open(factory, &params, ui.clone(), frames).await;
                     // Like an SSH tab: which key, and whether a colleague changed it in the vault.
                     if let Err(VncError::TunnelLogin(e @ SshError::HostKeyChanged { .. })) = &opened {
-                        let (host, port) = &tunnel_ui.target;
-                        tunnel_ui.report_error(host, *port, e);
+                        let at = &tunnel_ui.address;
+                        tunnel_ui.report_error(&at.host, at.port, e);
                     }
                     opened
                 }
@@ -227,5 +247,31 @@ mod open_tests {
             let _conn = vnc_open(factory, &params, ui, Channel::new(|_| Ok(()))).await.unwrap();
             assert_eq!([rx.recv().await.unwrap(), rx.recv().await.unwrap()], ["connected", "error"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+    use crate::commands::test_support::{session_input, state, unencrypted_session};
+    use rm_vault::Protocol;
+
+    #[test]
+    fn a_connect_without_a_tunnel_goes_only_where_the_warning_was_confirmed() {
+        let (dir, state) = state();
+        let (id, shown) = unencrypted_session(&dir, &state, Protocol::Vnc);
+        let connect = |id: &str, shown: Option<&AddressDto>| {
+            vnc_stored(&state.svc(), id, false, shown).map(|p| (p.host, p.port)).map_err(|e| e.code)
+        };
+        let refused = Err("session.insecure_unconfirmed".to_string());
+        assert_eq!(connect(&id, None), refused);
+        assert_eq!(connect(&id, Some(&AddressDto::new("host.example", 5901, None))), refused);
+        assert_eq!(connect(&id, Some(&shown)), Ok(("host.example".into(), 5900)));
+
+        let ssh = state.svc().session_save(session_input(Protocol::Ssh)).unwrap();
+        let mut tunnelled = session_input(Protocol::Vnc);
+        tunnelled.options.vnc_tunnel = Some(ssh);
+        let tunnelled = state.svc().session_save(tunnelled).unwrap();
+        assert_eq!(connect(&tunnelled, None), Ok(("host.example".into(), 5900)), "nothing to confirm through a tunnel");
     }
 }

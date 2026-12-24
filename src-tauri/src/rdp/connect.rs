@@ -105,6 +105,8 @@ pub trait RdpUi: Send + Sync {
     fn known_cert(&self, host: &str, port: u16) -> KnownCert;
     /// A TLS session with this pinned certificate (known or just confirmed) succeeded.
     fn cert_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
+    /// A TLS session succeeded with this certificate, which a CA of the system vouches for.
+    fn cert_from_ca(&self, _host: &str, _port: u16, _fingerprint: &str) {}
     /// The per-PC setting "Kerberos-Server" (`host` or `host:port`); `None` = DNS SRV.
     fn kerberos_kdc(&self) -> Option<String> {
         None
@@ -463,8 +465,10 @@ async fn attempt_inner(
         if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
             ui.trust_cert(&p.host, p.port, fp);
         }
-        if let Some(fp) = gate.accepted() {
-            ui.cert_accepted(&p.host, p.port, &fp);
+        match (gate.accepted(), &shown) {
+            (Some(fp), _) => ui.cert_accepted(&p.host, p.port, &fp),
+            (None, Some(fp)) => ui.cert_from_ca(&p.host, p.port, fp),
+            (None, None) => {}
         }
     }
     let Some(password) = password else {

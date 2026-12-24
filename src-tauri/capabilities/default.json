@@ -56,6 +56,7 @@
     "allow-tree",
     "allow-session-get",
     "allow-session-save",
+    "allow-key-file-load",
     "allow-session-delete",
     "allow-session-duplicate",
     "allow-session-move",

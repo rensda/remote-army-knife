@@ -43,6 +43,18 @@ pub fn ppk_key() -> String {
     include_str!("ppk_ed25519_enc.ppk").to_string()
 }
 
+/// A PKCS#8 key that asks for scrypt with N = 0: the decoder panics there.
+pub fn scrypt_zero_key() -> String {
+    use data_encoding::BASE64_MIME;
+    let pem = include_str!("pkcs8_scrypt_enc.pem");
+    let base64: String = pem.lines().filter(|l| !l.starts_with('-')).collect();
+    let mut der = BASE64_MIME.decode(base64.as_bytes()).unwrap();
+    // N = 2, r = 1, p = 1.
+    let at = der.windows(9).position(|w| w == [2, 1, 2, 2, 1, 1, 2, 1, 1]).unwrap();
+    der[at + 2] = 0;
+    format!("-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}-----END ENCRYPTED PRIVATE KEY-----\n", BASE64_MIME.encode(&der))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Methods {
     Password,
@@ -59,8 +71,14 @@ pub struct ServerOptions {
     pub sftp: bool,
     /// File system behind SFTP/SCP.
     pub vfs: Option<SharedVfs>,
-    /// The password the server accepts for USER.
+    /// The password the server accepts for USER (method `password`).
     pub password: &'static str,
+    /// What the server asks with keyboard-interactive, request by request: prompt, echo and the
+    /// answer it accepts.
+    pub interactive: Vec<Vec<(&'static str, bool, &'static str)>>,
+    /// The server hangs up at the next attempt after this many rejected ones. RAK's first request,
+    /// which only asks for the methods, counts.
+    pub max_auth_attempts: usize,
     /// How many bytes RAK may send on a channel before the server has read them.
     pub window: u32,
     /// The server starts another key exchange this long after the last one.
@@ -76,6 +94,8 @@ impl Default for ServerOptions {
             sftp: true,
             vfs: None,
             password: PASSWORD,
+            interactive: vec![vec![("Password: ", false, PASSWORD)]],
+            max_auth_attempts: 10,
             window: 2 << 20,
             rekey_after: std::time::Duration::from_secs(3600),
         }
@@ -85,6 +105,8 @@ impl Default for ServerOptions {
 #[derive(Default)]
 pub struct Shared {
     pub pty_size: Mutex<Option<(u32, u32)>>,
+    /// Keyboard-interactive prompts and what came for them.
+    pub answers: Mutex<Vec<(String, String)>>,
     /// Bytes received on the shell channel (any input).
     pub received: std::sync::atomic::AtomicUsize,
     /// Every client session, for `disconnect_all`.
@@ -119,6 +141,8 @@ struct Handler {
     opts: ServerOptions,
     allowed_keys: Arc<Vec<PublicKey>>,
     shared: Arc<Shared>,
+    /// The keyboard-interactive request that is open.
+    asking: usize,
     /// Echo queue: like a real sshd, output is sent by a separate writer that waits for
     /// the client's window instead of blocking the receive path.
     echo: Option<tokio::sync::mpsc::UnboundedSender<(ChannelId, Vec<u8>)>>,
@@ -136,6 +160,7 @@ impl russh::server::Server for Handler {
             opts: self.opts.clone(),
             allowed_keys: self.allowed_keys.clone(),
             shared: self.shared.clone(),
+            asking: 0,
             echo: None,
             channels: HashMap::new(),
             shells: HashSet::new(),
@@ -186,20 +211,26 @@ impl russh::server::Handler for Handler {
             return Ok(self.reject());
         }
         match response {
-            None => Ok(Auth::Partial {
-                name: Cow::Borrowed("login"),
-                instructions: Cow::Borrowed(""),
-                prompts: Cow::Owned(vec![(Cow::Borrowed("Password: "), false)]),
-            }),
-            Some(mut r) => {
-                let answer = r.next().map(|b| b.to_vec()).unwrap_or_default();
-                if user == USER && answer == self.opts.password.as_bytes() {
-                    Ok(Auth::Accept)
-                } else {
-                    Ok(self.reject())
+            None => self.asking = 0,
+            Some(r) => {
+                let asked = &self.opts.interactive[self.asking];
+                let answers: Vec<String> = r.map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+                let prompts = asked.iter().map(|p| p.0.to_string());
+                self.shared.answers.lock().unwrap().extend(prompts.zip(answers.iter().cloned()));
+                if user != USER || !answers.iter().eq(asked.iter().map(|p| p.2)) {
+                    return Ok(self.reject());
                 }
+                self.asking += 1;
             }
         }
+        Ok(match self.opts.interactive.get(self.asking) {
+            Some(prompts) => Auth::Partial {
+                name: Cow::Borrowed("login"),
+                instructions: Cow::Borrowed(""),
+                prompts: prompts.iter().map(|&(text, echo, _)| (Cow::Borrowed(text), echo)).collect(),
+            },
+            None => Auth::Accept,
+        })
     }
 
     async fn auth_publickey(&mut self, user: &str, key: russh::server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
@@ -435,6 +466,7 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         methods,
         auth_rejection_time: std::time::Duration::from_millis(10),
         auth_rejection_time_initial: Some(std::time::Duration::from_millis(0)),
+        max_auth_attempts: opts.max_auth_attempts,
         inactivity_timeout: Some(std::time::Duration::from_secs(60)),
         window_size: opts.window,
         limits: russh::Limits { rekey_time_limit: opts.rekey_after, ..Default::default() },
@@ -445,6 +477,7 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         opts,
         allowed_keys: Arc::new(allowed),
         shared: shared.clone(),
+        asking: 0,
         echo: None,
         channels: HashMap::new(),
         shells: HashSet::new(),

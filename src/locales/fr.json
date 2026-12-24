@@ -38,7 +38,8 @@
     "session": {
       "not_found": "La session n’existe plus.",
       "changed_elsewhere": "La session a été modifiée ailleurs entre-temps.",
-      "target_unconfirmed": "Non connecté : la cible de cette session n’a pas été confirmée sur ce PC."
+      "target_unconfirmed": "Non connecté : la cible de cette session n’a pas été confirmée sur ce PC.",
+      "insecure_unconfirmed": "Non connecté : la connexion non chiffrée à cette adresse n’a pas été confirmée."
     },
     "folder": {
       "not_found": "Le dossier n’existe plus."
@@ -56,6 +57,7 @@
     "ssh": {
       "host_key_changed": "La clé du serveur a changé. Connexion bloquée.",
       "host_key_rejected": "La clé du serveur n’a pas été acceptée.",
+      "key_too_costly": "La clé privée n’a pas été utilisée : l’ouvrir demanderait bien plus de temps de calcul ou de mémoire que d’habitude, ou bien elle est endommagée. Enregistrez à nouveau la clé avec les réglages habituels, puis ajoutez-la de nouveau à la session.",
       "auth_failed": "Échec de la connexion.",
       "no_auth_methods": "Le serveur ne propose aucune méthode de connexion prise en charge.",
       "cancelled": "Connexion annulée.",
@@ -76,7 +78,8 @@
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
       "too_deep": "Les dossiers sont imbriqués trop profondément (plus de 100 niveaux).",
       "too_many": "Le dossier contient trop d’éléments pour être affiché (plus de 100 000), ou le serveur ne termine pas la liste.",
-      "tree_too_large": "Trop de fichiers et de sous-dossiers pour une seule opération (plus de 1 000 000), ou leurs chemins sont trop longs au total. Traitez les dossiers ou leurs sous-dossiers un par un."
+      "tree_too_large": "Trop de fichiers et de sous-dossiers pour une seule opération (plus de 1 000 000), ou leurs chemins sont trop longs au total. Traitez les dossiers ou leurs sous-dossiers un par un.",
+      "copy_control": "Rien n’a été copié : un chemin contient un saut de ligne ou un autre caractère de contrôle."
     },
     "telnet": {
       "unreachable": "Le serveur est injoignable.",
@@ -503,7 +506,8 @@
     "paste_title": "Coller plusieurs lignes ?",
     "paste_text": "Vous allez coller {{count}} lignes. Chaque ligne peut s’exécuter comme une commande.",
     "paste_more": "… et {{count}} lignes de plus",
-    "paste": "Coller"
+    "paste": "Coller",
+    "paste_inactive": "Rien n’a été collé : RAK ne lit le presse-papiers que lorsque sa fenêtre est active. Cliquez dans le terminal et collez à nouveau."
   },
   "hostkey": {
     "title_changed": "Attention : la clé du serveur a changé",
@@ -520,6 +524,7 @@
     "title_passphrase": "Phrase secrète de la clé",
     "title_interactive": "Connexion",
     "from_server": "Les textes ci-dessous viennent du serveur, pas de RAK. Ne saisissez jamais votre mot de passe maître ici.",
+    "address": "Connexion à {{address}}",
     "attempt": "Tentative {{n}} sur 3",
     "save": "Enregistrer le mot de passe dans le coffre",
     "save_shared": "Enregistrer dans « {{name}} » – s'applique aux {{count}} sessions qui l'utilisent"
@@ -557,7 +562,7 @@
     "loading": "Chargement…",
     "new_folder_title": "Nouveau dossier",
     "rename_title": "Renommer",
-    "delete_confirm": "Supprimer {{count}} élément(s) sur le serveur ? Les dossiers sont supprimés avec tout leur contenu. Cette action est irréversible.",
+    "delete_confirm": "Supprimer {{count}} élément(s) dans « {{folder}} » sur le serveur ({{names}}) ? Les dossiers sont supprimés avec tout leur contenu. Cette action est irréversible.",
     "scp_mode": "Mode SCP : le serveur ne propose pas SFTP. Les dates de modification ne sont pas affichées.",
     "open_files": "Ouvrir le transfert de fichiers (SFTP)",
     "drop_here": "Déposez des fichiers ici pour les envoyer vers {{folder}}",

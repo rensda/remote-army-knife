@@ -23,6 +23,7 @@ import SessionEditor from "../dialogs/SessionEditor";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { errorKey } from "../i18n";
 import { biometricName } from "../lib/biometric";
+import { addressText } from "../lib/dialogText";
 import type { QuickTarget } from "../lib/quickConnect";
 import { pickExistingVault, pickNewVaultLocation, pickSessionsImport, vaultName } from "../lib/vaultFiles";
 import { useTabs } from "../stores/tabs";
@@ -183,6 +184,13 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
   const session = (id: string) => tree.sessions.find((s) => s.id === id);
   const folder = (id: string) => tree.folders.find((f) => f.id === id);
 
+  /** Where a session points now, for a tab until the core tells where it connects; a serial port is
+   *  known only then. */
+  const targetOf = (id: string) => {
+    const s = session(id);
+    return s && s.protocol !== "serial" ? addressText(s) : undefined;
+  };
+
   /** `asFiles`: open an SSH session as a file-transfer (SFTP) tab. */
   /** Open a session as a tab here, or in a window of its own ("window"). Without `where`
    *  the session's own setting decides; the file view always opens here. */
@@ -195,9 +203,8 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
         .catch((e) => setNotice(t(errorKey(e instanceof ApiError ? e.code : "unknown"))));
       return;
     }
-    const target = `${s.username ? s.username + "@" : ""}${s.host}:${s.port}`;
     const protocol = asFiles ? "sftp" : s.protocol;
-    tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target } });
+    tabs.open({ id: newTabId(), sessionId, protocol, title: s.name, state: "placeholder", info: { target: targetOf(sessionId) } });
   };
 
   /** The ping tab of a session, always in this window; a second "Ping" brings the open one up. */
@@ -230,7 +237,8 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
           title: tab.title,
           state: "placeholder",
           target: tab.target,
-          info: { target: tab.info?.target },
+          // Not the open tab's: the session may point elsewhere since it connected.
+          info: { target: tab.sessionId ? targetOf(tab.sessionId) : tab.info?.target },
         });
 
   /** Close all other tabs; ask first when more than one live connection would end. */
@@ -288,7 +296,7 @@ export default function MainWindow({ onNewVault, onOpenVault, locked = false, lo
       title,
       state: "placeholder",
       target: { host: q.host, port: q.port, user: q.user },
-      info: { target: `${title}:${q.port}` },
+      info: { target: addressText({ host: q.host, port: q.port, username: q.user }) },
     });
   };
 

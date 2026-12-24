@@ -34,6 +34,10 @@ russh = { version = "0.66.1", default-features = false, features = [
   "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1",
   "key-ecdsa", "key-encryption",
 ] }
+# The versions russh reads keys with: ssh/key.rs looks at what a key costs before russh decodes it,
+# so both have to read the same (deny.toml refuses a second pkcs8). No features of our own.
+pkcs8 = { version = "0.11", default-features = false, features = ["pkcs5"] }
+data-encoding = "2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tauri-plugin-opener = "2.7.3"
 russh-sftp = { version = "4.0.0", default-features = false }

@@ -1,6 +1,6 @@
 //! The few shell commands the SCP backend sends, served from the in-memory [`Vfs`]:
-//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `mkdir`, `mv`, `rm -f`, `rm -rf`, `rmdir`,
-//! `scp -f P` (source) and `scp -t DIR` (sink).
+//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `id -g`, `mkdir`, `mv`, `rm -f`, `rm -rf`, `rmdir`,
+//! `scp -f P` (source) and `scp -t DIR` (sink), and two short scripts for `sh -c`.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -10,6 +10,7 @@ use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 
 use super::sftp_server::SharedVfs;
 use super::vfs::{Meta, VErr, VKind};
+use remote_manager_lib::files::scp::{LOOK_AND_MV, MV_LACKS_T};
 
 /// A file with this name is sent with the malicious header `C0644 <n> ../evil`.
 pub const EVIL_RECORD: &str = "evil-record";
@@ -66,18 +67,23 @@ fn perm_string(mode: u32) -> String {
         _ => '-',
     };
     let mut s = String::from(t);
-    for shift in [6, 3, 0] {
+    for (shift, special, name) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
         let bits = (mode >> shift) & 7;
         s.push(if bits & 4 != 0 { 'r' } else { '-' });
         s.push(if bits & 2 != 0 { 'w' } else { '-' });
-        s.push(if bits & 1 != 0 { 'x' } else { '-' });
+        s.push(match (mode & special != 0, bits & 1 != 0) {
+            (true, true) => name,
+            (true, false) => name.to_ascii_uppercase(),
+            (false, true) => 'x',
+            (false, false) => '-',
+        });
     }
     s
 }
 
 fn ls_line(name: &str, m: &Meta, target: Option<String>) -> String {
     let arrow = target.map(|t| format!(" -> {t}")).unwrap_or_default();
-    format!("{} 1 1000 1000 {} Nov 14 22:13 {name}{arrow}\n", perm_string(m.mode), m.size)
+    format!("{} 1 {} {} {} Nov 14 22:13 {name}{arrow}\n", perm_string(m.mode), m.uid, m.gid, m.size)
 }
 
 fn message(cmd: &str, path: &str, e: VErr) -> String {
@@ -142,6 +148,13 @@ async fn fail(out: &Out, text: String, status: u32) {
 pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
     let (read, out) = ch.split();
     let mut input = In { read, buf: VecDeque::new() };
+    let noise = {
+        let mut v = vfs.lock().unwrap();
+        v.shell_noise.first().cloned().inspect(|_| v.shell_noise.rotate_left(1))
+    };
+    if let Some(line) = noise {
+        let _ = out.extended_data(1, format!("{line}\n").as_bytes()).await;
+    }
     let mut w = words(&cmd);
     if w.first().map(String::as_str) == Some("LC_ALL=C") {
         w.remove(0);
@@ -173,7 +186,8 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
                 let one = |follow: bool| -> Result<String, VErr> {
                     let m = if follow { v.stat(p)? } else { v.lstat(p)? };
                     let target = if m.kind == VKind::Link { v.read_link(p).ok() } else { None };
-                    Ok(ls_line(p, &m, target))
+                    let line = ls_line(p, &m, target);
+                    Ok(if v.acl.iter().any(|a| a == p) { line.replacen(' ', "+ ", 1) } else { line })
                 };
                 match *flags {
                     "-lan" => v.stat(p).and_then(|m| {
@@ -203,6 +217,11 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
                 Err(e) => fail(&out, message("ls", p, e), 2).await,
             }
         }
+        ["id", "-g"] => {
+            let gid = vfs.lock().unwrap().login.1;
+            let _ = out.data(format!("{gid}\n").as_bytes()).await;
+            finish(&out, 0).await;
+        }
         ["mkdir", "--", p] => {
             let r = vfs.lock().unwrap().mkdir(p);
             simple(&out, "mkdir", p, r).await
@@ -220,19 +239,29 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
             let r = vfs.lock().unwrap().remove_all(p);
             simple(&out, "rm", p, r).await
         }
-        ["mv", "-f", "--", a, b] => {
+        ["mv", "-fT", "--", _, to] if vfs.lock().unwrap().plain_mv => {
+            // What somebody else puts there now is there before the next command.
+            let _ = vfs.lock().unwrap().plant_at(to);
+            fail(&out, "mv: illegal option -- T\nusage: mv [-f] source target\n".into(), 1).await
+        }
+        ["sh", "-c", MV_LACKS_T] => {
+            let lacks_t = vfs.lock().unwrap().plain_mv;
+            finish(&out, u32::from(!lacks_t)).await
+        }
+        ["sh", "-c", LOOK_AND_MV, "sh", a, b] => {
             let r = {
                 let mut v = vfs.lock().unwrap();
-                if v.lstat(b).is_ok() {
-                    v.remove(b).and_then(|_| v.rename(a, b))
+                let is_dir = matches!(v.stat(b), Ok(m) if m.kind == VKind::Dir);
+                if is_dir {
+                    Err(VErr::Exists)
                 } else {
-                    v.rename(a, b)
+                    v.mv(a, b, false)
                 }
             };
             simple(&out, "mv", a, r).await
         }
-        ["mv", "--", a, b] => {
-            let r = vfs.lock().unwrap().rename(a, b);
+        ["mv", "-fT", "--", a, b] => {
+            let r = vfs.lock().unwrap().mv(a, b, true);
             simple(&out, "mv", a, r).await
         }
         ["scp", "-f", p] => scp_source(&mut input, &out, &vfs, p).await,
@@ -285,8 +314,9 @@ async fn scp_sink(input: &mut In, out: &Out, vfs: &SharedVfs, d: &str) {
     let _ = out.data(&[0u8][..]).await;
     let Some(header) = input.line().await else { return finish(out, 1).await };
     let mut it = header.splitn(3, ' ');
-    let (_mode, size, name) = (it.next(), it.next().and_then(|s| s.parse::<usize>().ok()), it.next());
-    let (Some(size), Some(name)) = (size, name) else {
+    let mode = it.next().and_then(|m| m.strip_prefix('C')).and_then(|m| u32::from_str_radix(m, 8).ok());
+    let (size, name) = (it.next().and_then(|s| s.parse::<usize>().ok()), it.next());
+    let (Some(mode), Some(size), Some(name)) = (mode, size, name) else {
         let _ = out.data(&b"\x01scp: protocol error\n"[..]).await;
         return finish(out, 1).await;
     };
@@ -298,7 +328,7 @@ async fn scp_sink(input: &mut In, out: &Out, vfs: &SharedVfs, d: &str) {
     }
     let r = {
         let mut v = vfs.lock().unwrap();
-        v.create(&path, true).and_then(|_| v.write_at(&path, 0, &data))
+        v.create(&path, false, mode).and_then(|_| v.write_at(&path, 0, &data))
     };
     match r {
         Ok(()) => {

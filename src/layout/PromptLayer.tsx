@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import CredentialDialog from "../dialogs/CredentialDialog";
 import HostKeyDialog from "../dialogs/HostKeyDialog";
 import TransferConflictDialog from "../dialogs/TransferConflictDialog";
+import { addressText } from "../lib/dialogText";
 import { useOpenModals } from "../stores/openModals";
 import { useSshPrompts, type PromptEvent } from "../stores/sshPrompts";
 import { tabCommands } from "../stores/tabCommands";
@@ -27,6 +29,7 @@ const promptKey = (tabId: string, p: PromptEvent) => ("promptId" in p ? `${p.pro
  * server. A question already on screen stays.
  */
 export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts }: Props) {
+  const { t } = useTranslation();
   const prompt = useSshPrompts((s) => (tab ? s.byTab[tab.id]?.[0] : undefined));
   const noModal = useOpenModals((s) => s.openModals === 0);
   const [shown, setShown] = useState<string | null>(null);
@@ -35,8 +38,20 @@ export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts
   if (next !== shown) setShown(next);
   if (next === null || !prompt || !tab) return null;
   switch (prompt.type) {
-    case "credentials":
-      return <CredentialDialog key={prompt.promptId} event={prompt} title={tab.title} sharedEntry={sharedEntry} onDone={() => {}} />;
+    case "credentials": {
+      const { target, tunnelTarget } = tab.info ?? {};
+      const through = tunnelTarget ? ` (${t("targetConfirm.tunnel", { name: tunnelTarget })})` : "";
+      return (
+        <CredentialDialog
+          key={prompt.promptId}
+          event={prompt}
+          title={tab.title}
+          address={prompt.address ? addressText(prompt.address) : target && target + through}
+          sharedEntry={sharedEntry}
+          onDone={() => {}}
+        />
+      );
+    }
     case "transferConflict":
       return <TransferConflictDialog key={prompt.promptId} event={prompt} />;
     case "hostKeyChanged":

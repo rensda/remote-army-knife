@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { visibleText } from "../../lib/dialogText";
 import type { Entry } from "../../types";
 import { formatDate, formatMode, formatSize } from "./format";
 import { isDirLike, type SortDir, type SortKey } from "./sort";
@@ -100,11 +101,11 @@ export default function FileList(props: Props) {
                   props.onContextMenu(e, ev.clientX, ev.clientY);
                 }}
               >
-                <span role="gridcell" className="col-name" title={e.name}>
+                <span role="gridcell" className="col-name" title={visibleText(e.name)}>
                   <span aria-hidden="true" className="file-icon">
                     {icon(e)}
                   </span>
-                  <span className="file-name">{e.name}</span>
+                  <span className="file-name">{visibleText(e.name)}</span>
                 </span>
                 <span role="gridcell" className="col-size">
                   {isDirLike(e) ? "" : formatSize(e.size, lang)}
