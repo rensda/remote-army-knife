@@ -7,7 +7,8 @@
 #   RAK_<v>_arm64_<lang>.msi, RAK_<v>_arm64_portable.zip, sbom-rust-arm64.cdx.json (no npm SBOM),
 #   SHA256SUMS-arm64.txt. Needs clang (VS component "C++ Clang Compiler for Windows").
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli.
-# Run: npm run release   (or: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1) [-Arch x64|arm64] [-AllowDirty]
+# Run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 [-Arch x64|arm64] [-AllowDirty]
+#      not with `npm run`: that looks in node_modules/.bin first, also for the `node` of the check below
 param(
     [ValidateSet("x64", "arm64")][string]$Arch = "x64",
     [switch]$AllowDirty,
@@ -56,7 +57,11 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory $out | Out-Null
 Write-Host "RAK $version ($Arch) -> $out"
 
-Invoke-Step "npm ci" { npm ci }
+# Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+Invoke-Step "npm lock files" { node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json }
+Invoke-Step "npm ci" { npm ci --ignore-scripts }
+# Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+Invoke-Step "installed npm packages against the lock file" { node scripts/check-lockfiles.mjs --installed package-lock.json }
 Invoke-Step "checks (tests, audits, licences, clippy)" { npm run check }
 if ($Arch -eq "arm64") { Use-Clang }
 Invoke-Step "tauri build $triple (MSI x5)" { cargo tauri build --target $triple }

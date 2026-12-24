@@ -5,7 +5,8 @@
 #   SHA256SUMS-macos.txt (sha256sum format)
 # Stops at the first error. Needs: cargo-audit, cargo-deny, cargo-cyclonedx, tauri-cli,
 # and the rust target aarch64-apple-darwin.
-# Run: npm run release:mac   (or: bash scripts/release-macos.sh) [--allow-dirty]
+# Run: bash scripts/release-macos.sh [--allow-dirty]
+#      not with `npm run`: that looks in node_modules/.bin first, also for the `node` of the check below
 set -euo pipefail
 
 # A test build (feature update-test: local http update server, test keys) must never become
@@ -44,8 +45,14 @@ version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
 out="$root/dist-release/$version-macos"
 echo "RAK $version -> $out"
 
+# Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+echo "==> npm lock files"
+node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
 echo "==> npm ci"
-npm ci
+npm ci --ignore-scripts
+# Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+echo "==> installed npm packages against the lock file"
+node scripts/check-lockfiles.mjs --installed package-lock.json
 echo "==> checks (tests, audits, licences, clippy)"
 npm run check
 echo "==> tauri build (Apple Silicon)"

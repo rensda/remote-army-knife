@@ -44,9 +44,20 @@ The workflows (in `.github/workflows/`):
   commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML and may only run
   on `push`, `pull_request`, `workflow_dispatch` and `schedule`. `secrets` may only be used in the
   job `sign` of `release-publish.yml`; that job has to name the environment `release-signing` and may
-  not use an action.
-- `npm run check:action-pins` (last step of `check-linux`) asks github.com whether each pinned SHA is
-  the tag in its comment. The comment has to name a full version (`# v7.0.1`), not a moving `v7`.
+  not use an action. The `release*.yml` workflows may not use `actions/cache` or a `cache` input, and
+  `actions/setup-node` needs `package-manager-cache: false` there: no cache of a CI run may get into a
+  release.
+- `scripts/check-action-pins.mjs` (in `check-linux`, by hand `npm run check:action-pins`) asks
+  github.com whether each pinned SHA is the tag in its comment. The comment has to name a full version
+  (`# v7.0.1`), not a moving `v7`.
+- `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts:
+  every package comes from the npm registry under its own name, `package.json` leads to it (not only
+  through an optional peer dependency), and it brings no command with the name of a build tool (`node`,
+  `cargo`, `git` ...). With `--installed` it runs again right after `npm ci` and compares version,
+  dependencies and commands of each installed package with the lock file; packages for another system are
+  compared in the job on that system. Both are started with `node`, because `npm run` would take a `node`
+  that a package installed. Install scripts of packages do not run (`npm ci --ignore-scripts`); no package
+  needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
@@ -190,8 +201,17 @@ only prints a warning. It does not notice "Prevent self-review"; the rehearsal d
 **Tag ruleset:** the ruleset for the tags `v*` forbids moving or deleting them, except for repository
 admins. If an admin moves the tag after the draft was checked, the jobs `sign` and `publish` stop,
 because it is no longer on the commit shown for the approval. Creating a tag is allowed, because the
-token of `release-tag.yml` is not an admin. A tag that somebody else sets does not lead to the key:
-the environment accepts only runs on `main`, and a tag whose commit is not on `main` is refused.
+token of `release-tag.yml` is not an admin.
+
+**What a `v*` tag does not prove:** that the maintainer set it, or that its commit is on `main`.
+Everybody with write access can create one, also with a stolen token. Such a tag does not lead to the
+key: the environment accepts only runs on `main`, and `release-publish.yml` and `release:finish` refuse
+a tag whose commit is not on `main`. The same check in `release.yml` is no barrier, because GitHub runs
+the `release.yml` of the tagged commit, and that one can be changed. Files built that way have an
+attestation that fits the repository, the workflow and the tag, and only the commit gives them away.
+RAK does not offer them as an update, because the signed manifest is missing; whoever downloads by hand
+has to check the commit as well (step 2 in
+[Verify a download](../user/install.md#verify-a-download)).
 
 **Immutable releases:** published releases are immutable on GitHub. Once a release is out, its
 files and its tag can no longer be changed or deleted; a broken release needs a new version. A
@@ -202,10 +222,11 @@ draft stays editable, which is why the manifest is uploaded before publishing.
 - The **release key** is in the environment `release-signing`. Only the job `sign` can read it, and only
   after the approval. That job uses no action, no npm and no cargo, only `git`, `gh` and Node from the
   runner image, so no package code comes near the key. It runs three scripts of this repository, and
-  their SHA-256 are written in the job. After a change of `ci-sign.mjs`, `release-ci.mjs` or
-  `release-finish.mjs`, `node scripts/test-release-ci.mjs` fails and prints the lines to put there. So
-  look closely at a pull request that changes `release-publish.yml`: what is merged there runs next to
-  the key after the next approval. The key file itself
+  their SHA-256 are written in the job. It copies them to a folder that holds nothing else, checks the
+  copies and runs those, so no other file of the repository can be loaded with them. After a change of
+  `ci-sign.mjs`, `release-ci.mjs` or `release-finish.mjs`, `node scripts/test-release-ci.mjs` fails and
+  prints the lines to put there. So look closely at a pull request that changes `release-publish.yml`:
+  what is merged there runs next to the key after the next approval. The key file itself
   (`~/.rak-release/update-key.enc`, encrypted with a password) stays on the maintainer's computer for
   the emergency paths.
 - The **reserve key** is a second encrypted key file kept offline from the release PC (in cloud
@@ -274,8 +295,11 @@ If anything fails, fix the cause and run the script again; do not publish by han
 For when GitHub Actions is not available. **These releases have no attestation**, so nobody can
 verify where the files were built; say so in the release notes.
 
-1. Build Windows (`npm run release`, and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64` for ARM64), macOS (`npm run release:mac`, on the Mac) and Linux
-   (`npm run release:linux`, on Ubuntu 22.04). The Mac script ends with a line
+1. Build Windows (`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1`, and the same
+   with `-Arch arm64` for ARM64), macOS (`bash scripts/release-macos.sh`, on the Mac) and Linux
+   (`bash scripts/release-linux.sh`, on Ubuntu 22.04). Start them like this and not with `npm run`: that
+   looks for commands in `node_modules/.bin` first, so a package installed earlier could answer in place
+   of the lock file check. The Mac script ends with a line
    `DMG SHA-256: <hash>  RAK_<v>_arm64.dmg`, the Linux script with the lines
    `AppImage SHA-256: <hash>  RAK_<v>_x64.AppImage` and `deb SHA-256: <hash>  RAK_<v>_x64.deb`; note
    the hashes.

@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      # Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -36,7 +39,10 @@ jobs:
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      # Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -51,6 +57,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -60,7 +68,9 @@ jobs:
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -76,6 +86,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
+      # Asks github.com, so it is not part of `npm run check`. One platform is enough.
+      - name: Compare the pinned actions with their tags
+        run: node scripts/check-action-pins.mjs .github/workflows
       - name: Install the system libraries
         run: bash scripts/install-linux-deps.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -87,12 +102,11 @@ jobs:
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
       - run: npm run check
-      # Asks github.com, so it is not part of `npm run check`. One platform is enough.
-      - name: Compare the pinned actions with their tags
-        run: npm run check:action-pins
 
   check-windows-arm64:
     runs-on: windows-11-arm
@@ -104,6 +118,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       # The ring crate needs clang on ARM64 Windows. Later steps (bash too) see it via GITHUB_PATH.
       - name: Make clang available
         shell: pwsh
@@ -120,7 +136,9 @@ jobs:
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -145,6 +163,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       - name: Make clang available
         shell: pwsh
         run: |
@@ -160,7 +180,9 @@ jobs:
           key: cargo-msi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-msi-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - name: Install pinned tools
         shell: bash
         run: bash scripts/install-ci-tools.sh tauri-cli

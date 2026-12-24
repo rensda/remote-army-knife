@@ -39,6 +39,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      # Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -48,7 +51,10 @@ jobs:
           key: cargo-e2e-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-e2e-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      # Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - name: Install pinned tools
         shell: bash
         run: bash scripts/install-ci-tools.sh tauri-cli
@@ -89,7 +95,9 @@ jobs:
           "MSEDGEDRIVER=$driver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install the test dependencies
         working-directory: e2e
-        run: npm ci
+        run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed e2e/package-lock.json
       # WebView2 ignores WEBVIEW2_* variables in an elevated process (see the top comment).
       - name: Integrity level of this job
         shell: pwsh

@@ -399,7 +399,10 @@ const tests = {
     assert.deepEqual(rules(sign), []);
     const later = sign.replace(/ {6}- uses: [^]*(?= {6}- run)/, "");
     assert.deepEqual(rules(later, file), []);
-    assert.deepEqual(rules(`${later}      - name: x\n        uses: actions/cache@${SHA} # v6.1.0\n`, file), ["action-in-sign-job"]);
+    assert.deepEqual(rules(`${later}      - name: x\n        uses: actions/cache@${SHA} # v6.1.0\n`, file), [
+      "cache-in-release",
+      "action-in-sign-job",
+    ]);
     // a reusable workflow
     const call = COMPLIANT.replace(
       / {2}build:[^]*$/,
@@ -428,6 +431,55 @@ const tests = {
     const goOn = COMPLIANT.replace("    steps:\n", "    continue-on-error: true\n    steps:\n");
     assert.deepEqual(rules(goOn, file), ["continue-on-error-in-release"]);
     assert.deepEqual(rules(goOn), []);
+  },
+  workflow_policy_rejects_caches_in_release_workflows() {
+    const files = ["release.yml", "release-tag.yml", "release-publish.yml", "release-new.yaml"];
+    const step = (...lines) => COMPLIANT.replace("      - run: echo hi", lines.map((l) => `      ${l}`).join("\n"));
+    const uses = (action, ...inputs) => [
+      `- uses: actions/${action}@${SHA} # v1.0.0`,
+      ...(inputs.length ? ["  with:"] : []),
+      ...inputs.map((l) => `    ${l}`),
+    ];
+    const bad = (...lines) => {
+      for (const file of files) assert.deepEqual(rules(step(...lines), file), ["cache-in-release"], `${file}: ${lines.join(" | ")}`);
+      assert.deepEqual(rules(step(...lines)), [], lines.join(" | ")); // fine in ci.yml
+    };
+    const ok = (...lines) => {
+      for (const file of files) assert.deepEqual(rules(step(...lines), file), [], `${file}: ${lines.join(" | ")}`);
+    };
+    // the action, also its parts; GitHub ignores the case of a repository name
+    for (const action of ["cache", "cache/restore", "cache/save", "Cache"]) bad(...uses(action, "path: target", "key: x"));
+    // setup-node caches by itself when package.json names a package manager
+    const OFF = "package-manager-cache: false";
+    ok(...uses("setup-node", 'node-version: "26"', OFF));
+    ok("- with:", `    ${OFF}`, `  uses: actions/setup-node@${SHA} # v1.0.0`);
+    bad(...uses("setup-node"));
+    bad(...uses("Setup-Node", 'node-version: "26"'));
+    bad(...uses("setup-node", 'node-version: "26"', "package-manager-cache: true"));
+    bad(...uses("setup-node", 'node-version: "26"', `# ${OFF}`));
+    bad(...uses("setup-node", "cache-dependency-path: |", `  ${OFF}`));
+    bad(...uses("setup-node"), "  env:", `    ${OFF}`);
+    // the `cache` input of the setup actions
+    for (const value of ["npm", '"npm"', "true", "${{ inputs.cache }}", ">-\n            npm"]) {
+      bad(...uses("setup-node", OFF, `cache: ${value}`));
+      bad(...uses("setup-java", `cache: ${value}`));
+    }
+    ok(...uses("setup-go", "cache: false"));
+    // no input: a variable, a job
+    ok("- run: echo hi", "  env:", "    cache: x");
+    ok("- run: echo hi", "  with:", "    cache: x");
+    for (const file of files) assert.deepEqual(rules(COMPLIANT.replace("  build:", "  cache:"), file), [], file);
+  },
+  workflow_policy_rejects_a_cache_added_to_the_real_release_workflows() {
+    for (const file of ["release.yml", "release-tag.yml", "release-publish.yml"]) {
+      const text = readFileSync(join(".github/workflows", file), "utf8");
+      const off = "          package-manager-cache: false\n";
+      assert.ok(text.includes(off), file);
+      assert.deepEqual([...new Set(rules(text.replace(off, ""), file))], ["cache-in-release"], file);
+      assert.deepEqual([...new Set(rules(text.replace(off, "          cache: npm\n"), file))], ["cache-in-release"], file);
+      const cache = `      - uses: actions/cache@${SHA} # v6.1.0\n        with:\n          path: target\n          key: x\n`;
+      assert.deepEqual(rules(text.replace("    steps:\n", `    steps:\n${cache}`), file), ["cache-in-release"], file);
+    }
   },
   workflow_policy_requires_checkout_without_credentials() {
     const t = COMPLIANT.replace("        with:\n          persist-credentials: false\n", "");

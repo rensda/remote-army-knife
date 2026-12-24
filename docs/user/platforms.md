@@ -56,7 +56,8 @@ Debian 12 or newer), GNOME or KDE, X11 or Wayland.
 - Settings live in `~/.config/RAK` (created with mode 0700). Recordings go to
   `~/Documents/RAK/Logs` (the localized documents folder).
 - Verify: `sha256sum -c --ignore-missing SHA256SUMS-linux.txt` in the download folder, and
-  `gh attestation verify RAK_<version>_x64.deb --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>`.
+  `gh attestation verify RAK_<version>_x64.deb --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>`,
+  then check that the commit is on `main` ([Verify a download](install.md#verify-a-download), step 2).
 - Updates: RAK checks for updates as on the other systems but does not install them on Linux. The
   update dialog shows the new version, the file for this computer (AppImage or .deb) with its
   signed SHA-256, and opens the release page. Download the file, compare it with `sha256sum`, and

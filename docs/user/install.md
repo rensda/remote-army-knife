@@ -70,7 +70,9 @@ update it may ask again.
 Releases built by GitHub Actions carry a **build provenance attestation** for every built file (not
 for `update-manifest.json` and its signature, which RAK checks itself). It is a statement signed
 through Sigstore that the file was built by the workflow `release.yml` of this repository from one
-tagged commit. With the [GitHub CLI](https://cli.github.com/) (`gh`):
+tagged commit. Checking it takes two steps with the [GitHub CLI](https://cli.github.com/) (`gh`).
+
+**1. The file comes from this repository:**
 
 ```powershell
 gh attestation verify .\RAK_<version>_x64_de-DE.msi --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version>
@@ -88,11 +90,27 @@ gh attestation verify RAK_<version>_arm64.dmg --repo rensda/remote-army-knife --
 - `--signer-workflow` accepts only files built by the workflow `release.yml`, not by any other workflow.
 - `--source-ref` accepts only files built from the tag of that version.
 
-The output names the tagged commit the file was built from.
+**2. The tagged commit is on `main`.** The tag alone does not show that the maintainer set it, and
+GitHub builds with the `release.yml` of the tagged commit, whatever is in there. With two more
+options the command from step 1 checks the same and shows the commit:
 
-**What a pass proves:** the file is byte for byte what `release.yml` built from that tagged commit
-of this repository, and nobody changed it since. **What it does not prove:** that the code is free
-of bugs or that the source is harmless. Read the source or trust the project for that.
+```sh
+gh attestation verify <file> --repo rensda/remote-army-knife --signer-workflow rensda/remote-army-knife/.github/workflows/release.yml --source-ref refs/tags/v<version> --format json --jq ".[].verificationResult.signature.certificate.sourceRepositoryDigest"
+```
+
+Then compare that commit with `main`:
+
+```sh
+gh api repos/rensda/remote-army-knife/compare/<commit>...refs/heads/main --jq .status
+```
+
+`ahead` or `identical` means that `main` contains the commit. Do not install the file if the answer is
+anything else (`diverged`, `behind` or an error).
+
+**What a pass of both steps proves:** the file is byte for byte what `release.yml` built from that
+tagged commit of this repository, the commit is part of `main`, and nobody changed the file since.
+**What it does not prove:** that the code is free of bugs or that the source is harmless. Read the
+source or trust the project for that.
 
 Releases built before this flow existed (up to 1.5.1) were built on the maintainer's own PCs and
 have no attestation; use the SHA-256 check from [Install](#install) for them. A release built by

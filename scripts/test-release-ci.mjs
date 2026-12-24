@@ -6,10 +6,22 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto, { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildManifest, readKey, RELEASE_PUBLIC_KEY, signBytes, SignError, verifyBytes } from "./ci-sign.mjs";
 import { changelog, check, errorText, guard, publish, rehearse, sign } from "./release-ci.mjs";
@@ -121,23 +133,100 @@ test("release_public_key_is_the_one_in_rak", () => {
   assert.deepEqual([...RELEASE_PUBLIC_KEY], bytes);
 });
 
+const workflow = readFileSync(join(scripts, "..", ".github", "workflows", "release-publish.yml"), "utf8");
+const job = workflow.slice(workflow.indexOf("\n  sign:\n"), workflow.indexOf("\n  verify:\n"));
+
+/** What `import "./a.mjs"`, `import x from "./a.mjs"` and `export * from "./a.mjs"` load. */
+const importsOf = (text) => [...text.matchAll(/^\s*(?:import|export|\})(?:\s.*?\bfrom\b)?\s*["']([^"']+)["']/gm)].map((m) => m[1]);
+
+/** The script of a step of job sign. */
+const stepScript = (name) => {
+  const step = job.split("\n      - name: ").find((s) => s.startsWith(`${name}\n`));
+  return step
+    .slice(step.indexOf("        run: |\n"))
+    .split("\n")
+    .slice(1)
+    .filter((l) => l === "" || l.startsWith("          "))
+    .map((l) => l.slice(10))
+    .join("\n");
+};
+
+test("imports_are_found_in_every_form", () => {
+  const text = `import "./a.mjs";
+import './b.mjs'; // with a comment
+import c from "./c.mjs";
+import {
+  d,
+} from "./d.mjs";
+export * from "./e.mjs";
+export const from = "./no.mjs";
+export const no = "./no.mjs";
+`;
+  assert.deepEqual(importsOf(text), ["./a.mjs", "./b.mjs", "./c.mjs", "./d.mjs", "./e.mjs"]);
+});
+
 test("the_sign_job_names_the_hash_of_every_script_it_runs", () => {
-  const workflow = readFileSync(join(scripts, "..", ".github", "workflows", "release-publish.yml"), "utf8");
-  const job = workflow.slice(workflow.indexOf("\n  sign:\n"), workflow.indexOf("\n  verify:\n"));
   const found = new Set(["release-ci.mjs"]);
   for (const name of found) {
     const text = readFileSync(join(scripts, name), "utf8");
     assert.ok(!/\bimport\(|\brequire\(/.test(text), `${name} loads code in a way this test does not follow`);
-    for (const [, from] of text.matchAll(/^(?:import|export|\}) .*?from "([^"]+)";$/gm)) {
-      if (!from.startsWith("node:")) found.add(from.replace(/^\.\//, ""));
-    }
+    for (const from of importsOf(text)) if (!from.startsWith("node:")) found.add(from.replace(/^\.\//, ""));
   }
+  for (const name of found) assert.ok(lstatSync(join(scripts, name)).isFile(), `${name} is no regular file`);
   const lines = [...found].sort().map((n) => `${sha256(readFileSync(join(scripts, n)))}  scripts/${n}`);
   const pinned = [...job.matchAll(/^ {10}([0-9a-f]{64} {2}\S+)$/gm)].map((m) => m[1]);
   assert.deepEqual(pinned, lines, `job sign in release-publish.yml has to name these lines:\n${lines.join("\n")}\n`);
   const steps = ["- name: Get the repository", "sha256sum -c --strict <<'EOF'", "- name: Sign\n"].map((s) => job.indexOf(s));
   assert.ok(steps[0] > 0 && steps[0] < steps[1] && steps[1] < steps[2], String(steps));
+  // Checked and started are the copies in a folder of their own, never the files of the checkout.
+  const names = [...found].sort().map((n) => `scripts/${n}`);
+  assert.ok(
+    stepScript("The signing scripts are the ones named here").includes(`cp -L ${names.join(" ")} "$RUNNER_TEMP/sign/scripts/"\n`),
+  );
+  assert.match(stepScript("The signing scripts are the ones named here"), /^cd "\$RUNNER_TEMP\/sign"\nsha256sum -c --strict /m);
+  const started = stepScript("Sign").match(/\bnode .*/g);
+  assert.equal(started.length, 2);
+  for (const line of started) assert.ok(line.startsWith('node "$RUNNER_TEMP/sign/scripts/release-ci.mjs" '), line);
 });
+
+// Runs the two steps themselves; the job runs on Linux.
+if (process.platform === "linux") {
+  test("the_sign_job_loads_no_script_it_does_not_name", () =>
+    inTemp((dir) => {
+      const names = ["ci-sign.mjs", "release-ci.mjs", "release-finish.mjs"];
+      const env = { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, REHEARSAL: "true", VERSION: "" };
+      const run = (cwd, step, more = {}) => {
+        const r = spawnSync("bash", ["-c", stepScript(step)], {
+          cwd,
+          encoding: "utf8",
+          env: { ...env, RUNNER_TEMP: `${cwd}-temp`, ...more },
+        });
+        return { code: r.status, text: `${r.stdout}${r.stderr}` };
+      };
+      const signJob = (cwd) => {
+        mkdirSync(`${cwd}-temp`);
+        const hashes = run(cwd, "The signing scripts are the ones named here");
+        assert.equal(hashes.code, 0, hashes.text);
+        return run(cwd, "Sign", { RAK_SIGNING_KEY: keyJson, RAK_SIGNING_PASSWORD: PASSWORD }).text;
+      };
+      const checkout = (name) => {
+        mkdirSync(join(dir, name, "scripts", "x"), { recursive: true });
+        for (const n of names) copyFileSync(join(scripts, n), join(dir, name, "scripts", n));
+        return join(dir, name);
+      };
+      // The scripts run up to the last check: the test key is not the one in RAK.
+      const end = /^FEHLER: Dieser Schlüssel ist nicht der in RAK eingebettete Release-Schlüssel; nichts signiert\n$/;
+      assert.match(signJob(checkout("plain")), end);
+      // release-ci.mjs is a link, and beside the file it points to lies another ci-sign.mjs.
+      const linked = checkout("linked");
+      const at = (...path) => join(linked, "scripts", ...path);
+      renameSync(at("release-ci.mjs"), at("x", "release-ci.mjs"));
+      symlinkSync("x/release-ci.mjs", at("release-ci.mjs"));
+      symlinkSync("../release-finish.mjs", at("x", "release-finish.mjs"));
+      writeFileSync(at("x", "ci-sign.mjs"), 'export * from "../ci-sign.mjs";\nconsole.log("not named in the job");\n');
+      assert.match(signJob(linked), end);
+    }));
+}
 
 test("a_changed_manifest_or_signature_does_not_verify", () => {
   const bytes = Buffer.from("manifest");
