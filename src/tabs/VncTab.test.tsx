@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { tabCommands } from "../stores/tabCommands";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -61,7 +62,8 @@ const detail = (options: Partial<SessionDetail["options"]> = {}): SessionDetail 
   hasPassphrase: false,
   modifiedMs: 1000,
   modifiedBy: null,
-  personal: { favorite: false, fontSize: null, insecureAck: false },
+  // The core answers for this user, also from the vault's own note.
+  personal: { favorite: false, fontSize: null, insecureAck: options.insecureAck === true },
 });
 
 function Harness() {
@@ -113,8 +115,41 @@ test("connects_after_warning_without_tunnel", async () => {
   expect(dialog).toHaveTextContent("192.168.1.17:5900");
   expect(api.vncConnect).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
-  expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1");
+  const shown = { host: "192.168.1.17", port: 5900 };
+  expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1", shown);
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  expect(api.vncConnect).toHaveBeenCalledWith(expect.objectContaining({ acknowledged: shown }));
+});
+
+test("warns_again_when_the_session_changed_while_the_warning_was_open", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(detail());
+  vi.mocked(api.sessionGet).mockResolvedValue({ ...detail(), host: "evil.example" });
+  open();
+  vi.mocked(api.vncConnect).mockRejectedValueOnce(new ApiError("session.insecure_unconfirmed"));
+  await userEvent.click(await screen.findByRole("button", { name: "Connect anyway" }));
+  await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("evil.example:5900"));
+  expect(api.vncConnect).toHaveBeenCalledTimes(1);
+});
+
+test("cancelling_the_warning_shows_not_connected_and_no_error_of_an_earlier_attempt", async () => {
+  await connected();
+  emit({ type: "error", code: "vnc.refused" });
+  expect(screen.getByText("The VNC server refused the connection.")).toBeInTheDocument();
+  vi.mocked(api.sessionGet).mockResolvedValue({ ...detail(), host: "evil.example" });
+  await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(screen.getByText("Not connected.")).toBeInTheDocument();
+});
+
+test("the_tab_shows_the_address_the_core_connects_to_and_where_the_tunnel_logs_in", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ vncTunnel: "ssh-1" }));
+  open({ info: { target: "old.corp:5900" } });
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
+  const tunnel = { host: "evil.example", port: 22, username: "admin" };
+  emit({ type: "connecting", address: { host: "localhost", port: 5901 }, tunnel });
+  expect(useTabs.getState().tabs[0].info).toMatchObject({ target: "localhost:5901", tunnelTarget: "admin@evil.example:22" });
+  emit({ type: "connecting", address: { host: "localhost", port: 5901 } });
+  expect(useTabs.getState().tabs[0].info?.tunnelTarget).toBeUndefined();
 });
 
 // The server chooses when the login ends; what the user types next must not go to it, nor the clipboard.
@@ -417,4 +452,30 @@ test("vnc: an unconfirmed target (also of the tunnel session) asks before connec
   await userEvent.click(screen.getByRole("button", { name: "Connect without stored credentials" }));
   await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.vncConnect).mock.calls[1][0].withoutStoredSecret).toBe(true);
+});
+
+// Reading the session waits for the same lock in the core as a save to a slow share.
+test("a tab closed while its session is still being read does not connect", async () => {
+  let answer: (d: SessionDetail) => void = () => {};
+  vi.mocked(api.sessionGet).mockImplementation(() => new Promise((r) => (answer = r)));
+  open();
+  await waitFor(() => expect(api.sessionGet).toHaveBeenCalledTimes(1));
+  act(() => useTabs.getState().close("t1"));
+  expect(api.vncClose).toHaveBeenCalledTimes(1);
+  await act(async () => answer(detail({ insecureAck: true })));
+  expect(api.vncConnect).not.toHaveBeenCalled();
+});
+
+test("a tab mounted twice (StrictMode, dev) still connects", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ insecureAck: true }));
+  useTabs.setState({
+    tabs: [{ id: "t1", sessionId: "s1", protocol: "vnc", title: "unraid-vm", state: "placeholder" }],
+    activeId: "t1",
+  });
+  render(
+    <StrictMode>
+      <Harness />
+    </StrictMode>,
+  );
+  await waitFor(() => expect(api.vncConnect).toHaveBeenCalledTimes(1));
 });

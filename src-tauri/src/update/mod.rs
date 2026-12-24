@@ -298,16 +298,23 @@ async fn start_check_with(state: &AppState, fetch: &dyn Fetch, keys: &[[u8; 32]]
     }
 }
 
-/// The start check: first remove old download folders from TEMP (whatever the setting), then
-/// after [`START_DELAY`], if switched on and due, check and emit [`EVENT_AVAILABLE`] with the
-/// result of every check that ran (the UI learns about "up to date" too). Never blocks the
-/// start; errors stay silent.
+/// Remove old download folders from `temp`. Not on Linux: RAK downloads no update there, and TEMP
+/// is shared by all accounts, so a folder of such a name comes from another one.
+fn clean_up_downloads(temp: &std::path::Path, now: std::time::SystemTime) -> usize {
+    if cfg!(target_os = "linux") {
+        return 0;
+    }
+    install::cleanup_downloads(temp, now, Duration::from_secs(3600))
+}
+
+/// The start check: first remove old download folders from TEMP (whatever the setting,
+/// [`clean_up_downloads`]), then after [`START_DELAY`], if switched on and due, check and emit
+/// [`EVENT_AVAILABLE`] with the result of every check that ran (the UI learns about "up to date"
+/// too). Never blocks the start; errors stay silent.
 pub fn spawn_start_check(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            install::cleanup_downloads(&std::env::temp_dir(), std::time::SystemTime::now(), Duration::from_secs(3600))
-        })
-        .await;
+        let _ =
+            tauri::async_runtime::spawn_blocking(|| clean_up_downloads(&std::env::temp_dir(), std::time::SystemTime::now())).await;
         tokio::time::sleep(START_DELAY).await;
         let state = app.state::<AppState>();
         let s = state.svc().settings_get();
@@ -743,6 +750,17 @@ mod tests {
             .with(&dl(SIG_NAME), Ok(sign(&m, 0x11)));
         start_check_with(&state, &f, &test_keys(), true, emit).await;
         assert_eq!(emitted.lock().unwrap().last().unwrap().status, CheckStatus::Available);
+    }
+
+    #[test]
+    fn linux_leaves_update_folders_in_temp_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("rak-update-0123456789abcdef");
+        std::fs::create_dir(&folder).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(7200);
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(clean_up_downloads(tmp.path(), later), usize::from(!linux));
+        assert_eq!(folder.exists(), linux);
     }
 
     #[test]

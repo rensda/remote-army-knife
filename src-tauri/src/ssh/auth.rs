@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{decode_secret_key, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
 use zeroize::Zeroizing;
 
 use rm_vault::{Auth, Secret};
 
 use super::client::{ClientHandler, ConnectParams, CredentialKind, CredentialRequest, SshError, SshUi};
+use super::key;
 
 pub const MAX_ATTEMPTS: u8 = 3;
 
@@ -27,6 +28,8 @@ struct Ctx<'a> {
     methods: MethodSet,
     /// A real credential was rejected at least once.
     failures: u32,
+    /// The attempt the user was last asked the server's own questions in; 0: not yet.
+    asked: u8,
 }
 
 impl Ctx<'_> {
@@ -49,7 +52,8 @@ impl Ctx<'_> {
 }
 
 pub(crate) async fn authenticate(h: &mut H, p: &ConnectParams, ui: &dyn SshUi) -> Result<(), SshError> {
-    let mut ctx = Ctx { user: p.username.clone(), can_save: p.can_save, ui, methods: MethodSet::from(&[][..]), failures: 0 };
+    let mut ctx =
+        Ctx { user: p.username.clone(), can_save: p.can_save, ui, methods: MethodSet::from(&[][..]), failures: 0, asked: 0 };
     match run(h, p, &mut ctx).await {
         // Servers drop the connection after too many wrong attempts (MaxAuthTries).
         Err(SshError::Protocol(_)) if ctx.failures > 0 => Err(SshError::AuthFailed),
@@ -98,14 +102,14 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
 
 /// Decode the private key; ask for the passphrase when it is missing or wrong.
 async fn load_key(text: &Secret, stored: Option<&Secret>, ctx: &Ctx<'_>) -> Result<PrivateKey, SshError> {
-    if let Ok(k) = decode_secret_key(text.expose(), stored.map(|s| s.expose())) {
+    if let Some(k) = key::decode(text, stored.map(|s| Zeroizing::new(s.expose().to_string()))).await? {
         return Ok(k);
     }
     for attempt in 1..=MAX_ATTEMPTS {
         let req = CredentialRequest { kind: CredentialKind::Passphrase, attempt, can_save: false };
         let reply = ctx.ui.credentials(req).await.ok_or(SshError::Cancelled)?;
         let pass = reply.values.first().cloned().unwrap_or_default();
-        if let Ok(k) = decode_secret_key(text.expose(), Some(pass.as_str())) {
+        if let Some(k) = key::decode(text, Some(pass)).await? {
             return Ok(k);
         }
     }
@@ -113,7 +117,7 @@ async fn load_key(text: &Secret, stored: Option<&Secret>, ctx: &Ctx<'_>) -> Resu
 }
 
 /// Try one password via `password`, or via `keyboard-interactive` if that is all the
-/// server offers (answering its first hidden prompt with the password).
+/// server offers.
 async fn try_password(h: &mut H, ctx: &mut Ctx<'_>, password: &str) -> Result<bool, SshError> {
     if ctx.offers(MethodKind::Password) {
         let r = h.authenticate_password(ctx.user.clone(), password).await.map_err(proto)?;
@@ -126,14 +130,15 @@ async fn try_password(h: &mut H, ctx: &mut Ctx<'_>, password: &str) -> Result<bo
     Ok(false)
 }
 
-/// Run one keyboard-interactive exchange. With `password`, the first hidden prompt is
-/// answered with it; everything else is asked from the user.
+/// Run one keyboard-interactive exchange. `password` answers only the server's first question,
+/// and only if that is a single hidden prompt; everything else is asked from the user.
 async fn keyboard_interactive(h: &mut H, ctx: &mut Ctx<'_>, mut password: Option<&str>, attempt: u8) -> Result<bool, SshError> {
     let mut resp = h.authenticate_keyboard_interactive_start(ctx.user.clone(), None::<String>).await.map_err(proto)?;
     loop {
         match resp {
             KeyboardInteractiveAuthResponse::Success => return Ok(true),
             KeyboardInteractiveAuthResponse::Failure { remaining_methods, .. } => {
+                ctx.failures += 1;
                 ctx.set_methods(remaining_methods);
                 return Ok(false);
             }
@@ -143,17 +148,16 @@ async fn keyboard_interactive(h: &mut H, ctx: &mut Ctx<'_>, mut password: Option
                 } else if let (Some(pw), true) = (password.take(), prompts.len() == 1 && !prompts[0].echo) {
                     vec![pw.to_string()]
                 } else {
-                    if attempt == 0 {
-                        // Stored password only; anything more needs the user.
-                        return Ok(false);
-                    }
+                    // Also with the stored password (attempt 0), for example for a one-time code:
+                    // until this request is answered, russh does nothing else for the connection.
+                    ctx.asked = attempt.max(1);
                     let req = CredentialRequest {
                         kind: CredentialKind::Interactive {
                             name,
                             instructions,
                             prompts: prompts.iter().map(|p| (p.prompt.clone(), p.echo)).collect(),
                         },
-                        attempt,
+                        attempt: ctx.asked,
                         can_save: false,
                     };
                     let reply = ctx.ui.credentials(req).await.ok_or(SshError::Cancelled)?;
@@ -165,12 +169,12 @@ async fn keyboard_interactive(h: &mut H, ctx: &mut Ctx<'_>, mut password: Option
     }
 }
 
-/// Ask the user up to three times.
+/// Ask the user up to three times, a question that went with the stored password included.
 async fn prompt_rounds(h: &mut H, ctx: &mut Ctx<'_>) -> Result<(), SshError> {
     if !ctx.offers(MethodKind::Password) && !ctx.offers(MethodKind::KeyboardInteractive) {
         return Err(if ctx.methods.is_empty() { SshError::NoAuthMethods } else { SshError::AuthFailed });
     }
-    for attempt in 1..=MAX_ATTEMPTS {
+    for attempt in ctx.asked + 1..=MAX_ATTEMPTS {
         if ctx.offers(MethodKind::Password) {
             let req = CredentialRequest { kind: CredentialKind::Password, attempt, can_save: ctx.can_save };
             let reply = ctx.ui.credentials(req).await.ok_or(SshError::Cancelled)?;

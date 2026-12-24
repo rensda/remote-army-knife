@@ -115,6 +115,8 @@ pub enum SshError {
         changed_by: Option<String>,
     },
     HostKeyRejected,
+    /// Opening the private key would take far more memory or time than usual.
+    KeyTooCostly,
     AuthFailed,
     NoAuthMethods,
     Cancelled,
@@ -128,6 +130,7 @@ impl SshError {
         match self {
             SshError::HostKeyChanged { .. } => "ssh.host_key_changed",
             SshError::HostKeyRejected => "ssh.host_key_rejected",
+            SshError::KeyTooCostly => "ssh.key_too_costly",
             SshError::AuthFailed => "ssh.auth_failed",
             SshError::NoAuthMethods => "ssh.no_auth_methods",
             SshError::Cancelled => "ssh.cancelled",

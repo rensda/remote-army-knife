@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rm_vault::audit::ChainMark;
-use rm_vault::{Floor, Protocol, TrustKind, Uuid};
+use rm_vault::{Floor, Protocol, Session, TrustKind, Uuid, MAX_REVISION};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -136,8 +136,9 @@ pub struct Settings {
     /// dismissed yet; shown on the unlock screen, also after a restart.
     pub pending_recovery: Option<PathBuf>,
     /// This user's own values for sessions of team vaults: `vault_id` → session `id` →
-    /// values. They never go into the shared file. A vault without `vault_id` keeps only
-    /// its confirmed targets here, under `"|{canonical path}"` ([`binding_scope`]).
+    /// values. They never go into the shared file. A vault without `vault_id` keeps only what
+    /// this PC confirmed here (targets, the "unencrypted" warning, recording folders), under
+    /// `"|{canonical path}"` ([`binding_scope`]).
     #[serde(deserialize_with = "lenient_personal")]
     pub personal: HashMap<String, HashMap<String, PersonalSession>>,
     /// High-water marks: the newest state this PC saw of each vault file, by
@@ -149,8 +150,8 @@ pub struct Settings {
     /// acknowledged a failed one. Owned by the core.
     #[serde(deserialize_with = "lenient_map")]
     pub audit_marks: HashMap<String, AuditMarkDto>,
-    /// The breaks of the audit log the user acknowledged on this PC, by the [`canonical_path`]
-    /// of the vault file. Only these silence the warning: the entry an acknowledgement leaves in
+    /// The breaks of the audit log the user acknowledged on this PC, by each of the
+    /// [`VaultNames`] of the vault file. Only these silence the warning: the entry an acknowledgement leaves in
     /// the shared log is a record, which anybody with the master password can write. Owned by
     /// the core.
     #[serde(deserialize_with = "lenient_map")]
@@ -160,6 +161,10 @@ pub struct Settings {
     /// or another one at a known path, is never taken over again. Owned by the core.
     #[serde(deserialize_with = "lenient_strings")]
     pub binding_baseline: HashSet<String>,
+    /// The vault files this PC took older confirmations of the "unencrypted" warning over from,
+    /// by [`mark_key`] ([`Self::insecure_acks_known`]). Owned by the core.
+    #[serde(deserialize_with = "lenient_strings")]
+    pub insecure_acks_read: HashSet<String>,
     /// The serial ports RAK may open on this PC (macOS and Linux): the system listed them when
     /// they were chosen, or the user said yes to the core's own question. Owned by the core.
     #[serde(deserialize_with = "lenient_strings")]
@@ -168,8 +173,8 @@ pub struct Settings {
     /// the session that met it has a stored secret or not: [`binding_scope`] → kind, port and
     /// host ([`pin_key`]) → fingerprint. Kept by target and not by session, so that changing or
     /// replacing the session in the shared vault does not make this PC forget it; for a team
-    /// vault also under the scope of its path, so that another `vault_id` does not either. Owned
-    /// by the core.
+    /// vault also under the scope of its path, so that another `vault_id` does not either. Next
+    /// to them the certificates a CA last vouched for ([`Settings::ca_cert`]). Owned by the core.
     #[serde(deserialize_with = "lenient_pins")]
     pub key_pins: HashMap<String, HashMap<String, String>>,
     /// Ask GitHub for a newer release about 10 s after the start (at most every 12 hours).
@@ -289,8 +294,19 @@ fn lenient_binding<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Binding>, D
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// The host of a confirmed target as it is compared now: an older RAK kept the zeros in front of the
+/// numbers of an IP address.
+fn normalized_host<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(crate::hostkeys::normalize_host(&String::deserialize(d)?))
+}
+
 /// An answer about a recording folder that does not read is none: that session asks once more.
 fn lenient_log_folder<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LogFolder>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// A confirmed warning that does not read is none: that session warns once more.
+fn lenient_acked<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AckedTarget>, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
@@ -311,10 +327,11 @@ impl From<Floor> for MarkDto {
 }
 
 impl MarkDto {
-    /// `None` if the key is not 64 hex digits (a hand-edited file).
+    /// `None` if the key is not 64 hex digits (a hand-edited file), or for a revision no vault
+    /// file can have ([`MAX_REVISION`]).
     pub fn floor(&self) -> Option<Floor> {
         let hex = self.key.as_bytes();
-        if hex.len() != 64 {
+        if hex.len() != 64 || self.revision > MAX_REVISION {
             return None;
         }
         let mut key = [0u8; 32];
@@ -368,6 +385,151 @@ pub struct AuditAckDto {
 pub fn canonical_path(path: &Path) -> String {
     let s = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
     canonical_text(&s, cfg!(windows))
+}
+
+/// The names a vault file has in everything this PC keeps by path (marks, acknowledged breaks,
+/// baselines, trusted keys, biometric enrolments): what its path resolves to
+/// ([`canonical_path`]), then, where they differ (a mapped drive, a link), the place of each link on
+/// the way there in its folder, and the absolute path as the user opened it. Whoever can write to
+/// the folder decides what a path resolves to, and whether it does: known by the resolved name
+/// alone, a link put in place of the file would lead to a file this PC never saw. So all of it is
+/// kept, looked up and forgotten under each name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultNames(Vec<String>);
+
+impl VaultNames {
+    /// How many links on the way to a file are followed: as many as Linux does.
+    const MAX_LINKS: usize = 40;
+
+    /// The names of the vault file at `path` now. An error if the file is missing just then:
+    /// it could be back, as another one, when it is read.
+    pub fn resolve(path: &Path) -> io::Result<VaultNames> {
+        // Windows also answers "not found" for a file that is there, on a drive made without its
+        // mount manager (some virtual drives): such a file has only the given name.
+        Self::resolve_with(path, |p| std::fs::canonicalize(p), || cfg!(windows) && path.is_file())
+    }
+
+    /// [`Self::resolve`] for an open: a file that is missing just then, perhaps because a sync
+    /// client exchanges it, is looked for once more after a moment.
+    pub fn resolve_patiently(path: &Path) -> io::Result<VaultNames> {
+        Self::resolve_twice(path, || std::thread::sleep(Duration::from_millis(200)))
+    }
+
+    fn resolve_twice(path: &Path, pause: impl FnOnce()) -> io::Result<VaultNames> {
+        let begun = Instant::now();
+        match Self::resolve(path) {
+            // A share that cannot be reached says "not found" as well, but only after a long wait.
+            Err(_) if begun.elapsed() < Duration::from_secs(1) => {
+                pause();
+                Self::resolve(path)
+            }
+            names => names,
+        }
+    }
+
+    /// `canonicalize`: how a path is resolved; `there`: whether the file is there although that
+    /// did not find it. A link can lead to a file that opens although its path cannot be resolved
+    /// (longer than the system allows): the other names still tell it. Some virtual and network
+    /// drives cannot resolve names at all: the given name is enough.
+    fn resolve_with(
+        path: &Path,
+        canonicalize: impl Fn(&Path) -> io::Result<PathBuf>,
+        there: impl Fn() -> bool,
+    ) -> io::Result<VaultNames> {
+        let name = |p: &Path| canonical_text(&p.to_string_lossy(), cfg!(windows));
+        let given = Self::given(path);
+        let resolved = match canonicalize(path) {
+            Ok(p) => Some(name(&p)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !there() => return Err(e),
+            Err(_) => None,
+        };
+        if resolved.as_ref().is_some_and(|r| given.has(r)) {
+            return Ok(given);
+        }
+        // Where the file is a link, its place is its name by any other way into the folder, and
+        // what RAK 1.9.4 and older knew it by before the link was put there.
+        let place = |p: &Path| Some(canonicalize(p.parent()?).ok()?.join(p.file_name()?));
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let places = std::iter::successors(place(&absolute), |at| place(&at.parent()?.join(std::fs::read_link(at).ok()?)));
+        let mut names = Vec::from_iter(resolved);
+        for n in places.take(Self::MAX_LINKS).map(|p| name(&p)).chain(given.0) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        Ok(VaultNames(names))
+    }
+
+    /// The given name alone, where the file need not be there.
+    pub fn given(path: &Path) -> VaultNames {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        VaultNames(vec![canonical_text(&absolute.to_string_lossy(), cfg!(windows))])
+    }
+
+    /// Each of them alone.
+    pub fn each(&self) -> impl Iterator<Item = VaultNames> + '_ {
+        self.0.iter().map(|n| VaultNames(vec![n.clone()]))
+    }
+
+    /// The resolved name (the file's place in its folder, if it cannot be resolved itself): where a
+    /// vault without `vault_id` keeps its [`binding_scope`].
+    pub fn resolved(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// Each name once, the resolved one first, the given one last.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// Whether `name` is one of them.
+    pub fn has(&self, name: &str) -> bool {
+        self.iter().any(|n| n == name)
+    }
+
+    /// The [`mark_key`] of each name.
+    pub fn mark_keys(&self, vault_id: Option<Uuid>) -> Vec<String> {
+        self.iter().map(|n| mark_key(vault_id, n)).collect()
+    }
+}
+
+/// This PC's marks of a vault file under all its names ([`Settings::marks_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMarks {
+    names: VaultNames,
+    /// Name, `vault_id` (empty without one) and mark, in the order of the names.
+    marks: Vec<(String, String, Floor)>,
+}
+
+impl FileMarks {
+    /// The names that count for the file with the key `key` ([`rm_vault::key_fingerprint`]): all,
+    /// but for the user's own link or drive letter that led to another vault before. That is told
+    /// by what this PC saw of both: at the resolved name a file with this key, at the other name
+    /// only vaults with another `vault_id` and another key. Then it is as if the file was opened by
+    /// its own path, and the other name stays the other vault's. An older copy of a vault does not
+    /// get there: this PC never saw it at its own path, or knows it by the same `vault_id`.
+    pub fn names_for(&self, key: &[u8; 32]) -> VaultNames {
+        let own: Vec<&str> = self.at(self.names.resolved()).filter(|(_, k)| *k == key).map(|(id, _)| id).collect();
+        // Without a `vault_id` nobody can tell which vault it was.
+        if own.is_empty() || own.contains(&"") {
+            return self.names.clone();
+        }
+        let anothers =
+            |name: &str| self.at(name).count() > 0 && self.at(name).all(|(id, k)| k != key && !id.is_empty() && !own.contains(&id));
+        VaultNames(self.names.iter().filter(|n| !anothers(n)).map(String::from).collect())
+    }
+
+    /// `vault_id` (empty without one) and key of each mark under the name `name`.
+    fn at<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a [u8; 32])> {
+        self.marks.iter().filter(move |(n, ..)| n == name).map(|(_, id, mark)| (id.as_str(), &mark.key))
+    }
+
+    /// The mark that applies to the file with the key `key`: the highest one under the names that
+    /// count for it.
+    pub fn floor_for(&self, key: &[u8; 32]) -> Option<Floor> {
+        let names = self.names_for(key);
+        self.marks.iter().filter(|(n, ..)| names.has(n)).map(|(_, _, mark)| *mark).max_by_key(|m| m.revision)
+    }
 }
 
 /// [`canonical_path`] of the resolved path `s`, for Windows (`windows`) or another system.
@@ -438,6 +600,7 @@ pub enum SecretSource {
 #[serde(rename_all = "camelCase")]
 pub struct Jump {
     /// [`crate::hostkeys::normalize_host`].
+    #[serde(deserialize_with = "normalized_host")]
     pub host: String,
     pub port: u16,
     /// The user name it logs in with: a central entry's own, if it has one.
@@ -451,6 +614,7 @@ pub struct Jump {
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     /// [`crate::hostkeys::normalize_host`].
+    #[serde(deserialize_with = "normalized_host")]
     pub host: String,
     pub port: u16,
     /// Another protocol on the same host and port is another target (e.g. SSH to Telnet).
@@ -494,6 +658,12 @@ fn pin_key(kind: TrustKind, host: &str, port: u16) -> String {
     format!("{kind}|{port}|{host}")
 }
 
+/// Where [`Settings::key_pins`] keeps the certificate a CA of the system vouched for
+/// ([`Settings::ca_cert`]); as [`pin_key`].
+fn ca_key(host: &str, port: u16) -> String {
+    format!("rdp-ca|{port}|{host}")
+}
+
 /// This PC's answer about a session's own recording folder, which comes from the vault: it
 /// holds for exactly this folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +672,24 @@ pub struct LogFolder {
     pub dir: String,
     /// Recordings of the session go there; `false`: to the default folder of this PC.
     pub allowed: bool,
+}
+
+/// Where the user confirmed the "unencrypted" warning of a session (Telnet, VNC without a
+/// tunnel). In a team vault a colleague can point the session elsewhere: it holds for nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AckedTarget {
+    /// [`crate::hostkeys::normalize_host`].
+    pub host: String,
+    pub port: u16,
+    pub protocol: Protocol,
+}
+
+impl AckedTarget {
+    /// Where `s` points now.
+    pub fn of(s: &Session) -> Self {
+        AckedTarget { host: crate::hostkeys::normalize_host(&s.host), port: s.port, protocol: s.protocol }
+    }
 }
 
 /// Whether `port` may be opened as a serial port on this PC. Windows: the serial port
@@ -533,9 +721,13 @@ pub struct PersonalSession {
     /// Zoom saved from the tab menu; the editor's font size stays a team setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u16>,
-    /// The Telnet warning was confirmed.
+    /// The "unencrypted" warning was confirmed, as RAK up to 1.9.4 kept it: without where to.
+    /// Read once ([`Settings::insecure_acks_read`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insecure_ack: Option<bool>,
+    /// Where the "unencrypted" warning was confirmed.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_acked")]
+    pub insecure_ack_for: Option<AckedTarget>,
     /// The serial port of this PC for a serial session (port names differ per PC, so never
     /// in the shared vault).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -562,6 +754,7 @@ impl Default for Settings {
             audit_marks: HashMap::new(),
             audit_acks: HashMap::new(),
             binding_baseline: HashSet::new(),
+            insecure_acks_read: HashSet::new(),
             approved_serial_ports: HashSet::new(),
             key_pins: HashMap::new(),
             update_check_on_start: true,
@@ -652,7 +845,9 @@ fn raw_pins(file: &serde_json::Map<String, Value>) -> usize {
 /// mark, an audit mark, a baseline entry, a confirmed target or a trusted key that did not
 /// read (`s` holds what did).
 fn protection_lost(file: &serde_json::Map<String, Value>, s: &Settings) -> bool {
-    let marks = s.marks.values().filter(|m| m.floor().is_some()).count();
+    // A mark above every possible file (RAK 1.9.4 and older remembered any) refused each one: it
+    // is ignored without a word, since the vault can only open again.
+    let marks = s.marks.values().filter(|m| m.floor().is_some() || m.revision > MAX_REVISION).count();
     let audit = s.audit_marks.values().filter(|m| m.chain_mark().is_some()).count();
     let bindings = s.personal.values().flat_map(HashMap::values).filter(|p| p.binding.is_some()).count();
     raw_entries(file, "marks") > marks
@@ -789,11 +984,28 @@ impl Settings {
         self.personal.entry(vault.to_string()).or_default().entry(session.to_string()).or_default()
     }
 
-    /// The mark of the vault file at `canonical` ([`canonical_path`]). Looked up before the
-    /// file is decrypted, so before its `vault_id` is known: the highest one kept for that
-    /// path under any `vault_id`.
-    pub fn mark_for_path(&self, canonical: &str) -> Option<Floor> {
-        self.marks.iter().filter(|(k, _)| path_of(k) == canonical).filter_map(|(_, m)| m.floor()).max_by_key(|f| f.revision)
+    /// The marks of the vault file `names`. Looked up before the file is decrypted, so before its
+    /// `vault_id` is known: those kept for each name under any `vault_id`.
+    pub fn marks_of(&self, names: &VaultNames) -> FileMarks {
+        let mut marks = Vec::new();
+        for name in names.iter() {
+            let mut at: Vec<_> = self.marks_at(name).map(|(id, mark)| (name.to_string(), id.to_string(), mark)).collect();
+            at.sort_by(|a, b| a.1.cmp(&b.1));
+            marks.append(&mut at);
+        }
+        FileMarks { names: names.clone(), marks }
+    }
+
+    /// The marks kept for the name `canonical` ([`canonical_path`]), with their `vault_id`.
+    fn marks_at<'a>(&'a self, canonical: &'a str) -> impl Iterator<Item = (&'a str, Floor)> {
+        let at = self.marks.iter().filter(move |(k, _)| path_of(k) == canonical);
+        at.filter_map(|(k, m)| Some((k.split_once('|').map_or("", |(id, _)| id), m.floor()?)))
+    }
+
+    /// The highest mark kept for the name `canonical` under any `vault_id`.
+    #[cfg(test)]
+    pub(crate) fn mark_for_path(&self, canonical: &str) -> Option<Floor> {
+        self.marks_at(canonical).map(|(_, mark)| mark).max_by_key(|m| m.revision)
     }
 
     /// Raise the mark `key` ([`mark_key`]) to `floor`. A mark only rises: a lower or equal
@@ -819,7 +1031,7 @@ impl Settings {
     }
 
     /// The audit chain mark of the vault file at `canonical` ([`canonical_path`]), looked up
-    /// by the path alone like [`Self::mark_for_path`]: whoever writes the file can give it
+    /// by the path alone like [`Self::marks_of`]: whoever writes the file can give it
     /// another `vault_id`, which must not make this PC forget what it saw there. The highest
     /// one kept for that path under any `vault_id`; `None` without one or if none reads.
     pub fn audit_mark_for_path(&self, canonical: &str) -> Option<ChainMark> {
@@ -879,10 +1091,19 @@ impl Settings {
             t.favorite = p.favorite.or(t.favorite);
             t.font_size = p.font_size.or(t.font_size);
             t.insecure_ack = p.insecure_ack.or(t.insecure_ack);
+            t.insecure_ack_for = p.insecure_ack_for.or(t.insecure_ack_for.take());
             t.serial_port = p.serial_port.or(t.serial_port.take());
             t.binding = p.binding.or(t.binding.take());
             t.log_folder = p.log_folder.or(t.log_folder.take());
         }
+        true
+    }
+
+    /// Everything kept in `personal` under `from` is kept under `to` as well, in place of what was
+    /// there. Returns whether anything changed.
+    pub fn copy_personal(&mut self, from: &str, to: &str) -> bool {
+        let Some(p) = self.personal.get(from).filter(|p| self.personal.get(to) != Some(*p)).cloned() else { return false };
+        self.personal.insert(to.to_string(), p);
         true
     }
 
@@ -920,6 +1141,29 @@ impl Settings {
         true
     }
 
+    /// Where the "unencrypted" warning of `session` under `scope` was confirmed.
+    pub fn insecure_ack(&self, scope: &str, session: Uuid) -> Option<&AckedTarget> {
+        self.personal.get(scope)?.get(&session.to_string())?.insecure_ack_for.as_ref()
+    }
+
+    /// Remember (or, `None`, forget) where it was confirmed. Returns whether anything changed.
+    pub fn set_insecure_ack(&mut self, scope: &str, session: Uuid, acked: Option<AckedTarget>) -> bool {
+        if self.insecure_ack(scope, session) == acked.as_ref() {
+            return false;
+        }
+        self.personal.entry(scope.to_string()).or_default().entry(session.to_string()).or_default().insecure_ack_for = acked;
+        true
+    }
+
+    /// Did this PC take over the older confirmations of the vault `vault_id` at `canonical`
+    /// before? Either of the two tells: whoever writes the file can give it another `vault_id`
+    /// or none, and a team vault can be moved.
+    pub fn insecure_acks_known(&self, vault_id: Option<Uuid>, canonical: &str) -> bool {
+        let id = vault_id.map(|i| i.to_string());
+        let its = |k: &String| id.is_some() && k.split_once('|').map(|(i, _)| i) == id.as_deref();
+        self.insecure_acks_read.iter().any(|k| path_of(k) == canonical || its(k))
+    }
+
     /// Whether recordings of `session` under `scope` may go to `dir`; `None`: not asked yet
     /// (an answer about another folder is none).
     pub fn log_folder_allowed(&self, scope: &str, session: Uuid, dir: &str) -> Option<bool> {
@@ -948,7 +1192,20 @@ impl Settings {
         old.as_deref() != Some(fingerprint)
     }
 
-    /// Forget that key if it is `fingerprint`, also as the one kept with a confirmed target
+    /// The certificate at `host` and `port` that a CA of the system last vouched for on this PC,
+    /// for a session under `scope`. The user did not trust it: it is not to be accepted once the
+    /// CA check fails (expired, or the CA is gone).
+    pub fn ca_cert(&self, scope: &str, host: &str, port: u16) -> Option<&str> {
+        self.key_pins.get(scope)?.get(&ca_key(host, port)).map(String::as_str)
+    }
+
+    /// Remember `fingerprint` as that certificate. Returns whether anything changed.
+    pub fn set_ca_cert(&mut self, scope: &str, host: &str, port: u16, fingerprint: &str) -> bool {
+        let old = self.key_pins.entry(scope.to_string()).or_default().insert(ca_key(host, port), fingerprint.to_string());
+        old.as_deref() != Some(fingerprint)
+    }
+
+    /// Forget the trusted key if it is `fingerprint`, also as the one kept with a confirmed target
     /// under `scope` (which stays confirmed). Returns whether anything changed.
     pub fn drop_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
         let mut changed = self.key_pin(scope, kind, host, port) == Some(fingerprint);
@@ -967,10 +1224,10 @@ impl Settings {
     }
 
     /// What this PC confirmed under `from` belongs to `to` now (the open vault changed its
-    /// `vault_id`): the confirmed targets, the answers about recording folders and the trusted
-    /// keys. With `take`, they leave `from` (but the keys, which confirm nothing) and win over
-    /// those under `to`; without, they are copied where `to` has none. Returns whether anything
-    /// changed.
+    /// `vault_id`): the confirmed targets and "unencrypted" warnings, the answers about recording
+    /// folders and the trusted keys. With `take`, they leave `from` (but the keys, which confirm
+    /// nothing) and win over those under `to`; without, they are copied where `to` has none.
+    /// Returns whether anything changed.
     pub fn carry_bindings(&mut self, from: &str, to: &str, take: bool) -> bool {
         if from == to {
             return false;
@@ -979,12 +1236,12 @@ impl Settings {
         let Some(source) = self.personal.get_mut(from) else { return changed };
         let mut carried = Vec::new();
         for (session, p) in source.iter_mut() {
-            let (b, l) = match take {
-                true => (p.binding.take(), p.log_folder.take()),
-                false => (p.binding.clone(), p.log_folder.clone()),
+            let (b, a, l) = match take {
+                true => (p.binding.take(), p.insecure_ack_for.take(), p.log_folder.take()),
+                false => (p.binding.clone(), p.insecure_ack_for.clone(), p.log_folder.clone()),
             };
-            if b.is_some() || l.is_some() {
-                carried.push((session.clone(), b, l));
+            if b.is_some() || a.is_some() || l.is_some() {
+                carried.push((session.clone(), b, a, l));
             }
         }
         if take {
@@ -995,9 +1252,10 @@ impl Settings {
         }
         changed |= take && !carried.is_empty();
         let target = self.personal.entry(to.to_string()).or_default();
-        for (session, b, l) in carried {
+        for (session, b, a, l) in carried {
             let t = target.entry(session).or_default();
             changed |= carry(&mut t.binding, b, take);
+            changed |= carry(&mut t.insecure_ack_for, a, take);
             changed |= carry(&mut t.log_folder, l, take);
         }
         if target.is_empty() {
@@ -1546,6 +1804,7 @@ mod tests {
                 "biometric",
                 "copyOnSelect",
                 "favoritesCollapsed",
+                "insecureAcksRead",
                 "kerberosKdc",
                 "keyPins",
                 "language",
@@ -1685,6 +1944,11 @@ mod tests {
         assert_eq!(s.log_folder_allowed(&id, session, "/a"), Some(false));
         assert!(!s.personal.contains_key(&path), "nothing left under the path");
         assert_eq!(s.key_pin(&path, ssh, "web02", 22), Some("SHA256:there"), "but the keys");
+        // The certificate a CA vouched for goes along, and is no trusted one.
+        assert!(s.set_ca_cert(&path, "dc", 3389, "SHA256:ca"));
+        assert!(!s.set_ca_cert(&path, "dc", 3389, "SHA256:ca"), "unchanged");
+        assert!(s.carry_key_pins(&path, &id, false));
+        assert_eq!((s.ca_cert(&id, "dc", 3389), s.key_pin(&id, rdp, "dc", 3389)), (Some("SHA256:ca"), None));
         // read back from the file
         s.save(dir.path()).unwrap();
         let loaded = Settings::load(dir.path());
@@ -1710,6 +1974,59 @@ mod tests {
         assert_eq!(s.key_pins.values().map(HashMap::len).sum::<usize>(), 1);
         let personal = s.personal_session(vault, session).unwrap();
         assert_eq!((personal.favorite, &personal.log_folder), (Some(true), &None));
+    }
+
+    #[test]
+    fn a_confirmed_warning_reads_with_its_address_and_moves_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to, good, broken) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let at = AckedTarget { host: "sw01".into(), port: 23, protocol: Protocol::Telnet };
+        let json = serde_json::json!({ "personal": { from.to_string(): {
+            good.to_string(): { "insecureAckFor": { "host": "sw01", "port": 23, "protocol": "telnet" } },
+            broken.to_string(): { "favorite": true, "insecureAck": true, "insecureAckFor": { "host": "sw01" } },
+        } } });
+        fs::write(dir.path().join(SETTINGS_FILE), serde_json::to_vec(&json).unwrap()).unwrap();
+        let mut s = Settings::load(dir.path());
+        assert_eq!(s.settings_reset, None);
+        assert_eq!(s.personal_session(from, good).unwrap().insecure_ack_for, Some(at.clone()));
+        let p = s.personal_session(from, broken).unwrap();
+        assert_eq!((p.favorite, p.insecure_ack, &p.insecure_ack_for), (Some(true), Some(true), &None));
+        assert!(s.move_personal(from, to));
+        assert_eq!(s.personal_session(to, good).unwrap().insecure_ack_for, Some(at.clone()));
+        // A vault without `vault_id` keeps it by its path; it follows the vault like its targets.
+        let (id, path) = (to.to_string(), binding_scope(None, r"c:\a.rmvault"));
+        assert!(s.carry_bindings(&id, &path, false));
+        assert_eq!((s.insecure_ack(&id, good), s.insecure_ack(&path, good)), (Some(&at), Some(&at)), "copied");
+        let other = AckedTarget { port: 2323, ..at };
+        assert!(s.set_insecure_ack(&path, good, Some(other.clone())) && !s.set_insecure_ack(&path, good, Some(other.clone())));
+        assert!(s.carry_bindings(&path, &id, true));
+        assert_eq!((s.insecure_ack(&id, good), s.insecure_ack(&path, good)), (Some(&other), None), "taken: wins");
+        assert!(!s.set_insecure_ack(&path, good, None), "nothing to forget");
+        assert!(s.set_insecure_ack(&id, good, None) && s.insecure_ack(&id, good).is_none());
+    }
+
+    #[test]
+    fn older_confirmations_are_known_by_vault_id_and_by_path() {
+        let id = Uuid::new_v4();
+        let mut s = Settings::default();
+        assert!(!s.insecure_acks_known(Some(id), r"c:\a.rmvault") && !s.insecure_acks_known(None, r"c:\a.rmvault"));
+        s.insecure_acks_read.insert(mark_key(Some(id), r"c:\a.rmvault"));
+        s.insecure_acks_read.insert(mark_key(None, r"c:\b.rmvault"));
+        for vault_id in [Some(id), Some(Uuid::new_v4()), None] {
+            assert!(s.insecure_acks_known(vault_id, r"c:\a.rmvault") && s.insecure_acks_known(vault_id, r"c:\b.rmvault"));
+            assert_eq!(s.insecure_acks_known(vault_id, r"d:\moved.rmvault"), vault_id == Some(id), "{vault_id:?}");
+        }
+    }
+
+    #[test]
+    fn a_confirmed_target_reads_as_its_host_is_spelled_now() {
+        // As an older RAK wrote it: without this, it would ask about the same address once more.
+        let json = serde_json::json!({
+            "host": "192.168.001.100", "port": 5900, "protocol": "vnc", "secret": "own", "tunnel": Uuid::from_u128(9),
+            "jump": { "host": "010.0.0.5", "port": 22 },
+        });
+        let b: Binding = serde_json::from_value(json).unwrap();
+        assert_eq!((b.host.as_str(), b.jump.unwrap().host.as_str()), ("192.168.1.100", "10.0.0.5"));
     }
 
     #[test]
@@ -1824,6 +2141,101 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_file_has_the_name_given_and_the_one_it_resolves_to() {
+        let given = Path::new("/mnt/t/team.rmvault");
+        let there = |yes: bool| move || yes;
+        let all = |n: VaultNames| n.iter().map(String::from).collect::<Vec<_>>();
+        let own = all(VaultNames::given(given));
+        assert_eq!(own.len(), 1);
+        let name = |s: &str| canonical_text(s, cfg!(windows));
+        // `/mnt/t` leads to `/srv/Team`. On Windows the absolute path has a drive before it, so
+        // it is not the given one: as with a relative path elsewhere.
+        let folder =
+            |p: &Path| Ok(if p.ends_with("team.rmvault") { Path::new("/srv/Team").join("team.rmvault") } else { "/srv/Team".into() });
+        let n = VaultNames::resolve_with(given, folder, there(true)).unwrap();
+        let in_folder = name(&Path::new("/srv/Team").join("team.rmvault").to_string_lossy());
+        assert_eq!(n.resolved(), in_folder);
+        assert!(n.has(&own[0]) && n.has(n.resolved()) && !n.has("/srv/team"));
+        assert_eq!(all(n), [in_folder.clone(), own[0].clone()]);
+        let relative = Path::new("mnt/t/team.rmvault");
+        let absolute = name(&std::path::absolute(relative).unwrap().to_string_lossy());
+        assert_eq!(all(VaultNames::resolve_with(relative, folder, there(true)).unwrap()), [in_folder.clone(), absolute]);
+        // A link in place of the file: known also by its own name in the folder.
+        let link = |p: &Path| if p.ends_with("team.rmvault") { Ok("/srv/old".into()) } else { Ok("/srv/Team".into()) };
+        assert_eq!(
+            all(VaultNames::resolve_with(given, link, there(true)).unwrap()),
+            [name("/srv/old"), in_folder.clone(), own[0].clone()]
+        );
+        let itself = |_: &Path| Ok(own[0].clone().into());
+        assert_eq!(all(VaultNames::resolve_with(given, itself, there(true)).unwrap()), own, "once if the same");
+        // Missing: an error. There, on a drive that cannot resolve names: the given name.
+        let failed = |kind: io::ErrorKind| move |_: &Path| Err(io::Error::from(kind));
+        let missing = VaultNames::resolve_with(given, failed(io::ErrorKind::NotFound), there(false));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(all(VaultNames::resolve_with(given, failed(io::ErrorKind::NotFound), there(true)).unwrap()), own);
+        assert_eq!(all(VaultNames::resolve_with(given, failed(io::ErrorKind::Other), there(false)).unwrap()), own);
+        // There, but only its folder can be resolved: also known by its place in it.
+        for (kind, found) in [(io::ErrorKind::Other, false), (io::ErrorKind::NotFound, true)] {
+            let only_the_folder = |p: &Path| if p.ends_with("team.rmvault") { Err(kind.into()) } else { folder(p) };
+            let n = VaultNames::resolve_with(given, only_the_folder, there(found)).unwrap();
+            assert_eq!(all(n), [in_folder.clone(), own[0].clone()], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_missing_for_a_moment_is_looked_for_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.rmvault");
+        assert!(VaultNames::resolve_twice(&path, || ()).is_err());
+        assert!(VaultNames::resolve_twice(&path, || fs::write(&path, "").unwrap()).is_ok());
+        assert!(VaultNames::resolve_twice(&path, || panic!("it is there")).is_ok());
+    }
+
+    #[test]
+    fn the_highest_mark_under_any_name_counts() {
+        let names = VaultNames(vec!["/srv/a".into(), "/mnt/a".into()]);
+        let mut s = Settings::default();
+        let applies = |s: &Settings| s.marks_of(&names).floor_for(&[1; 32]);
+        assert_eq!(applies(&s), None);
+        s.raise_mark(mark_key(None, "/srv/a"), floor(3, 1));
+        assert_eq!(applies(&s), Some(floor(3, 1)));
+        s.raise_mark(mark_key(None, "/mnt/a"), floor(3, 2));
+        assert_eq!(applies(&s), Some(floor(3, 2)), "at the same revision the name the user opens");
+        s.raise_mark(mark_key(None, "/srv/a"), floor(4, 1));
+        assert_eq!(applies(&s), Some(floor(4, 1)));
+    }
+
+    #[test]
+    fn a_name_that_led_to_another_vault_is_left_out_only_for_one_known_at_its_own_path() {
+        let names = VaultNames(vec!["/b/team".into(), "/z/team".into()]);
+        let (a, b) = (Some(Uuid::from_u128(1)), Some(Uuid::from_u128(2)));
+        // The vault `there` was seen at `/z/team` (revision 12), and at the resolved path the
+        // vault `own` (revision 3).
+        let known = |there: (Option<Uuid>, u8), own: Option<(Option<Uuid>, u8)>| {
+            let mut s = Settings::default();
+            s.raise_mark(mark_key(there.0, "/z/team"), floor(12, there.1));
+            if let Some((id, key)) = own {
+                s.raise_mark(mark_key(id, "/b/team"), floor(3, key));
+            }
+            s.marks_of(&names)
+        };
+        let two = known((a, 1), Some((b, 2)));
+        assert_eq!((two.floor_for(&[2; 32]), two.names_for(&[2; 32]).iter().collect()), (Some(floor(3, 2)), vec!["/b/team"]));
+        for (marks, key, case) in [
+            (&two, 1, "the key of the vault seen there"),
+            (&two, 3, "a key this PC never saw"),
+            (&known((a, 1), None), 2, "not known at its own path"),
+            (&known((a, 1), Some((a, 2))), 2, "the same vault with an earlier password"),
+            (&known((a, 1), Some((b, 1))), 1, "the same key: a copy with another vault_id"),
+            (&known((None, 1), Some((b, 2))), 2, "no vault_id: which vault it was is not known"),
+            (&known((a, 1), Some((None, 2))), 2, "no vault_id at its own path"),
+        ] {
+            assert_eq!(marks.floor_for(&[key; 32]).map(|m| m.revision), Some(12), "{case}");
+            assert_eq!(marks.names_for(&[key; 32]), names, "{case}");
+        }
+    }
+
+    #[test]
     fn baseline_is_known_by_vault_id_or_path() {
         let id = Uuid::new_v4();
         let mut s = Settings::default();
@@ -1868,6 +2280,22 @@ mod tests {
         s.forget_marks_of_path(r"\\server\team\a.rmvault");
         assert_eq!(s.mark_for_path(r"\\server\team\a.rmvault"), None);
         assert!(s.mark_for_path(r"\\server\team\b.rmvault").is_some());
+    }
+
+    #[test]
+    fn a_mark_above_every_possible_revision_is_ignored() {
+        // RAK 1.9.4 and older remembered any revision a file claimed; then no file opened again.
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.raise_mark(mark_key(Some(Uuid::from_u128(1)), "/a"), floor(u64::MAX, 1));
+        s.raise_mark(mark_key(None, "/b"), floor(MAX_REVISION, 1));
+        s.save(dir.path()).unwrap();
+        let mut s = Settings::load(dir.path());
+        assert_eq!(s.settings_reset, None, "no notice: nothing that protected this PC is lost");
+        assert_eq!(s.mark_for_path("/a"), None);
+        assert_eq!(s.mark_for_path("/b"), Some(floor(MAX_REVISION, 1)));
+        assert!(s.raise_mark(mark_key(Some(Uuid::from_u128(1)), "/a"), floor(3, 1)), "replaced by the next state seen");
+        assert_eq!(s.mark_for_path("/a"), Some(floor(3, 1)));
     }
 
     #[test]

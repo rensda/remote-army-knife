@@ -49,6 +49,65 @@ pub(super) fn reopened(f: &mut Fixture) {
     f.svc.vault_open(&f.path(), "master").unwrap();
 }
 
+/// `f`'s vault file by way of a linked folder: like a mapped drive, the path the user opens and
+/// the one it resolves to differ.
+#[cfg(unix)]
+pub(super) fn linked(f: &Fixture) -> PathBuf {
+    let dir = f.vault_dir.with_file_name("linked");
+    std::os::unix::fs::symlink(&f.vault_dir, &dir).unwrap();
+    dir.join("main.rmvault")
+}
+
+/// The user's link or drive letter `drive` leads to the folder `to` from now on.
+#[cfg(unix)]
+pub(crate) fn points_to(drive: &Path, to: &Path) {
+    let _ = fs::remove_file(drive);
+    std::os::unix::fs::symlink(to, drive).unwrap();
+}
+
+/// Somebody puts the vault file `file` in place of `f`'s own, as a link to it.
+#[cfg(unix)]
+pub(super) fn replaced_by_a_link(f: &Fixture, file: &Path) {
+    let link = f.vault_dir.join("link");
+    std::os::unix::fs::symlink(file, &link).unwrap();
+    fs::rename(&link, f.path()).unwrap();
+}
+
+/// A copy of `file` below `dir` that can be opened by the path returned, but not resolved: each link
+/// on the way is short, the path they lead to is longer than Linux tells (`ENAMETOOLONG`).
+#[cfg(target_os = "linux")]
+pub(super) fn without_a_real_path(dir: &Path, file: &Path) -> PathBuf {
+    let far = vec!["a".repeat(250); 8].join("/");
+    let mut at = dir.join("deep");
+    for _ in 0..3 {
+        fs::create_dir_all(at.join(&far)).unwrap();
+        std::os::unix::fs::symlink(&far, at.join("next")).unwrap();
+        at.push("next");
+    }
+    at.push("copy.rmvault");
+    fs::copy(file, &at).unwrap();
+    assert!(fs::canonicalize(&at).is_err());
+    at
+}
+
+/// The settings as RAK 1.9.4 kept them: by the resolved name of each file alone.
+#[cfg(unix)]
+pub(super) fn known_by_resolved_name_only(svc: &mut VaultService, given: &Path) {
+    let given = given.to_string_lossy();
+    let other = |k: &String| crate::settings::path_of(k) != given;
+    let s = &mut svc.settings;
+    let before = (s.marks.len(), s.audit_marks.len(), s.binding_baseline.len());
+    s.marks.retain(|k, _| other(k));
+    s.audit_marks.retain(|k, _| other(k));
+    s.audit_acks.retain(|k, _| other(k));
+    s.binding_baseline.retain(other);
+    s.insecure_acks_read.clear();
+    s.key_pins.retain(|k, _| other(k));
+    s.biometric.retain(|k, _| other(k));
+    assert_eq!((s.marks.len(), s.audit_marks.len(), s.binding_baseline.len()), (before.0 - 1, before.1 - 1, before.2 - 1));
+    s.save(&svc.data_dir).unwrap();
+}
+
 /// A colleague's RAK (other PC: its own data folder) on the same vault file.
 pub(super) fn colleague(f: &Fixture) -> VaultService {
     let mut svc = VaultService::new(f.vault_dir.with_file_name("data-colleague"), Some(KdfParams::MIN));
@@ -91,6 +150,12 @@ pub(super) fn edited(mut i: SessionInput, id: &str) -> SessionInput {
 /// What the editor shows of session `id` when it opens now, as the page sends it back.
 pub(super) fn shown_now(svc: &VaultService, id: &str) -> Option<ShownSession> {
     Some(serde_json::from_value(serde_json::to_value(svc.session_get(id).unwrap()).unwrap()).unwrap())
+}
+
+/// The address the "unencrypted" warning names for session `id` now.
+pub(super) fn address_of(svc: &VaultService, id: &str) -> AddressDto {
+    let s = svc.session_get(id).unwrap().summary;
+    AddressDto::new(&s.host, s.port, None)
 }
 
 pub(super) fn ssh(name: &str) -> SessionInput {
@@ -197,7 +262,8 @@ pub(super) fn revision(p: &Path) -> u64 {
 
 /// The mark this PC keeps for the file at `p`.
 pub(super) fn mark_of(svc: &VaultService, p: &Path) -> Option<u64> {
-    svc.settings_get().mark_for_path(&crate::settings::canonical_path(p)).map(|m| m.revision)
+    let key = rm_vault::peek(&fs::read(p).unwrap()).unwrap().key;
+    svc.settings_get().marks_of(&VaultNames::resolve(p).unwrap()).floor_for(&key).map(|m| m.revision)
 }
 
 pub(super) fn names(svc: &VaultService) -> Vec<String> {
@@ -277,6 +343,12 @@ pub(super) fn at(mut i: SessionInput, host: &str, user: &str) -> SessionInput {
     i.host = host.into();
     i.username = Some(user.into());
     i
+}
+
+/// Deletes known host `id` as the user does: RAK's own question, then a yes.
+pub(super) fn delete_known_host(svc: &mut VaultService, id: &str) -> Res<()> {
+    let shown = svc.known_host_question(id)?;
+    svc.known_host_delete(&shown)
 }
 
 pub(super) fn sid(id: &str) -> Uuid {

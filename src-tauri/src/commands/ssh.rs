@@ -22,6 +22,7 @@ pub fn ssh_connect(
     events: Channel<SshEvent>,
     without_stored_secret: Option<bool>,
 ) -> Res<()> {
+    let place = state.reserve(&state.ssh, window.label(), &tab_id);
     let (params, known) = {
         let svc = state.svc();
         let params = match (&session_id, quick) {
@@ -36,22 +37,26 @@ pub fn ssh_connect(
         tab: tab_id.clone(),
         window: window.label().to_string(),
         session_id,
-        target: (params.host.clone(), params.port),
+        address: AddressDto::new(&params.host, params.port, Some(&params.username)),
         prompts: state.ssh.prompts().clone(),
         events,
         data: Some(data),
         timed_out: Default::default(),
     });
-    ui.send(SshEvent::Connecting);
     let (host, port) = (params.host.clone(), params.port);
     let ui2 = ui.clone();
     let prompts = state.ssh.prompts().clone();
-    let tab_for_error = tab_id.clone();
-    state.ssh.start(tab_id, connect(params, known, ui), move |e| {
-        // A failed connect must never leave a question open.
-        prompts.cancel_tab(&tab_for_error);
-        ui2.report_error(&host, port, &e);
-    });
+    place.start(
+        async move {
+            ui.send(SshEvent::Connecting { address: ui.address.clone() });
+            connect(params, known, ui).await
+        },
+        move |e| {
+            // A failed connect must never leave a question open.
+            prompts.cancel_tab(&tab_id);
+            ui2.report_error(&host, port, &e);
+        },
+    );
     Ok(())
 }
 
@@ -84,18 +89,19 @@ pub fn known_hosts_list(state: State<'_, AppState>) -> Res<Vec<KnownHostDto>> {
 
 /// Delete a known host key. It belongs to the whole team, so the core asks in a native
 /// dialog first (a script in the UI cannot confirm it); the lock is not held while it is
-/// open, and a vault that locked meanwhile fails the delete (`vault.locked`). `false`: the
-/// user said no, nothing changed.
+/// open. A vault that locked meanwhile fails the delete (`vault.locked`), and so does an entry
+/// that is not the one the dialog showed any more (`input.invalid`). `false`: the user said no,
+/// nothing changed.
 #[tauri::command]
 pub async fn known_host_delete(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String) -> Res<bool> {
-    let (host, port) = state.svc().known_host_target(&id)?;
-    if !native_confirm(&app, Some(&window), known_host_delete_question(&host, port), "Löschen", "Abbrechen").await {
+    let shown = state.svc().known_host_question(&id)?;
+    if !native_confirm(&app, Some(&window), known_host_delete_question(&shown), "Löschen", "Abbrechen").await {
         return Ok(false);
     }
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        saving(&handle, &state, |svc| svc.known_host_delete(&id))
+        saving(&handle, &state, |svc| svc.known_host_delete(&shown))
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))??;

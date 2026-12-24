@@ -6,7 +6,7 @@ interface Options {
   now?: () => string;
   /** Send collected lines at the latest after this many ms … */
   batchMs?: number;
-  /** … or as soon as this many are waiting. */
+  /** … or as soon as this many are waiting, or {@link BATCH_CHARS}. */
   batchLines?: number;
 }
 
@@ -51,24 +51,40 @@ function around(b: IBuffer, y: number, step: -1 | 1): string {
   return text;
 }
 
-/** Rows `from..=to` as logical lines (wrapped rows joined). */
-function linesOf(b: IBuffer, from: number, to: number): LogLine[] {
-  const lines: LogLine[] = [];
-  for (let y = from; y <= to; y++) {
-    const first = y;
-    let text = rowText(b, y);
-    while (y < to && b.getLine(y + 1)?.isWrapped) text += rowText(b, ++y);
-    const [before, after] = text.trim() ? [around(b, first - 1, -1), around(b, y + 1, 1)] : ["", ""];
-    lines.push(before || after ? { before, text, after } : text);
-  }
-  return lines;
-}
-
-/** Characters kept for a recording whose file is not open yet. */
+/** Characters kept for a recording whose file is not open yet, and taken at once by one that runs. */
 export const MAX_WAITING = 10_000_000;
+
+/**
+ * Characters taken for each byte of output after that. Enough for full rows from 32 columns on,
+ * which take up to twice CONTEXT with them. But a server that goes up again after a line feed has
+ * the whole screen taken each time, for four bytes.
+ */
+const PER_BYTE = 64;
+
+/** The page stands still while a batch goes to the core, and a line can be a whole screen. */
+const BATCH_CHARS = 1_000_000;
+
+/** Stands in the recording once for all that is missing there. */
+export const LEFT_OUT = "[lines left out]";
 
 export const logSize = (lines: LogLine[]) =>
   lines.reduce((n, l) => n + (typeof l === "string" ? l.length : l.before.length + l.text.length + l.after.length), 0);
+
+/** Rows `from..=to` as logical lines (wrapped rows joined), as long as there is room for more characters. */
+function linesOf(b: IBuffer, from: number, to: number, room: number): LogLine[] {
+  const lines: LogLine[] = [];
+  for (let y = from; y <= to; y++) {
+    if (room <= 0) return [...lines, LEFT_OUT];
+    const first = y;
+    let text = rowText(b, y);
+    while (y < to && text.length < room && b.getLine(y + 1)?.isWrapped) text += rowText(b, ++y);
+    const [before, after] = text.trim() ? [around(b, first - 1, -1), around(b, y + 1, 1)] : ["", ""];
+    const line = before || after ? { before, text, after } : text;
+    lines.push(line);
+    room -= logSize([line]);
+  }
+  return lines;
+}
 
 /**
  * Turns the terminal screen into the lines of a readable log (design 5.3):
@@ -77,15 +93,22 @@ export const logSize = (lines: LogLine[]) =>
  * - the position of the first line not yet logged is an xterm marker, so it follows
  *   scrollback trimming and reflow on resize, and survives `clear`;
  * - a full-screen program (vim, top, less, device menus) becomes one snapshot, read just
- *   before the program leaves the alternate buffer (xterm clears it right after).
+ *   before the program leaves the alternate buffer (xterm clears it right after);
+ * - lines are left out, and a line says so, only when a server has far more recorded than it sends.
  */
 export class LineRecorder {
   private mark: IMarker | undefined;
   /** The last row above the screen when a line was logged: it is in the log and cannot change any more. */
   private logged: IMarker | undefined;
   private pending: LogLine[] = [];
+  /** Characters in them. */
+  private pendingChars = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
+  /** Characters it can still take, see {@link received}. */
+  private room = MAX_WAITING;
+  /** The last line is LEFT_OUT. */
+  private leftOut = false;
   private readonly subs: IDisposable[];
   private readonly now: () => string;
   private readonly batchMs: number;
@@ -98,7 +121,7 @@ export class LineRecorder {
   ) {
     this.now = opts.now ?? clock;
     this.batchMs = opts.batchMs ?? 250;
-    this.batchLines = opts.batchLines ?? 64;
+    this.batchLines = opts.batchLines ?? 1000;
     // Start with the line the cursor is in: what was before the recording is not logged.
     this.reanchor();
     this.subs = [
@@ -113,6 +136,11 @@ export class LineRecorder {
         return false;
       }),
     ];
+  }
+
+  /** The terminal works through this many bytes of output next. */
+  received(bytes: number) {
+    this.room = Math.min(MAX_WAITING, this.room + bytes * PER_BYTE);
   }
 
   private isAlt() {
@@ -140,7 +168,7 @@ export class LineRecorder {
     const logged = this.logged?.line ?? -1;
     const top = logged < b.baseY ? logged + 1 : 0;
     while (from > top && b.getLine(from)?.isWrapped) from--;
-    return linesOf(b, from, to);
+    return linesOf(b, from, to, this.room);
   }
 
   /** Log the finished lines up to row `last`, then mark the cursor's line. */
@@ -158,17 +186,22 @@ export class LineRecorder {
   }
 
   private snapshot() {
+    if (this.room <= 0) return this.emit([LEFT_OUT]);
     const b = this.term.buffer.active;
-    const rows = linesOf(b, 0, b.length - 1);
+    const rows = linesOf(b, 0, b.length - 1, this.room);
     const blank = (line: LogLine) => typeof line === "string" && line.trim() === "";
     while (rows.length > 0 && blank(rows[rows.length - 1])) rows.pop();
     this.emit([`[full-screen view ${this.now()}]`, ...rows, "[end of full-screen view]"]);
   }
 
   private emit(lines: LogLine[]) {
-    if (this.stopped || lines.length === 0) return;
+    if (this.stopped || lines.length === 0 || (this.leftOut && this.room <= 0)) return;
+    this.leftOut = lines[lines.length - 1] === LEFT_OUT;
+    const chars = logSize(lines);
+    this.room -= chars;
     this.pending.push(...lines);
-    if (this.pending.length >= this.batchLines) this.flush();
+    this.pendingChars += chars;
+    if (this.pending.length >= this.batchLines || this.pendingChars >= BATCH_CHARS) this.flush();
     else if (this.timer === undefined) this.timer = setTimeout(() => this.flush(), this.batchMs);
   }
 
@@ -179,6 +212,7 @@ export class LineRecorder {
     if (this.pending.length === 0) return;
     const lines = this.pending;
     this.pending = [];
+    this.pendingChars = 0;
     this.sink(lines);
   }
 

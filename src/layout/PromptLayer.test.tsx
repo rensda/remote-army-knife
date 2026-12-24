@@ -6,6 +6,7 @@ import { api } from "../api";
 import { useSshPrompts, type CredentialsEvent, type HostKeyChangedEvent } from "../stores/sshPrompts";
 import { tabCommands } from "../stores/tabCommands";
 import type { Tab } from "../stores/tabs";
+import css from "../styles/app.css?raw";
 
 vi.mock("../api", async (orig) => {
   const real = await orig<typeof import("../api")>();
@@ -62,6 +63,35 @@ const login = (promptId: number, text: string): CredentialsEvent => ({
   prompts: [{ text, echo: false }],
   attempt: 1,
   canSave: false,
+});
+
+test("a login names where it goes: the tab's address, or the one of the tunnel that asks", () => {
+  const password: CredentialsEvent = { ...login(7, ""), kind: "password" };
+  useSshPrompts.setState({
+    byTab: { t1: [password, { ...password, promptId: 8, address: { host: "jump", port: 22, username: "ops" } }] },
+  });
+  const vnc: Tab = {
+    ...tab("vnc"),
+    title: "admin@web01:5900",
+    info: { target: "localhost:5900", tunnel: "Jump", tunnelTarget: "ops@jump:22" },
+  };
+  render(<PromptLayer tab={vnc} locked={false} />);
+  const dialog = () => screen.getByRole("dialog", { name: "Password – admin@web01:5900" });
+  expect(dialog()).toHaveTextContent("Connection to localhost:5900 (via tunnel “ops@jump:22”)");
+  act(() => useSshPrompts.getState().resolve(7));
+  expect(dialog()).toHaveTextContent("Connection to ops@jump:22");
+  expect(dialog()).not.toHaveTextContent("localhost");
+});
+
+test("the address of a login is shown whole and without hidden characters", () => {
+  const host = `web01.corp.${"a".repeat(80)}.evil\u202e.example`;
+  useSshPrompts.setState({ byTab: { t1: [{ ...login(7, "Code:"), address: { host, port: 22, username: "admin" } }] } });
+  render(<PromptLayer tab={tab("ssh")} locked={false} />);
+  const line = screen.getByText(`Connection to admin@web01.corp.${"a".repeat(80)}.evil.example:22`);
+  expect(line).toBeInTheDocument();
+  // jsdom has no layout: the rule that wraps it instead of cutting its end off at the dialog's edge.
+  render(<style>{css}</style>);
+  expect(getComputedStyle(line).getPropertyValue("overflow-wrap")).toBe("anywhere");
 });
 
 /** Another dialog with a password field, as MainWindow renders it: next to the prompt. */

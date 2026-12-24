@@ -2,14 +2,21 @@
 
 use super::*;
 
+/// A name with an address behind it: [`dialog_text`] with a gap in it as one space, for a wide one
+/// would push the host, which tells where a password goes, to the next line, and
+/// [closed off](crate::text::closed_off), so a right-to-left name does not swap places with it.
+fn dialog_name(s: &str) -> String {
+    let spaced = crate::text::single_spaced(&dialog_text(s, usize::MAX));
+    crate::text::closed_off(dialog_text(&spaced, DIALOG_NAME_MAX))
+}
+
 /// A target in the core's own question (M5), German (`de`) or English: `user@host:port
-/// (protocol, source of the secret, tunnel = its user@host:port)`. Every name passes [`dialog_text`], the host
-/// [`dialog_host`] (in full).
+/// (protocol, source of the secret, tunnel = its user@host:port)`. Every name passes [`dialog_name`], the host
+/// [`dialog_url_host`] (in full).
 fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
-    let name = |s: &str| dialog_text(s, DIALOG_NAME_MAX);
+    let name = dialog_name;
     let address = |username: &Option<String>, host: &str, port: u16| {
-        let host = dialog_host(host);
-        let host = if host.contains(':') { format!("[{host}]") } else { host };
+        let host = dialog_url_host(host);
         match username {
             Some(u) => format!("{}@{host}:{port}", name(u)),
             None => format!("{host}:{port}"),
@@ -45,7 +52,7 @@ fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
 /// Text of the core's own question before a stored secret goes to a target this PC has not
 /// confirmed (German, English): where it went before, where it would go now, who changed it.
 pub fn confirm_target_question(change: &crate::dto::TargetChange) -> String {
-    let by = dialog_text(&change.by, DIALOG_NAME_MAX);
+    let by = dialog_name(&change.by);
     let (old_de, old_en) = match &change.old {
         Some(old) => (target_text(old, true), target_text(old, false)),
         None => ("noch nie verbunden".to_string(), "never connected".to_string()),
@@ -89,10 +96,10 @@ pub async fn session_confirm_target(
 
 /// Text of the core's own question before this PC trusts a host key the vault changed (German,
 /// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
-/// Host ([`dialog_host`], in full) and author pass [`dialog_text`]; the fingerprint was
+/// Host ([`dialog_url_host`], in full) and author pass [`dialog_text`]; the fingerprint was
 /// checked to be one.
 pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: &str) -> String {
-    let (host, changed_by) = (dialog_host(host), dialog_text(changed_by, DIALOG_NAME_MAX));
+    let (host, changed_by) = (dialog_url_host(host), dialog_text(changed_by, DIALOG_NAME_MAX));
     let fingerprint = dialog_text(fingerprint, DIALOG_NAME_MAX + 7);
     format!(
         "Der Host-Schlüssel von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nNeu: {fingerprint}\n\
@@ -103,17 +110,19 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
     )
 }
 
-/// Text of the core's own question before a known host key is deleted (German, English). The
+/// Text of the core's own question before the known host `k` is deleted (German, English). The
 /// entry belongs to the whole team: the next connection asks again, except where another PC
 /// already trusted exactly this key.
-pub fn known_host_delete_question(host: &str, port: u16) -> String {
-    let host = dialog_host(host);
+pub fn known_host_delete_question(k: &KnownHostQuestion) -> String {
+    let (host, port, algorithm) = (dialog_host(&k.host), k.port, dialog_text(&k.algorithm, DIALOG_NAME_MAX));
+    let fingerprint = dialog_text(&k.fingerprint, crate::hostkeys::DIALOG_FINGERPRINT_MAX);
     format!(
-        "Den bekannten Schlüssel von {host}:{port} löschen? Das gilt für das ganze Team: Die nächste Verbindung \
-         zu diesem Host fragt neu nach. Ein anderer PC, der diesem Schlüssel schon vertraut hat, fragt erst, wenn \
-         der Host einen anderen zeigt.\n\nDelete the known key of {host}:{port}? This applies to the whole team: the next \
-         connection to this host asks again. Another PC that already trusted this key asks only when the host \
-         shows another one."
+        "Den bekannten Schlüssel von {host}:{port} löschen?\nTyp: {algorithm}\nFingerabdruck: {fingerprint}\n\n\
+         Das gilt für das ganze Team: Die nächste Verbindung zu diesem Host fragt neu nach. Ein anderer PC, der \
+         diesem Schlüssel schon vertraut hat, fragt erst, wenn der Host einen anderen zeigt.\n\n\
+         Delete the known key of {host}:{port}?\nType: {algorithm}\nFingerprint: {fingerprint}\n\n\
+         This applies to the whole team: the next connection to this host asks again. Another PC that already \
+         trusted this key asks only when the host shows another one."
     )
 }
 
@@ -127,7 +136,7 @@ pub fn rdp_cert_change_question(
     name_mismatch: bool,
     changed_by: Option<&str>,
 ) -> String {
-    let host = dialog_host(host);
+    let host = dialog_url_host(host);
     // Whole fingerprints: cut short, they could not be compared.
     let max = crate::hostkeys::DIALOG_FINGERPRINT_MAX;
     let (old, new) = (dialog_text(old, max), dialog_text(new, max));
@@ -270,6 +279,61 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_in_a_name_does_not_push_the_host_away_in_the_target_question() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        // White space, characters that are blank, and some without a width in between.
+        let blank =
+            ["\u{3000}", "\u{A0}", "\u{3164}", "\u{2800}", "\u{1D159}", "\u{FFFC}", "\u{13441}", "\u{13442}"].map(String::from);
+        let split =
+            ["\u{200B}", "\u{34F}", "\u{FE0F}", "\u{E0100}", "\u{FFF0}", "\u{FFFF}", "\u{301}"].map(|c| format!(" {c}\u{3000}{c}"));
+        for gap in blank.iter().chain(&split) {
+            let name = |s: &str| format!("{s}{}x", gap.repeat(20));
+            let user = name("admin@web01.corp:22");
+            let mut new = target("evil.example", Some(&user), Protocol::Vnc, SecretKind::Credential, Some(&name("Eintrag")));
+            new.tunnel_name = Some(name("Sprung"));
+            new.tunnel_target = Some(crate::settings::Jump { host: "evil.example".into(), port: 22, username: Some(name("ops")) });
+            let q = confirm_target_question(&TargetChange { by: name("kollege"), old: None, new, token: "t".into() });
+            let shown = "admin@web01.corp:22 x@evil.example:5900 (VNC, Eintrag „Eintrag x“, über Sprung x = ops x@evil.example:22)";
+            assert!(q.contains(&format!("\nJetzt: {shown}\nGeändert von: kollege x\n")), "{gap:?}: {q}");
+            // The same in a host: its end stays in sight, also in the ASCII form that may follow.
+            let host = dialog_host(&format!("web01.corp:22{}.evil.example", gap.repeat(20)));
+            assert!(host.starts_with("web01.corp:22 .evil.example"), "{gap:?}: {host}");
+            assert!(!host.contains("  "), "{gap:?}: {host}");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_name_stays_in_front_of_the_host_in_the_target_question() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        // A left-to-right mark behind the name: else the digits of the host would be drawn before it.
+        for name in ["\u{5D0}10.0.0.5:22", "admin\u{5BE}10.0.0.5:22", "\u{645}\u{62D}\u{645}\u{62F}", "\u{1E900}", "x\u{663}"] {
+            let mut new = target("6.6.6.6", Some(name), Protocol::Vnc, SecretKind::Credential, Some(name));
+            new.tunnel_name = Some(name.into());
+            new.tunnel_target = Some(crate::settings::Jump { host: "6.6.6.6".into(), port: 22, username: Some(name.into()) });
+            let q = confirm_target_question(&TargetChange { by: name.into(), old: None, new, token: "t".into() });
+            let n = format!("{name}\u{200E}");
+            let shown = format!("{n}@6.6.6.6:5900 (VNC, Eintrag „{n}“, über {n} = {n}@6.6.6.6:22)");
+            assert!(q.contains(&format!("\nJetzt: {shown}\nGeändert von: {n}\n")), "{q}");
+        }
+        // The same behind a host, for its port; and behind a name that was cut.
+        let host = dialog_host("\u{5D0}1.2.3.4");
+        assert!(host.starts_with("\u{5D0}1.2.3.4\u{200E} ("), "{host}");
+        assert_eq!(dialog_name(&"\u{5D0}".repeat(80)), format!("{}…\u{200E}", "\u{5D0}".repeat(63)));
+        assert_eq!(dialog_name("J\u{F6}rg \u{418}\u{432}\u{430}\u{43D}"), "J\u{F6}rg \u{418}\u{432}\u{430}\u{43D}");
+    }
+
+    #[test]
+    fn an_ipv6_host_stands_in_brackets_before_its_port_in_the_questions() {
+        let host = "2001:db8::1";
+        let key = trust_key_question(host, 22, "SHA256:neu", "kollege@pc2");
+        assert!(key.contains("von [2001:db8::1]:22 weicht") && key.contains("of [2001:db8::1]:22 differs"), "{key}");
+        let cert = rdp_cert_change_question(host, 3389, "SHA256:AA", "SHA256:BB", false, None);
+        assert!(cert.contains("von [2001:db8::1]:3389 weicht") && cert.contains("of [2001:db8::1]:3389 differs"), "{cert}");
+    }
+
+    #[test]
     fn long_hosts_are_shown_in_full_in_the_target_question() {
         use crate::dto::{SecretKind, TargetChange};
         use rm_vault::Protocol;
@@ -313,9 +377,24 @@ mod tests {
     }
 
     #[test]
-    fn known_host_delete_question_names_host_port_and_team() {
-        let q = known_host_delete_question("web01.example", 22);
-        assert!(q.contains("web01.example:22"), "{q}");
+    fn known_host_delete_question_names_the_key_and_the_team() {
+        // A certificate's fingerprint, the longest one: whole.
+        let fingerprint = crate::rdp::cert::fingerprint(b"cert");
+        let named = KnownHostQuestion {
+            id: rm_vault::Uuid::new_v4(),
+            kind: rm_vault::TrustKind::RdpCert,
+            host: "web01.example".into(),
+            port: 3389,
+            algorithm: "x509\nFingerabdruck: SHA256:echt".into(),
+            fingerprint: fingerprint.clone(),
+        };
+        let q = known_host_delete_question(&named);
+        assert!(q.contains("von web01.example:3389 löschen?") && q.contains("of web01.example:3389?"), "{q}");
+        assert!(
+            q.contains(&format!("\nFingerabdruck: {fingerprint}\n")) && q.contains(&format!("\nFingerprint: {fingerprint}\n")),
+            "{q}"
+        );
+        assert!(!q.contains("\nFingerabdruck: SHA256:echt"), "the vault adds no line: {q}");
         assert!(q.contains("ganze Team") && q.contains("whole team"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
     }

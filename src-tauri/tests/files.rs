@@ -15,6 +15,7 @@ use remote_manager_lib::ssh::client::{
 };
 use remote_manager_lib::ssh::manager::Closeable;
 use rm_vault::{Auth, Charset, Secret};
+use support::vfs::Modes;
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
@@ -88,7 +89,7 @@ fn random(len: usize) -> Vec<u8> {
 }
 
 async fn write_file(fs: &dyn RemoteFs, path: &str, data: &[u8]) {
-    let mut w = fs.open_write(path, data.len() as u64).await.unwrap();
+    let mut w = fs.open_write(path, data.len() as u64, None).await.unwrap();
     w.write_all(data).await.unwrap();
     w.shutdown().await.unwrap();
 }
@@ -127,8 +128,28 @@ async fn sftp_write_then_read_roundtrip_large() {
     write_file(&fs, "/home/u/big.bin", &data).await;
     assert_eq!(vfs.lock().unwrap().read("/home/u/big.bin").unwrap(), data);
     assert_eq!(read_file(&fs, "/home/u/big.bin").await, data);
-    fs.set_modified("/home/u/big.bin", 1_600_000_000).await.unwrap();
-    assert_eq!(vfs.lock().unwrap().stat("/home/u/big.bin").unwrap().mtime, 1_600_000_000);
+    let mut w = fs.open_write("/home/u/old.txt", 3, None).await.unwrap();
+    w.write_all(b"old").await.unwrap();
+    w.set_modified(1_600_000_000).await.unwrap();
+    w.shutdown().await.unwrap();
+    let v = vfs.lock().unwrap();
+    assert_eq!(v.stat("/home/u/old.txt").unwrap().mtime, 1_600_000_000);
+    assert!(v.setstat_paths.is_empty(), "through the open file, never by its path");
+}
+
+/// A new file never writes to one that is there, nor to what a link there points to.
+#[tokio::test(flavor = "multi_thread")]
+async fn sftp_creates_a_file_only_under_a_free_name() {
+    let vfs = fixture();
+    vfs.lock().unwrap().symlink("/home/u/dangling", "not yet").unwrap();
+    let (_s, _est, fs) = sftp(&vfs).await;
+    for name in ["a.txt", "link", "dangling", "sub"] {
+        let r = fs.open_write(&format!("/home/u/{name}"), 1, None).await;
+        assert_eq!(r.err(), Some(FsError::Exists), "{name}");
+    }
+    let v = vfs.lock().unwrap();
+    assert_eq!(v.read("/home/u/a.txt").unwrap(), b"abc");
+    assert!(!v.exists("/home/u/not yet"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -259,14 +280,15 @@ async fn scp_roundtrip_with_odd_names() {
     write_file(fs.as_ref(), path, &data).await;
     assert_eq!(vfs.lock().unwrap().read(path).unwrap(), data);
     assert_eq!(read_file(fs.as_ref(), path).await, data);
-    assert_eq!(fs.set_modified(path, 1).await.unwrap_err(), FsError::Unsupported);
+    let mut w = fs.open_write("/home/u/b.txt", 1, None).await.unwrap();
+    assert_eq!(w.set_modified(1).await.unwrap_err(), FsError::Unsupported);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn scp_write_with_wrong_size_fails() {
     let vfs = fixture();
     let (_s, _est, fs) = scp(&vfs).await;
-    let mut w = fs.open_write("/home/u/short.bin", 10).await.unwrap();
+    let mut w = fs.open_write("/home/u/short.bin", 10, None).await.unwrap();
     w.write_all(b"12345").await.unwrap();
     assert!(w.shutdown().await.is_err());
 }
@@ -420,11 +442,15 @@ mod queue {
             self.0.lock().unwrap().push(e);
         }
         async fn conflict(&self, _t: u64, _n: &str, _d: bool) -> ConflictAnswer {
-            ConflictAnswer { choice: ConflictChoice::Cancel, all: false }
+            ConflictAnswer { choice: ConflictChoice::Overwrite, all: false }
         }
     }
 
     async fn wait_finished(ui: &Ui, id: u64) -> (u32, u32) {
+        wait_end(ui, id).await.unwrap()
+    }
+
+    async fn wait_end(ui: &Ui, id: u64) -> Result<(u32, u32), String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let found = ui.0.lock().unwrap().iter().find_map(|e| match e {
@@ -434,7 +460,7 @@ mod queue {
                 _ => None,
             });
             if let Some(r) = found {
-                return r.unwrap();
+                return r;
             }
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -462,6 +488,277 @@ mod queue {
         assert_eq!(wait_finished(&ui, id).await, (3, 0));
         assert_eq!(vfs.lock().unwrap().read("/home/u/sub/d/sub/three.txt").unwrap(), b"3");
         q.shutdown();
+    }
+
+    /// Upload a file over the link `/home/u/sub/f`. That has to fail, and before any of it is sent.
+    async fn refused(vfs: &SharedVfs, sftp_on: bool) -> String {
+        let (_s, est) = server(vfs, sftp_on).await;
+        let ui = Arc::new(Ui::default());
+        let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("f"), b"new").unwrap();
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("f")], remote_dir: "/home/u/sub".into() });
+        let code = wait_end(&ui, id).await.unwrap_err();
+        let sent = ui.0.lock().unwrap().iter().any(|e| matches!(e, TransferEvent::Progress { done_bytes: 1.., .. }));
+        assert!(!sent, "sftp={sftp_on}: {code}");
+        let v = vfs.lock().unwrap();
+        assert_eq!(v.lstat("/home/u/sub/f").unwrap().kind, vfs::VKind::Link, "sftp={sftp_on}");
+        assert_eq!(v.list("/home/u/sub").unwrap().len(), 1, "sftp={sftp_on}: no temp file left");
+        code
+    }
+
+    /// SFTP replaces the link; over SCP that cannot work, and nobody waits for a large file first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scp_refuses_a_link_to_a_folder_before_it_sends_the_file() {
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.mkdir("/home/u/d").unwrap();
+            v.symlink("/home/u/sub/f", "/home/u/d").unwrap();
+        }
+        assert_eq!(refused(&vfs, false).await, "files.exists");
+        assert!(vfs.lock().unwrap().list("/home/u/d").unwrap().is_empty());
+    }
+
+    /// Somebody who may write in the folder puts a link where RAK creates its temp file. It must
+    /// lead the upload nowhere: not to the file behind it, and not under the real name.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_in_place_of_the_temp_file_is_not_followed() {
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            {
+                let mut v = vfs.lock().unwrap();
+                v.put("/home/u/victim", b"keep", 0o644);
+                v.plant = Some(("/home/u/sub/.new.txt.rmpart".into(), "/home/u/victim".into()));
+            }
+            let (_s, est) = server(&vfs, sftp_on).await;
+            let ui = Arc::new(Ui::default());
+            let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("new.txt"), b"uploaded").unwrap();
+            let id = q.enqueue(Job::Upload { sources: vec![local.path().join("new.txt")], remote_dir: "/home/u/sub".into() });
+            assert_eq!(wait_finished(&ui, id).await, (1, 0));
+            let v = vfs.lock().unwrap();
+            assert_eq!(v.read("/home/u/victim").unwrap(), b"keep", "sftp={sftp_on}");
+            assert_eq!(v.stat("/home/u/victim").unwrap().mtime, v.now, "sftp={sftp_on}");
+            assert_eq!(v.lstat("/home/u/sub/new.txt").unwrap().kind, vfs::VKind::File, "sftp={sftp_on}");
+            assert_eq!(v.read("/home/u/sub/new.txt").unwrap(), b"uploaded", "sftp={sftp_on}");
+            assert!(v.setstat_paths.is_empty(), "sftp={sftp_on}");
+        }
+    }
+
+    /// Upload `new` over `/home/u/sub/f`, which `setup` prepares. Nobody may be allowed more
+    /// than before, at no time.
+    async fn overwrite(sftp_on: bool, setup: impl Fn(&mut Vfs)) -> SharedVfs {
+        let vfs = fixture();
+        let old = {
+            let mut v = vfs.lock().unwrap();
+            v.put("/home/u/sub/f", b"old", 0o644);
+            setup(&mut v);
+            v.mode_log.clear();
+            v.stat("/home/u/sub/f").ok()
+        };
+        let (_s, est) = server(&vfs, sftp_on).await;
+        let ui = Arc::new(Ui::default());
+        let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("f"), b"new").unwrap();
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("f")], remote_dir: "/home/u/sub".into() });
+        assert_eq!(wait_finished(&ui, id).await, (1, 0));
+        {
+            let v = vfs.lock().unwrap();
+            assert_eq!(v.lstat("/home/u/sub/f").unwrap().kind, vfs::VKind::File);
+            assert_eq!(v.read("/home/u/sub/f").unwrap(), b"new");
+            assert_eq!(v.list("/home/u/sub").unwrap().len(), 1, "no temp file left");
+            assert!(v.setstat_paths.is_empty());
+            let old = old.filter(|_| matches!(v.modes, Modes::Posix | Modes::KeepsOwner));
+            for (old, (mode, gid)) in old.iter().flat_map(|old| v.mode_log.iter().map(move |new| (old, new))) {
+                let (group, others) = ((old.mode >> 3) & 7, old.mode & 7);
+                let (group, others) = if *gid == old.gid { (group, others) } else { (group & others, group & others) };
+                let wider = ((mode >> 3) & 7 & !group) | (mode & 7 & !others) | (mode & 0o7000);
+                assert_eq!(wider, 0, "sftp={sftp_on}: {mode:o} of group {gid} for {:o} of {}", old.mode, old.gid);
+            }
+        }
+        vfs
+    }
+
+    /// Mode, owner and group of the uploaded file.
+    fn access(vfs: &SharedVfs) -> (u32, u32, u32) {
+        let m = vfs.lock().unwrap().stat("/home/u/sub/f").unwrap();
+        (m.mode & 0o7777, m.uid, m.gid)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_overwritten_file_keeps_its_mode() {
+        type Whose = (u32, u32);
+        const ME: Whose = (1000, 1000);
+        const WEB: u32 = 33;
+        // login, its other groups, the file there, then what it is after SFTP and after SCP
+        type Case<'a> = (Whose, &'a [u32], u32, Whose, (u32, u32, u32), (u32, u32, u32));
+        let cases: [Case; 13] = [
+            (ME, &[], 0o600, ME, (0o600, 1000, 1000), (0o600, 1000, 1000)),
+            (ME, &[], 0o640, ME, (0o640, 1000, 1000), (0o640, 1000, 1000)),
+            (ME, &[], 0o644, ME, (0o644, 1000, 1000), (0o644, 1000, 1000)),
+            (ME, &[], 0o755, ME, (0o755, 1000, 1000), (0o755, 1000, 1000)),
+            (ME, &[], 0o400, ME, (0o400, 1000, 1000), (0o400, 1000, 1000)),
+            (ME, &[], 0o6755, ME, (0o755, 1000, 1000), (0o755, 1000, 1000)),
+            // Over SCP the server's umask (022) applies.
+            (ME, &[], 0o664, ME, (0o664, 1000, 1000), (0o644, 1000, 1000)),
+            // The group is given back through the open file, which SCP does not have.
+            (ME, &[WEB], 0o640, (1000, WEB), (0o640, 1000, WEB), (0o600, 1000, 1000)),
+            (ME, &[], 0o640, (1000, WEB), (0o600, 1000, 1000), (0o600, 1000, 1000)),
+            (ME, &[], 0o664, (1000, WEB), (0o644, 1000, 1000), (0o644, 1000, 1000)),
+            (ME, &[], 0o604, (1000, WEB), (0o600, 1000, 1000), (0o600, 1000, 1000)),
+            // Somebody else's file: only root can give it back.
+            (ME, &[WEB], 0o660, (1001, WEB), (0o660, 1000, WEB), (0o600, 1000, 1000)),
+            ((0, 0), &[], 0o640, (WEB, WEB), (0o640, WEB, WEB), (0o600, 0, 0)),
+        ];
+        for (login, groups, mode, whose, sftp, scp) in cases {
+            for (sftp_on, want) in [(true, sftp), (false, scp)] {
+                let vfs = overwrite(sftp_on, |v| {
+                    v.set_access("/home/u/sub/f", mode, whose).unwrap();
+                    (v.login, v.groups) = (login, groups.to_vec());
+                })
+                .await;
+                assert_eq!(access(&vfs), want, "sftp={sftp_on} {mode:o} of {whose:?} by {login:?}");
+            }
+        }
+    }
+
+    /// SCP cannot give the group back, and which one a new file gets depends on the server: that
+    /// of the login or (BSD) that of the folder. So both have to be the old one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scp_keeps_the_rights_of_a_group_only_if_it_is_surely_the_same() {
+        for (login, folder, whose) in [(1000, 33, 33), (33, 1000, 33), (1000, 33, 1000), (33, 1000, 1000)] {
+            let vfs = overwrite(false, |v| {
+                v.set_access("/home/u/sub", 0o755, (1000, folder)).unwrap();
+                v.set_access("/home/u/sub/f", 0o640, (1000, whose)).unwrap();
+                v.login = (1000, login);
+            })
+            .await;
+            assert_eq!(access(&vfs), (0o600, 1000, login), "login {login}, folder {folder}, file {whose}");
+        }
+    }
+
+    /// With an ACL on the file, the mode shows the most that it allows anybody and not what the
+    /// group may do; with one on the folder, a new file may get it. `ls` shows that there is one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scp_gives_the_group_nothing_an_acl_may_have_denied() {
+        for (path, mode, want) in [("/home/u/sub/f", 0o640, 0o600), ("/home/u/sub/f", 0o644, 0o644), ("/home/u/sub", 0o640, 0o600)] {
+            let vfs = overwrite(false, |v| {
+                v.set_access("/home/u/sub/f", mode, (1000, 1000)).unwrap();
+                v.acl.push(path.into());
+            })
+            .await;
+            assert_eq!(access(&vfs), (want, 1000, 1000), "{path} {mode:o}");
+        }
+    }
+
+    /// In a folder with the setgid bit a new file has the folder's group from the start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_overwritten_file_keeps_its_mode_in_a_folder_for_a_group() {
+        for sftp_on in [true, false] {
+            let vfs = overwrite(sftp_on, |v| {
+                v.set_access("/home/u/sub", 0o2770, (0, 33)).unwrap();
+                v.set_access("/home/u/sub/f", 0o640, (1000, 33)).unwrap();
+            })
+            .await;
+            assert_eq!(access(&vfs), (0o640, 1000, 33), "sftp={sftp_on}");
+        }
+    }
+
+    /// A link is replaced by the file, which gets the mode of the file the link led to.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_in_place_of_a_link_gets_the_mode_behind_it() {
+        for sftp_on in [true, false] {
+            let link = |v: &mut Vfs| {
+                v.remove("/home/u/sub/f").unwrap();
+                v.symlink("/home/u/sub/f", "/home/u/secret").unwrap();
+            };
+            let vfs = overwrite(sftp_on, |v| {
+                v.put("/home/u/secret", b"key", 0o600);
+                link(v);
+            })
+            .await;
+            assert_eq!(access(&vfs), (0o600, 1000, 1000), "sftp={sftp_on}");
+            assert_eq!(vfs.lock().unwrap().read("/home/u/secret").unwrap(), b"key", "sftp={sftp_on}");
+            let dangling = overwrite(sftp_on, link).await;
+            assert_eq!(access(&dangling), (0o644, 1000, 1000), "sftp={sftp_on}");
+        }
+        // Over SFTP also a link to a folder, which has no mode for a file.
+        let vfs = overwrite(true, |v| {
+            v.remove("/home/u/sub/f").unwrap();
+            v.symlink("/home/u/sub/f", "/home/u").unwrap();
+        })
+        .await;
+        assert_eq!(access(&vfs), (0o644, 1000, 1000));
+    }
+
+    /// If RAK may not look at the file behind a link, it does not know who may read the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_is_not_overwritten_if_the_mode_behind_it_is_unknown() {
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            {
+                let mut v = vfs.lock().unwrap();
+                v.put("/home/u/secret", b"key", 0o600);
+                v.symlink("/home/u/sub/f", "/home/u/secret").unwrap();
+                v.deny.push("/home/u/secret".into());
+            }
+            assert_eq!(refused(&vfs, sftp_on).await, "files.permission_denied", "sftp={sftp_on}");
+        }
+    }
+
+    /// Servers without POSIX modes: an upload works as before, nobody promised anything there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn overwriting_works_on_servers_that_do_not_know_modes() {
+        for (modes, mode, want) in [
+            (Modes::Silent, 0o600, 0o644),
+            (Modes::Fixed, 0o600, 0o644),
+            // Says yes to the group and does not change it: checked, so the group gets nothing.
+            (Modes::KeepsOwner, 0o640, 0o600),
+        ] {
+            let vfs = overwrite(true, |v| {
+                v.set_access("/home/u/sub/f", mode, (1000, 33)).unwrap();
+                v.modes = modes;
+            })
+            .await;
+            assert_eq!(access(&vfs), (want, 1000, 1000), "{modes:?}");
+        }
+    }
+
+    /// Decided: a new file gets the server's default mode, whatever the local file has.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_file_gets_the_default_mode_of_the_server() {
+        for sftp_on in [true, false] {
+            let vfs = overwrite(sftp_on, |v| v.remove("/home/u/sub/f").map(|_| v.put("/home/u/other", b"", 0o600)).unwrap()).await;
+            assert_eq!(access(&vfs), (0o644, 1000, 1000), "sftp={sftp_on}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_private_file_stays_private_when_downloaded() {
+        use std::os::unix::fs::MetadataExt;
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            {
+                let mut v = vfs.lock().unwrap();
+                v.put("/home/u/d/key", b"key", 0o600);
+                v.put("/home/u/d/web", b"key", 0o640);
+                v.set_access("/home/u/d", 0o750, (1000, 1000)).unwrap();
+                v.symlink("/home/u/d/link", "key").unwrap();
+            }
+            let (_s, est) = server(&vfs, sftp_on).await;
+            let ui = Arc::new(Ui::default());
+            let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+            let local = tempfile::tempdir().unwrap();
+            let id = q.enqueue(Job::Download { sources: vec!["/home/u/d".into()], local_dir: local.path().to_path_buf() });
+            assert_eq!(wait_finished(&ui, id).await, (3, 0));
+            for (name, want) in [("d", 0o700), ("d/key", 0o600), ("d/web", 0o600), ("d/link", 0o600)] {
+                assert_eq!(local.path().join(name).metadata().unwrap().mode() & 0o7777, want, "sftp={sftp_on} {name}");
+            }
+        }
     }
 
     /// Wait until some of an upload is done.
@@ -563,4 +860,144 @@ async fn replace_overwrites_files_on_both_backends() {
         }
         assert!(fs.replace("/home/u/b.txt", "/home/u/sub").await.is_err(), "never onto a folder, sftp={sftp_on}");
     }
+}
+
+/// `mv` moves a file into the folder a link points to. SFTP replaces the link itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_never_moves_a_file_into_a_linked_folder() {
+    for sftp_on in [true, false] {
+        let vfs = fixture();
+        vfs.lock().unwrap().symlink("/home/u/way", "sub").unwrap();
+        let (_s, est) = server(&vfs, sftp_on).await;
+        let fs = open_remote_fs(&est).await.unwrap();
+        let r = fs.replace("/home/u/a.txt", "/home/u/way").await;
+        assert_eq!(r, if sftp_on { Ok(()) } else { Err(FsError::Exists) });
+        let v = vfs.lock().unwrap();
+        assert!(v.list("/home/u/sub").unwrap().is_empty(), "sftp={sftp_on}");
+        assert_eq!(v.exists("/home/u/a.txt"), !sftp_on);
+    }
+}
+
+/// If the server does not say where a link leads, it may be a folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_replaces_no_link_that_leads_to_nobody_knows_what() {
+    let vfs = fixture();
+    {
+        let mut v = vfs.lock().unwrap();
+        v.symlink("/home/u/way", "sub").unwrap();
+        v.symlink("/home/u/dangling", "nothing").unwrap();
+        v.deny.push("/home/u/sub".into());
+    }
+    let (_s, _est, fs) = scp(&vfs).await;
+    assert_eq!(fs.replace("/home/u/a.txt", "/home/u/way").await, Err(FsError::PermissionDenied));
+    fs.replace("/home/u/a.txt", "/home/u/dangling").await.unwrap();
+    let v = vfs.lock().unwrap();
+    assert_eq!(v.lstat("/home/u/way").unwrap().kind, vfs::VKind::Link);
+    assert_eq!(v.read("/home/u/dangling").unwrap(), b"abc");
+}
+
+/// Between the look at the target and `mv`, somebody else puts a folder there, or a link to one.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_never_moves_a_file_into_a_folder_that_appears_at_the_last_moment() {
+    for (rename, planted, moved) in [(false, "sub", true), (false, "", false), (true, "sub", true), (true, "", false)] {
+        let vfs = fixture();
+        vfs.lock().unwrap().plant = Some(("/home/u/new.txt".into(), planted.into()));
+        let (_s, _est, fs) = scp(&vfs).await;
+        let (from, to) = ("/home/u/a.txt", "/home/u/new.txt");
+        let r = if rename { fs.rename(from, to).await } else { fs.replace(from, to).await };
+        let case = format!("rename={rename} {planted:?}: {r:?}");
+        assert_eq!(r.is_ok(), moved, "{case}");
+        let v = vfs.lock().unwrap();
+        assert!(v.plant.is_none(), "{case}");
+        assert!(v.list("/home/u/sub").unwrap().is_empty(), "{case}");
+        assert_eq!(v.exists(from), !moved, "{case}");
+        assert_eq!(v.lstat(to).unwrap().kind, if moved { vfs::VKind::File } else { vfs::VKind::Dir }, "{case}");
+        assert!(moved || v.list(to).unwrap().is_empty(), "{case}");
+    }
+}
+
+/// Where `mv` does not know `-T`, the last look at the target is part of the command that moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_looks_once_more_where_mv_does_not_know_t() {
+    for (rename, planted) in [(false, "sub"), (false, ""), (true, "sub"), (true, "")] {
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.plain_mv = true;
+            v.plant = Some(("/home/u/new.txt".into(), planted.into()));
+        }
+        let (_s, _est, fs) = scp(&vfs).await;
+        let (from, to) = ("/home/u/a.txt", "/home/u/new.txt");
+        let r = if rename { fs.rename(from, to).await } else { fs.replace(from, to).await };
+        assert_eq!(r, Err(FsError::Exists), "rename={rename} {planted:?}");
+        let v = vfs.lock().unwrap();
+        assert!(v.plant.is_none() && v.exists(from), "rename={rename} {planted:?}");
+        assert!(v.list(to).unwrap().is_empty(), "rename={rename} {planted:?}");
+    }
+}
+
+/// What the login shell prints is not taken for an answer of `mv`.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_is_not_fooled_by_a_login_shell_that_prints_something() {
+    for rename in [false, true] {
+        let (from, to) = ("/home/u/a.txt", "/home/u/new.txt");
+        // The same line each time does not mean that `mv` knows `-T` ...
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.plain_mv = true;
+            v.shell_noise = vec!["sh: /opt/env.sh: No such file or directory".into()];
+        }
+        let (_s, _est, fs) = scp(&vfs).await;
+        let r = if rename { fs.rename(from, to).await } else { fs.replace(from, to).await };
+        assert_eq!(r, Ok(()), "rename={rename}");
+        assert_eq!(vfs.lock().unwrap().read(to).unwrap(), b"abc", "rename={rename}");
+
+        // ... and another one each time does not mean that it does not.
+        let vfs = fixture();
+        {
+            let mut v = vfs.lock().unwrap();
+            v.shell_noise = vec!["session 1".into(), "session 2".into()];
+            v.plant = Some((to.into(), "".into()));
+        }
+        let (_s, _est, fs) = scp(&vfs).await;
+        let r = if rename { fs.rename(from, to).await } else { fs.replace(from, to).await };
+        // The error is the one of `mv -fT`: nothing else was tried.
+        assert!(matches!(&r, Err(FsError::Io(e)) if e.contains("Is a directory")), "rename={rename} {r:?}");
+        let v = vfs.lock().unwrap();
+        assert!(v.exists(from) && v.list(to).unwrap().is_empty(), "rename={rename}");
+    }
+}
+
+/// If the server does not say whether the new name is free, it may be taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_renames_nothing_to_a_name_that_may_be_taken() {
+    let vfs = fixture();
+    vfs.lock().unwrap().deny.push("/home/u/new.txt".into());
+    let (_s, _est, fs) = scp(&vfs).await;
+    assert_eq!(fs.rename("/home/u/a.txt", "/home/u/new.txt").await, Err(FsError::PermissionDenied));
+    assert!(vfs.lock().unwrap().exists("/home/u/a.txt"));
+}
+
+/// `mv -T` is not in POSIX: without it uploads and renames work as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_replaces_files_where_mv_does_not_know_t() {
+    let vfs = fixture();
+    {
+        let mut v = vfs.lock().unwrap();
+        v.plain_mv = true;
+        v.put("/home/u/b.txt", b"old", 0o644);
+    }
+    let (_s, _est, fs) = scp(&vfs).await;
+    fs.replace("/home/u/a.txt", "/home/u/b.txt").await.unwrap();
+    fs.replace("/home/u/b.txt", "/home/u/new.txt").await.unwrap();
+    assert_eq!(fs.replace("/home/u/new.txt", "/home/u/sub").await, Err(FsError::Exists));
+    assert_eq!(fs.replace("/home/u/nope", "/home/u/new.txt").await, Err(FsError::NotFound));
+    fs.rename("/home/u/new.txt", "/home/u/c.txt").await.unwrap();
+    fs.rename("/home/u/sub", "/home/u/dir").await.unwrap();
+    assert_eq!(fs.rename("/home/u/c.txt", "/home/u/dir").await, Err(FsError::Exists));
+    let v = vfs.lock().unwrap();
+    assert_eq!(v.read("/home/u/c.txt").unwrap(), b"abc");
+    assert!(v.list("/home/u/dir").unwrap().is_empty() && !v.exists("/home/u/sub"));
+    assert!(!v.exists("/home/u/a.txt") && !v.exists("/home/u/b.txt"));
 }

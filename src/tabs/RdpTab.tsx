@@ -4,6 +4,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
+import { addressText } from "../lib/dialogText";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
@@ -93,7 +94,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
       switch (e.type) {
         case "connecting":
           resizable.current = false;
-          update(tab.id, { state: "connecting", info: { message: undefined } });
+          update(tab.id, { state: "connecting", info: { message: undefined, target: addressText(e.address) } });
           break;
         case "credentials":
           // Without a user name (quick connect "rdp host", session without user) the
@@ -128,7 +129,7 @@ export default function RdpTab({ tab }: { tab: Tab }) {
           // the pixels); this event only updates the status.
           update(tab.id, {
             state: "connected",
-            info: { cert: e.cert, size: `${e.width}×${e.height}`, scaled: true, message: undefined },
+            info: { cert: e.cert, size: `${e.width}×${e.height}`, scaled: true, message: undefined, target: addressText(e.address) },
           });
           focusTab(tab.id, () => box.current?.focus(), { wait: false });
           break;

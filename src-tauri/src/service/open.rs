@@ -45,12 +45,15 @@ impl VaultService {
         self.failed_attempts = 0;
         // A new file: the marks of whatever lay at this path before do not apply to it, nor
         // what this PC confirmed there.
-        let canonical = canonical_path(path);
-        self.settings.forget_marks_of_path(&canonical);
-        self.settings.forget_legacy_baseline(&canonical);
-        self.mark_path = Some(canonical);
+        let names = VaultNames::resolve(path).unwrap_or_else(|_| VaultNames::given(path));
+        for name in names.iter() {
+            self.settings.forget_marks_of_path(name);
+            self.settings.forget_legacy_baseline(name);
+        }
+        self.mark_names = Some(names);
         self.raise_mark();
         self.adopt_bindings();
+        self.adopt_insecure_acks();
         // The new vault knows no keys yet; those of an earlier vault at this path are not its own.
         for scope in self.pin_scopes() {
             self.settings.key_pins.remove(&scope);
@@ -91,36 +94,62 @@ impl VaultService {
         password: &str,
         accept_revision: Option<u64>,
     ) -> Res<OpenResult> {
-        // Resolved without the lock: on a share this may take a moment.
-        let canonical = canonical_path(path);
+        let open =
+            |marks: &FileMarks| UnlockedVault::open_above_by(path, password, |file| marks.floor_for(&file.key), accept_revision);
+        Self::open_outside_by(svc, path, VaultNames::resolve_patiently(path), accept_revision, open)
+    }
+
+    /// The way of every open of the file at `path`, whose names are `names`: `open` reads and
+    /// decrypts it, checked against the mark that applies to it ([`FileMarks::floor_for`]). The
+    /// names are resolved without the service lock (on a share this may take a moment), and again
+    /// after the read: a file that became another one meanwhile is checked against the marks of
+    /// that one.
+    pub(super) fn open_outside_by<G: DerefMut<Target = VaultService>>(
+        svc: impl Fn() -> G,
+        path: &Path,
+        names: std::io::Result<VaultNames>,
+        accept_revision: Option<u64>,
+        open: impl Fn(&FileMarks) -> Result<UnlockedVault, VaultError>,
+    ) -> Res<OpenResult> {
+        let names = RefCell::new(names);
         unlock_outside(
             svc,
-            |s| s.open_begin(&canonical),
+            |s| s.open_begin(&names.borrow()),
             |plan| {
                 std::thread::sleep(plan.delay);
-                UnlockedVault::open_above(path, password, plan.mark, accept_revision)
+                let opened = open(&plan.marks);
+                // Any other failure ends the open: whatever lies there now, nothing is taken from it.
+                if matches!(opened, Ok(_) | Err(VaultError::RolledBack { .. })) {
+                    *names.borrow_mut() = VaultNames::resolve_patiently(path);
+                }
+                opened
             },
-            |s, plan, opened| s.open_finish(path, &canonical, accept_revision, plan, opened),
+            |s, plan, opened| s.open_finish(path, &names.borrow(), accept_revision, plan, opened),
         )
     }
 
-    pub(super) fn open_begin(&mut self, canonical: &str) -> Res<OpenPlan> {
+    fn open_begin(&mut self, names: &std::io::Result<VaultNames>) -> Res<OpenPlan> {
         self.vault_lock();
         // Without its marks and confirmed targets this PC would take the file and its targets
         // as they are, without a word: the user acknowledges that first.
         if self.settings.settings_reset.is_some() {
             return Err(CommandError::new("vault.settings_reset_unconfirmed"));
         }
-        Ok(OpenPlan { mark: self.settings.mark_for_path(canonical), delay: backoff(self.failed_attempts), epoch: self.epoch })
+        let names = match names {
+            Ok(names) => names.clone(),
+            Err(e) => return Err(VaultError::Io(e.kind().into()).into()),
+        };
+        let (marks, delay) = (self.settings.marks_of(&names), backoff(self.failed_attempts));
+        Ok(OpenPlan { names, marks, delay, epoch: self.epoch })
     }
 
-    /// Install the vault opened without the lock, if the service still holds no vault and the
-    /// file's mark is still the one it was checked against. A wrong password counts in any
-    /// case.
-    pub(super) fn open_finish(
+    /// Install the vault opened without the lock, if the service still holds no vault, the file
+    /// still has the names it had before it was read (`names`: those now) and its marks are still
+    /// those it was checked against. A wrong password counts in any case.
+    fn open_finish(
         &mut self,
         path: &Path,
-        canonical: &str,
+        names: &std::io::Result<VaultNames>,
         accept_revision: Option<u64>,
         plan: OpenPlan,
         opened: Result<UnlockedVault, VaultError>,
@@ -132,8 +161,11 @@ impl VaultService {
                 // meanwhile (it stays).
                 return Unlocked::Done(Err(CommandError::new("vault.changed_meanwhile")));
             }
-            // The mark was raised or forgotten meanwhile: the file is checked against it again.
-            Err(VaultError::RolledBack { .. }) | Ok(_) if self.settings.mark_for_path(canonical) != plan.mark => {
+            // The path leads to another file since the marks were looked up, or a mark was raised
+            // or forgotten meanwhile: the file is checked against them again.
+            Err(VaultError::RolledBack { .. }) | Ok(_)
+                if names.as_ref().ok() != Some(&plan.names) || self.settings.marks_of(&plan.names) != plan.marks =>
+            {
                 return Unlocked::Again;
             }
             Err(e @ VaultError::RolledBack { .. }) => return Unlocked::Done(Err(e.into())),
@@ -144,12 +176,13 @@ impl VaultService {
             Ok(v) => v,
         };
         self.failed_attempts = 0;
-        self.mark_path = Some(canonical.to_string());
+        self.mark_names = Some(plan.marks.names_for(&v.key_fingerprint()));
         let lock_holder = lock_notice(path, rm_vault::now_ms(), crate::platform::process_alive);
         let _ = lockfile::write(path, lock_host());
         self.install(v);
         self.raise_mark();
         self.adopt_bindings();
+        self.adopt_insecure_acks();
         self.check_audit();
         if self.settings.pending_recovery.as_deref() == Some(path) {
             self.settings.pending_recovery = None;
@@ -217,6 +250,7 @@ impl VaultService {
     /// be saved are kept first in `<data dir>/recovery/<name>-<time>.rmvault`, encrypted
     /// like the vault itself, instead of being lost silently.
     pub fn vault_lock(&mut self) {
+        self.copy_bindings_by_name();
         self.rolled_back = false;
         self.upgrade_declined = false;
         self.upgrade_pending = false;
@@ -225,13 +259,15 @@ impl VaultService {
         self.format_raised = false;
         self.audit_warning = None;
         self.conflicts.clear();
+        self.deletes_in_conflict.clear();
         self.restored.clear();
-        self.mark_path = None;
+        self.mark_names = None;
         self.picked_backup = None;
         self.bound_scope = None;
         self.import_pending = None;
         // Also without a vault: an open deriving its key right now must not install it afterwards.
         self.epoch = self.epoch.wrapping_add(1);
+        self.unlocked.store(false, Ordering::SeqCst);
         if let Some(v) = self.vault.take() {
             if std::mem::take(&mut self.unsaved) {
                 let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -467,14 +503,14 @@ mod tests {
     fn a_lock_while_an_open_derives_its_key_leaves_the_vault_locked() {
         for with_key in [false, true] {
             let (svc, path, _dir) = shared(team());
-            let key = svc.lock().unwrap().biometric_target().unwrap().2.unlock_key("master").unwrap();
+            let key = svc.lock().unwrap().biometric_target().unwrap().check.unlock_key("master").unwrap();
             svc.lock().unwrap().vault_lock();
             // The OS session is locked (or the PC suspends) while the key is derived.
             let s = svc.clone();
             while_next_derivation(move || s.lock().unwrap().vault_lock());
             let lock = || svc.lock().unwrap();
             let r = if with_key {
-                VaultService::open_with_key_outside(lock, &path, &key)
+                VaultService::open_with_key_outside(lock, &path, VaultNames::resolve(&path), &key)
             } else {
                 VaultService::open_outside(lock, &path, "master", None)
             };
@@ -491,7 +527,7 @@ mod tests {
         let (id, floor) = (f.svc.vault().unwrap().data.vault_id, f.svc.vault().unwrap().floor());
         f.svc.vault_lock();
         let (svc, path, _dir) = shared(f);
-        let (s, key) = (svc.clone(), mark_key(id, &canonical_path(&path)));
+        let (s, key) = (svc.clone(), VaultNames::resolve(&path).unwrap().mark_keys(id).remove(0));
         // Another window of this PC saw a newer state of the file meanwhile.
         while_next_derivation(move || {
             s.lock().unwrap().settings.raise_mark(key, Floor { revision: floor.revision + 5, ..floor });
@@ -900,13 +936,342 @@ mod tests {
 
         assert_eq!(mark_of(&f.svc, &f.path()), None);
         assert!(mark_of(&f.svc, &copy).is_some(), "other files keep their marks");
-        assert_eq!(Settings::load(&f.data_dir).mark_for_path(&crate::settings::canonical_path(&f.path())), None);
+        assert_eq!(mark_of(&VaultService::new(f.data_dir.clone(), None), &f.path()), None);
         // First contact: the password is tried, and the new mark is the file's.
         assert_eq!(f.svc.vault_open(&f.path(), "neu-und-lang").unwrap_err().code, "vault.wrong_password");
         f.svc.vault_open(&f.path(), "master").unwrap();
         assert_eq!(names(&f.svc), ["web"]);
         assert_eq!(mark_of(&f.svc, &f.path()), Some(revision(&f.path())));
         f.svc.session_save(ssh("mail")).unwrap();
+    }
+
+    /// A team vault with a session saved, locked; `older`: a copy from before that, beside it.
+    #[cfg(unix)]
+    fn with_an_older_copy() -> (Fixture, PathBuf) {
+        let mut f = team();
+        let older = f.vault_dir.join("older.rmvault");
+        fs::copy(f.path(), &older).unwrap();
+        f.svc.session_save(ssh("web")).unwrap();
+        f.svc.vault_lock();
+        (f, older)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_file_does_not_hide_that_it_is_older() {
+        for through_a_linked_folder in [false, true] {
+            let (mut f, older) = with_an_older_copy();
+            let path = if through_a_linked_folder { linked(&f) } else { f.path() };
+            f.svc.vault_open(&path, "master").unwrap();
+            f.svc.vault_lock();
+            let (genuine, mark) = (fs::read(f.path()).unwrap(), revision(&f.path()));
+            replaced_by_a_link(&f, &older);
+
+            let err = f.svc.vault_open(&path, "master").unwrap_err();
+
+            assert_eq!((err.code.as_str(), err.mark), ("vault.rolled_back", Some(mark)), "linked: {through_a_linked_folder}");
+            let err = f.svc.vault_open_accept_older(&path, "master", mark).unwrap_err();
+            assert_eq!(err.code, "vault.rolled_back", "another revision than the one there");
+            fs::remove_file(f.path()).unwrap();
+            fs::write(f.path(), genuine).unwrap();
+            f.svc.vault_open(&path, "master").unwrap();
+            assert_eq!(names(&f.svc), ["web"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_file_is_noticed_by_a_path_not_used_before() {
+        // Known through a linked folder or a link of the user's own to the file, but only as RAK
+        // 1.9.4 kept it; or by its own path, and now opened that way for the first time.
+        let ways = [(true, true), (true, false), (false, true), (false, false)];
+        // The link may also lead to a file that can be opened, but whose path cannot be resolved.
+        let links = [
+            "plain",
+            #[cfg(target_os = "linux")]
+            "without a real path",
+        ];
+        for ((earlier_rak, through_a_linked_folder), link) in ways.into_iter().flat_map(|w| links.map(|l| (w, l))) {
+            let (mut f, older) = with_an_older_copy();
+            let mark = revision(&f.path());
+            let path = if through_a_linked_folder { linked(&f) } else { f.vault_dir.with_file_name("own.rmvault") };
+            if !through_a_linked_folder {
+                std::os::unix::fs::symlink("vaults/main.rmvault", &path).unwrap();
+            }
+            if earlier_rak {
+                f.svc.vault_open(&path, "master").unwrap();
+                f.svc.vault_lock();
+                known_by_resolved_name_only(&mut f.svc, &path);
+            }
+            #[cfg(target_os = "linux")]
+            let older = if link == "plain" { older } else { without_a_real_path(&f.vault_dir, &older) };
+            replaced_by_a_link(&f, &older);
+            let case = format!("earlier RAK: {earlier_rak}, linked folder: {through_a_linked_folder}, link: {link}");
+            for _ in 0..2 {
+                let err = f.svc.vault_open(&path, "master").expect_err(&case);
+                assert_eq!((err.code.as_str(), err.mark), ("vault.rolled_back", Some(mark)), "{case}");
+            }
+            // The deliberate way out clears that name as well.
+            f.svc.vault_forget_mark(&path).unwrap();
+            f.svc.vault_open(&path, "master").unwrap();
+        }
+    }
+
+    /// One drive letter `z` for two sites, each with a `team.rmvault` of its own: A's (password
+    /// `master`), opened there, and B's (`masterb`), made by a colleague, with a lower revision.
+    #[cfg(unix)]
+    fn two_sites() -> (Fixture, PathBuf, [PathBuf; 2]) {
+        let mut f = fixture();
+        let [z, a, b] = ["z", "a", "b"].map(|d| f.vault_dir.join(d));
+        for site in [&a, &b] {
+            fs::create_dir(site).unwrap();
+        }
+        points_to(&z, &a);
+        f.svc.vault_create(&z.join("team.rmvault"), "master").unwrap();
+        for n in ["a1", "a2", "a3", "a4"] {
+            f.svc.session_save(input(n, Protocol::Ssh, pw("x"))).unwrap();
+        }
+        f.svc.vault_lock();
+        let mut other = VaultService::new(f.vault_dir.with_file_name("data-b"), Some(KdfParams::MIN));
+        other.vault_create(&b.join("team.rmvault"), "masterb").unwrap();
+        other.session_save(input("b1", Protocol::Ssh, pw("y"))).unwrap();
+        (f, z, [a, b])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_letter_may_change_between_two_vaults() {
+        for b_known_by_its_own_path in [true, false] {
+            let case = format!("B known by its own path: {b_known_by_its_own_path}");
+            let (mut f, z, [a, b]) = two_sites();
+            let path = z.join("team.rmvault");
+            points_to(&z, &b);
+            if b_known_by_its_own_path {
+                f.svc.vault_open(&b.join("team.rmvault"), "masterb").unwrap();
+            } else {
+                // Not told from an older state of A. Only the user can say so, and only once.
+                assert_eq!(f.svc.vault_open(&path, "masterb").unwrap_err().code, "vault.rolled_back");
+                f.svc.vault_forget_mark(&path).unwrap();
+                f.svc.vault_open(&path, "masterb").unwrap();
+                let b1 = f.svc.tree().unwrap().sessions[0].id.clone();
+                let token = question(f.svc.connect_params(&b1, 80, 24, false)).token;
+                f.svc.session_confirm_target(&b1, &token).unwrap();
+            }
+            for round in 0..3 {
+                for (site, password, sessions) in [(&a, "master", 4), (&b, "masterb", 1)] {
+                    points_to(&z, site);
+                    let r = f.svc.vault_open(&path, password).unwrap_or_else(|e| panic!("{case}, {round}, {site:?}: {e:?}"));
+                    assert_eq!(r.status.audit_warning, None, "{case}, {round}, {site:?}");
+                    let found = f.svc.tree().unwrap().sessions;
+                    assert_eq!(found.len(), sessions);
+                    assert!(found.iter().all(|s| f.svc.connect_params(&s.id, 80, 24, false).is_ok()), "{case}, {round}, {site:?}");
+                    f.svc.vault_lock();
+                }
+            }
+            // Each of them stays protected, by the drive letter as by its own path.
+            for (site, password) in [(&a, "master"), (&b, "masterb")] {
+                points_to(&z, site);
+                let file = site.join("team.rmvault");
+                let older = fs::read(&file).unwrap();
+                f.svc.vault_open(&path, password).unwrap();
+                f.svc.session_save(ssh("new")).unwrap();
+                f.svc.vault_lock();
+                fs::write(site.join("older.rmvault"), &older).unwrap();
+                fs::remove_file(&file).unwrap();
+                std::os::unix::fs::symlink(site.join("older.rmvault"), &file).unwrap();
+                for p in [&path, &file] {
+                    assert_eq!(f.svc.vault_open(p, password).unwrap_err().code, "vault.rolled_back", "{case}, {p:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_opened_by_its_own_path_once_opens_by_the_shared_drive_letter_again() {
+        // The way out team-vault.md names: nothing is forgotten, so Windows Hello stays on.
+        let (mut f, z, [a, b]) = two_sites();
+        let (path, own) = (z.join("team.rmvault"), b.join("team.rmvault"));
+        // B is refused where A was before: never opened on this PC, then with a colleague's new
+        // master password.
+        for (case, password) in [("not known yet", "masterb"), ("another password", "newer")] {
+            if password == "newer" {
+                UnlockedVault::rekey_file(&own, "masterb", password, KdfParams::MIN).unwrap();
+            }
+            points_to(&z, &b);
+            assert_eq!(f.svc.vault_open(&path, password).unwrap_err().code, "vault.rolled_back", "{case}");
+            f.svc.vault_open(&own, password).unwrap();
+            for (site, password) in [(&b, password), (&a, "master"), (&b, password)] {
+                points_to(&z, site);
+                let r = f.svc.vault_open(&path, password).unwrap_or_else(|e| panic!("{case}, {site:?}: {e:?}"));
+                assert_eq!(r.status.audit_warning, None, "{case}, {site:?}");
+            }
+            f.svc.vault_lock();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_older_file_whose_path_cannot_be_resolved_does_not_open_by_a_shared_drive_letter() {
+        // The drive letter was A's first: B's marks are kept at its own place alone.
+        let (mut f, z, [_, b]) = two_sites();
+        let (path, own) = (z.join("team.rmvault"), b.join("team.rmvault"));
+        points_to(&z, &b);
+        f.svc.vault_open(&own, "masterb").unwrap();
+        for n in ["b2", "b3", "b4", "b5", "b6"] {
+            f.svc.session_save(ssh(n)).unwrap();
+        }
+        let older = f.vault_dir.join("older.rmvault");
+        fs::copy(&own, &older).unwrap();
+        f.svc.vault_open(&path, "masterb").unwrap();
+        f.svc.session_save(ssh("b7")).unwrap();
+        f.svc.vault_lock();
+        let mark = revision(&own);
+        points_to(&own, &without_a_real_path(&b, &older));
+
+        let err = f.svc.vault_open(&path, "masterb").unwrap_err();
+
+        assert_eq!((err.code.as_str(), err.mark), ("vault.rolled_back", Some(mark)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_held_another_vault_before_may_be_the_users_link_now() {
+        // As RAK 1.9.4 allowed: the old vault moved away, its path leads to the one used daily.
+        let (mut f, _) = with_an_older_copy();
+        fs::rename(f.path(), f.vault_dir.join("archive.rmvault")).unwrap();
+        let daily = f.vault_dir.join("daily.rmvault");
+        f.svc.vault_create(&daily, "other").unwrap();
+        f.svc.vault_lock();
+        points_to(&f.path(), &daily);
+        let r = f.svc.vault_open(&f.path(), "other").unwrap();
+        assert_eq!(r.status.audit_warning, None);
+        // An older copy that was opened at its own path is still none in place of the first one.
+        f.svc.vault_open(&f.vault_dir.join("older.rmvault"), "master").unwrap();
+        f.svc.vault_lock();
+        points_to(&f.path(), &f.vault_dir.join("older.rmvault"));
+        assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+    }
+
+    #[test]
+    fn a_file_missing_while_its_name_is_resolved_is_not_read() {
+        // It could be there again, as an older one, by the time it is read.
+        let mut f = team();
+        f.svc.vault_lock();
+        let path = f.path();
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let names = VaultNames::resolve(&path);
+        assert_eq!(names.as_ref().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        fs::write(&path, bytes).unwrap();
+        let (svc, _, _dir) = shared(f);
+        let e = VaultService::open_outside_by(|| svc.lock().unwrap(), &path, names, None, |_| panic!("read")).unwrap_err();
+        assert_eq!(e.code, "vault.io");
+        let mut svc = svc.lock().unwrap();
+        assert_eq!(svc.failed_attempts(), 0, "no password was tried");
+        svc.vault_open(&path, "master").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_leading_to_another_file_by_the_time_it_is_read_is_checked_again() {
+        // The user opens the vault through a link for the first time: only its resolved name is
+        // known. The link leads to an unknown file while the names are resolved, and to the
+        // vault, put back to an older state, when it is read.
+        let (f, older) = with_an_older_copy();
+        fs::copy(&older, f.path()).unwrap();
+        let link = f.vault_dir.join("link.rmvault");
+        std::os::unix::fs::symlink(&older, &link).unwrap();
+        let (svc, path, _dir) = shared(f);
+        let tries = std::cell::Cell::new(0);
+        let r = VaultService::open_outside_by(
+            || svc.lock().unwrap(),
+            &link,
+            VaultNames::resolve(&link),
+            None,
+            |marks| {
+                if tries.replace(tries.get() + 1) == 0 {
+                    fs::remove_file(&link).unwrap();
+                    std::os::unix::fs::symlink(&path, &link).unwrap();
+                }
+                UnlockedVault::open_above_by(&link, "master", |file| marks.floor_for(&file.key), None)
+            },
+        );
+        assert_eq!(r.unwrap_err().code, "vault.rolled_back");
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_an_earlier_rak_knew_by_the_resolved_name_alone_goes_on() {
+        // A vault opened through a linked folder (a mapped drive) with RAK 1.9.4, then with this
+        // version: nothing new is asked, and from now on it is known under both names.
+        let mut f = team();
+        let path = linked(&f);
+        f.svc.vault_open(&path, "master").unwrap();
+        let web = f.svc.session_save(input("web", Protocol::Ssh, pw("pw1"))).unwrap();
+        f.svc.session_key_seen(&web, TrustKind::SshHostKey, "host.example", 22, "SHA256:echt").unwrap();
+        f.svc.vault_lock();
+        let older = fs::read(f.path()).unwrap();
+        f.svc.vault_open(&path, "master").unwrap();
+        f.svc.session_save(ssh("db")).unwrap();
+        f.svc.vault_lock();
+        let (genuine, now) = (fs::read(f.path()).unwrap(), f.svc.settings_get());
+        known_by_resolved_name_only(&mut f.svc, &path);
+
+        let mut next = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+        fs::write(f.path(), older).unwrap();
+        assert_eq!(next.vault_open(&path, "master").unwrap_err().code, "vault.rolled_back");
+        fs::write(f.path(), genuine).unwrap();
+        let r = next.vault_open(&path, "master").unwrap();
+        assert_eq!(r.status.audit_warning, None);
+        let params = next.connect_params(&web, 80, 24, false).unwrap();
+        assert_eq!(params.confirmed_key.as_deref(), Some("SHA256:echt"));
+        let s = Settings::load(&f.data_dir);
+        assert_eq!((s.marks, s.audit_marks, s.binding_baseline), (now.marks, now.audit_marks, now.binding_baseline));
+        assert_eq!(s.key_pins, now.key_pins);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forgetting_the_stored_state_clears_both_names_of_the_file() {
+        // The user's own link leads to another vault now, with a lower revision.
+        let (mut f, older) = with_an_older_copy();
+        let link = f.vault_dir.join("aktuell.rmvault");
+        std::os::unix::fs::symlink(f.path(), &link).unwrap();
+        f.svc.vault_open(&link, "master").unwrap();
+        assert_eq!(f.svc.vault_forget_mark(&link).unwrap_err().code, "input.invalid", "it is open");
+        assert_eq!(f.svc.vault_forget_mark(&f.path()).unwrap_err().code, "input.invalid", "also under its other name");
+        f.svc.vault_lock();
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&older, &link).unwrap();
+        assert_eq!(f.svc.vault_open(&link, "master").unwrap_err().code, "vault.rolled_back");
+
+        f.svc.vault_forget_mark(&link).unwrap();
+
+        assert_eq!(mark_of(&f.svc, &link), None);
+        assert!(mark_of(&f.svc, &f.path()).is_some(), "the first vault keeps its own");
+        f.svc.vault_open(&link, "master").unwrap();
+        assert!(names(&f.svc).is_empty());
+        assert_eq!(f.svc.vault_status().audit_warning, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_vault_starts_without_the_marks_of_both_names() {
+        let mut f = team();
+        let path = linked(&f);
+        f.svc.vault_open(&path, "master").unwrap();
+        for n in ["a", "b", "c"] {
+            f.svc.session_save(ssh(n)).unwrap();
+        }
+        f.svc.vault_lock();
+        fs::remove_file(f.path()).unwrap();
+        f.svc.vault_create(&path, "master").unwrap();
+        for p in [&path, &fs::canonicalize(f.path()).unwrap()] {
+            assert_eq!(mark_of(&f.svc, p), Some(revision(p)), "{p:?}");
+            assert_eq!(f.svc.vault_open(p, "master").unwrap().status.audit_warning, None, "{p:?}");
+        }
     }
 
     #[test]

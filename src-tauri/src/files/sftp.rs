@@ -7,11 +7,14 @@ use async_trait::async_trait;
 use russh::client::{Handle, Msg};
 use russh::{ChannelMsg, ChannelStream};
 use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::fs::File;
 use russh_sftp::client::{RawSftpSession, SftpSession};
-use russh_sftp::protocol::{FileAttributes, SftpHandle, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode};
 use tokio::sync::OnceCell;
 
-use super::fs::{remove_walking, Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES};
+use super::fs::{
+    remove_walking, Access, Entry, EntryKind, FsError, FsMode, Reader, RemoteFile, RemoteFs, Writer, MAX_LIST_BYTES, MAX_LIST_ENTRIES,
+};
 use super::path;
 use crate::ssh::client::{ClientHandler, Established};
 use crate::ssh::link::{Link, Released};
@@ -40,7 +43,16 @@ fn map_err(e: SftpError) -> FsError {
 
 fn entry(name: String, a: &FileAttributes) -> Entry {
     let kind = a.permissions.map(EntryKind::from_mode).unwrap_or(EntryKind::Other);
-    Entry { name, kind, size: a.size.unwrap_or(0), modified: a.mtime.map(i64::from), mode: a.permissions, link_target_kind: None }
+    Entry {
+        name,
+        kind,
+        size: a.size.unwrap_or(0),
+        modified: a.mtime.map(i64::from),
+        mode: a.permissions,
+        link_target_kind: None,
+        uid: a.uid,
+        gid: a.gid,
+    }
 }
 
 /// A channel running the `sftp` subsystem; `None` if the server refuses it. A [`Link`], because
@@ -84,6 +96,28 @@ async fn read_entries(raw: &RawSftpSession, handle: &SftpHandle) -> Result<Vec<(
     }
 }
 
+/// Give the new, still empty file `f` the owner, group and mode of the one it replaces. Through
+/// the open file: its path could lead to another one by now.
+async fn take_access(f: &File, old: Access) -> Result<(), SftpError> {
+    let mut new = f.metadata().await?;
+    if let (Some(uid), Some(gid), Some(own)) = (old.uid, old.gid, new.uid) {
+        let give = |uid| f.set_metadata(FileAttributes { uid: Some(uid), gid: Some(gid), ..FileAttributes::empty() });
+        if (own, new.gid) != (uid, Some(gid)) {
+            // Only root may give a file to somebody else, but anybody to another group of theirs.
+            if give(uid).await.is_err() && own != uid && new.gid != Some(gid) {
+                let _ = give(own).await;
+            }
+            // Asked again: some servers say yes and change nothing.
+            new = f.metadata().await?;
+        }
+    }
+    let mode = if old.gid.is_some() && new.gid == old.gid { old.mode } else { old.mode_for_another_group() };
+    if new.permissions.is_none_or(|p| p & 0o7777 != mode) {
+        f.set_metadata(FileAttributes { permissions: Some(mode), ..FileAttributes::empty() }).await?;
+    }
+    Ok(())
+}
+
 impl SftpFs {
     /// Open the `sftp` subsystem. `Ok(None)` if the server refuses it (→ SCP fallback).
     pub async fn open(est: &Established) -> Result<Option<SftpFs>, FsError> {
@@ -104,7 +138,7 @@ impl SftpFs {
             .await
     }
 
-    /// A failed mkdir/rename is usually "target exists" (SFTP v3 only says "failure").
+    /// A failed mkdir/rename/create is usually "target exists" (SFTP v3 only says "failure").
     async fn exists_or(&self, path: &str, e: SftpError) -> FsError {
         let mapped = map_err(e);
         if matches!(mapped, FsError::Io(_)) && self.session.symlink_metadata(path).await.is_ok() {
@@ -201,17 +235,31 @@ impl RemoteFs for SftpFs {
         Ok(Box::new(f))
     }
 
-    async fn open_write(&self, p: &str, _size: u64) -> Result<Writer, FsError> {
-        let f = self.session.create(p).await.map_err(map_err)?;
+    async fn open_write(&self, p: &str, _size: u64, replaces: Option<Access>) -> Result<Writer, FsError> {
+        // EXCLUDE: a link somebody else put there is not followed.
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        // Which group the file gets is not known yet.
+        let attrs = FileAttributes { permissions: replaces.map(Access::mode_for_another_group), ..FileAttributes::empty() };
+        let f = match self.session.open_with_flags_and_attributes(p, flags, attrs).await {
+            Ok(f) => f,
+            Err(e) => return Err(self.exists_or(p, e).await),
+        };
+        if let Some(old) = replaces {
+            // What the server refuses stays as it was created.
+            let _ = take_access(&f, old).await;
+        }
         Ok(Box::new(f))
     }
+}
 
-    async fn set_modified(&self, p: &str, unix: i64) -> Result<(), FsError> {
+#[async_trait]
+impl RemoteFile for File {
+    async fn set_modified(&mut self, unix: i64) -> Result<(), FsError> {
         let t = u32::try_from(unix).map_err(|_| FsError::Unsupported)?;
         // Keep atime as it is (setstat sends only the flags that are set; atime and
         // mtime travel together, so read the current one first).
-        let cur = self.session.metadata(p).await.map_err(map_err)?;
+        let cur = self.metadata().await.map_err(map_err)?;
         let attrs = FileAttributes { atime: Some(cur.atime.unwrap_or(t)), mtime: Some(t), ..FileAttributes::empty() };
-        self.session.set_metadata(p, attrs).await.map_err(map_err)
+        self.set_metadata(attrs).await.map_err(map_err)
     }
 }

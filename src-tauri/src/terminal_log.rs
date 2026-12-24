@@ -1,6 +1,7 @@
 //! Recording of SSH and Telnet sessions as readable text (design 5.3). The UI sends the
 //! lines as they stood on the screen; this module decides the file (path, name), writes a
-//! header and footer, and masks stored secrets in every line before it reaches the disk.
+//! header and footer, and masks stored secrets in every line but the first before it reaches the
+//! disk.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -32,8 +33,8 @@ impl LocalTime {
     }
 }
 
-/// What the UI knows about the tab, for the header and the file name only. The folder is
-/// never taken from here.
+/// What the UI knows about the tab, for the header and the file name only (`window` is from the
+/// core). The folder is never taken from here.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogTarget {
@@ -44,6 +45,9 @@ pub struct LogTarget {
     pub host: String,
     pub port: u16,
     pub user: Option<String>,
+    /// Label of the tab's window: closing it ends the recording ([`TerminalLogs::stop_window`]).
+    #[serde(skip)]
+    pub window: String,
 }
 
 /// A line from the UI.
@@ -70,6 +74,13 @@ impl<T: Into<String>> From<T> for LogLine {
 pub fn log_file_name(host: &str, at: LocalTime) -> String {
     let host = crate::files::path::sanitize_local_name(host.trim()).unwrap_or_else(|| "host".to_string());
     format!("{host}_{}_{:02}-{:02}-{:02}.txt", at.date(), at.hour, at.minute, at.second)
+}
+
+/// The first line of a recording. The lines after it are not all RAK's text, and the folder may be
+/// one whose files a shell runs (`~/.bashrc.d`): the shell stops here, before it has run anything.
+/// Text after `(..)` is a syntax error in every shell; `RAK (..)` is none in zsh, which goes on.
+fn first_line(version: &str) -> String {
+    format!("(RAK – Remote Army Knife {version}) – session recording")
 }
 
 /// `dir/name`, or `name-2`, `name-3` … before the extension if taken.
@@ -138,6 +149,7 @@ struct Recorder {
     secrets: Vec<Zeroizing<String>>,
     /// The stored session, to pick up a password changed during the recording.
     session_id: Option<String>,
+    window: String,
 }
 
 impl Recorder {
@@ -182,8 +194,17 @@ impl TerminalLogs {
     ) -> io::Result<PathBuf> {
         self.stop(tab, "recording restarted", at);
         let (file, path) = create_file(dir, &log_file_name(&target.host, at))?;
-        let mut r = Recorder { file: BufWriter::new(file), path: path.clone(), secrets, session_id: target.session_id.clone() };
-        r.line(&format!("RAK – Remote Army Knife {version} – session recording"))?;
+        let mut r = Recorder {
+            file: BufWriter::new(file),
+            path: path.clone(),
+            secrets: Vec::new(),
+            session_id: target.session_id.clone(),
+            window: target.window.clone(),
+        };
+        // Not masked: it is the same in every recording, and a password equal to a part of it
+        // would take the brackets away.
+        r.line(&first_line(version))?;
+        r.secrets = secrets;
         if let Some(name) = &target.session_name {
             r.line(&format!("Session: {name}"))?;
         }
@@ -259,6 +280,13 @@ impl TerminalLogs {
         }
     }
 
+    /// End the recordings of the window `label`, which is gone (its tabs do not say so).
+    pub fn stop_window(&self, label: &str, reason: &str, at: LocalTime) {
+        for (_, r) in self.lock().extract_if(|_, r| r.window == label) {
+            r.finish(reason, at);
+        }
+    }
+
     pub fn stop_all(&self, reason: &str, at: LocalTime) {
         for (_, r) in self.lock().drain() {
             r.finish(reason, at);
@@ -308,6 +336,7 @@ mod tests {
             host: "web01.example".into(),
             port: 22,
             user: Some("admin".into()),
+            window: "main".into(),
         }
     }
 
@@ -339,7 +368,7 @@ mod tests {
         logs.write("t1", &["$ uptime".into(), " 16:40 up 3 days".into()]).unwrap();
         logs.stop("t1", "disconnected", AT);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("RAK – Remote Army Knife 1.1.0"), "{text}");
+        assert!(text.starts_with("(RAK – Remote Army Knife 1.1.0) – session recording\r\n"), "{text}");
         assert!(text.contains("Session: web01\r\n"));
         assert!(text.contains("Host: web01.example:22 (SSH)\r\n"));
         assert!(text.contains("User: admin\r\n"));
@@ -378,6 +407,47 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("Password: ********\r\n"));
         assert!(text.contains("****************\r\n"));
+    }
+
+    /// Name, lines and password of a session are not RAK's, and all files of a folder like
+    /// `~/.bashrc.d` are run at the next login.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_runs_nothing_of_a_recording() {
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("marker");
+        let run = "echo ran > \"$MARKER\" #";
+        let t = LogTarget { session_name: Some(format!("x; {run}")), ..target() };
+        // Masked in the first line, this would leave no brackets there.
+        let secret = first_line("1.1.0").split(" – session").next().unwrap().to_string();
+        assert!(secret.ends_with(')'), "{secret}");
+        let logs = TerminalLogs::default();
+        let path = logs.start("t1", &t, dir.path(), vec![Zeroizing::new(secret)], AT, "1.1.0").unwrap();
+        logs.write("t1", &["".into(), run.into(), format!("; {run}").as_str().into()]).unwrap();
+        logs.stop("t1", "disconnected", AT);
+        let text = fs::read_to_string(&path).unwrap();
+        let (first, rest) = text.split_once("\r\n").unwrap();
+        assert_eq!(first, first_line("1.1.0"));
+        let without = dir.path().join("without.txt");
+        fs::write(&without, rest).unwrap();
+
+        // As a script, and read in by a shell that goes on afterwards. False: no such shell here.
+        let runs = |shell: &str, file: &Path, args: &[&str]| {
+            let _ = fs::remove_file(&marker);
+            let mut c = Command::new(shell);
+            c.args(args).arg(file).env("MARKER", &marker).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.status().is_ok() && marker.exists()
+        };
+        let mut shells = 0;
+        for shell in ["sh", "bash", "dash", "zsh"] {
+            for args in [&[][..], &["-c", ". \"$0\""]] {
+                // Only then the test tells something.
+                shells += usize::from(runs(shell, &without, args));
+                assert!(!runs(shell, &path, args), "{shell} {args:?}");
+            }
+        }
+        assert!(shells >= 2, "at least sh, both ways");
     }
 
     fn masked(before: &str, text: &str, after: &str, secrets: &[&str]) -> String {
@@ -461,6 +531,22 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_window_ends_its_recordings_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = TerminalLogs::default();
+        let start = |tab: &str, window: &str| {
+            let t = LogTarget { window: window.into(), ..target() };
+            logs.start(tab, &t, dir.path(), Vec::new(), AT, "1.1.0").unwrap()
+        };
+        let (a, _b) = (start("a", "tab-1"), start("b", "main"));
+        logs.write("a", &["last line".into()]).unwrap();
+        logs.stop_window("tab-1", "tab closed", AT);
+        assert!(!logs.is_recording("a") && logs.is_recording("b"));
+        let text = fs::read_to_string(a).unwrap();
+        assert!(text.ends_with("last line\r\n\r\nEnded: 2026-11-29 16:40:12 (tab closed)\r\n"), "{text}");
+    }
+
+    #[test]
     fn starting_again_ends_the_previous_file() {
         let dir = tempfile::tempdir().unwrap();
         let logs = TerminalLogs::default();
@@ -516,7 +602,7 @@ mod tests {
         assert_eq!(fs::read(&taken).unwrap(), b"other");
         let to = b.join("web01.example_2026-11-29_16-40-12-2.txt");
         let text = fs::read_to_string(&to).unwrap();
-        assert!(text.starts_with("RAK – Remote Army Knife 1.1.0"), "{text}");
+        assert!(text.starts_with("(RAK – Remote Army Knife 1.1.0)"), "{text}");
         assert!(text.contains("before\r\nafter ********\r\n\r\nEnded:"), "{text}");
         #[cfg(unix)]
         {

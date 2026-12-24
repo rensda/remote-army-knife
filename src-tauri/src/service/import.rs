@@ -142,7 +142,6 @@ impl VaultService {
         }
         let count = |n: u32| Some(n.to_string());
         let before = self.snapshot()?;
-        let team = self.team_id()?;
         self.import_pending = None;
         let v = self.vault_mut()?;
         v.data = data;
@@ -167,12 +166,10 @@ impl VaultService {
                 v.retract_last_event();
                 v.set_change_note(None, Default::default());
             }
-        } else if let Some(vault_id) = team {
+        } else {
             // A new target: the Telnet warning comes again, as after an editor save.
             for id in plan.retargeted {
-                if self.vault.as_ref().is_some_and(|v| v.data.sessions.iter().any(|s| s.id == id)) {
-                    let _ = self.set_personal(vault_id, id, |p| p.insecure_ack = None);
-                }
+                let _ = self.keep_insecure_ack(id, None);
             }
         }
         saved.map_err(|(e, _)| e)?;

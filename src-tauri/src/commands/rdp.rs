@@ -23,6 +23,7 @@ pub fn rdp_connect(
     events: Channel<RdpEvent>,
     without_stored_secret: Option<bool>,
 ) -> Res<()> {
+    let place = state.reserve(&state.rdp, window.label(), &tab_id);
     let without_stored_secret = without_stored_secret.unwrap_or(false);
     let mut params = {
         let svc = state.svc();
@@ -63,17 +64,16 @@ pub fn rdp_connect(
     let fit = params.resolution == rm_vault::RdpResolution::Fit;
     let ui = Arc::new(TauriRdpUi {
         app: app.clone(),
-        tab: tab_id.clone(),
+        tab: tab_id,
         window: window.label().to_string(),
         session_id: params.session_id.clone(),
         prompts: state.rdp.prompts().clone(),
         events,
     });
-    ui.send(RdpEvent::Connecting);
     let lock_app = app.clone();
-    state.rdp.start_with_hook(
-        tab_id,
+    place.start_with_hook(
         async move {
+            ui.send(RdpEvent::Connecting { address: AddressDto::new(&params.host, params.port, Some(&params.username)) });
             let clip = params.clipboard.then(crate::rdp::clipboard::ClipQueue::default);
             let channels = rdp_config::channel_setup(clip.clone());
             let (c, login) = match rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await {
@@ -92,7 +92,8 @@ pub fn rdp_connect(
                 None => TabCreds::default(),
             };
             let d = c.result.desktop_size;
-            ui.send(RdpEvent::Connected { width: d.width, height: d.height, cert: c.cert });
+            let address = AddressDto::new(&params.host, params.port, Some(&login.username));
+            ui.send(RdpEvent::Connected { width: d.width, height: d.height, cert: c.cert, address });
             let out: rdp_session::FrameOut = Box::new(move |p| {
                 let _ = frames.send(InvokeResponseBody::Raw(p));
             });

@@ -38,7 +38,8 @@
     "session": {
       "not_found": "La sesión ya no existe.",
       "changed_elsewhere": "La sesión se modificó en otro lugar mientras tanto.",
-      "target_unconfirmed": "No conectado: el destino de esta sesión no se ha confirmado en este PC."
+      "target_unconfirmed": "No conectado: el destino de esta sesión no se ha confirmado en este PC.",
+      "insecure_unconfirmed": "No conectado: la conexión sin cifrar a esta dirección no se ha confirmado."
     },
     "folder": {
       "not_found": "La carpeta ya no existe."
@@ -56,6 +57,7 @@
     "ssh": {
       "host_key_changed": "La clave del servidor ha cambiado. Conexión bloqueada.",
       "host_key_rejected": "No se aceptó la clave del servidor.",
+      "key_too_costly": "No se usó la clave privada: abrirla exigiría mucho más tiempo de cálculo o memoria de lo habitual, o la clave está dañada. Vuelva a guardar la clave con los ajustes habituales y añádala de nuevo a la sesión.",
       "auth_failed": "Error de inicio de sesión.",
       "no_auth_methods": "El servidor no ofrece ningún método de inicio de sesión compatible.",
       "cancelled": "Inicio de sesión cancelado.",
@@ -76,7 +78,8 @@
       "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo.",
       "too_deep": "Las carpetas están anidadas demasiado profundamente (más de 100 niveles).",
       "too_many": "La carpeta tiene demasiadas entradas para mostrarla (más de 100.000), o el servidor no termina el listado.",
-      "tree_too_large": "Demasiados archivos y subcarpetas para una sola operación (más de 1.000.000), o sus rutas son demasiado largas en total. Procese las carpetas o sus subcarpetas una por una."
+      "tree_too_large": "Demasiados archivos y subcarpetas para una sola operación (más de 1.000.000), o sus rutas son demasiado largas en total. Procese las carpetas o sus subcarpetas una por una.",
+      "copy_control": "No se ha copiado nada: una ruta contiene un salto de línea u otro carácter de control."
     },
     "telnet": {
       "unreachable": "No se puede acceder al servidor.",
@@ -503,7 +506,8 @@
     "paste_title": "¿Pegar varias líneas?",
     "paste_text": "Va a pegar {{count}} líneas. Cada línea puede ejecutarse como un comando.",
     "paste_more": "… y {{count}} líneas más",
-    "paste": "Pegar"
+    "paste": "Pegar",
+    "paste_inactive": "No se ha pegado nada: RAK solo lee el portapapeles mientras su ventana está activa. Haga clic en el terminal y pegue de nuevo."
   },
   "hostkey": {
     "title_changed": "Advertencia: la clave del servidor ha cambiado",
@@ -520,6 +524,7 @@
     "title_passphrase": "Frase de contraseña de la clave",
     "title_interactive": "Inicio de sesión",
     "from_server": "Los textos siguientes proceden del servidor, no de RAK. No introduzca nunca aquí su contraseña maestra.",
+    "address": "Conexión con {{address}}",
     "attempt": "Intento {{n}} de 3",
     "save": "Guardar la contraseña en la bóveda",
     "save_shared": "Guardar en «{{name}}»: se aplica a las {{count}} sesiones que la usan"
@@ -557,7 +562,7 @@
     "loading": "Cargando…",
     "new_folder_title": "Nueva carpeta",
     "rename_title": "Cambiar nombre",
-    "delete_confirm": "¿Eliminar {{count}} elemento(s) en el servidor? Las carpetas se eliminan con todo su contenido. No se puede deshacer.",
+    "delete_confirm": "¿Eliminar {{count}} elemento(s) de «{{folder}}» en el servidor ({{names}})? Las carpetas se eliminan con todo su contenido. No se puede deshacer.",
     "scp_mode": "Modo SCP: el servidor no ofrece SFTP. No se muestran las fechas de modificación.",
     "open_files": "Abrir transferencia de archivos (SFTP)",
     "drop_here": "Suelte archivos aquí para subirlos a {{folder}}",

@@ -1,10 +1,12 @@
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import DetachedWindow from "./DetachedWindow";
 import { api } from "../api";
+import { useOpenModals } from "../stores/openModals";
 import { useTabs } from "../stores/tabs";
 import { useVault } from "../stores/vault";
+import type { RdpEvent, TreeDto } from "../types";
 
 const close = vi.hoisted(() => vi.fn(async () => {}));
 const listeners = vi.hoisted(() => new Map<string, (e?: { payload: unknown }) => unknown>());
@@ -49,6 +51,11 @@ vi.mock("../api", async (orig) => {
       autolockRemaining: vi.fn(async () => null),
       rdpConnect: vi.fn(async () => {}),
       rdpClose: vi.fn(async () => {}),
+      filesConnect: vi.fn(async (args: { events: { onmessage: (e: unknown) => void } }) =>
+        args.events.onmessage({ type: "connected", legacy: false, mode: "sftp" }),
+      ),
+      filesList: vi.fn(async () => ({ path: "/home/u", entries: [] })),
+      filesClose: vi.fn(async () => {}),
       activityPing: vi.fn(async () => {}),
       vaultTeamUpgrade: vi.fn(async () => {}),
     },
@@ -59,12 +66,32 @@ beforeEach(() => {
   vi.clearAllMocks();
   useTabs.setState({ tabs: [], activeId: null });
   useVault.setState({ saveProblem: null, problemWho: null, lastRefresh: null, restored: null });
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
 });
 
 test("shows_the_tab_it_was_opened_for_and_connects", async () => {
   render(<DetachedWindow />);
   expect(await screen.findByRole("tab", { name: /dc01/ })).toBeInTheDocument();
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalled());
+});
+
+test("a_stored_session_shows_the_address_it_connects_to_not_its_name", async () => {
+  // A colleague chooses the name of a session, also one that looks like an address.
+  const title = "admin@web01.corp:3389";
+  vi.mocked(api.windowTabSpec).mockResolvedValueOnce({ protocol: "rdp", title, sessionId: "s1", target: null });
+  vi.mocked(api.rdpConnect).mockImplementationOnce(async (args) => {
+    const { onmessage } = args.events as unknown as { onmessage: (e: RdpEvent) => void };
+    onmessage({ type: "connecting", address: { host: "evil.example", port: 3389, username: "admin" } });
+  });
+  render(<DetachedWindow />);
+  expect(await screen.findByText(/^RDP · admin@evil\.example:3389 · /)).toBeInTheDocument();
+});
+
+test("a_quick_connect_to_an_ipv6_address_shows_it_in_brackets_from_the_start", async () => {
+  const target = { host: "2001:db8::1", port: 3389 };
+  vi.mocked(api.windowTabSpec).mockResolvedValueOnce({ protocol: "rdp", title: "dc01", sessionId: null, target });
+  render(<DetachedWindow />);
+  expect(await screen.findByText(/^RDP · \[2001:db8::1\]:3389 · /)).toBeInTheDocument();
 });
 
 test("a_locked_vault_covers_the_window", async () => {
@@ -76,6 +103,77 @@ test("a_locked_vault_covers_the_window", async () => {
   vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
   await act(async () => listeners.get("vault-unlocked")?.());
   await waitFor(() => expect(screen.queryByText(/Unlock it in the main window/)).not.toBeInTheDocument());
+});
+
+/** With the style sheet, for `toBeVisible`. Vitest makes an imported one empty. */
+async function withStyles() {
+  const fs = await vi.importActual<{ readFileSync: (path: string, encoding: "utf8") => string }>("node:fs");
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = fs.readFileSync("src/styles/app.css", "utf8");
+  onTestFinished(() => style.remove());
+}
+
+async function setLocked(locked: boolean) {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: !locked, path: null, name: null, recovery: null });
+  await act(async () => listeners.get(locked ? "vault-locked" : "vault-unlocked")?.());
+}
+
+test("while_locked_the_tab_and_its_menu_are_out_of_reach", async () => {
+  await withStyles();
+  render(<DetachedWindow />);
+  const tab = await screen.findByRole("tab", { name: /dc01/ });
+  expect(tab).toBeVisible();
+  fireEvent.contextMenu(tab);
+  expect(screen.getByRole("menuitem", { name: "Duplicate" })).toBeInTheDocument();
+
+  await setLocked(true);
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  for (const part of [".tab", ".tab-pane", ".statusbar"]) expect(document.querySelector(part), part).not.toBeVisible();
+  // the keyboard alone opened the menu above the cover: Tab, Shift+F10
+  expect(tab.closest("[inert]")).not.toBeNull();
+  expect(screen.getByText(/Unlock it in the main window/)).toBeVisible();
+
+  await setLocked(false);
+  expect(tab).toBeVisible();
+  expect(tab.closest("[inert]")).toBeNull();
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+});
+
+test("a_dialog_of_the_tab_is_hidden_while_locked_and_comes_back", async () => {
+  await withStyles();
+  vi.mocked(api.windowTabSpec).mockResolvedValueOnce({ protocol: "sftp", title: "web01", sessionId: "s1", target: null });
+  render(<DetachedWindow />);
+  await screen.findByText("This folder is empty.");
+  fireEvent.click(screen.getByRole("button", { name: "New folder" }));
+  const dialog = screen.getByRole("dialog");
+  expect(useOpenModals.getState().openModals).toBe(1);
+
+  await setLocked(true);
+  expect(dialog).not.toBeVisible();
+  expect(useOpenModals.getState().openModals).toBe(0);
+  // Escape belongs to nothing on screen
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  await setLocked(false);
+  expect(dialog).toBeVisible();
+  expect(useOpenModals.getState().openModals).toBe(1);
+});
+
+test("a_refresh_reply_that_arrives_after_the_lock_does_not_uncover_the_window", async () => {
+  render(<DetachedWindow />);
+  const tab = await screen.findByRole("tab", { name: /dc01/ });
+  let reply!: (tree: TreeDto) => void;
+  vi.mocked(api.tree).mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  await act(async () => void listeners.get("vault-refreshed")?.({ payload: { by: "b@pc2", at: Date.now() } }));
+  expect(reply).toBeDefined();
+
+  await setLocked(true);
+  await act(async () => reply({ folders: [], sessions: [] }));
+  expect(screen.getByText(/Unlock it in the main window/)).toBeInTheDocument();
+  expect(tab.closest("[inert]")).not.toBeNull();
+
+  await setLocked(false);
+  expect(screen.queryByText(/Unlock it in the main window/)).not.toBeInTheDocument();
 });
 
 test("closing_the_last_tab_closes_the_window", async () => {

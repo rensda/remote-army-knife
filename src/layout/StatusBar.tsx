@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
+import { nameText } from "../lib/dialogText";
 import { useTabs } from "../stores/tabs";
 import { useUpdate } from "../stores/update";
 import { useVault } from "../stores/vault";
@@ -166,7 +167,9 @@ export default function StatusBar({
 
   if (conn?.protocol === "vnc") {
     const parts = [t("status.vnc", { target: conn.info?.target ?? conn.title })];
-    if (conn.info?.tunnel) parts.push(t("status.vnc_tunnel", { name: conn.info.tunnel }));
+    const { tunnel, tunnelTarget } = conn.info ?? {};
+    // The name is the session's; where it logs in tells the core, as in the target question.
+    if (tunnel) parts.push(t("status.vnc_tunnel", { name: nameText(tunnel) + (tunnelTarget ? ` = ${tunnelTarget}` : "") }));
     else warn = t("status.unencrypted"); // spec 7: VNC without tunnel is unencrypted
     if (conn.state === "connected") {
       if (conn.info?.size) parts.push(conn.info.size);

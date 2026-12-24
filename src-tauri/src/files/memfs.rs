@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Sleep;
 
-use super::fs::{remove_walking, Entry, EntryKind, FsError, FsMode, Reader, RemoteFs, Writer};
+use super::fs::{remove_walking, Access, Entry, EntryKind, FsError, FsMode, Reader, RemoteFile, RemoteFs, Writer};
 use super::path;
 
 #[path = "../../tests/support/vfs.rs"]
@@ -27,6 +27,10 @@ pub struct Knobs {
     pub delay: Option<Duration>,
     /// Reads of any file fail after this many bytes.
     pub fail_read_after: Option<usize>,
+    /// So many of the next `open_write` fail without a reason.
+    pub fail_create: usize,
+    /// Writes to any file fail after this many bytes (disk full, quota).
+    pub fail_write_after: Option<u64>,
     /// Extra (unrepresentable) entries returned by `list(dir)`.
     pub extra: HashMap<String, Vec<Entry>>,
     /// Makes up what `list` returns, for a tree larger than a test could store.
@@ -71,7 +75,16 @@ fn entry(name: &str, m: &Meta) -> Entry {
         VKind::Dir => EntryKind::Dir,
         VKind::Link => EntryKind::Symlink,
     };
-    Entry { name: name.to_string(), kind, size: m.size, modified: Some(m.mtime), mode: Some(m.mode), link_target_kind: None }
+    Entry {
+        name: name.to_string(),
+        kind,
+        size: m.size,
+        modified: Some(m.mtime),
+        mode: Some(m.mode),
+        link_target_kind: None,
+        uid: Some(m.uid),
+        gid: Some(m.gid),
+    }
 }
 
 #[async_trait]
@@ -141,13 +154,19 @@ impl RemoteFs for MemFs {
         let k = self.knobs.lock().unwrap().clone();
         Ok(Box::new(MemReader { data, pos: 0, delay: k.delay, sleep: None, fail_at: k.fail_read_after }))
     }
-    async fn open_write(&self, p: &str, _size: u64) -> Result<Writer, FsError> {
-        self.v().create(p, true).map_err(err)?;
-        let delay = self.knobs.lock().unwrap().delay;
-        Ok(Box::new(MemWriter { fs: self.clone(), path: p.to_string(), pos: 0, delay, sleep: None }))
-    }
-    async fn set_modified(&self, p: &str, unix: i64) -> Result<(), FsError> {
-        self.v().set_mtime(p, unix).map_err(err)
+    async fn open_write(&self, p: &str, _size: u64, replaces: Option<Access>) -> Result<Writer, FsError> {
+        let k = {
+            let mut k = self.knobs.lock().unwrap();
+            if k.fail_create > 0 {
+                k.fail_create -= 1;
+                return Err(FsError::Io("injected".into()));
+            }
+            k.clone()
+        };
+        self.v().create(p, true, replaces.map_or(0o666, Access::mode_for_another_group)).map_err(err)?;
+        let file =
+            MemWriter { fs: self.clone(), path: p.to_string(), pos: 0, delay: k.delay, sleep: None, fail_at: k.fail_write_after };
+        Ok(Box::new(file))
     }
 }
 
@@ -189,12 +208,23 @@ struct MemWriter {
     pos: u64,
     delay: Option<Duration>,
     sleep: Option<Pin<Box<Sleep>>>,
+    fail_at: Option<u64>,
+}
+
+#[async_trait]
+impl RemoteFile for MemWriter {
+    async fn set_modified(&mut self, unix: i64) -> Result<(), FsError> {
+        self.fs.v().set_mtime(&self.path, unix).map_err(err)
+    }
 }
 
 impl AsyncWrite for MemWriter {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let this = &mut *self;
         ready!(poll_delay(this.delay, &mut this.sleep, cx));
+        if this.fail_at.is_some_and(|f| this.pos >= f) {
+            return Poll::Ready(Err(io::Error::other("injected write failure")));
+        }
         let n = CHUNK.min(buf.len());
         this.fs.v().write_at(&this.path, this.pos, &buf[..n]).map_err(|e| io::Error::other(format!("{e:?}")))?;
         this.pos += n as u64;

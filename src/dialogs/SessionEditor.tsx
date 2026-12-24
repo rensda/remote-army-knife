@@ -1,11 +1,11 @@
-import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { errorKey } from "../i18n";
-import { addressText, dialogText } from "../lib/dialogText";
+import { addressText, nameText } from "../lib/dialogText";
 import { keepsChange, useVault } from "../stores/vault";
 import {
   PROTOCOLS,
@@ -184,7 +184,7 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
    * An SSH session in the tunnel list, with where it logs in: a colleague may have pointed it
    * elsewhere under the same name.
    */
-  const jumpLabel = (s: SessionSummary) => `${dialogText(s.name)} (${addressText({ ...s, ...jumpTarget(s) })})`;
+  const jumpLabel = (s: SessionSummary) => `${nameText(s.name)} (${addressText({ ...s, ...jumpTarget(s) })})`;
   // Stored secrets only apply while the auth kind is the one they were stored under.
   const original = target.sessionId !== null;
 
@@ -265,13 +265,16 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
     }
   };
 
-  const loadKeyFile = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => set("privateKey", String(reader.result ?? ""));
-    reader.readAsText(file);
-    e.target.value = "";
+  // Not in the web view's own file dialog: the core has to know when one closes.
+  const loadKeyFile = async () => {
+    try {
+      const text = await api.keyFileLoad();
+      if (text === null) return;
+      setForm((f) => (f ? { ...f, privateKey: text } : f));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : "unknown");
+    }
   };
 
   const secretInput = (field: SecretField, label: string, multiline = false): ReactNode => {
@@ -525,10 +528,9 @@ export default function SessionEditor({ target, folders, onClose, onSaved }: Pro
                 {form.authKind === "key" && (
                   <>
                     {secretInput("privateKey", t("editor.private_key"), true)}
-                    <label className="file-button">
-                      <input type="file" onChange={loadKeyFile} hidden />
-                      <span className="button-like">{t("editor.load_key_file")}</span>
-                    </label>
+                    <button type="button" className="file-button" onClick={loadKeyFile}>
+                      {t("editor.load_key_file")}
+                    </button>
                     {secretInput("passphrase", t("editor.passphrase"))}
                   </>
                 )}

@@ -55,7 +55,7 @@ impl RdpUi for TestUi {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));
     }
     fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
-        KnownCert { shared: self.known.clone(), shared_by: self.known_by.clone(), confirmed: self.confirmed.clone() }
+        KnownCert { shared: self.known.clone(), shared_by: self.known_by.clone(), confirmed: self.confirmed.clone(), by_ca: None }
     }
     fn cert_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.accepted.lock().unwrap().push(fingerprint.to_string());

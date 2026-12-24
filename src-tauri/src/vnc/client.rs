@@ -35,6 +35,7 @@ use super::proto::*;
 use super::VncParams;
 use crate::desktop::clipboard::{ClipboardThread, LocalClipboard};
 use crate::desktop::frames::{FrameSink, Rect, Turn};
+use crate::dto::AddressDto;
 use crate::ssh::client::SshError;
 use crate::ssh::manager::Closeable;
 use crate::tcp::{End, Tcp, END_GRACE};
@@ -433,7 +434,13 @@ pub enum VncInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum VncEvent {
-    Connecting,
+    /// The first event of every attempt: `address` is where this one goes, through a tunnel as
+    /// seen from its end; `tunnel` is where the tunnel's SSH session logs in.
+    Connecting {
+        address: AddressDto,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tunnel: Option<AddressDto>,
+    },
     /// `username`: `Some` = the prompt also asks for the user (Mac sign-in), pre-filled with it.
     Credentials {
         prompt_id: u64,

@@ -1,4 +1,8 @@
 //! Connection parameters for SSH, Telnet, Serial, Ping, RDP and VNC, and session recording.
+//!
+//! The host of a session passes [`hostkeys::connect_host`] here: whoever writes the vault file can put
+//! hidden characters into it or brackets around it, and RAK's question shows it without them, so it
+//! connects without them too. That of a quick connect as well: the UI shows every host that way.
 
 use super::*;
 
@@ -24,7 +28,7 @@ impl VaultService {
             self.resolve(s)
         };
         Ok(ConnectParams {
-            host: s.host.clone(),
+            host: hostkeys::connect_host(&s.host),
             port: s.port,
             username: username.filter(|u| !u.is_empty()).unwrap_or_else(os_user),
             auth,
@@ -43,7 +47,7 @@ impl VaultService {
     pub fn quick_params(&self, host: &str, port: u16, user: Option<String>, cols: u16, rows: u16) -> Res<ConnectParams> {
         self.vault()?;
         Ok(ConnectParams {
-            host: host.to_string(),
+            host: hostkeys::connect_host(host),
             port,
             username: user.filter(|u| !u.is_empty()).unwrap_or_else(os_user),
             auth: Auth::None,
@@ -69,7 +73,7 @@ impl VaultService {
             self.check_binding(s.id)?;
         }
         Ok(TelnetParams {
-            host: s.host.clone(),
+            host: hostkeys::connect_host(&s.host),
             port: s.port,
             charset: s.options.charset,
             cols,
@@ -81,7 +85,7 @@ impl VaultService {
     pub fn quick_telnet_params(&self, host: &str, port: u16, cols: u16, rows: u16) -> Res<TelnetParams> {
         self.vault()?;
         Ok(TelnetParams {
-            host: host.to_string(),
+            host: hostkeys::connect_host(host),
             port,
             charset: rm_vault::Charset::Utf8,
             cols,
@@ -100,7 +104,7 @@ impl VaultService {
             return Err(CommandError::invalid());
         }
         self.check_binding(s.id)?;
-        if s.host != host || s.port != port {
+        if hostkeys::connect_host(&s.host) != host || s.port != port {
             return Err(CommandError::new("telnet.session_changed"));
         }
         match self.resolve(s).1 {
@@ -218,10 +222,11 @@ impl VaultService {
     pub fn ping_target(&self, session_id: &str) -> Res<(String, u16)> {
         let s = self.session(session_id)?;
         let tunnelled = s.protocol == Protocol::Vnc && s.options.vnc_tunnel.is_some();
-        if s.protocol == Protocol::Serial || tunnelled || s.host.trim().is_empty() {
+        let host = hostkeys::connect_host(&s.host);
+        if s.protocol == Protocol::Serial || tunnelled || host.is_empty() {
             return Err(CommandError::invalid());
         }
-        Ok((s.host.trim().to_string(), s.port))
+        Ok((host, s.port))
     }
 
     /// [`Self::check_binding`] first (M5); `without_stored_secret` as in [`Self::connect_params`].
@@ -241,7 +246,7 @@ impl VaultService {
             _ => None,
         };
         Ok(RdpParams {
-            host: s.host.clone(),
+            host: hostkeys::connect_host(&s.host),
             port: s.port,
             username: username.unwrap_or_default(),
             password,
@@ -258,7 +263,7 @@ impl VaultService {
         self.vault()?;
         let o = SessionOptions::default();
         Ok(RdpParams {
-            host: host.to_string(),
+            host: hostkeys::connect_host(host),
             port,
             username: user.unwrap_or_default(),
             password: None,
@@ -301,7 +306,7 @@ impl VaultService {
             }
         };
         Ok(VncParams {
-            host: s.host.clone(),
+            host: hostkeys::connect_host(&s.host),
             port: s.port,
             username: username.filter(|u| !u.is_empty()),
             password,
@@ -319,7 +324,7 @@ impl VaultService {
         self.vault()?;
         let o = SessionOptions::default();
         Ok(VncParams {
-            host: host.to_string(),
+            host: hostkeys::connect_host(host),
             port,
             username: None,
             password: None,
@@ -853,6 +858,19 @@ mod tests {
         assert_eq!((p.host.as_str(), p.port, p.username.as_str()), ("Web01", 2222, "root"));
         let p = f.svc.quick_params("h", 22, None, 80, 24).unwrap();
         assert!(!p.username.is_empty(), "falls back to the OS user name");
+    }
+
+    #[test]
+    fn a_quick_connect_goes_to_the_address_the_ui_shows() {
+        let f = unlocked();
+        let host = "192.168.1.010";
+        let hosts = [
+            f.svc.quick_params(host, 22, None, 80, 24).unwrap().host,
+            f.svc.quick_telnet_params(host, 23, 80, 24).unwrap().host,
+            f.svc.quick_rdp_params(host, 3389, None).unwrap().host,
+            f.svc.quick_vnc_params(host, 5900).unwrap().host,
+        ];
+        assert_eq!(hosts, ["192.168.1.10"; 4]);
     }
 
     #[test]

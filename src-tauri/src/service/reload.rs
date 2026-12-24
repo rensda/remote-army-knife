@@ -40,6 +40,7 @@ impl VaultService {
         self.format4_pending = false;
         self.format4_accepted = false;
         self.conflicts.clear();
+        self.deletes_in_conflict.clear();
         self.follow_binding_scope();
         self.raise_mark();
         self.check_audit();
@@ -123,12 +124,18 @@ impl VaultService {
     /// mark is made. The way back when the file there was replaced on purpose by one with
     /// another key (e.g. restored from a NAS backup older than the last password change).
     pub fn vault_forget_mark(&mut self, path: &Path) -> Res<()> {
-        let canonical = canonical_path(path);
-        if self.mark_path.as_deref() == Some(canonical.as_str()) {
+        self.forget_marks(&VaultNames::resolve(path).map_err(VaultError::Io)?)
+    }
+
+    /// [`Self::vault_forget_mark`] of the vault file `names`.
+    pub fn forget_marks(&mut self, names: &VaultNames) -> Res<()> {
+        if self.mark_names.as_ref().is_some_and(|open| open.iter().any(|n| names.has(n))) {
             // The open vault would raise it again at once.
             return Err(CommandError::invalid());
         }
-        self.settings.forget_marks_of_path(&canonical);
+        for name in names.iter() {
+            self.settings.forget_marks_of_path(name);
+        }
         self.settings.save(&self.data_dir).map_err(|_| CommandError::new("vault.io"))
     }
 

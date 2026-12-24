@@ -30,6 +30,7 @@ use super::connect::{Connected, RdpError};
 use super::input::{to_operations, RdpInput};
 use super::updates::Updates;
 use crate::desktop::frames::{FrameSink, Rect, Turn};
+use crate::dto::AddressDto;
 use crate::ssh::manager::Closeable;
 use crate::tcp::END_GRACE;
 
@@ -37,7 +38,10 @@ use crate::tcp::END_GRACE;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpEvent {
-    Connecting,
+    /// The first event of every attempt: `address` is where this one goes.
+    Connecting {
+        address: AddressDto,
+    },
     Credentials {
         prompt_id: u64,
         username: String,
@@ -47,6 +51,8 @@ pub enum RdpEvent {
         width: u16,
         height: u16,
         cert: CertState,
+        /// With the user name that logged in (the prompt may have asked for it).
+        address: AddressDto,
     },
     /// The server can follow the tab size (DisplayControl channel is ready).
     Resizable,
@@ -667,8 +673,10 @@ mod tests {
         let j = serde_json::to_value(RdpEvent::Credentials { prompt_id: 3, username: "alice".into(), failed: 1 }).unwrap();
         assert_eq!(j["type"], "credentials");
         assert_eq!(j["promptId"], 3);
-        let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned }).unwrap();
+        let address = AddressDto::new("dc", 3389, Some("alice"));
+        let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned, address }).unwrap();
         assert_eq!(j["cert"], "pinned");
+        assert_eq!(j["address"], serde_json::json!({ "host": "dc", "port": 3389, "username": "alice" }));
     }
 }
 

@@ -1,4 +1,5 @@
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import type { TreeDto, VaultStatus } from "../types";
 import { listenForAutoLock, listenForVaultEvents, useVault } from "./vault";
 
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => unknown>());
@@ -86,6 +87,63 @@ test("biometric_unlock_turned_off_by_the_core_is_remembered_until_the_lock", asy
   expect(useVault.getState().biometricOff).toBe("windowsHello");
   await listeners.get("vault-locked")!({ payload: null });
   expect(useVault.getState().biometricOff).toBeNull();
+});
+
+test("the_status_asked_for_after_a_lock_is_dropped_when_the_vault_locks_again", async () => {
+  await listenForAutoLock();
+  let reply!: (status: VaultStatus) => void;
+  vi.mocked(api.vaultStatus).mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  const first = listeners.get("vault-locked")!({ payload: null });
+  // unlocked and locked again before the reply is here
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await listeners.get("vault-locked")!({ payload: null });
+  reply({ unlocked: true, path: "v", name: "v", recovery: null });
+  await first;
+  expect(useVault.getState().status.unlocked).toBe(false);
+});
+
+test("the_status_lock_asks_for_is_dropped_when_the_vault_locks_again", async () => {
+  await listenForAutoLock();
+  let reply!: (status: VaultStatus) => void;
+  vi.mocked(api.vaultStatus).mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  const first = useVault.getState().lock();
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  // unlocked and locked again before the reply is here
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await listeners.get("vault-locked")!({ payload: null });
+  reply({ unlocked: true, path: "v", name: "v", recovery: null });
+  await first;
+  expect(useVault.getState().status.unlocked).toBe(false);
+});
+
+test("a_refresh_the_lock_overtakes_leaves_no_note_of_the_closed_vault", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
+  await listenForVaultEvents();
+  await listenForAutoLock();
+  let reply!: (tree: TreeDto) => void;
+  vi.mocked(api.tree).mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  const refreshed = listeners.get("vault-refreshed")!({ payload: { by: "b@pc2", at: 1_764_430_800_000 } });
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await listeners.get("vault-locked")!({ payload: null });
+  reply({ folders: [], sessions: [] });
+  await refreshed;
+  expect(useVault.getState().lastRefresh).toBeNull();
+});
+
+test("a_save_refused_after_the_lock_opens_no_dialog", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await listenForAutoLock();
+  const refusal = new ApiError("vault.rolled_back", "b@pc2", 7, 8);
+  let refuse!: (e: ApiError) => void;
+  const save = useVault.getState().mutate(() => new Promise<void>((_, reject) => (refuse = reject)));
+  await listeners.get("vault-locked")!({ payload: null });
+  refuse(refusal);
+  await expect(save).rejects.toBe(refusal);
+  expect(useVault.getState()).toMatchObject({ saveProblem: null, problemWho: null, rollback: null });
+  // without a lock in between it does
+  await expect(useVault.getState().mutate(() => Promise.reject(refusal))).rejects.toBe(refusal);
+  expect(useVault.getState()).toMatchObject({ saveProblem: "rolledBack", problemWho: "b@pc2" });
 });
 
 test("waiting_change_events_open_the_matching_dialog", async () => {

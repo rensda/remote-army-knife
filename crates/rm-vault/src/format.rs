@@ -48,6 +48,17 @@ pub(crate) const PAYLOAD_OFFSET: usize = 159;
 pub(crate) const TAG_LEN: usize = 16;
 pub(crate) const PAD_BLOCK: usize = 4096;
 
+/// The highest revision a vault file may have. Each write adds one, so no real file ever gets
+/// near it. One above it is refused before any PC remembers it as the newest state it saw:
+/// nothing could be written above that mark any more.
+pub const MAX_REVISION: u64 = 1 << 63;
+
+/// The revision of the write after `revision`. An error at [`MAX_REVISION`]: no RAK would read
+/// the file again.
+pub(crate) fn next_revision(revision: u64) -> Result<u64, VaultError> {
+    revision.checked_add(1).filter(|r| *r <= MAX_REVISION).ok_or(VaultError::Corrupt)
+}
+
 /// The data key wrapped with the KEK for one format version (the version is part of the
 /// wrap's AAD). Not secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,18 +126,16 @@ impl Header {
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().expect("a 4-byte range"));
         let kdf = KdfParams { m_cost_kib: u32_at(11), t_cost: u32_at(15), p_cost: u32_at(19) };
         kdf.validate()?;
+        let revision = u64::from_le_bytes(bytes[127..135].try_into().expect("an 8-byte range"));
+        if revision > MAX_REVISION {
+            return Err(VaultError::Corrupt);
+        }
         let mut wraps = [None, None, None, None, None];
         wraps[usize::from(version) - 1] = Some(Wrap {
             nonce: bytes[55..79].try_into().expect("a 24-byte range"),
             wrapped: bytes[79..127].try_into().expect("a 48-byte range"),
         });
-        Ok(Header {
-            version,
-            kdf,
-            salt: bytes[23..55].try_into().expect("a 32-byte range"),
-            revision: u64::from_le_bytes(bytes[127..135].try_into().expect("an 8-byte range")),
-            wraps,
-        })
+        Ok(Header { version, kdf, salt: bytes[23..55].try_into().expect("a 32-byte range"), revision, wraps })
     }
 }
 

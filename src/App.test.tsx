@@ -3,7 +3,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import App from "./App";
 import { api } from "./api";
 import { __resetAppMenuForTests, listenAppMenu } from "./lib/appMenu";
-import type { AppMenuModel } from "./types";
+import type { AppMenuModel, TreeDto } from "./types";
 import { useTabs } from "./stores/tabs";
 import { useVault } from "./stores/vault";
 
@@ -57,6 +57,25 @@ test("locked without tabs shows only the unlock screen", async () => {
   expect(await screen.findByText("Unlock vault")).toBeInTheDocument();
   expect(document.querySelector(".main-window")).toBeNull();
   expect(document.querySelector(".mac-drag-strip")).toBeNull();
+});
+
+test("a refresh reply that arrives after the lock does not open the main window again", async () => {
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: true, path: "v", name: "v", recovery: null });
+  useTabs.setState({ tabs: [], activeId: null });
+  render(<App />);
+  await waitFor(() => expect(document.querySelector(".main-window:not([inert])")).not.toBeNull());
+
+  let reply!: (tree: TreeDto) => void;
+  vi.mocked(api.tree).mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  await act(async () => void listeners.get("vault-refreshed")!({ payload: { by: "b@pc2", at: Date.now() } }));
+  expect(reply).toBeDefined();
+  vi.mocked(api.vaultStatus).mockResolvedValue({ unlocked: false, path: null, name: null, recovery: null });
+  await act(async () => listeners.get("vault-locked")!());
+  expect(screen.getByText("Unlock vault")).toBeInTheDocument();
+
+  await act(async () => reply({ folders: [], sessions: [] }));
+  expect(screen.getByText("Unlock vault")).toBeInTheDocument();
+  expect(document.querySelector(".main-window")).toBeNull();
 });
 
 describe("native Mac menu", () => {

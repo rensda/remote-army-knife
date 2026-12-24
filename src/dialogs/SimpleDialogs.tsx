@@ -149,7 +149,7 @@ export function ConfirmDialog({ text, onConfirm, onClose }: { text: string; onCo
   const { t } = useTranslation();
   return (
     <Modal title={t("menu.delete")} onClose={onClose} width={380}>
-      <p>{text}</p>
+      <p className="server-text">{text}</p>
       <div className="actions">
         <button onClick={onClose} autoFocus>
           {t("common.no")}

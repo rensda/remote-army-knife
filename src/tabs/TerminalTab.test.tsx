@@ -9,6 +9,7 @@ import { drawScreen } from "../test/terminalScreen";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent } from "../types";
+import { MAX_WAITING } from "./terminal/lineRecorder";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -30,6 +31,8 @@ const screenState = vi.hoisted(() => ({
   /** The sequences whose count is limited, the sizes of the writes, and the listener for what the terminal sends. */
   limited: [] as string[],
   writes: [] as number[],
+  /** Runs when the terminal works through output. */
+  show: null as (() => void) | null,
   /** Set: the terminal is behind, and what waits for its writes runs in {@link catchUp}. */
   behind: null as (() => void)[] | null,
   catchUp() {
@@ -157,6 +160,7 @@ vi.mock("@xterm/xterm", () => ({
     }
     write(data: Uint8Array | string, done: () => void = () => {}) {
       screenState.writes.push(data.length);
+      if (data.length > 0) screenState.show?.();
       if (screenState.behind) screenState.behind.push(done);
       else done();
     }
@@ -209,6 +213,7 @@ vi.mock("../api", async (orig) => {
       sshAck: fn(),
       telnetConnect: fn(),
       telnetClose: fn(),
+      telnetAck: fn(),
       terminalLogStart: vi.fn(async () => "C:\\Logs\\web01.example_2026-11-29_16-40-12.txt"),
       terminalLogWrite: fn(),
       terminalLogStop: fn(),
@@ -217,6 +222,7 @@ vi.mock("../api", async (orig) => {
       telnetSendPassword: fn(),
       serialConnect: fn(),
       serialClose: fn(),
+      serialAck: fn(),
       serialInput: fn(),
       serialSetPort: vi.fn(async () => true),
       serialSendBreak: fn(),
@@ -255,7 +261,8 @@ const detail = (over: Partial<SessionDetail> = {}): SessionDetail => ({
   hasPassphrase: false,
   modifiedMs: 1000,
   modifiedBy: null,
-  personal: { favorite: false, fontSize: null, insecureAck: false },
+  // The core answers for this user, also from the vault's own note.
+  personal: { favorite: false, fontSize: null, insecureAck: over.options?.insecureAck === true },
   ...over,
 });
 
@@ -290,8 +297,70 @@ test("telnet session without acknowledgement warns before connecting", async () 
   expect(dialog).toHaveTextContent("10.0.0.1:23");
   expect(api.telnetConnect).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
-  expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1");
+  const shown = { host: "10.0.0.1", port: 23 };
+  expect(api.sessionAckInsecure).toHaveBeenCalledWith("s1", shown);
   await waitFor(() => expect(api.telnetConnect).toHaveBeenCalledTimes(1));
+  expect(api.telnetConnect).toHaveBeenCalledWith(expect.objectContaining({ acknowledged: shown }));
+});
+
+test("telnet warns with the address the session has now, not the one it had when the tab opened", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail());
+  connectsAndReportsConnected(api.telnetConnect);
+  open({});
+  await userEvent.click(await screen.findByRole("button", { name: "Connect anyway" }));
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "disconnect"));
+  // Same address: confirmed in this tab already.
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.telnetConnect).toHaveBeenCalledTimes(2));
+  act(() => tabCommands.send("t1", "disconnect"));
+  // A colleague points the session elsewhere.
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ host: "evil\u202e.example" }));
+  act(() => tabCommands.send("t1", "reconnect"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("Telnet to evil.example:23 is not encrypted");
+  expect(api.telnetConnect).toHaveBeenCalledTimes(2);
+});
+
+test("telnet warns again when the session changed while the warning was open", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValueOnce(detail()).mockResolvedValueOnce(detail());
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ host: "evil.example" }));
+  vi.mocked(api.telnetConnect).mockRejectedValueOnce(new ApiError("session.insecure_unconfirmed"));
+  open({});
+  expect(await screen.findByRole("dialog")).toHaveTextContent("10.0.0.1:23");
+  await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
+  await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("evil.example:23"));
+  expect(api.telnetConnect).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "Connect anyway" }));
+  await waitFor(() => expect(api.telnetConnect).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.telnetConnect).mock.calls[1][0].acknowledged).toEqual({ host: "evil.example", port: 23 });
+});
+
+test("a telnet session that is gone is reported, not asked about by its name", async () => {
+  vi.mocked(api.sessionGet).mockRejectedValue(new ApiError("session.not_found"));
+  open({ title: "10.0.0.1" });
+  expect(await screen.findByText("The session no longer exists.")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.telnetConnect).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["ssh", "sshConnect", { host: "evil.example", port: 22, username: "admin" }, "admin@evil.example:22"],
+  ["telnet", "telnetConnect", { host: "evil.example", port: 23 }, "evil.example:23"],
+  ["serial", "serialConnect", { host: "/dev/ttyUSB0", port: 0 }, "/dev/ttyUSB0"],
+] as const)("the tab shows and records the address the core connects to: %s", async (protocol, connect, address, shown) => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol, options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  vi.mocked(api[connect]).mockImplementation(async (args) => {
+    const { onmessage } = args.events as unknown as { onmessage: (e: SshEvent) => void };
+    onmessage({ type: "connecting", address });
+    onmessage({ type: "connected", legacy: false });
+  });
+  // An address from before a colleague changed the session.
+  open({ protocol, info: { target: "admin@10.0.0.1:22" } });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  expect(useTabs.getState().tabs[0].info?.target).toBe(shown);
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalled());
+  expect(api.terminalLogStart).toHaveBeenCalledWith("t1", expect.objectContaining({ host: address.host, port: address.port }), true);
 });
 
 test("cancelling the warning does not connect", async () => {
@@ -357,6 +426,7 @@ test("output_cannot_keep_the_page_busy_and_answers_go_out_in_one_call", async ()
   expect(screenState.limited).toContain("b");
   const data = vi.mocked(api.sshConnect).mock.calls[0][0].data as unknown as { onmessage: (buf: ArrayBuffer) => void };
   data.onmessage(new ArrayBuffer(3000));
+  // Nothing else without a recording: xterm shows the first write after a key press at once.
   expect(screenState.writes).toEqual([1024, 1024, 952]);
   expect(vi.mocked(api.sshAck).mock.calls).toEqual([["t1", 3000]]);
   for (let i = 0; i < 3; i++) screenState.data("\x1b[?1;2c");
@@ -468,19 +538,20 @@ test("a_sent_password_that_returns_late_does_not_take_the_keyboard_from_a_dialog
   expect(screen.getByLabelText("Current password")).toHaveFocus();
 });
 
-function recordingTab(options: Partial<SessionDetail["options"]> = {}) {
+function recordingTab(options: Partial<SessionDetail["options"]> = {}, protocol: "ssh" | "telnet" | "serial" = "ssh") {
   screenState.rows = [];
   screenState.cursorY = 0;
   screenState.feeds = [];
   screenState.behind = null;
-  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22, options: { ...DEFAULT_OPTIONS, ...options } }));
-  connectsAndReportsConnected(api.sshConnect);
-  open({ protocol: "ssh" });
+  screenState.show = null;
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol, port: 22, options: { ...DEFAULT_OPTIONS, ...options } }));
+  connectsAndReportsConnected(api[`${protocol}Connect`] as typeof api.sshConnect);
+  open({ protocol });
 }
 
 /** The two channels of the nth connection. The core sends an empty message as the end of the output. */
-function channels(connection: number) {
-  const args = vi.mocked(api.sshConnect).mock.calls[connection][0] as unknown as {
+function channels(connection: number, connect: "sshConnect" | "telnetConnect" | "serialConnect" = "sshConnect") {
+  const args = vi.mocked(api[connect]).mock.calls[connection][0] as unknown as {
     data: { onmessage: (buf: ArrayBuffer) => void };
     events: { onmessage: (e: SshEvent) => void };
   };
@@ -598,22 +669,75 @@ test("what_waits_for_the_folder_question_of_a_recording_is_limited", async () =>
   await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
   act(() => tabCommands.send("t1", "recordStart"));
   await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
-  // The recorder hands over 64 lines at a time: two of these are within the limit.
-  const lines = Array<string>(64).fill("x".repeat(70_000));
+  // The recorder hands over 1000 lines at a time: eleven of these are within the limit.
+  const lines = Array<string>(1000).fill("x".repeat(900));
+  const { output } = channels(0);
   const line = (text: string) => {
     screenState.rows[0] = text;
     screenState.cursorY = 0;
     screenState.lineFeed();
+    output(text.length);
   };
-  act(() => Array(5).fill(lines).flat().forEach(line));
+  act(() => Array(14).fill(lines).flat().forEach(line));
+  // The server does not wait for the user.
+  expect(api.sshAck).toHaveBeenCalledTimes(14 * 1000);
   await act(async () => opened("/logs/h.txt"));
   act(() => line("later"));
   act(() => tabCommands.send("t1", "recordStop"));
   await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
   const written = vi.mocked(api.terminalLogWrite).mock.calls.map((c) => c[1]);
-  expect(written).toHaveLength(4);
+  expect(written).toHaveLength(13);
   expect(written[0]).toEqual(lines);
-  expect(written.slice(2)).toEqual([["[lines left out]"], ["later"]]);
+  expect(written.slice(11)).toEqual([["[lines left out]"], ["later"]]);
+});
+
+// A serial line goes on whether RAK reads or not: what is not read there is lost.
+test.each([
+  ["ssh", true],
+  ["telnet", true],
+  ["serial", false],
+] as const)("a_server_waits_while_the_recording_is_written_but_not_a_serial_line_%s", async (protocol, waits) => {
+  recordingTab({ logEnabled: true, insecureAck: true }, protocol);
+  await waitFor(() => expect(recording()).toBeTruthy());
+  const { output } = channels(0, `${protocol}Connect`);
+  const ack = api[`${protocol}Ack`];
+  output(1);
+  expect(ack).toHaveBeenLastCalledWith("t1", 1);
+  let written = () => {};
+  vi.mocked(api.terminalLogWrite).mockImplementationOnce(() => new Promise<void>((done) => (written = done)));
+  screenState.rows[0] = "line";
+  // As many as go to the core at once.
+  act(() =>
+    Array(1000)
+      .fill(0)
+      .forEach(() => ((screenState.cursorY = 0), screenState.lineFeed())),
+  );
+  output(2);
+  await waitFor(() => expect(api.terminalLogWrite).toHaveBeenCalledTimes(1));
+  expect(ack).toHaveBeenCalledTimes(waits ? 1 : 2);
+  await act(async () => written());
+  expect(ack).toHaveBeenLastCalledWith("t1", 2);
+  output(3);
+  expect(ack).toHaveBeenLastCalledWith("t1", 3);
+  expect(ack).toHaveBeenCalledTimes(3);
+});
+
+test("the_first_message_after_an_overload_is_recorded", async () => {
+  recordingTab({ logEnabled: true });
+  await waitFor(() => expect(recording()).toBeTruthy());
+  const { output } = channels(0);
+  const line = (text: string) => {
+    screenState.rows[0] = text;
+    screenState.cursorY = 0;
+    screenState.lineFeed();
+  };
+  const all = "x".repeat(MAX_WAITING);
+  act(() => [all, "missing"].forEach(line));
+  screenState.show = () => line("after it");
+  output(100);
+  act(() => tabCommands.send("t1", "recordStop"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
+  expect(vi.mocked(api.terminalLogWrite).mock.calls.flatMap((c) => c[1])).toEqual([all, "[lines left out]", "after it"]);
 });
 
 test("a_recording_that_cannot_be_written_does_not_stop_the_next_one", async () => {
@@ -876,6 +1000,54 @@ describe("clipboard keys", () => {
     expect(navigator.clipboard.readText).not.toHaveBeenCalled();
   });
 
+  test("a_paste_that_gets_nothing_says_why_only_when_the_window_is_not_active", async () => {
+    await clipboardTab(MAC_UA, "");
+    const active = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const terminal = document.querySelector(".terminal-host")!;
+    const pasteOnce = async (n: number) => {
+      fireEvent.contextMenu(terminal);
+      await waitFor(() => expect(api.clipboardReadText).toHaveBeenCalledTimes(n));
+      await act(async () => {});
+    };
+    // No text on the clipboard.
+    await pasteOnce(1);
+    expect(screen.queryByRole("status")).toBeNull();
+    // macOS: a right click into the window of a program that is not in front.
+    active.mockReturnValue(false);
+    await pasteOnce(2);
+    expect(screen.getByRole("status").textContent).toContain("RAK reads the clipboard only while its window is active.");
+    expect(screen.queryByText("Paste several lines?")).toBeNull();
+    expect(screenState.pasted).toEqual([]);
+    // The next one works, and the hint goes.
+    active.mockReturnValue(true);
+    vi.mocked(api.clipboardReadText).mockResolvedValue("ls");
+    await pasteOnce(3);
+    expect(screenState.pasted).toEqual(["ls"]);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  test("a_paste_does_not_hide_that_nothing_is_recorded", async () => {
+    vi.mocked(api.clipboardReadText).mockReset().mockResolvedValue("ls");
+    vi.mocked(api.terminalLogStart).mockRejectedValueOnce(new ApiError("log.start_failed"));
+    screenState.pasted = [];
+    recordingTab({ logEnabled: true });
+    await screen.findByText(/could not be started/);
+    const active = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const paste = () => fireEvent.contextMenu(document.querySelector(".terminal-host")!);
+    paste();
+    await waitFor(() => expect(screenState.pasted).toEqual(["ls"]));
+    expect(screen.getByRole("status").textContent).toContain("could not be started");
+    // A hint about the paste comes on top of it and goes alone.
+    active.mockReturnValue(false);
+    vi.mocked(api.clipboardReadText).mockResolvedValueOnce("");
+    paste();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/could not be started.*Nothing was pasted/));
+    active.mockReturnValue(true);
+    paste();
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toContain("Nothing was pasted"));
+    expect(screen.getByRole("status").textContent).toContain("could not be started");
+  });
+
   test("mac_cmd_c_with_selection_and_cmd_f_are_taken_from_the_native_menu", async () => {
     await clipboardTab(MAC_UA, "");
     screenState.selection = "uptime";
@@ -1098,7 +1270,7 @@ test("a saved port declined in the core's question opens the port dialog", async
   vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
   vi.mocked(api.serialConnect).mockImplementationOnce(async (args) => {
     const { onmessage } = args.events as unknown as { onmessage: (e: SshEvent) => void };
-    onmessage({ type: "connecting" });
+    onmessage({ type: "connecting", address: { host: "/dev/ttyUSB0", port: 0 } });
     onmessage({ type: "error", code: "serial.port_needed" });
   });
   openSerial();

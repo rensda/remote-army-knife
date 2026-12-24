@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import userEvent from "@testing-library/user-event";
 import SessionTree from "./SessionTree";
@@ -273,6 +273,13 @@ test("collapsed folders come from the props and a toggle reports the new set", (
   expect(screen.queryByText("Web")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("Prod").closest("[role=treeitem]")!.querySelector(".twisty")!);
   expect(onCollapsedChange).toHaveBeenCalledWith(new Set());
+});
+
+test("the tooltip of a session shows its address without gaps or hidden characters", () => {
+  setup();
+  const evil = { ...session("s7", "web01", null), host: "evil\u202E.example", username: `admin@web01.corp:22${"\u3000".repeat(20)}x` };
+  act(() => useVault.setState({ tree: { folders: [], sessions: [evil] } }));
+  expect(screen.getByRole("treeitem", { name: /web01/ }).title).toBe("admin@web01.corp:22 x@evil.example:22");
 });
 
 test("serial session shows line summary instead of host", () => {

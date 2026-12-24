@@ -12,8 +12,8 @@ use serde::Serialize;
 use super::blob::{self, Blob, MAX_DATA};
 use super::{credential_name, reason, Availability, BioError, BiometricProvider, Enrollment, Method};
 use crate::dto::{CommandError, OpenResult};
-use crate::service::VaultService;
-use crate::settings::{canonical_path, path_of, Settings};
+use crate::service::{BiometricTarget, VaultService};
+use crate::settings::{path_of, Settings, VaultNames};
 
 type Res<T> = Result<T, CommandError>;
 
@@ -46,15 +46,24 @@ fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-/// The enrolment of the vault file at `canonical`, with its settings key.
-fn enrollment_for<'a>(s: &'a Settings, canonical: &str) -> Option<(&'a String, &'a Enrollment)> {
-    s.biometric.iter().find(|(k, _)| path_of(k) == canonical)
+/// The enrolment of the vault file `names`: the one under its resolved name, else one under another
+/// name. Not one that is also kept under a name this file does not have: that is another vault's,
+/// to which the user's own link or drive letter led before.
+fn enrollment_for<'a>(s: &'a Settings, names: &VaultNames) -> Option<&'a Enrollment> {
+    let kept = |name: &str| s.biometric.iter().find(|(k, _)| path_of(k) == name).map(|(_, e)| e);
+    let anothers = |e: &Enrollment| s.biometric.iter().any(|(k, o)| o.id == e.id && !names.has(path_of(k)));
+    kept(names.resolved()).or_else(|| names.iter().filter_map(kept).find(|e| !anothers(e)))
 }
 
-/// Take every enrolment of the file at `canonical` out of the settings.
-fn take_for_path(s: &mut Settings, canonical: &str) -> Vec<Enrollment> {
-    let keys: Vec<String> = s.biometric.keys().filter(|k| path_of(k) == canonical).cloned().collect();
-    keys.into_iter().filter_map(|k| s.biometric.remove(&k)).collect()
+/// Take every enrolment of the vault file `names` out of the settings, each under all names it is
+/// kept (opened through a drive letter, turned off through the share).
+fn take_for(s: &mut Settings, names: &VaultNames) -> Vec<Enrollment> {
+    let mut gone = Vec::new();
+    while let Some(e) = enrollment_for(s, names).cloned() {
+        s.biometric.retain(|_, o| o.id != e.id);
+        gone.push(e);
+    }
+    gone
 }
 
 fn blob_path(dir: &Path, id: &str) -> PathBuf {
@@ -81,9 +90,13 @@ fn cleanup(bio: &dyn BiometricProvider, dir: &Path, gone: &[Enrollment]) {
     }
 }
 
-/// Remove the enrolments of the file at `canonical` from the settings (and write them).
-fn forget(svc: &mut VaultService, canonical: &str) -> Vec<Enrollment> {
-    let (gone, saved) = svc.biometric_update(|s| take_for_path(s, canonical));
+/// Remove the enrolments of the vault file `names` from the settings (and write them).
+fn forget(svc: &mut VaultService, names: &VaultNames) -> Vec<Enrollment> {
+    forget_by(svc, |s| take_for(s, names))
+}
+
+fn forget_by(svc: &mut VaultService, take: impl FnOnce(&mut Settings) -> Vec<Enrollment>) -> Vec<Enrollment> {
+    let (gone, saved) = svc.biometric_update(take);
     if let Err(e) = saved {
         tracing::warn!(kind = %e.kind(), "settings not written after removing a biometric enrolment");
     }
@@ -133,13 +146,11 @@ pub fn status(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, path: Opti
     let Some(method) = bio.method() else {
         return BiometricStatus { method: None, availability: Availability::Unsupported, enrolled: false };
     };
+    let named = path.map(|p| VaultNames::resolve(p).unwrap_or_else(|_| VaultNames::given(p)));
     let enrolled = {
         let s = lock(svc);
-        let target = match path {
-            Some(p) => Some(canonical_path(p)),
-            None => s.biometric_target().ok().map(|(_, key, _)| path_of(&key).to_string()),
-        };
-        target.is_some_and(|c| enrollment_for(&s.settings_get(), &c).is_some())
+        let names = named.or_else(|| s.biometric_target().ok().map(|t| t.names));
+        names.is_some_and(|n| enrollment_for(&s.settings_get(), &n).is_some())
     };
     BiometricStatus { method: Some(method), availability: bio.availability(), enrolled }
 }
@@ -149,10 +160,9 @@ pub fn status(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, path: Opti
 /// same file.
 pub fn enroll(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, password: &str, lang: &str) -> Res<()> {
     let method = bio.method().ok_or_else(|| CommandError::new("biometric.unsupported"))?;
-    let (path, mark_key, check, dir) = {
+    let (BiometricTarget { path, vault_id, names, check }, dir) = {
         let s = lock(svc);
-        let (path, key, check) = s.biometric_target()?;
-        (path, key, check, s.biometric_dir())
+        (s.biometric_target()?, s.biometric_dir())
     };
     // Argon2id: as slow as an unlock, so without the service lock.
     let unlock_key = check.unlock_key(password).map_err(CommandError::from)?;
@@ -177,17 +187,16 @@ pub fn enroll(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, password: 
     let replaced = {
         let mut s = lock(svc);
         // Still the vault, and the key, the password was checked against?
-        let same = s.biometric_target().is_ok_and(|(_, key, c)| key == mark_key && c.fingerprint() == print);
+        let same = s.biometric_target().is_ok_and(|t| t.vault_id == vault_id && t.names == names && t.check.fingerprint() == print);
         if !same {
             drop(s);
             return Err(undo("biometric.vault_changed"));
         }
         let entry = Enrollment { id: id_hex.clone(), method, key: hex(&print), created_ms: rm_vault::now_ms() };
-        let canonical = path_of(&mark_key).to_string();
         let before = s.settings_get().biometric;
         let (replaced, saved) = s.biometric_update(|st| {
-            let old = take_for_path(st, &canonical);
-            st.biometric.insert(mark_key.clone(), entry);
+            let old = take_for(st, &names);
+            st.biometric.extend(names.mark_keys(vault_id).into_iter().map(|key| (key, entry.clone())));
             old
         });
         if saved.is_err() {
@@ -207,9 +216,8 @@ pub fn enroll(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, password: 
 pub fn disable(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> Res<()> {
     let (gone, dir) = {
         let mut s = lock(svc);
-        let (_, key, _) = s.biometric_target()?;
-        let gone = forget(&mut s, path_of(&key));
-        (gone, s.biometric_dir())
+        let names = s.biometric_target()?.names;
+        (forget(&mut s, &names), s.biometric_dir())
     };
     cleanup(bio, &dir, &gone);
     Ok(())
@@ -221,13 +229,12 @@ pub fn disable(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> Res<()
 pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> bool {
     let (gone, dir) = {
         let mut s = lock(svc);
-        let Ok((_, key, check)) = s.biometric_target() else { return false };
-        let canonical = path_of(&key).to_string();
-        let stale = enrollment_for(&s.settings_get(), &canonical).is_some_and(|(_, e)| e.key != hex(&check.fingerprint()));
+        let Ok(BiometricTarget { names, check, .. }) = s.biometric_target() else { return false };
+        let stale = enrollment_for(&s.settings_get(), &names).is_some_and(|e| e.key != hex(&check.fingerprint()));
         if !stale {
             return false;
         }
-        (forget(&mut s, &canonical), s.biometric_dir())
+        (forget(&mut s, &names), s.biometric_dir())
     };
     cleanup(bio, &dir, &gone);
     !gone.is_empty()
@@ -235,12 +242,14 @@ pub fn drop_stale(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider) -> boo
 
 /// This PC forgets the vault file at `path` ([`VaultService::vault_forget_mark`]), its enrolment
 /// included: without a mark, nothing would tell a file with a retired key from the one now (see
-/// [`prepare`]). The enrolment goes first, so it is never left without a mark.
+/// [`prepare`]). The enrolment goes first, so it is never left without a mark. So does another
+/// vault's that is kept under one of the names (the user's drive letter led there before).
 pub fn forget_mark(svc: &Mutex<VaultService>, bio: &dyn BiometricProvider, path: &Path) -> Res<()> {
+    let names = VaultNames::resolve(path).map_err(VaultError::Io)?;
     let (gone, dir, forgotten) = {
         let mut s = lock(svc);
-        let gone = forget(&mut s, &canonical_path(path));
-        (gone, s.biometric_dir(), s.vault_forget_mark(path))
+        let gone = forget_by(&mut s, |st| names.each().flat_map(|n| take_for(st, &n)).collect());
+        (gone, s.biometric_dir(), s.forget_marks(&names))
     };
     cleanup(bio, &dir, &gone);
     forgotten
@@ -259,40 +268,40 @@ enum Prepared {
     },
 }
 
-fn prepare(s: &mut VaultService, path: &Path, canonical: &str) -> Res<Prepared> {
+fn prepare(s: &mut VaultService, path: &Path, names: &VaultNames) -> Res<Prepared> {
     let settings = s.settings_get();
     // The open would refuse it anyway: no prompt for nothing.
     if settings.settings_reset.is_some() {
         return Err(CommandError::new("vault.settings_reset_unconfirmed"));
     }
-    let Some((_, record)) = enrollment_for(&settings, canonical) else {
+    let Some(record) = enrollment_for(&settings, names) else {
         return Err(CommandError::new("biometric.not_enrolled"));
     };
     let record = record.clone();
     let bytes = rm_vault::read_vault_file(path)?;
     let file = rm_vault::peek(&bytes)?;
     // Rollback protection first, as with the password: told from the header alone.
-    if let Some(mark) = settings.mark_for_path(canonical) {
+    if let Some(mark) = settings.marks_of(names).floor_for(&file.key) {
         if mark.refuses(&file) {
             return Err(rolled_back(&mark, &file));
         }
         // Another key than this PC saw last, at a higher revision: the password changed since, or
         // the enrolment is for a retired one and the file was made with it.
         if mark.key != file.key {
-            return Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.stale" });
+            return Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.stale" });
         }
     }
     let enrolled_key = unhex::<32>(&record.key);
     if enrolled_key != Some(file.key) {
         // The master password changed since (here or by a colleague).
-        return Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.stale" });
+        return Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.stale" });
     }
     let blob = fs::read(blob_path(&s.biometric_dir(), &record.id)).ok().and_then(|b| Blob::parse(&b).ok());
     let fits = |b: &Blob| Some(b.id) == unhex::<16>(&record.id) && b.key == file.key && b.method == record.method;
     match blob {
         Some(b) if fits(&b) => Ok(Prepared::Ready { record, blob: b }),
         // Missing, damaged, or another enrolment's: it cannot work.
-        _ => Ok(Prepared::Gone { gone: forget(s, canonical), code: "biometric.invalid" }),
+        _ => Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.invalid" }),
     }
 }
 
@@ -313,10 +322,11 @@ pub fn unlock<G>(
     lang: &str,
     before_open: impl FnOnce() -> G,
 ) -> Res<OpenResult> {
-    let canonical = canonical_path(path);
+    let resolve = || VaultNames::resolve_patiently(path).map_err(VaultError::Io);
+    let names = resolve()?;
     let (prepared, dir) = {
         let mut s = lock(svc);
-        (prepare(&mut s, path, &canonical)?, s.biometric_dir())
+        (prepare(&mut s, path, &names)?, s.biometric_dir())
     };
     let (record, blob) = match prepared {
         Prepared::Ready { record, blob } => (record, blob),
@@ -326,7 +336,7 @@ pub fn unlock<G>(
         }
     };
     let gone = |code: &'static str| {
-        let removed = forget(&mut lock(svc), &canonical);
+        let removed = forget(&mut lock(svc), &names);
         cleanup(bio, &dir, &removed);
         CommandError::new(code)
     };
@@ -339,12 +349,14 @@ pub fn unlock<G>(
     let Ok(key) = blob.open(&secret) else { return Err(gone("biometric.invalid")) };
     drop(secret);
     let _gate = before_open();
-    // Turned off (or turned on again) while the prompt was open: not this enrolment any more.
-    if enrollment_for(&lock(svc).settings_get(), &canonical).is_none_or(|(_, e)| e.id != record.id) {
+    // Turned off (or turned on again) while the prompt was open, or the path leads to another
+    // file by now: not this enrolment any more.
+    let now = resolve()?;
+    if enrollment_for(&lock(svc).settings_get(), &now).is_none_or(|e| e.id != record.id) {
         return Err(CommandError::new("biometric.not_enrolled"));
     }
     // The password's open path: settings reset, back-off, mark, epoch, lock file, audit.
-    match VaultService::open_with_key_outside(|| lock(svc), path, &key) {
+    match VaultService::open_with_key_outside(|| lock(svc), path, Ok(now), &key) {
         Ok(r) => Ok(r),
         // The file got another key between the check and now.
         Err(e) if e.code == "vault.wrong_password" => Err(gone("biometric.stale")),
@@ -366,6 +378,10 @@ mod tests {
         path: PathBuf,
         svc: Mutex<VaultService>,
         fake: Arc<Fake>,
+    }
+
+    fn names(p: &Path) -> VaultNames {
+        VaultNames::resolve(p).unwrap()
     }
 
     impl T {
@@ -403,7 +419,7 @@ mod tests {
 
         fn blob_file(&self) -> PathBuf {
             let s = lock(&self.svc);
-            let (_, e) = enrollment_for(&s.settings_get(), &canonical_path(&self.path)).map(|(k, e)| (k.clone(), e.clone())).unwrap();
+            let e = enrollment_for(&s.settings_get(), &names(&self.path)).cloned().unwrap();
             blob_path(&s.biometric_dir(), &e.id)
         }
     }
@@ -450,7 +466,7 @@ mod tests {
         let json = fs::read_to_string(data.join("settings.json")).unwrap();
         assert!(json.contains("\"biometric\""));
         assert!(!json.contains("master"));
-        let key = t.svc.lock().unwrap().biometric_target().unwrap().2.unlock_key("master").unwrap();
+        let key = t.svc.lock().unwrap().biometric_target().unwrap().check.unlock_key("master").unwrap();
         assert!(!json.contains(&hex(key.expose())));
         let blob = fs::read(t.blob_file()).unwrap();
         assert!(!blob.windows(32).any(|w| w == key.expose()), "the key is never on disk in the clear");
@@ -562,8 +578,8 @@ mod tests {
         // Put the other vault's blob where this vault's is expected.
         let s = lock(&a.svc);
         let settings = s.settings_get();
-        let (_, mine) = enrollment_for(&settings, &canonical_path(&a.path)).unwrap();
-        let (_, theirs) = enrollment_for(&settings, &canonical_path(&other)).unwrap();
+        let mine = enrollment_for(&settings, &names(&a.path)).unwrap();
+        let theirs = enrollment_for(&settings, &names(&other)).unwrap();
         let dir = s.biometric_dir();
         drop(s);
         fs::copy(blob_path(&dir, &theirs.id), blob_path(&dir, &mine.id)).unwrap();
@@ -612,6 +628,126 @@ mod tests {
         assert_eq!(e.other_key, Some(false));
         assert!(t.fake.prompts.lock().unwrap().len() == 1, "only the enrolment prompted");
         assert!(t.enrolled(), "a rollback does not touch the enrolment");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_file_is_refused_like_the_older_file() {
+        use std::os::unix::fs::symlink;
+        for (through_a_linked_folder, while_prompting) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("linked: {through_a_linked_folder}, while prompting: {while_prompting}");
+            let mut t = T::new();
+            let (file, older) = (t.path.clone(), t.path.with_file_name("older.rmvault"));
+            fs::copy(&file, &older).unwrap();
+            if through_a_linked_folder {
+                let dir = t._dir.path().join("linked");
+                symlink(t._dir.path(), &dir).unwrap();
+                t.path = dir.join("team.rmvault");
+                lock(&t.svc).vault_open(&t.path, "master").unwrap();
+            }
+            lock(&t.svc).folder_save(None, None, "x".into(), None, None).unwrap();
+            t.enroll();
+            t.lock_vault();
+            let exchange = || {
+                fs::remove_file(&file).unwrap();
+                symlink(&older, &file).unwrap();
+            };
+            if !while_prompting {
+                exchange();
+            }
+            // `before_open` runs right after the prompt.
+            let e = unlock(&t.svc, t.bio(), &t.path, "en", || while_prompting.then(exchange)).unwrap_err();
+            assert_eq!(e.code, "vault.rolled_back", "{case}");
+            assert!(t.enrolled(), "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_enrolment_goes_under_every_name_of_the_file() {
+        use std::os::unix::fs::symlink;
+        for (enrolled_through_link, forget_the_mark) in [(false, false), (true, false), (true, true)] {
+            let case = format!("{enrolled_through_link}, {forget_the_mark}");
+            let mut t = T::new();
+            let dir = t._dir.path().join("linked");
+            symlink(t._dir.path(), &dir).unwrap();
+            let (file, link) = (t.path.clone(), dir.join("team.rmvault"));
+            t.path = link.clone();
+            if enrolled_through_link {
+                lock(&t.svc).vault_open(&link, "master").unwrap();
+            }
+            t.enroll();
+            assert!(t.enrolled(), "found by the resolved name, as RAK 1.9.4 kept it: {case}");
+            t.lock_vault();
+            assert!(t.unlock().is_ok(), "{case}");
+            // Turned off for the file opened by its other name.
+            if forget_the_mark {
+                t.lock_vault();
+                forget_mark(&t.svc, t.bio(), &file).unwrap();
+            } else {
+                lock(&t.svc).vault_open(&file, "master").unwrap();
+                disable(&t.svc, t.bio()).unwrap();
+            }
+            assert!(!t.enrolled(), "{case}");
+            assert!(lock(&t.svc).settings_get().biometric.is_empty(), "{case}");
+            assert!(t.fake.names().is_empty(), "{case}");
+            assert_eq!(t.blobs(), 0, "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_letter_may_change_between_two_enrolled_vaults() {
+        use crate::service::test_support::points_to;
+        let mut t = T::new();
+        let [z, a, b] = ["z", "a", "b"].map(|d| t._dir.path().join(d));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        t.path = z.join("team.rmvault");
+        // B is opened there first and has more revisions than A: its enrolment, too, is only found
+        // where the letter leads to it.
+        for (site, password, folders) in [(&b, "masterb", 3), (&a, "master", 0)] {
+            points_to(&z, site);
+            let mut other = VaultService::new(t._dir.path().join(format!("data-{password}")), Some(KdfParams::MIN));
+            other.vault_create(&t.path, password).unwrap();
+            for i in 0..folders {
+                other.folder_save(None, None, i.to_string(), None, None).unwrap();
+            }
+            other.vault_lock();
+            lock(&t.svc).vault_open(&site.join("team.rmvault"), password).unwrap();
+        }
+        let expect = |site: &Path, known: bool| {
+            t.lock_vault();
+            points_to(&z, site);
+            assert_eq!(t.enrolled(), known, "{site:?}");
+            assert_eq!(t.unlock().map(|_| ()).map_err(|e| e.code), if known { Ok(()) } else { Err("biometric.not_enrolled".into()) });
+        };
+        lock(&t.svc).vault_open(&t.path, "master").unwrap();
+        t.enroll();
+        expect(&a, true);
+        expect(&b, false);
+        // Opened with its password: the enrolment for A is not this vault's, so not a stale one.
+        lock(&t.svc).vault_open(&t.path, "masterb").unwrap();
+        assert!(!drop_stale(&t.svc, t.bio()));
+        enroll(&t.svc, t.bio(), "masterb", "de").unwrap();
+        assert_eq!(t.fake.names().len(), 2);
+        for _ in 0..2 {
+            expect(&a, true);
+            expect(&b, true);
+        }
+        // Turned off for B alone, by its own path.
+        t.lock_vault();
+        lock(&t.svc).vault_open(&b.join("team.rmvault"), "masterb").unwrap();
+        disable(&t.svc, t.bio()).unwrap();
+        expect(&b, false);
+        expect(&a, true);
+        // "Forget the stored state" where the letter leads to B: A's mark there goes, so does its
+        // enrolment.
+        t.lock_vault();
+        points_to(&z, &b);
+        forget_mark(&t.svc, t.bio(), &t.path).unwrap();
+        assert!(t.fake.names().is_empty());
+        assert_eq!(t.blobs(), 0);
     }
 
     #[test]

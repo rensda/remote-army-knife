@@ -1,6 +1,7 @@
 // The only module that talks to the Rust core.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ConnAddress,
   AppMenuModel,
   TabWindowSpec,
   AuditEntry,
@@ -186,6 +187,8 @@ export const api = {
   tree: () => call<TreeDto>("tree"),
   sessionGet: (id: string) => call<SessionDetail>("session_get", { id }),
   sessionSave: (input: SessionInput) => call<string>("session_save", { input }),
+  /** The text of the key file picked in the core's dialog; null: cancelled. */
+  keyFileLoad: () => call<string | null>("key_file_load"),
   sessionDelete: (id: string) => call<void>("session_delete", { id }),
   sessionDuplicate: (id: string) => call<string>("session_duplicate", { id }),
   sessionMove: (id: string, folderId: string | null) => call<void>("session_move", { id, folderId }),
@@ -243,6 +246,8 @@ export const api = {
     events: Channel<SshEvent>;
     /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
     withoutStoredSecret?: boolean;
+    /** The address the user confirmed in the "unencrypted" warning; the core connects nowhere else. */
+    acknowledged?: ConnAddress;
   }) => call<void>("telnet_connect", { ...args }),
   telnetInput: (tabId: string, data: string) => call<void>("telnet_input", { tabId, data }),
   telnetResize: (tabId: string, cols: number, rows: number) => call<void>("telnet_resize", { tabId, cols, rows }),
@@ -303,6 +308,8 @@ export const api = {
     tunnelEvents: Channel<SshEvent>;
     /** The user declined the confirmation question: nothing stored is sent, the connection asks. */
     withoutStoredSecret?: boolean;
+    /** As for `telnetConnect`; not asked for through a tunnel. */
+    acknowledged?: ConnAddress;
   }) => call<void>("vnc_connect", { ...args }),
   vncInput: (tabId: string, event: VncInput) => call<void>("vnc_input", { tabId, event }),
   vncAck: (tabId: string, bytes: number) => call<void>("vnc_ack", { tabId, bytes }),
@@ -324,7 +331,8 @@ export const api = {
   sessionConfirmTarget: (sessionId: string, token: string) => call<boolean>("session_confirm_target", { sessionId, token }),
   /** SSH/SFTP: trust the key a colleague put in the vault (`changedBy`); the core asks natively. */
   sessionTrustKey: (sessionId: string, fingerprint: string) => call<boolean>("session_trust_key", { sessionId, fingerprint }),
-  sessionAckInsecure: (id: string) => call<void>("session_ack_insecure", { id }),
+  /** The user confirmed the "unencrypted" warning that named `shown`. */
+  sessionAckInsecure: (id: string, shown: ConnAddress) => call<void>("session_ack_insecure", { id, shown }),
 
   promptAnswer: (promptId: number, answer: PromptAnswer) => call<boolean>("prompt_answer", { promptId, answer }),
   knownHostsList: () => call<KnownHost[]>("known_hosts_list"),

@@ -7,10 +7,19 @@ import { focusTab } from "./focusTab";
 import { useTargetConfirm } from "./useTargetConfirm";
 import InsecureWarningDialog from "../dialogs/InsecureWarningDialog";
 import { errorKey } from "../i18n";
+import { addressText } from "../lib/dialogText";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
-import { DEFAULT_OPTIONS, type SessionDetail, type SessionOptions, type SshEvent, type VncEvent, type VncInput } from "../types";
+import {
+  DEFAULT_OPTIONS,
+  sameAddress,
+  type ConnAddress,
+  type SessionOptions,
+  type SshEvent,
+  type VncEvent,
+  type VncInput,
+} from "../types";
 import { FramePainter } from "./desktop/canvas";
 import { keysymFor, keysymForChar } from "./desktop/keysyms";
 import { scancodeFor } from "./desktop/scancodes";
@@ -32,10 +41,13 @@ export default function VncTab({ tab }: { tab: Tab }) {
   const painter = useMemo(() => new FramePainter(), []);
   const drawScheduled = useRef(false);
   const [options, setOptions] = useState<SessionOptions | null>(null);
-  const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const acknowledged = useRef(false);
+  /** Where the user confirmed the "unencrypted" question in this tab. */
+  const acknowledged = useRef<ConnAddress | null>(null);
   const started = useRef(false);
-  const [warning, setWarning] = useState(false);
+  /** The tab was closed. */
+  const gone = useRef(false);
+  /** The "unencrypted" question is open, for this address. */
+  const [warning, setWarning] = useState<ConnAddress | null>(null);
   const [mode, setMode] = useState<InputMode>("characters");
   const [failure, setFailure] = useState<string | null>(null);
   const [showStats, setShowStats] = useState(false);
@@ -96,7 +108,14 @@ export default function VncTab({ tab }: { tab: Tab }) {
       switch (e.type) {
         case "connecting":
           setMode("characters");
-          update(tab.id, { state: "connecting", info: { message: undefined } });
+          update(tab.id, {
+            state: "connecting",
+            info: {
+              message: undefined,
+              target: addressText(e.address),
+              tunnelTarget: e.tunnel ? addressText(e.tunnel) : undefined,
+            },
+          });
           break;
         case "credentials":
           prompts.push(tab.id, {
@@ -167,9 +186,15 @@ export default function VncTab({ tab }: { tab: Tab }) {
         events,
         tunnelEvents,
         withoutStoredSecret: confirm.withoutStored.current || undefined,
+        acknowledged: acknowledged.current ?? undefined,
       })
       .catch((err) => {
         update(tab.id, { state: "disconnected" });
+        // The session was changed after the warning named its address: warn again, with the new one.
+        if (err instanceof ApiError && err.code === "session.insecure_unconfirmed") {
+          startRef.current();
+          return;
+        }
         setFailure(err instanceof ApiError ? err.code : "unknown");
         confirm.handle(err);
       });
@@ -180,31 +205,38 @@ export default function VncTab({ tab }: { tab: Tab }) {
   /**
    * (Re)connect with the session's current settings: the user may have changed the tunnel,
    * target or view-only mode meanwhile. Spec 7: without a tunnel, warn before the first
-   * connection (per stored session; the vault resets the acknowledgement on a new target).
+   * connection (per stored session and address; the core counts a confirmation for nowhere else).
    */
   const start = useCallback(async () => {
     let o = DEFAULT_OPTIONS;
+    let to: ConnAddress = tab.target ?? { host: tab.title, port: 5900 };
+    let confirmed = false;
     if (tab.sessionId) {
       try {
         const d = await api.sessionGet(tab.sessionId);
-        setDetail(d);
         o = d.options;
-        acknowledged.current = d.personal.insecureAck || d.options.insecureAck === true;
-      } catch {
-        // keep the defaults; the core reports a real problem when connecting
+        to = { host: d.host, port: d.port };
+        confirmed = d.personal.insecureAck || sameAddress(acknowledged.current, to);
+      } catch (e) {
+        if (gone.current) return;
+        update(tab.id, { state: "disconnected" });
+        setFailure(e instanceof ApiError ? e.code : "unknown");
+        return;
       }
+      // Reading waits for a save to a slow share: a connect after vncClose would have no tab.
+      if (gone.current) return;
     }
     current.current = o;
     setOptions(o);
     const tunnelId = o.vncTunnel ?? null;
     const name = tunnelId ? (useVault.getState().tree.sessions.find((s) => s.id === tunnelId)?.name ?? "SSH") : undefined;
-    update(tab.id, { info: { tunnel: name, viewOnly: o.vncViewOnly ?? false } });
-    if (!tunnelId && !(tab.sessionId && acknowledged.current)) {
-      setWarning(true);
+    update(tab.id, { info: { tunnel: name, tunnelTarget: undefined, viewOnly: o.vncViewOnly ?? false } });
+    if (!tunnelId && !confirmed) {
+      setWarning(to);
       return;
     }
     connect();
-  }, [tab.id, tab.sessionId, connect, update]);
+  }, [tab.id, tab.sessionId, tab.target, tab.title, connect, update]);
 
   startRef.current = () => void start();
 
@@ -214,30 +246,32 @@ export default function VncTab({ tab }: { tab: Tab }) {
     void start();
   }, [start]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
       api.vncClose(tab.id).catch(() => {});
       useSshPrompts.getState().clearTab(tab.id);
-    },
-    [tab.id],
-  );
+    };
+  }, [tab.id]);
 
-  const confirmInsecure = () => {
-    setWarning(false);
+  const confirmInsecure = (shown: ConnAddress) => {
+    setWarning(null);
     if (tab.sessionId) {
-      acknowledged.current = true;
+      acknowledged.current = shown;
       // may ask the team-upgrade question (save-problem dialog)
       const id = tab.sessionId;
       useVault
         .getState()
-        .mutate(() => api.sessionAckInsecure(id))
+        .mutate(() => api.sessionAckInsecure(id, shown))
         .catch(() => {});
     }
     connect();
   };
 
   const cancelInsecure = () => {
-    setWarning(false);
+    setWarning(null);
+    setFailure(null);
     update(tab.id, { state: "disconnected", info: { message: t("telnet.not_connected") } });
   };
 
@@ -301,8 +335,6 @@ export default function VncTab({ tab }: { tab: Tab }) {
     onBlur: () => window.clearInterval(clipTimer.current),
   });
 
-  const target = detail ? `${detail.host}:${detail.port}` : `${tab.target?.host ?? tab.title}:${tab.target?.port ?? 5900}`;
-
   useTabCommand(tab.id, (cmd) => {
     if (cmd === "disconnect") {
       endedByUser.current = true;
@@ -342,7 +374,14 @@ export default function VncTab({ tab }: { tab: Tab }) {
       )}
       {tab.state === "connecting" && <div className="terminal-connecting muted">{t("terminal.connecting")}</div>}
       {confirm.dialog}
-      {warning && <InsecureWarningDialog protocol="vnc" target={target} onConnect={confirmInsecure} onCancel={cancelInsecure} />}
+      {warning && (
+        <InsecureWarningDialog
+          protocol="vnc"
+          target={addressText(warning)}
+          onConnect={() => confirmInsecure(warning)}
+          onCancel={cancelInsecure}
+        />
+      )}
     </div>
   );
 }

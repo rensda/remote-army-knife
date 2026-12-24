@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { addressText, dialogText } from "../lib/dialogText";
+import { addressText, nameText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
 /**
@@ -19,12 +19,12 @@ export function describeTarget(t: TFunction, d: TargetDto): string {
   else if (d.secretKind === "credential")
     parts.push(
       d.secretName
-        ? t("targetConfirm.secret_credential", { name: dialogText(d.secretName) })
+        ? t("targetConfirm.secret_credential", { name: nameText(d.secretName) })
         : t("targetConfirm.secret_credential_unnamed"),
     );
   if (d.tunnelName) {
     const at = d.tunnelTarget ? ` = ${addressText(d.tunnelTarget)}` : "";
-    parts.push(t("targetConfirm.tunnel", { name: dialogText(d.tunnelName) }) + at);
+    parts.push(t("targetConfirm.tunnel", { name: nameText(d.tunnelName) }) + at);
   }
   return parts.length ? `${where} (${parts.join(", ")})` : where;
 }
@@ -49,13 +49,21 @@ export default function TargetConfirmDialog({ sessionId, change: first, onConfir
   const [change, setChange] = useState(first);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Cancelled, or closed with its tab, while the core still asks or saves: nothing connects then. */
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
 
   const send = async () => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      if (await api.sessionConfirmTarget(sessionId, change.token)) onConfirmed();
+      if ((await api.sessionConfirmTarget(sessionId, change.token)) && !gone.current) onConfirmed();
     } catch (e) {
       // Changed again meanwhile: show the new target, never confirm it unseen.
       if (e instanceof ApiError && e.targetChange) setChange(e.targetChange);
@@ -66,7 +74,7 @@ export default function TargetConfirmDialog({ sessionId, change: first, onConfir
   };
 
   const text = t("targetConfirm.text", {
-    by: dialogText(change.by),
+    by: nameText(change.by),
     old: change.old ? describeTarget(t, change.old) : t("targetConfirm.never_connected"),
     new: describeTarget(t, change.new),
   });

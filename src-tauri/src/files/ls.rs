@@ -2,7 +2,7 @@
 
 use super::fs::{Entry, EntryKind};
 
-/// `drwxr-xr-x` (first 10 characters; ACL markers after them are ignored) → mode bits.
+/// `drwxr-xr-x` (first 10 characters; markers after them are ignored) → mode bits.
 pub fn mode_from_ls(s: &str) -> Option<u32> {
     let b: Vec<char> = s.chars().take(10).collect();
     if b.len() != 10 {
@@ -83,7 +83,10 @@ pub fn parse_ls_line(line: &str) -> Option<Entry> {
         return None;
     }
     let size = if kind == EntryKind::File || kind == EntryKind::Dir || kind == EntryKind::Symlink { size } else { 0 };
-    Some(Entry { name, kind, size, modified: None, mode: Some(mode), link_target_kind: None })
+    // With an ACL the group's bits are the most that it allows anybody, not what this group may do.
+    let gid = if t[0].0.ends_with('+') { None } else { t[3].0.parse().ok() };
+    let uid = t[2].0.parse().ok();
+    Some(Entry { name, kind, size, modified: None, mode: Some(mode), link_target_kind: None, uid, gid })
 }
 
 #[cfg(test)]
@@ -96,6 +99,8 @@ mod tests {
         let e = parse_ls_line("-rw-r--r-- 1 1000 1000 1234 Nov 28 12:00 my file.txt").unwrap();
         assert_eq!((e.name.as_str(), e.kind, e.size, e.mode), ("my file.txt", EntryKind::File, 1234, Some(0o100644)));
         assert_eq!(e.modified, None);
+        let own = parse_ls_line("-rw-r----- 1 1000 33 0 Nov 28 12:00 f").unwrap();
+        assert_eq!((own.uid, own.gid), (Some(1000), Some(33)));
         let d = parse_ls_line("drwxr-xr-x 2 0 0 4096 Jan  1  2025 sub").unwrap();
         assert_eq!((d.name.as_str(), d.kind), ("sub", EntryKind::Dir));
         let l = parse_ls_line("lrwxrwxrwx 1 0 0 5 Nov 28 12:00 link -> a.txt").unwrap();
@@ -104,6 +109,9 @@ mod tests {
         assert_eq!((c.name.as_str(), c.kind, c.size), ("null", EntryKind::Other, 0));
         let acl = parse_ls_line("-rw-r--r--+ 1 0 0 7 Nov 28 12:00 acl.txt").unwrap();
         assert_eq!((acl.name.as_str(), acl.size), ("acl.txt", 7));
+        assert_eq!((acl.uid, acl.gid), (Some(0), None), "the mode does not say what the group may do");
+        let selinux = parse_ls_line("-rw-r--r--. 1 0 0 7 Nov 28 12:00 f").unwrap();
+        assert_eq!((selinux.uid, selinux.gid), (Some(0), Some(0)));
         let spaces = parse_ls_line("-rw-r--r-- 1 0 0 7 Nov 28 12:00   lead").unwrap();
         assert_eq!(spaces.name, "  lead");
         assert!(parse_ls_line("total 8").is_none());

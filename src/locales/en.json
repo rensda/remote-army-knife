@@ -38,7 +38,8 @@
     "session": {
       "not_found": "The session no longer exists.",
       "changed_elsewhere": "The session was changed elsewhere in the meantime.",
-      "target_unconfirmed": "Not connected: the target of this session has not been confirmed on this PC."
+      "target_unconfirmed": "Not connected: the target of this session has not been confirmed on this PC.",
+      "insecure_unconfirmed": "Not connected: the unencrypted connection to this address has not been confirmed."
     },
     "folder": {
       "not_found": "The folder no longer exists."
@@ -56,6 +57,7 @@
     "ssh": {
       "host_key_changed": "The server key has changed. Connection blocked.",
       "host_key_rejected": "The server key was not accepted.",
+      "key_too_costly": "The private key was not used: opening it would take far more computing time or memory than usual, or the key is damaged. Save the key again with the usual settings and store it in the session again.",
       "auth_failed": "Login failed.",
       "no_auth_methods": "The server offers no login method this program supports.",
       "cancelled": "Login cancelled.",
@@ -76,7 +78,8 @@
       "drop_expired": "The dropped files are no longer available. Please drop them again.",
       "too_deep": "The folders are nested too deeply (more than 100 levels).",
       "too_many": "The folder has too many entries to show (more than 100,000), or the server does not end the listing.",
-      "tree_too_large": "Too many files and subfolders for one go (more than 1,000,000), or their paths are too long in total. Take the folders or their subfolders one by one."
+      "tree_too_large": "Too many files and subfolders for one go (more than 1,000,000), or their paths are too long in total. Take the folders or their subfolders one by one.",
+      "copy_control": "Nothing was copied: a path contains a line break or another control character."
     },
     "telnet": {
       "unreachable": "The server cannot be reached.",
@@ -503,7 +506,8 @@
     "paste_title": "Paste several lines?",
     "paste_text": "You are about to paste {{count}} lines. Each line may run as a command.",
     "paste_more": "… and {{count}} more lines",
-    "paste": "Paste"
+    "paste": "Paste",
+    "paste_inactive": "Nothing was pasted: RAK reads the clipboard only while its window is active. Click in the terminal and paste again."
   },
   "hostkey": {
     "title_changed": "Warning: the server key has changed",
@@ -520,6 +524,7 @@
     "title_passphrase": "Key passphrase",
     "title_interactive": "Login",
     "from_server": "The texts below come from the server, not from RAK. Never enter your master password here.",
+    "address": "Connection to {{address}}",
     "attempt": "Attempt {{n}} of 3",
     "save": "Save password in the vault",
     "save_shared": "Save in “{{name}}” – applies to all {{count}} sessions using it"
@@ -557,7 +562,7 @@
     "loading": "Loading…",
     "new_folder_title": "New folder",
     "rename_title": "Rename",
-    "delete_confirm": "Delete {{count}} item(s) on the server? Folders are deleted with everything in them. This cannot be undone.",
+    "delete_confirm": "Delete {{count}} item(s) in “{{folder}}” on the server ({{names}})? Folders are deleted with everything in them. This cannot be undone.",
     "scp_mode": "SCP mode: the server does not offer SFTP. Modification times are not shown.",
     "open_files": "Open file transfer (SFTP)",
     "drop_here": "Drop files here to upload them to {{folder}}",

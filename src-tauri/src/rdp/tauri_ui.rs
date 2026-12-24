@@ -2,6 +2,7 @@
 //! and passwords through the vault.
 
 use async_trait::async_trait;
+use rm_vault::TrustKind;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
@@ -127,7 +128,13 @@ impl RdpUi for TauriRdpUi {
     fn cert_accepted(&self, host: &str, port: u16, fingerprint: &str) {
         // M5: the certificate this PC trusts at the session's target (local settings only).
         if let Some(id) = &self.session_id {
-            let _ = self.app.state::<AppState>().svc().session_key_seen(id, host, port, fingerprint);
+            let _ = self.app.state::<AppState>().svc().session_key_seen(id, TrustKind::RdpCert, host, port, fingerprint);
+        }
+    }
+
+    fn cert_from_ca(&self, host: &str, port: u16, fingerprint: &str) {
+        if let Some(id) = &self.session_id {
+            let _ = self.app.state::<AppState>().svc().session_ca_cert_seen(id, host, port, fingerprint);
         }
     }
 
@@ -231,8 +238,7 @@ mod lifecycle_tests {
         let m: ConnManager<RdpTab> = ConnManager::new(Prompts::default());
         let unlocked = Arc::new(AtomicBool::new(false));
         let u = unlocked.clone();
-        m.start_with_hook(
-            "a".into(),
+        m.reserve("main", "a").start_with_hook(
             async { Ok::<_, ()>(RdpTab { conn: None, session_id: None, creds: creds() }) },
             |_| {},
             move |t: &RdpTab| {

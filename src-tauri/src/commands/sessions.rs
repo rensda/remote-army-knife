@@ -27,6 +27,42 @@ pub fn session_save(app: AppHandle, state: State<'_, AppState>, input: SessionIn
     saving(&app, &state, |svc| svc.session_save(input))
 }
 
+/// More than any private key has.
+const KEY_FILE_MAX: u64 = 1 << 20;
+
+/// The text of a private key file, without a byte order mark. UTF-8, or what that mark says:
+/// Windows PowerShell writes UTF-16 with `>`.
+fn read_key_file(path: &Path) -> Res<String> {
+    use std::io::Read;
+    let io = |_| CommandError::new("files.local_io");
+    let mut bytes = Zeroizing::new(Vec::new());
+    std::fs::File::open(path).map_err(io)?.take(KEY_FILE_MAX + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > KEY_FILE_MAX {
+        return Err(CommandError::invalid());
+    }
+    Ok(encoding_rs::UTF_8.decode(&bytes).0.into_owned())
+}
+
+/// "Load from file…" for a private key in the session editor: the text of the file picked in the
+/// core's own dialog, which tells the native questions that it closed ([`native_dialog_closed`]).
+/// `None`: cancelled.
+#[tauri::command]
+pub async fn key_file_load(app: AppHandle) -> Res<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(w) = main_window(&app) {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_file(move |r| {
+        native_dialog_closed();
+        let _ = tx.send(r);
+    });
+    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || read_key_file(&path).map(Some))
+        .await
+        .map_err(|_| CommandError::new("files.local_io"))?
+}
+
 #[tauri::command(async)]
 pub fn session_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     saving(&app, &state, |svc| svc.session_delete(&id))
@@ -113,6 +149,33 @@ pub fn window_tab_spec(window: tauri::Window, state: State<'_, AppState>) -> Opt
 }
 
 #[tauri::command(async)]
-pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    saving(&app, &state, |svc| svc.session_ack_insecure(&id))
+pub fn session_ack_insecure(app: AppHandle, state: State<'_, AppState>, id: String, shown: AddressDto) -> Res<()> {
+    saving(&app, &state, |svc| svc.session_ack_insecure(&id, &shown))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_file_is_read_as_text_up_to_a_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("id_ed25519");
+        let code = |r: Res<String>| r.unwrap_err().code;
+        assert_eq!(code(read_key_file(&file)), "files.local_io", "not there");
+        let key = include_str!("../../tests/support/id_ed25519");
+        let marked = format!("\u{feff}{key}");
+        let utf16 = |to_bytes: fn(u16) -> [u8; 2]| marked.encode_utf16().flat_map(to_bytes).collect::<Vec<u8>>();
+        let forms = [key.into(), marked.clone().into_bytes(), utf16(u16::to_le_bytes), utf16(u16::to_be_bytes)];
+        for (i, bytes) in forms.into_iter().enumerate() {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(read_key_file(&file).unwrap(), key, "{i}");
+        }
+        std::fs::write(&file, b"-----BEGIN \xe4").unwrap();
+        assert_eq!(read_key_file(&file).unwrap(), "-----BEGIN \u{fffd}");
+        std::fs::write(&file, vec![b'a'; KEY_FILE_MAX as usize]).unwrap();
+        assert_eq!(read_key_file(&file).unwrap().len() as u64, KEY_FILE_MAX);
+        std::fs::write(&file, vec![b'a'; KEY_FILE_MAX as usize + 1]).unwrap();
+        assert_eq!(code(read_key_file(&file)), "input.invalid");
+    }
 }

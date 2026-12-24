@@ -77,6 +77,11 @@ test("save_label_names_the_shared_entry", () => {
   expect(screen.getByText(/Save in “Domain-Admin” – applies to all 3 sessions/)).toBeInTheDocument();
 });
 
+test("the name of the shared entry has no hidden characters and no wide gap", () => {
+  render(<CredentialDialog event={pw()} title="x" sharedEntry={{ name: "Entry\u202E\u3000\u3000x", count: 3 }} onDone={() => {}} />);
+  expect(screen.getByRole("dialog").textContent).toContain("Save in “Entry x” – applies to all 3 sessions");
+});
+
 test("password dialog with a user field: pre-filled, editable, both values sent", async () => {
   const ev = pw({
     prompts: [

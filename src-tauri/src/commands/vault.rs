@@ -26,8 +26,18 @@ pub fn accept_older_question(file: u64, mark: u64, path: &str, format4: bool) ->
 /// [`accept_older_question`] for the vault file at `path` as it is now: with the format-4
 /// sentence when it is a team vault below format 4 (RAK 1.4), which the write-back converts.
 pub fn accept_older_question_for(file: u64, mark: u64, path: &Path) -> String {
-    let format4 = rm_vault::read_vault_file(path).is_ok_and(|b| rm_vault::is_old_team_file(&b));
+    let format4 = rm_vault::read_patiently(path).is_ok_and(|b| rm_vault::is_old_team_file(&b));
     accept_older_question(file, mark, &display_path(path), format4)
+}
+
+/// The question of [`vault_open_accept_older`] for the vault file at `path`, resolved and read
+/// as patiently as the open itself does. Without a mark there is nothing to take over.
+pub fn accept_older_question_now(state: &AppState, path: &Path, expected_revision: u64) -> Res<String> {
+    let names = crate::settings::VaultNames::resolve_patiently(path).map_err(rm_vault::VaultError::Io)?;
+    let file = rm_vault::peek(&rm_vault::read_patiently(path)?)?;
+    let mark = state.svc().settings_get().marks_of(&names).floor_for(&file.key);
+    let mark = mark.ok_or_else(CommandError::invalid)?.revision;
+    Ok(accept_older_question_for(expected_revision, mark, path))
 }
 
 /// Text of the question before a backup replaces the vault's content for the team.
@@ -152,10 +162,13 @@ pub async fn vault_open_accept_older(
     // vault locked (see `locks_so_far`).
     let since = state.locks_so_far();
     state.check_path("open", &path)?;
-    // No mark: there is nothing to take over.
-    let mark = state.svc().settings_get().mark_for_path(&crate::settings::canonical_path(&path));
-    let mark = mark.ok_or_else(CommandError::invalid)?.revision;
-    let question = accept_older_question_for(expected_revision, mark, &path);
+    let (handle, vault) = (app.clone(), path.clone());
+    // File and share access off the async workers.
+    let question = tauri::async_runtime::spawn_blocking(move || {
+        accept_older_question_now(&handle.state::<AppState>(), &vault, expected_revision)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
     if !native_confirm(&app, Some(&window), question, "Übernehmen", "Abbrechen").await {
         return Ok(None);
     }
@@ -290,6 +303,7 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
         dialog = dialog.set_parent(&w);
     }
     dialog.pick_file(move |r| {
+        native_dialog_closed();
         let _ = tx.send(r);
     });
     let Some(backup) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
@@ -346,6 +360,7 @@ pub async fn vault_pick_existing(app: AppHandle, state: State<'_, AppState>) -> 
         dialog = dialog.set_parent(&w);
     }
     dialog.pick_file(move |r| {
+        native_dialog_closed();
         let _ = tx.send(r);
     });
     let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
@@ -377,6 +392,7 @@ pub async fn vault_pick_new(
             dialog = dialog.set_parent(&w);
         }
         dialog.pick_file(move |r| {
+            native_dialog_closed();
             let _ = tx.send(r);
         });
         let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
@@ -393,6 +409,7 @@ pub async fn vault_pick_new(
         dialog = dialog.set_parent(&w);
     }
     dialog.save_file(move |r| {
+        native_dialog_closed();
         let _ = tx.send(r);
     });
     let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
@@ -421,11 +438,21 @@ pub fn forget_mark_question(path: &Path) -> String {
 pub async fn vault_forget_mark(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, path: String) -> Res<bool> {
     let path = PathBuf::from(path);
     state.check_path("open", &path)?;
-    if !native_confirm(&app, Some(&window), forget_mark_question(Path::new(&display_path(&path))), "Vergessen", "Abbrechen").await {
+    let vault = path.clone();
+    // File and share access off the async workers, here and below.
+    let question = tauri::async_runtime::spawn_blocking(move || forget_mark_question(Path::new(&display_path(&vault))))
+        .await
+        .map_err(|_| CommandError::new("vault.io"))?;
+    if !native_confirm(&app, Some(&window), question, "Vergessen", "Abbrechen").await {
         return Ok(false);
     }
-    let bio = app.state::<crate::biometric::Biometric>();
-    crate::biometric::flow::forget_mark(&state.svc, bio.provider.as_ref(), &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let bio = app.state::<crate::biometric::Biometric>();
+        crate::biometric::flow::forget_mark(&state.svc, bio.provider.as_ref(), &path)
+    })
+    .await
+    .map_err(|_| CommandError::new("vault.io"))??;
     Ok(true)
 }
 
@@ -554,6 +581,60 @@ mod tests {
         let q = accept_older_question_for(4, 7, &v4);
         assert!(!q.contains("RAK 1.5") && !q.contains(EN), "{q}");
         assert!(q.contains("Revision 4 statt 7"), "{q}");
+    }
+
+    #[test]
+    fn accept_older_question_waits_for_a_file_missing_for_a_moment() {
+        let (d, state) = state();
+        let (p, aside) = (d.path().join("v.rmvault"), d.path().join("aside"));
+        state.create_vault(&p, "master", state.locks_so_far()).unwrap();
+        state.lock_vault();
+        std::fs::rename(&p, &aside).unwrap();
+        // A sync client exchanges the file just when the user decides to take it over.
+        let q = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                std::fs::rename(&aside, &p).unwrap();
+            });
+            accept_older_question_now(&state, &p, 4)
+        });
+        assert!(q.unwrap().contains("Revision 4 statt "));
+    }
+
+    /// `f` while another program holds the file at `path` for a moment: opening it without
+    /// waiting fails until that program gave its lease up, as with a Samba server on this PC.
+    #[cfg(target_os = "linux")]
+    fn while_held<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+        use std::os::fd::AsRawFd;
+        // Not in `libc`. The kernel tells the holder about the open by this signal; SIGURG is ignored by default.
+        const F_SETSIG: libc::c_int = 10;
+        let held = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let fd = held.as_raw_fd();
+        // SAFETY: plain calls on a file descriptor that is open.
+        let leased = unsafe { libc::fcntl(fd, F_SETSIG, libc::SIGURG) == 0 && libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK) == 0 };
+        assert!(leased, "{}", std::io::Error::last_os_error());
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            f()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn accept_older_question_waits_for_a_file_another_program_holds() {
+        let (d, state) = state();
+        let p = d.path().join("v.rmvault");
+        state.create_vault(&p, "master", state.locks_so_far()).unwrap();
+        state.lock_vault();
+        assert!(while_held(&p, || accept_older_question_now(&state, &p, 4)).unwrap().contains("Revision 4 statt "));
+        // The sentence about the conversion does not get lost either.
+        let team = rm_vault::VaultData { vault_id: Some(rm_vault::Uuid::new_v4()), ..Default::default() };
+        let v3 = d.path().join("v3.rmvault");
+        rm_vault::UnlockedVault::create_at_version(&v3, "master", KdfParams::MIN, team, 3).unwrap();
+        assert!(while_held(&v3, || accept_older_question_for(4, 7, &v3)).contains("RAK 1.5"));
     }
 
     #[test]

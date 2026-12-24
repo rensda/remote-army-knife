@@ -40,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "tree",
     "session_get",
     "session_save",
+    "key_file_load",
     "session_delete",
     "session_duplicate",
     "session_move",
