@@ -1704,7 +1704,7 @@ mod tests {
         let scope = f.svc.bound_scope.clone().unwrap();
         // The system reads these zeros as RAK does: same address, same spelling, its key is still known.
         let padded = f.svc.session_save(at(input("a", Protocol::Ssh, pw("pw1")), "192.168.001.100", "admin")).unwrap();
-        f.svc.session_key_seen(&padded, "192.168.001.100", 22, "SHA256:echt").unwrap();
+        f.svc.session_key_seen(&padded, TrustKind::SshHostKey, "192.168.001.100", 22, "SHA256:echt").unwrap();
         let p = f.svc.connect_params(&padded, 80, 24, false).unwrap();
         assert_eq!((p.host.as_str(), p.confirmed_key.as_deref()), ("192.168.001.100", Some("SHA256:echt")));
         // RAK 1.9.4 kept the host as it was typed, and the system went to 192.168.1.8.
