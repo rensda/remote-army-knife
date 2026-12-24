@@ -190,8 +190,17 @@ only prints a warning. It does not notice "Prevent self-review"; the rehearsal d
 **Tag ruleset:** the ruleset for the tags `v*` forbids moving or deleting them, except for repository
 admins. If an admin moves the tag after the draft was checked, the jobs `sign` and `publish` stop,
 because it is no longer on the commit shown for the approval. Creating a tag is allowed, because the
-token of `release-tag.yml` is not an admin. A tag that somebody else sets does not lead to the key:
-the environment accepts only runs on `main`, and a tag whose commit is not on `main` is refused.
+token of `release-tag.yml` is not an admin.
+
+**What a `v*` tag does not prove:** that the maintainer set it, or that its commit is on `main`.
+Everybody with write access can create one, also with a stolen token. Such a tag does not lead to the
+key: the environment accepts only runs on `main`, and `release-publish.yml` and `release:finish` refuse
+a tag whose commit is not on `main`. The same check in `release.yml` is no barrier, because GitHub runs
+the `release.yml` of the tagged commit, and that one can be changed. Files built that way have an
+attestation that fits the repository, the workflow and the tag, and only the commit gives them away.
+RAK does not offer them as an update, because the signed manifest is missing; whoever downloads by hand
+has to check the commit as well (step 2 in
+[Verify a download](../user/install.md#verify-a-download)).
 
 **Immutable releases:** published releases are immutable on GitHub. Once a release is out, its
 files and its tag can no longer be changed or deleted; a broken release needs a new version. A
