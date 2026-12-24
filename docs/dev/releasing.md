@@ -45,8 +45,12 @@ The workflows (in `.github/workflows/`):
   on `push`, `pull_request`, `workflow_dispatch` and `schedule`. `secrets` may only be used in the
   job `sign` of `release-publish.yml`; that job has to name the environment `release-signing` and may
   not use an action.
-- `npm run check:action-pins` (last step of `check-linux`) asks github.com whether each pinned SHA is
-  the tag in its comment. The comment has to name a full version (`# v7.0.1`), not a moving `v7`.
+- `scripts/check-action-pins.mjs` (in `check-linux`, by hand `npm run check:action-pins`) asks
+  github.com whether each pinned SHA is the tag in its comment. The comment has to name a full version
+  (`# v7.0.1`), not a moving `v7`.
+- `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts, and
+  is started with `node`: after `npm ci`, `npm run` would take a `node` that a package installed.
+  Install scripts of packages do not run (`npm ci --ignore-scripts`); no package needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
@@ -284,8 +288,11 @@ If anything fails, fix the cause and run the script again; do not publish by han
 For when GitHub Actions is not available. **These releases have no attestation**, so nobody can
 verify where the files were built; say so in the release notes.
 
-1. Build Windows (`npm run release`, and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64` for ARM64), macOS (`npm run release:mac`, on the Mac) and Linux
-   (`npm run release:linux`, on Ubuntu 22.04). The Mac script ends with a line
+1. Build Windows (`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1`, and the same
+   with `-Arch arm64` for ARM64), macOS (`bash scripts/release-macos.sh`, on the Mac) and Linux
+   (`bash scripts/release-linux.sh`, on Ubuntu 22.04). Start them like this and not with `npm run`: that
+   looks for commands in `node_modules/.bin` first, so a package installed earlier could answer in place
+   of the lock file check. The Mac script ends with a line
    `DMG SHA-256: <hash>  RAK_<v>_arm64.dmg`, the Linux script with the lines
    `AppImage SHA-256: <hash>  RAK_<v>_x64.AppImage` and `deb SHA-256: <hash>  RAK_<v>_x64.deb`; note
    the hashes.

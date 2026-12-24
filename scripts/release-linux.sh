@@ -8,7 +8,8 @@
 # the packages from scripts/install-linux-deps.sh. The AppImage helper programs come from
 # scripts/appimage-tools.txt, checked by SHA-256. Build on the oldest supported system
 # (Ubuntu 22.04): the AppImage needs at least the glibc it was built with.
-# Run: npm run release:linux   (or: bash scripts/release-linux.sh) [--allow-dirty]
+# Run: bash scripts/release-linux.sh [--allow-dirty]
+#      not with `npm run`: that looks in node_modules/.bin first, also for the `node` of the check below
 set -euo pipefail
 
 # A test build (feature update-test: local http update server, test keys) must never become
@@ -53,8 +54,11 @@ out="$root/dist-release/$version-linux"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 echo "RAK $version -> $out"
 
+# Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+echo "==> npm lock files"
+node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
 echo "==> npm ci"
-npm ci
+npm ci --ignore-scripts
 echo "==> checks (tests, audits, licences, clippy)"
 npm run check
 echo "==> AppImage tools (pinned SHA-256, scripts/appimage-tools.txt)"

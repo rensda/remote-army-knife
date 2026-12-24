@@ -18,18 +18,23 @@ Then:
 npm install
 npm run dev       # run the app
 npm run check     # formatting, lint, all tests, smoke fuzzing, licences, advisories, clippy, type check
-npm run release   # emergency only (see releasing.md): MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
 ```
 
-`npm run release` builds Windows x64. The ARM64 version is built with
+A release is built on a PC only in an emergency (see [Releasing](releasing.md#emergency-local-build)):
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1               # x64: MSI x5, portable ZIP, SBOMs, SHA256SUMS -> dist-release\<version>\
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Arch arm64   # -> dist-release\<version>-arm64\
 ```
 
-On an x64 PC this is a cross-build. It needs the Visual Studio Build Tools components "MSVC ARM64
-build tools" and "C++ Clang Compiler for Windows" (the script finds clang through `vswhere`), and
-`rustup target add aarch64-pc-windows-msvc`. On a Windows 11 ARM64 PC it builds natively.
+Start the release scripts directly on every system, not with `npm run release`: `npm run` looks for
+commands in `node_modules/.bin` first, so a package installed earlier could answer in place of the lock
+file check.
+
+On an x64 PC the ARM64 version is a cross-build. It needs the Visual Studio Build Tools components
+"MSVC ARM64 build tools" and "C++ Clang Compiler for Windows" (the script finds clang through
+`vswhere`), and `rustup target add aarch64-pc-windows-msvc`. On a Windows 11 ARM64 PC it builds
+natively.
 
 ## macOS
 
@@ -43,12 +48,12 @@ cargo install --locked cargo-audit --version 0.23.0
 cargo install --locked cargo-deny --version 0.22.2
 cargo install --locked cargo-cyclonedx --version 0.5.10
 npm install
-npm run dev           # run the app
-npm run check         # formatting, lint, all tests, licences, advisories, clippy, type check
-npm run release:mac   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
+npm run dev                     # run the app
+npm run check                   # formatting, lint, all tests, licences, advisories, clippy, type check
+bash scripts/release-macos.sh   # emergency only: arm64 DMG, SBOM, SHA256SUMS-macos.txt -> dist-release/<version>-macos/
 ```
 
-`npm run release:mac` builds `RAK_<version>_arm64.dmg` for Apple Silicon only and prints the line
+`release-macos.sh` builds `RAK_<version>_arm64.dmg` for Apple Silicon only and prints the line
 `DMG SHA-256: <hash>  RAK_<version>_arm64.dmg`.
 
 ## Linux
@@ -59,9 +64,9 @@ libudev and the other packages CI uses), Rust, Node.js ≥ 22 and the same cargo
 ```sh
 bash scripts/install-linux-deps.sh
 npm install
-npm run dev            # run the app
-npm run check          # formatting, lint, all tests, licences, advisories, clippy, type check
-npm run release:linux  # emergency only: .deb, AppImage, SBOM, SHA256SUMS-linux.txt -> dist-release/<version>-linux/
+npm run dev                    # run the app
+npm run check                  # formatting, lint, all tests, licences, advisories, clippy, type check
+bash scripts/release-linux.sh  # emergency only: .deb, AppImage, SBOM, SHA256SUMS-linux.txt -> dist-release/<version>-linux/
 ```
 
 The design and the manual acceptance list are in

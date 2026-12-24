@@ -32,6 +32,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
+      # Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
+      - name: Check the npm lock files
+        run: node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
       # webkit2gtk and GTK: the app crate builds Tauri for Linux.
       - name: Install the Tauri Linux libraries
         run: |
@@ -46,7 +49,7 @@ jobs:
           key: cargo-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-cov-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Install pinned tools
         run: |
           rustup component add llvm-tools-preview

@@ -1,6 +1,6 @@
 // Tests for scripts/check-lockfiles.mjs (where npm packages come from). Plain Node asserts.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkFolder, checkLockfile } from "./check-lockfiles.mjs";
@@ -27,6 +27,28 @@ const withA = (change) => {
   Object.assign(lock.packages["node_modules/a"], change);
   return checkLockfile(lock);
 };
+
+/** The npm, npx and script check commands in a text, wherever they stand on a line: `cd e2e && npm ci`. */
+function commandsIn(text) {
+  const code = text.replace(/^ *#.*$/gm, "").replace(/^ *(- )?name: .*$|\b(echo|Invoke-Step) "[^"$]*"/gm, ""); // titles
+  return [...code.matchAll(/\b(?:np[mx](?:\.\w+)?\s|node scripts\/check-).*?(?= *(?:$|&&|[;|}]))/gm)].map((m) => m[0]);
+}
+const installs = (command) => !/^(npm (run |test$|audit\b)|npx --no-install |node )/.test(command);
+
+/** These commands of each workflow job and shell script, in their order. */
+function npmCommands() {
+  const read = (dir, name) => readFileSync(join(dir, name), "utf8");
+  const jobs = readdirSync(".github/workflows").flatMap((name) =>
+    read(".github/workflows", name)
+      .split(/^(?= {2}[\w-]+:$)/m)
+      .map((text) => ({ name, text })),
+  );
+  const scripts = readdirSync("scripts").filter((name) => /\.(sh|ps1)$/.test(name));
+  return [...jobs, ...scripts.map((name) => ({ name, text: read("scripts", name) }))].map(({ name, text }) => ({
+    name,
+    commands: commandsIn(text),
+  }));
+}
 
 const tests = {
   lockfile_accepts_registry_packages() {
@@ -78,6 +100,52 @@ const tests = {
       rmSync(dir, { recursive: true, force: true });
     }
     for (const d of [".", "e2e"]) assert.deepEqual(checkFolder(d), [], d);
+  },
+  lockfile_check_runs_before_every_npm_ci() {
+    const CHECK = "node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json";
+    const installing = npmCommands().filter(({ commands }) => commands.some(installs));
+    for (const { name, commands } of installing) {
+      const at = `${name}: ${commands.join(" | ")}`;
+      // started with `node`: `npm run` would take a `node` that a package installed
+      assert.equal(commands[0], CHECK, at);
+      for (const c of commands)
+        assert.ok(/^(npm (run .*|test|audit .*|ci --ignore-scripts)|npx --no-install .*|node .*)$/.test(c), `${at}: ${c}`);
+    }
+    const files = ["ci.yml", "coverage.yml", "e2e.yml", "release-linux.sh", "release-macos.sh", "release.ps1"];
+    assert.deepEqual([...new Set(installing.map(({ name }) => name))].sort(), files);
+  },
+  npm_commands_are_found_anywhere_on_a_line() {
+    for (const line of [
+      "npm ci",
+      "      - run: cd e2e && npm ci",
+      "        run: npm ci",
+      "a; npm ci; b",
+      "a || npm ci",
+      "FOO=1 npm ci",
+      'Invoke-Step "npm ci" { npm ci }',
+    ]) {
+      assert.deepEqual(commandsIn(line), ["npm ci"], line);
+    }
+    for (const line of [
+      "(cd e2e && npm ci)",
+      "npm.cmd ci",
+      "npm --prefix e2e ci",
+      "npm install",
+      "npx x",
+      'echo "$(npm ci)"',
+      "npm \\\n  ci",
+    ]) {
+      assert.ok(commandsIn(line).some(installs), line);
+    }
+    for (const line of ["  # npm ci", "      - name: npm ci", 'echo "==> npm ci"', "sbom-npm.cdx.json x", "pnpm-x y"]) {
+      assert.deepEqual(commandsIn(line), [], line);
+    }
+  },
+  action_pins_are_checked_before_npm_ci() {
+    const pins = "node scripts/check-action-pins.mjs .github/workflows";
+    const job = npmCommands().find(({ commands }) => commands.includes(pins));
+    assert.equal(job?.name, "ci.yml");
+    assert.ok(job.commands.indexOf(pins) < job.commands.indexOf("npm ci --ignore-scripts"), job.commands.join(" | "));
   },
   lockfile_rejects_other_formats_and_empty_files() {
     assert.equal(checkLockfile({ lockfileVersion: 1, dependencies: {} }).length, 1);
