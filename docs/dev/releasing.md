@@ -44,7 +44,9 @@ The workflows (in `.github/workflows/`):
   commit SHAs and least-privilege. Workflow files must be plain ASCII block YAML and may only run
   on `push`, `pull_request`, `workflow_dispatch` and `schedule`. `secrets` may only be used in the
   job `sign` of `release-publish.yml`; that job has to name the environment `release-signing` and may
-  not use an action.
+  not use an action. The `release*.yml` workflows may not use `actions/cache` or a `cache` input, and
+  `actions/setup-node` needs `package-manager-cache: false` there: no cache of a CI run may get into a
+  release.
 - `scripts/check-action-pins.mjs` (in `check-linux`, by hand `npm run check:action-pins`) asks
   github.com whether each pinned SHA is the tag in its comment. The comment has to name a full version
   (`# v7.0.1`), not a moving `v7`.

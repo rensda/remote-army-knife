@@ -187,7 +187,16 @@ export function checkWorkflow(text, file) {
         if (PIN.test(value) && !/#\s*v\d/.test(raw.slice(raw.indexOf("uses:")))) add(i, "missing-version-comment");
       }
       // GitHub ignores the case of a repository name
-      if (/^actions\/checkout[/@]/i.test(value) && !persistCredentialsOff(keys, i)) add(i, "checkout-persists-credentials");
+      if (/^actions\/checkout[/@]/i.test(value) && inputOf(keys, i, "persist-credentials") !== "false") {
+        add(i, "checkout-persists-credentials");
+      }
+      // A cache holds files of another run, and what a release run builds is attested and signed.
+      // setup-node also caches without being asked when package.json names a package manager.
+      if (/^release.*\.ya?ml$/i.test(name)) {
+        const cache = inputOf(keys, i, "cache") ?? "false";
+        const nodeCache = /^actions\/setup-node[/@]/i.test(value) ? inputOf(keys, i, "package-manager-cache") : "false";
+        if (/^actions\/cache[/@]/i.test(value) || cache !== "false" || nodeCache !== "false") add(i, "cache-in-release");
+      }
     }
   }
 
@@ -387,15 +396,16 @@ function quotedValueViolation(text) {
 }
 
 /**
- * Does the step whose `uses:` is on line `at` have `persist-credentials: false` directly under its
- * `with:`? Lines in the body of a block scalar (`sparse-checkout: |`) are text, not options.
+ * The value of the input `name`, directly under the `with:` of the step whose `uses:` is on line
+ * `at`. Lines in the body of a block scalar (`sparse-checkout: |`) are text, not inputs.
+ * @returns {string | undefined} undefined when the step does not set it
  */
-function persistCredentialsOff(keys, at) {
-  if (keys[at]?.key !== "uses") return false;
+function inputOf(keys, at, name) {
+  if (keys[at]?.key !== "uses") return undefined;
   const { col } = keys[at];
   let start = at; // the `- ` line of the step
   while (!(keys[start]?.item && keys[start].col === col)) {
-    if (start === 0 || keys[start]?.col < col) return false;
+    if (start === 0 || keys[start]?.col < col) return undefined;
     start--;
   }
   let inWith = false;
@@ -410,10 +420,10 @@ function persistCredentialsOff(keys, at) {
     } else if (inWith) {
       if (k.item) inWith = false; // a list, not a map
       if (optionCol < 0) optionCol = k.col;
-      if (inWith && k.col === optionCol && k.key === "persist-credentials" && k.value === "false") return true;
+      if (inWith && k.col === optionCol && k.key === name) return k.value;
     }
   }
-  return false;
+  return undefined;
 }
 
 function main() {
