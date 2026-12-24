@@ -52,6 +52,9 @@ jobs:
           restore-keys: |
             cargo-e2e-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      # Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - name: Install pinned tools
         shell: bash
         run: bash scripts/install-ci-tools.sh tauri-cli
@@ -93,6 +96,8 @@ jobs:
       - name: Install the test dependencies
         working-directory: e2e
         run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed e2e/package-lock.json
       # WebView2 ignores WEBVIEW2_* variables in an elevated process (see the top comment).
       - name: Integrity level of this job
         shell: pwsh

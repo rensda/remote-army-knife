@@ -50,6 +50,9 @@ jobs:
           restore-keys: |
             cargo-cov-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      # Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - name: Install pinned tools
         run: |
           rustup component add llvm-tools-preview

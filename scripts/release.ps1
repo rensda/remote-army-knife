@@ -60,6 +60,8 @@ Write-Host "RAK $version ($Arch) -> $out"
 # Before npm ci and with node itself: `npm run` would take a `node` that a package installed.
 Invoke-Step "npm lock files" { node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json }
 Invoke-Step "npm ci" { npm ci --ignore-scripts }
+# Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+Invoke-Step "installed npm packages against the lock file" { node scripts/check-lockfiles.mjs --installed package-lock.json }
 Invoke-Step "checks (tests, audits, licences, clippy)" { npm run check }
 if ($Arch -eq "arm64") { Use-Clang }
 Invoke-Step "tauri build $triple (MSI x5)" { cargo tauri build --target $triple }

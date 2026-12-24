@@ -1,10 +1,13 @@
 // Checks the npm lock files before anything trusts them. `npm ci` downloads whatever address a
 // lock file names and does not compare the package inside with the entry's name, and a lock file
 // diff is folded away in a pull request. So every entry must come from the npm registry address
-// that belongs to its own name and version, with a sha512 hash.
-// Usage: node scripts/check-lockfiles.mjs <package-lock.json...>
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// that belongs to its own name and version, with a sha512 hash, and package.json must lead to it.
+// Whether the dependencies and commands in an entry are really those of the package shows only once
+// it is there: `--installed` compares them with node_modules. Run that right after `npm ci
+// --ignore-scripts`, before any `npm run` or `npx`, and both with `node` itself.
+// Usage: node scripts/check-lockfiles.mjs [--installed] <package-lock.json...>
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REGISTRY = "https://registry.npmjs.org/";
@@ -16,23 +19,116 @@ const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 // inside a lock file entry proves nothing, so a new alias has to be added here by hand.
 const ALIASES = new Map([["@typescript/old", "typescript"]]);
 
-/** Checks one parsed lock file. Returns the problems as text, empty when it is fine. */
-export function checkLockfile(lock) {
+// Optional peers that npm writes to the lock file although nothing else needs them (`ajv`: of
+// @cyclonedx/cyclonedx-library). npm 10 installs every optional peer that has an entry, so any
+// other one is refused; a new one has to be added here by hand.
+const OPTIONAL_PEERS = new Set(["ajv"]);
+
+/**
+ * Where CI and the release build run `npm ci` (`runs-on:` of those jobs), so where `--installed`
+ * compares the packages.
+ */
+const CI_PLATFORMS = [
+  { os: "win32", cpu: "x64" },
+  { os: "win32", cpu: "arm64" },
+  { os: "darwin", cpu: "arm64" },
+  { os: "linux", cpu: "x64", libc: "glibc" },
+];
+
+/**
+ * Programs that the checks and the release build start. `npm run` looks into node_modules/.bin
+ * first, so a command of that name would run in their place. This holds on every platform and
+ * before the installation; other names are left to `--installed`.
+ */
+const TOOLS = new Set(
+  [
+    "node npm npx corepack git gh cargo rustc rustdoc rustfmt rustup cc gcc clang cl link ld lld ar ranlib make cmake nasm perl",
+    "python python3 pkg-config xcrun codesign hdiutil lipo dpkg-deb bash sh env cmd powershell pwsh curl tar unzip sha256sum shasum",
+    "awk basename cat chmod cp cut dirname find grep head ls mkdir mktemp mv rm sed sleep sort tail tee tr uname wc xargs",
+  ].flatMap((names) => names.split(" ")),
+);
+const isTool = (command) => {
+  const name = command.toLowerCase().replace(/\.[^.]*$/, ""); // `node.exe` is `node` on Windows
+  return TOOLS.has(name) || /^(cargo|clang)-/.test(name);
+};
+
+/** The folder name of an entry, which is the name of the package unless it is an alias. */
+function folderOf(path) {
+  const at = path.lastIndexOf("node_modules/");
+  return at < 0 ? "" : path.slice(at + "node_modules/".length);
+}
+const nameOf = (path) => ALIASES.get(folderOf(path)) ?? folderOf(path);
+
+/** The commands of an entry or a package.json: name -> file, as npm writes it to the lock file. */
+function commandsOf({ bin }, name) {
+  const commands = typeof bin === "string" ? { [name.split("/").pop()]: bin } : (bin ?? {});
+  return Object.fromEntries(Object.entries(commands).map(([command, file]) => [command, posix.normalize(String(file))]));
+}
+
+/** The fields npm installs other packages for. */
+const DEPENDENCIES = ["dependencies", "optionalDependencies", "peerDependencies"];
+
+/** The names of the packages that an entry or a package.json asks for. */
+function namesIn(pkg) {
+  const isLeftOut = (name) => pkg.peerDependenciesMeta?.[name]?.optional && !OPTIONAL_PEERS.has(name);
+  return DEPENDENCIES.flatMap((field) =>
+    Object.keys(pkg[field] ?? {}).filter((name) => field !== "peerDependencies" || !isLeftOut(name)),
+  );
+}
+
+/** The entry that the package at `from` gets for `name`: npm looks inside it first, then further out. */
+function lookUp(packages, from, name) {
+  for (let dir = from; ; dir = dir.slice(0, Math.max(0, dir.lastIndexOf("node_modules/") - 1))) {
+    const path = `${dir ? `${dir}/` : ""}node_modules/${name}`;
+    if (Object.hasOwn(packages, path)) return path;
+    if (dir === "") return null;
+  }
+}
+
+/**
+ * The entries that package.json leads to. What an entry asks for counts only when `isCompared`
+ * says that it is compared with the package: anyone can write a dependency into the others.
+ */
+function neededEntries(packages, project, isCompared) {
+  const needed = new Set();
+  const asking = [{ path: "", names: [...namesIn(project), ...Object.keys(project.devDependencies ?? {})] }];
+  for (const { path, names } of asking) {
+    for (const name of names) {
+      const found = lookUp(packages, path, name);
+      if (found === null || needed.has(found)) continue;
+      needed.add(found);
+      if (isCompared(found)) asking.push({ path: found, names: namesIn(packages[found]) });
+    }
+  }
+  return needed;
+}
+
+/** Does CI install this entry on one of its platforms? The rules of npm for `os`, `cpu` and `libc`. */
+function isForCi({ os, cpu, libc }) {
+  const allows = (list, value) =>
+    !list || (!list.includes(`!${value}`) && (list.includes(value) || list.every((item) => item.startsWith("!"))));
+  return CI_PLATFORMS.some((ci) => allows(os, ci.os) && allows(cpu, ci.cpu) && allows(libc, ci.libc));
+}
+
+/**
+ * Checks one parsed lock file with the package.json beside it, before `npm ci`. Returns the
+ * problems as text, empty when it is fine.
+ */
+export function checkLockfile(lock, project) {
   if (lock?.lockfileVersion !== 3 || typeof lock.packages !== "object" || lock.packages === null) {
     return ["not a lock file of version 3"];
   }
   const problems = [];
+  const needed = neededEntries(lock.packages, project, (path) => isForCi(lock.packages[path]));
   let checked = 0;
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (path === "") continue; // the project itself
     checked++;
-    const at = path.lastIndexOf("node_modules/");
-    const folder = at < 0 ? "" : path.slice(at + "node_modules/".length);
-    if (!NAME.test(folder)) {
+    if (!NAME.test(folderOf(path))) {
       problems.push(`${path}: not a package folder`);
       continue;
     }
-    const name = ALIASES.get(folder) ?? folder;
+    const name = nameOf(path);
     if (entry.name !== undefined && entry.name !== name) {
       problems.push(`${path}: is the package ${JSON.stringify(entry.name)} under another name (unknown alias)`);
       continue;
@@ -48,9 +144,51 @@ export function checkLockfile(lock) {
     if (typeof entry.integrity !== "string" || !SHA512.test(entry.integrity)) {
       problems.push(`${path}: no sha512 integrity`);
     }
+    if (!needed.has(path))
+      problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
+    for (const command of Object.keys(commandsOf(entry, name))) {
+      if (!/^[\w.-]+$/.test(command) || isTool(command)) problems.push(`${path}: may not install a command ${JSON.stringify(command)}`);
+    }
   }
   if (checked === 0) problems.push("no packages found");
   return problems;
+}
+
+/**
+ * Compares what `npm ci` installed into `dir` with a lock file that passed checkLockfile. Entries
+ * for other platforms are not there; the CI job on that platform compares them.
+ * @returns {{ compared: number, problems: string[] }}
+ */
+export function checkInstalled(lock, project, dir) {
+  const problems = [];
+  const compared = new Set();
+  const same = (path, field, entry, pkg) => {
+    const text = (value) => JSON.stringify(Object.fromEntries(Object.entries(value ?? {}).sort()));
+    const [inLock, inPackage] = [text(entry), text(pkg)];
+    if (inLock !== inPackage) problems.push(`${path}: ${field} in the lock file ${inLock}, in the package ${inPackage}`);
+  };
+  for (const [path, entry] of Object.entries(lock.packages)) {
+    if (path === "") continue;
+    if (!existsSync(join(dir, path))) {
+      if (!entry.optional) problems.push(`${path}: not installed`);
+      continue;
+    }
+    compared.add(path);
+    const pkg = JSON.parse(readFileSync(join(dir, path, "package.json"), "utf8"));
+    const name = nameOf(path);
+    if (pkg.name !== name || pkg.version !== entry.version) {
+      problems.push(`${path}: is ${pkg.name} ${pkg.version}, expected ${name} ${entry.version}`);
+      continue;
+    }
+    // npm leaves a package named in both fields only in optionalDependencies
+    for (const optional of Object.keys(pkg.optionalDependencies ?? {})) delete pkg.dependencies?.[optional];
+    // peerDependenciesMeta says which peers are optional; npm installs the others
+    for (const field of [...DEPENDENCIES, "peerDependenciesMeta"]) same(path, field, entry[field], pkg[field]);
+    same(path, "bin", commandsOf(entry, name), commandsOf(pkg, name));
+  }
+  const needed = neededEntries(lock.packages, project, (path) => compared.has(path));
+  for (const path of compared) if (!needed.has(path)) problems.push(`${path}: not needed by package.json or by an installed package`);
+  return { compared: compared.size, problems };
 }
 
 /** Files next to the lock file that make npm ignore it or fetch from another registry. */
@@ -62,15 +200,27 @@ export function checkFolder(dir) {
   return problems;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const files = process.argv.slice(2);
+// Node resolves links in import.meta.url but not in argv. Without realpathSync a checkout behind a
+// link or a Windows junction would end here without a check and without an error.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const installed = process.argv[2] === "--installed";
+  const files = process.argv.slice(installed ? 3 : 2);
   if (files.length === 0) {
-    console.error("usage: node scripts/check-lockfiles.mjs <package-lock.json...>");
+    console.error("usage: node scripts/check-lockfiles.mjs [--installed] <package-lock.json...>");
     process.exit(2);
   }
   let bad = false;
   for (const file of files) {
-    const problems = [...checkFolder(dirname(file)), ...checkLockfile(JSON.parse(readFileSync(file, "utf8")))];
+    const dir = dirname(file);
+    const [lock, project] = [file, join(dir, "package.json")].map((path) => JSON.parse(readFileSync(path, "utf8")));
+    let problems;
+    if (installed) {
+      const result = checkInstalled(lock, project, dir);
+      problems = result.problems;
+      console.log(`${file}: compared ${result.compared} of ${Object.keys(lock.packages).length - 1} packages with node_modules`);
+    } else {
+      problems = [...checkFolder(dir), ...checkLockfile(lock, project)];
+    }
     for (const problem of problems) {
       console.error(`${file}: ${problem}`);
       bad = true;

@@ -50,6 +50,9 @@ echo "==> npm lock files"
 node scripts/check-lockfiles.mjs package-lock.json e2e/package-lock.json
 echo "==> npm ci"
 npm ci --ignore-scripts
+# Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+echo "==> installed npm packages against the lock file"
+node scripts/check-lockfiles.mjs --installed package-lock.json
 echo "==> checks (tests, audits, licences, clippy)"
 npm run check
 echo "==> tauri build (Apple Silicon)"

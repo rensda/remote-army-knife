@@ -40,6 +40,9 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      # Right after npm ci: nothing of a package may run before this, so no `npm run` and no `npx`.
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -66,6 +69,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -98,6 +103,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
       - run: npm run check
 
@@ -130,6 +137,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
         shell: bash
       - run: npm run check
@@ -172,6 +181,8 @@ jobs:
           restore-keys: |
             cargo-msi-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci --ignore-scripts
+      - name: Compare the installed packages with the lock file
+        run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - name: Install pinned tools
         shell: bash
         run: bash scripts/install-ci-tools.sh tauri-cli
