@@ -50,6 +50,23 @@ test("a binding without protocol and user is still worded", () => {
   expect(screen.getByRole("dialog")).toHaveTextContent("10.0.0.5:22 →");
 });
 
+test("an address confirmed in an older RAK is shown as it was kept", () => {
+  // RAK 1.9.4 passed 010 on as it was typed, and the system took it for 8: not the same address as now.
+  const vnc = (host: string) => dto({ host, tunnelName: "Jump", tunnelTarget: { host, port: 22, username: "admin" } });
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ old: vnc("192.168.1.010"), new: vnc("192.168.1.10") })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const [old, now] = screen.getByRole("dialog").textContent!.split(" → ");
+  expect(old!.match(/admin@192\.168\.1\.010:22/g)).toHaveLength(2);
+  expect(now!.match(/admin@192\.168\.1\.10:22/g)).toHaveLength(2);
+});
+
 test("shows where the tunnel's SSH session logs in", () => {
   const vnc = (host: string) =>
     dto({

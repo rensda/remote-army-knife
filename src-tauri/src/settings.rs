@@ -294,12 +294,6 @@ fn lenient_binding<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Binding>, D
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
-/// The host of a confirmed target as it is compared now: an older RAK kept the zeros in front of the
-/// numbers of an IP address.
-fn normalized_host<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(crate::hostkeys::normalize_host(&String::deserialize(d)?))
-}
-
 /// An answer about a recording folder that does not read is none: that session asks once more.
 fn lenient_log_folder<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LogFolder>, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
@@ -600,7 +594,6 @@ pub enum SecretSource {
 #[serde(rename_all = "camelCase")]
 pub struct Jump {
     /// [`crate::hostkeys::normalize_host`].
-    #[serde(deserialize_with = "normalized_host")]
     pub host: String,
     pub port: u16,
     /// The user name it logs in with: a central entry's own, if it has one.
@@ -614,7 +607,6 @@ pub struct Jump {
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     /// [`crate::hostkeys::normalize_host`].
-    #[serde(deserialize_with = "normalized_host")]
     pub host: String,
     pub port: u16,
     /// Another protocol on the same host and port is another target (e.g. SSH to Telnet).
@@ -2016,17 +2008,6 @@ mod tests {
             assert!(s.insecure_acks_known(vault_id, r"c:\a.rmvault") && s.insecure_acks_known(vault_id, r"c:\b.rmvault"));
             assert_eq!(s.insecure_acks_known(vault_id, r"d:\moved.rmvault"), vault_id == Some(id), "{vault_id:?}");
         }
-    }
-
-    #[test]
-    fn a_confirmed_target_reads_as_its_host_is_spelled_now() {
-        // As an older RAK wrote it: without this, it would ask about the same address once more.
-        let json = serde_json::json!({
-            "host": "192.168.001.100", "port": 5900, "protocol": "vnc", "secret": "own", "tunnel": Uuid::from_u128(9),
-            "jump": { "host": "010.0.0.5", "port": 22 },
-        });
-        let b: Binding = serde_json::from_value(json).unwrap();
-        assert_eq!((b.host.as_str(), b.jump.unwrap().host.as_str()), ("192.168.1.100", "10.0.0.5"));
     }
 
     #[test]

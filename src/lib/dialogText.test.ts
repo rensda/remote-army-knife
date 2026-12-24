@@ -70,8 +70,11 @@ test("an IPv4 address is shown as the core connects to it, its numbers decimal",
   expect(to("192.168.1.010")).toBe("192.168.1.10:23");
   expect(to("[010.000.0.0005]")).toBe("10.0.0.5:23");
   expect(to("10.010.")).toBe("10.10.:23");
-  // Any other name keeps its zeros, also a PC that is called by a number alone.
-  for (const host of ["10.0.0.0", "0815", "0815.", "010.example", "web.010", "."]) expect(to(host)).toBe(`${host}:23`);
+  expect(to("10.0.0.08")).toBe("10.0.0.8:23");
+  // Any other name keeps its zeros, also a PC that is called by a number alone, and an address the
+  // system reads the same way.
+  const kept = ["10.0.0.0", "192.168.001.100", "10.007.00.1", "0815", "0815.", "010.example", "web.010", "."];
+  for (const host of kept) expect(to(host)).toBe(`${host}:23`);
   expect(to("2001:0db8::0010")).toBe("[2001:0db8::0010]:23");
 });
 

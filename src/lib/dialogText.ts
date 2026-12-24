@@ -68,18 +68,21 @@ const closedOff = (s: string) => (RIGHT_TO_LEFT.test(s) ? `${s}\u200E` : s);
 
 /**
  * A host in front of its port: an IPv6 address in brackets. Those somebody put around any host are no
- * part of it, for the core connects to it without them (`connect_host`). Nor are zeros in front of the
- * numbers of an IPv4 address: `010` is 10.
+ * part of it, for the core connects to it without them (`connect_host`). The numbers of an
+ * IPv4 address are decimal, as there: `010` is 10. `asKept`: a target confirmed in an older RAK, which
+ * connected to it as it is written.
  */
-export function urlHostText(s: string): string {
+export function urlHostText(s: string, asKept = false): string {
   let host = s.replace(HIDDEN, "").trim();
   while (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1).trim();
-  if (/^[0-9.]+$/.test(host) && /\.[0-9]/.test(host)) host = host.replace(/(^|\.)0+(?=[0-9])/g, "$1");
+  const address = /^[0-9.]+$/.test(host) && /\.[0-9]/.test(host);
+  // `001` stays: the system reads it as 1 as well.
+  if (!asKept && address && /(^|\.)0+([89]|[1-9][0-9])/.test(host)) host = host.replace(/(^|\.)0+(?=[0-9])/g, "$1");
   const shown = hostText(host);
   return shown.includes(":") ? `[${shown}]` : shown;
 }
 
 /** `user@host:port` where a stored login goes: host in full (IPv6 in brackets), nothing hidden. */
-export function addressText(a: { host: string; port: number; username?: string | null }): string {
-  return `${a.username ? `${nameText(a.username)}@` : ""}${urlHostText(a.host)}:${a.port}`;
+export function addressText(a: { host: string; port: number; username?: string | null }, asKept = false): string {
+  return `${a.username ? `${nameText(a.username)}@` : ""}${urlHostText(a.host, asKept)}:${a.port}`;
 }

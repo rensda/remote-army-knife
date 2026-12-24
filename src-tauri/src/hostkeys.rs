@@ -22,7 +22,8 @@ pub enum HostKeyStatus {
 
 /// The host RAK connects to: as [`clean_name`](crate::text::clean_name) leaves it, without the
 /// brackets an IPv6 address may stand in. They are no part of any other name either. The numbers of an
-/// IPv4 address are decimal, as a person reads them: the system takes `010` for 8.
+/// IPv4 address are decimal, as a person reads them: the system takes `010` for 8. One it reads the
+/// same way (`001`) keeps its zeros, for keys and confirmed targets are kept under that spelling.
 pub fn connect_host(host: &str) -> String {
     let clean = crate::text::clean_name(host);
     let mut h = clean.as_str();
@@ -31,8 +32,12 @@ pub fn connect_host(host: &str) -> String {
         h = inner.trim();
     }
     let digits = h.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let another_in_octal = |n: &str| {
+        let decimal = n.trim_start_matches('0');
+        decimal.len() < n.len() && (decimal.len() > 1 || decimal > "7")
+    };
     // A number alone can be the name of a PC.
-    if !digits || !h.trim_end_matches('.').contains('.') {
+    if !digits || !h.trim_end_matches('.').contains('.') || !h.split('.').any(another_in_octal) {
         return h.to_string();
     }
     let numbers = h.split('.').map(|n| match n.trim_start_matches('0') {
@@ -405,11 +410,15 @@ mod tests {
         }
         assert_eq!((connect_host("[web01").as_str(), connect_host("[ ]").as_str()), ("[web01", ""));
         // The numbers of an IPv4 address are decimal, as a person reads them.
-        for (host, read) in [("192.168.1.010", "192.168.1.10"), ("[010.000.0.0005]", "10.0.0.5"), ("10.010.", "10.10.")] {
+        for (host, read) in
+            [("192.168.1.010", "192.168.1.10"), ("[010.000.0.0005]", "10.0.0.5"), ("10.010.", "10.10."), ("10.0.0.08", "10.0.0.8")]
+        {
             assert_eq!((connect_host(host).as_str(), normalize_host(host).as_str()), (read, read), "{host:?}");
         }
-        // Any other name keeps its zeros, also a PC that is called by a number alone.
-        for host in ["10.0.0.0", "0815", "0815.", "010.example", "web.010", "2001:0db8::0010", "."] {
+        // Any other name keeps its zeros, also a PC that is called by a number alone, and an address the
+        // system reads the same way.
+        for host in ["10.0.0.0", "192.168.001.100", "10.007.00.1", "0815", "0815.", "010.example", "web.010", "2001:0db8::0010", "."]
+        {
             assert_eq!(connect_host(host), host);
         }
         // Unicode lowers the Kelvin sign to `k`: no other character passes for an ASCII one.

@@ -145,7 +145,14 @@ const PIECE = 1024;
 /** Give output of the server to the terminal in pieces, so that the page also gets its turn between them. */
 export function writeOutput(term: Pick<Terminal, "write">, output: Uint8Array, done: () => void): void {
   let at = 0;
-  for (; at + PIECE < output.length; at += PIECE) term.write(output.subarray(at, at + PIECE));
+  while (at + PIECE < output.length) {
+    // Not through a character of several bytes: xterm.js 6.0.0 loses some of those (\u2013, \u901a).
+    let end = at + PIECE;
+    while (end > at && (output[end]! & 0xc0) === 0x80) end--;
+    if (end === at) end = at + PIECE;
+    term.write(output.subarray(at, end));
+    at = end;
+  }
   term.write(output.subarray(at), done);
 }
 

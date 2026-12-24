@@ -39,6 +39,7 @@
 
 ### Fixes
 
+- Terminal: much output at once no longer loses single characters such as dashes, typographic quotes or some Chinese and Japanese characters. RAK 1.9.4 cut the output into pieces, also in the middle of a character. The same characters were missing in session recordings. Very rarely one can still get lost where the network cuts the output.
 - SSH: with a stored password, a tab no longer stays at "Connecting" for ever when a server that offers only keyboard-interactive login asks for more than the password, for example a one-time code. RAK now asks you for the code, or for everything if the server asks for password and code together.
 - SSH: when a server has rejected an answer to its own questions (keyboard-interactive), for example a one-time code, and then ends the connection, RAK now says "Login failed". Before, it reported a protocol error.
 - File tab: delete, rename and new folder apply to the folder they were opened in, also when another folder finishes loading meanwhile. The question before deleting now names the folder and the first files.

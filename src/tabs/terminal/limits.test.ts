@@ -215,7 +215,7 @@ test("output is written in small pieces and reported once, when all of it is on 
   const write = term.write.bind(term);
   term.write = (data, done) => (sizes.push(data.length), write(data, done));
   const done = vi.fn();
-  // Cuts through characters and sequences do no harm.
+  // A cut through a sequence does no harm.
   const text = "\x1b[1m\u20ac\x1b[m\r\n".repeat(400) + "end";
   const bytes = new TextEncoder().encode(text);
   await new Promise<void>((resolve) =>
@@ -226,6 +226,22 @@ test("output is written in small pieces and reported once, when all of it is on 
   expect(done.mock.calls).toEqual([["end"]]);
   expect(term.buffer.active.getLine(50)!.translateToString(true)).toBe("\u20ac");
   for (const size of [0, 1, 1024, 1025]) await new Promise<void>((resolve) => writeOutput(term, new Uint8Array(size), resolve));
+});
+
+test("no character gets lost where output is cut into pieces", async () => {
+  // Dashes, quotes, an emoji of several parts, Chinese and Japanese: xterm.js loses a character with a
+  // byte 0x80 that is cut behind it.
+  const term = terminal(true);
+  term.resize(80, ROWS);
+  const line = (i: number) => `${"x".repeat(i % 11)}\u2013\u201e\u201c\u2026\u901a\u6025\u3002\u{1F469}\u200D\u{1F4BB}\u20ac\u00e0`;
+  const lines = Array.from({ length: 90 }, (_, i) => line(i));
+  await new Promise<void>((resolve) => writeOutput(term, new TextEncoder().encode(lines.join("\r\n")), resolve));
+  const buffer = term.buffer.active;
+  expect(lines.map((_, i) => buffer.getLine(i)!.translateToString(true))).toEqual(lines);
+  // Bytes that are no UTF-8 at all still go out whole.
+  const sizes: number[] = [];
+  writeOutput({ write: (data) => void sizes.push(data.length) }, new Uint8Array(3000).fill(0x80), () => {});
+  expect(sizes).toEqual([1024, 1024, 952]);
 });
 
 test("answers to one output go to the core in one call, in order; typing goes at once", async () => {

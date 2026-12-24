@@ -11,8 +11,8 @@ import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
  * `localhost:5900 (VNC, Eintrag „Domain-Admin“, über Tunnel „Jump“ = admin@10.0.0.5:22)`: the core
  * sends data, not words. A host is shown in full (its end tells where the password goes), other names capped.
  */
-export function describeTarget(t: TFunction, d: TargetDto): string {
-  const where = addressText(d);
+export function describeTarget(t: TFunction, d: TargetDto, asKept = false): string {
+  const where = addressText(d, asKept);
   const parts: string[] = [];
   if (d.protocol) parts.push(PROTOCOL_BADGE[d.protocol] === "SCP" ? "SFTP" : PROTOCOL_BADGE[d.protocol]);
   if (d.secretKind === "own") parts.push(t("targetConfirm.secret_own"));
@@ -23,7 +23,7 @@ export function describeTarget(t: TFunction, d: TargetDto): string {
         : t("targetConfirm.secret_credential_unnamed"),
     );
   if (d.tunnelName) {
-    const at = d.tunnelTarget ? ` = ${addressText(d.tunnelTarget)}` : "";
+    const at = d.tunnelTarget ? ` = ${addressText(d.tunnelTarget, asKept)}` : "";
     parts.push(t("targetConfirm.tunnel", { name: nameText(d.tunnelName) }) + at);
   }
   return parts.length ? `${where} (${parts.join(", ")})` : where;
@@ -75,7 +75,7 @@ export default function TargetConfirmDialog({ sessionId, change: first, onConfir
 
   const text = t("targetConfirm.text", {
     by: nameText(change.by),
-    old: change.old ? describeTarget(t, change.old) : t("targetConfirm.never_connected"),
+    old: change.old ? describeTarget(t, change.old, true) : t("targetConfirm.never_connected"),
     new: describeTarget(t, change.new),
   });
 

@@ -1696,9 +1696,23 @@ mod tests {
             f.svc.session_confirm_target(&web, &change.token).unwrap();
             assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().host, named);
         }
-        // Only another spelling of the address confirmed last.
-        written_raw(&mut f, &web, |s| s.host = "192.168.001.10".into());
-        assert_eq!(f.svc.connect_params(&web, 80, 24, false).unwrap().host, "192.168.1.10");
+    }
+
+    #[test]
+    fn an_address_confirmed_in_an_older_rak_asks_only_if_it_leads_elsewhere_now() {
+        let mut f = team();
+        let scope = f.svc.bound_scope.clone().unwrap();
+        // The system reads these zeros as RAK does: same address, same spelling, its key is still known.
+        let padded = f.svc.session_save(at(input("a", Protocol::Ssh, pw("pw1")), "192.168.001.100", "admin")).unwrap();
+        f.svc.session_key_seen(&padded, "192.168.001.100", 22, "SHA256:echt").unwrap();
+        let p = f.svc.connect_params(&padded, 80, 24, false).unwrap();
+        assert_eq!((p.host.as_str(), p.confirmed_key.as_deref()), ("192.168.001.100", Some("SHA256:echt")));
+        // RAK 1.9.4 kept the host as it was typed, and the system went to 192.168.1.8.
+        let octal = f.svc.session_save(at(input("b", Protocol::Ssh, pw("pw1")), "192.168.1.010", "admin")).unwrap();
+        let old = Binding { host: "192.168.1.010".into(), ..f.svc.settings.binding(&scope, sid(&octal)).unwrap().clone() };
+        f.svc.settings.set_binding(&scope, sid(&octal), old);
+        let change = question(f.svc.connect_params(&octal, 80, 24, false));
+        assert_eq!((change.old.unwrap().host.as_str(), change.new.host.as_str()), ("192.168.1.010", "192.168.1.10"));
     }
 
     #[test]

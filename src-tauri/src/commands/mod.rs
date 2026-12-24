@@ -205,8 +205,10 @@ pub fn dialog_host(s: &str) -> String {
     let convert = given.chars().count() <= DIALOG_HOST_MAX;
     // Only if it stands for this very name: the conversion leaves some characters out (Hangul fillers,
     // variation selectors) and makes plain letters of others (wide, bold or raised ones), so the result
-    // can be the ASCII form of the host this one only reads like.
-    let same = |ascii: &str| idna::domain_to_unicode(ascii).0 == crate::hostkeys::normalize_host(&given);
+    // can be the ASCII form of the host this one only reads like. A part typed as `xn--` is the same name.
+    let unicode = |label: &str| if label.is_ascii() { idna::domain_to_unicode(label).0 } else { label.to_string() };
+    let name = crate::hostkeys::normalize_host(&given).split('.').map(unicode).collect::<Vec<_>>().join(".");
+    let same = |ascii: &str| idna::domain_to_unicode(ascii).0 == name;
     match convert.then(|| idna::domain_to_ascii(&given)) {
         Some(Ok(ascii)) if same(&ascii) => format!("{shown} ({})", crate::text::single_spaced(&ascii)),
         _ => format!("{shown} (ungültiger internationaler Name / invalid international name)"),
@@ -1359,6 +1361,8 @@ mod tests {
         // The same name in capitals keeps its form.
         assert_eq!(dialog_host("BÜCHER.example"), "BÜCHER.example (xn--bcher-kva.example)");
         assert_eq!(dialog_host("straße.example"), "straße.example (xn--strae-oqa.example)");
+        // So does one with a part typed in that form.
+        assert_eq!(dialog_host("bücher.XN--bcher-kva.example"), "bücher.XN--bcher-kva.example (xn--bcher-kva.xn--bcher-kva.example)");
     }
 
     #[test]
