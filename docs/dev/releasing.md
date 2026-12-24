@@ -202,10 +202,11 @@ draft stays editable, which is why the manifest is uploaded before publishing.
 - The **release key** is in the environment `release-signing`. Only the job `sign` can read it, and only
   after the approval. That job uses no action, no npm and no cargo, only `git`, `gh` and Node from the
   runner image, so no package code comes near the key. It runs three scripts of this repository, and
-  their SHA-256 are written in the job. After a change of `ci-sign.mjs`, `release-ci.mjs` or
-  `release-finish.mjs`, `node scripts/test-release-ci.mjs` fails and prints the lines to put there. So
-  look closely at a pull request that changes `release-publish.yml`: what is merged there runs next to
-  the key after the next approval. The key file itself
+  their SHA-256 are written in the job. It copies them to a folder that holds nothing else, checks the
+  copies and runs those, so no other file of the repository can be loaded with them. After a change of
+  `ci-sign.mjs`, `release-ci.mjs` or `release-finish.mjs`, `node scripts/test-release-ci.mjs` fails and
+  prints the lines to put there. So look closely at a pull request that changes `release-publish.yml`:
+  what is merged there runs next to the key after the next approval. The key file itself
   (`~/.rak-release/update-key.enc`, encrypted with a password) stays on the maintainer's computer for
   the emergency paths.
 - The **reserve key** is a second encrypted key file kept offline from the release PC (in cloud

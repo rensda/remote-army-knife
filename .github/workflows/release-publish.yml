@@ -15,8 +15,9 @@ name: Release publish
 # The signing key is a secret of the environment and readable in job sign only, after the
 # approval. That job runs no action, no npm and no cargo, so no third-party package code gets
 # near the key: only git, gh and Node from the runner image and scripts/release-ci.mjs with the
-# two scripts it imports. Their SHA-256 are written in that job, so a change of the scripts alone
-# never runs next to the key; it takes a change of this file too.
+# two scripts it imports. Their SHA-256 are written in that job, and it runs copies of these three
+# in a folder that holds nothing else, so a change of the scripts alone never runs next to the
+# key; it takes a change of this file too.
 # scripts/check-workflows.mjs refuses secrets anywhere else and an action in that job.
 #
 # Untrusted text (inputs) only reaches scripts through env:, never through an expression
@@ -164,9 +165,14 @@ jobs:
             git worktree add --detach "$RUNNER_TEMP/tag" "$COMMIT"
           fi
       # After a change of a script `node scripts/test-release-ci.mjs` fails and shows the new lines.
+      # Checked and run are copies: sha256sum reads through a symlink, but Node loads the imports
+      # from the folder of the file behind it, where other scripts can lie that no line names.
       - name: The signing scripts are the ones named here
         run: |
           set -euo pipefail
+          mkdir "$RUNNER_TEMP/sign" "$RUNNER_TEMP/sign/scripts"
+          cp -L scripts/ci-sign.mjs scripts/release-ci.mjs scripts/release-finish.mjs "$RUNNER_TEMP/sign/scripts/"
+          cd "$RUNNER_TEMP/sign"
           sha256sum -c --strict <<'EOF'
           7bde12be9ef48a27a845f8275455f2d73c462ef9d37260d22116e8f25b29a614  scripts/ci-sign.mjs
           37aad110c80668b9095e179cde15b14e7a978e4d11537333cf25ad087217b8fd  scripts/release-ci.mjs
@@ -191,9 +197,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$REHEARSAL" = "false" ]; then
-            node scripts/release-ci.mjs sign "$VERSION" --root "$RUNNER_TEMP/tag"
+            node "$RUNNER_TEMP/sign/scripts/release-ci.mjs" sign "$VERSION" --root "$RUNNER_TEMP/tag"
           else
-            node scripts/release-ci.mjs rehearse
+            node "$RUNNER_TEMP/sign/scripts/release-ci.mjs" rehearse
           fi
 
   verify:
