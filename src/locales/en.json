@@ -574,6 +574,7 @@
     "queued": "Waiting…",
     "done": "{{files}} file(s) transferred",
     "done_skipped": "{{files}} file(s) transferred, {{skipped}} skipped",
+    "links_out": "Links to files outside the folder are not uploaded: {{names}}. If you need such a file on the server, upload it on its own.",
     "cancelled": "Cancelled",
     "failed": "Failed: {{error}}",
     "conflict_title": "Already exists",

@@ -12,6 +12,8 @@ export interface TransferRow {
   code?: string;
   files?: number;
   skipped?: number;
+  linksOut?: number;
+  linkNames?: string[];
 }
 
 interface TransfersStore {
@@ -43,7 +45,13 @@ export const useTransfers = create<TransfersStore>((set) => ({
           next = patch(e.id, { state: "running", doneBytes: e.doneBytes, totalBytes: e.totalBytes, file: e.file });
           break;
         case "finished":
-          next = patch(e.id, { state: "done", files: e.files, skipped: e.skipped });
+          next = patch(e.id, {
+            state: "done",
+            files: e.files,
+            skipped: e.skipped,
+            linksOut: e.linksOut,
+            linkNames: e.linkNames,
+          });
           break;
         case "failed":
           next = patch(e.id, { state: "failed", code: e.code, file: e.file ?? "" });

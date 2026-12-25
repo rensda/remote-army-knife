@@ -94,12 +94,19 @@
   with the stored password, and only if it is a single question whose answer is hidden. You are asked
   everything else. If the server asks more than 32 questions at once, RAK ends the login with a message
   instead of asking you.
+- An RSA key signs the SSH login with the best algorithm that the server names, SHA-512 or SHA-256. If
+  the server names none, RAK uses SHA-256, or SHA-1 if the session allows outdated algorithms.
 - SSH works in one direction only: RAK opens channels on the server (also the tunnel for VNC), never
   the other way round. It does not use remote port, agent or X11 forwarding and refuses a server
   that tries to open a channel.
 - The key press that opens a dialog never answers it, also while the key is held down. Warnings
   that can come up while you type have the focus on the safe answer, so an Enter meant for
   something else confirms nothing.
+- Uploading a folder sends only what lies in it. RAK leaves out links that lead to a file outside the
+  folder, also over further links, and names them in the list of transfers; otherwise a folder that
+  somebody prepared could send along your private SSH key. RAK checks this again right before it sends a
+  file. Links to files in the same folder are uploaded as files, links to folders never. A link that you
+  choose by itself is uploaded: you named it.
 - An upload goes to a new hidden file next to the target (its name ends in `.rmpart`) and gets the real
   name only when it is complete. RAK never writes into a file, or through a link, that somebody else put
   there meanwhile. Over SCP a gap remains on some servers when the file gets its real name, see "Known
@@ -243,6 +250,9 @@
   recordings of that session. The same goes on Windows for a local folder that other accounts of the
   PC can read (for example `C:\Users\Public`). On macOS and Linux a new recording gets permissions
   for your account only (0600); a network share or a FAT/exFAT drive may ignore them.
+- Somebody who can change a folder on your PC while you upload it can still put a link to a file outside
+  in place of a file in the moment between RAK's check and the opening of the file. A hard link looks
+  like any other file, so RAK cannot leave it out.
 - Deleting a folder over SFTP takes many steps. RAK checks before each one that the folder is still
   in its place and stops if not, but SFTP cannot do both in one step. Some servers do not follow
   links in their answer, among them the OpenSSH server built into Windows: there the check has no

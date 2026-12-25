@@ -574,6 +574,7 @@
     "queued": "Wartet…",
     "done": "{{files}} Datei(en) übertragen",
     "done_skipped": "{{files}} Datei(en) übertragen, {{skipped}} übersprungen",
+    "links_out": "Links auf Dateien außerhalb des Ordners werden nicht hochgeladen: {{names}}. Wenn Sie eine solche Datei auf dem Server brauchen, laden Sie sie einzeln hoch.",
     "cancelled": "Abgebrochen",
     "failed": "Fehlgeschlagen: {{error}}",
     "conflict_title": "Bereits vorhanden",

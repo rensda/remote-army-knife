@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use russh::keys::{PrivateKey, PublicKey};
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, Msg, Response, Server as _, Session};
 use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Preferred};
 use tokio::net::TcpListener;
@@ -43,6 +43,11 @@ pub fn ppk_key() -> String {
     include_str!("ppk_ed25519_enc.ppk").to_string()
 }
 
+/// Its passphrase is [`PPK_PASSPHRASE`] too.
+pub fn rsa_key() -> String {
+    include_str!("legacy_rsa_enc.pem").to_string()
+}
+
 /// A PKCS#8 key that asks for scrypt with N = 0: the decoder panics there.
 pub fn scrypt_zero_key() -> String {
     use data_encoding::BASE64_MIME;
@@ -66,6 +71,8 @@ pub enum Methods {
 pub struct ServerOptions {
     pub methods: Methods,
     pub legacy_only: bool,
+    /// The key algorithms the server names to the client (`server-sig-algs`). It takes every one.
+    pub key_algorithms: Vec<Algorithm>,
     pub echo: bool,
     /// Offer the `sftp` subsystem (needs `vfs`).
     pub sftp: bool,
@@ -90,6 +97,7 @@ impl Default for ServerOptions {
         ServerOptions {
             methods: Methods::Password,
             legacy_only: false,
+            key_algorithms: Preferred::default().key.into_owned(),
             echo: true,
             sftp: true,
             vfs: None,
@@ -107,6 +115,8 @@ pub struct Shared {
     pub pty_size: Mutex<Option<(u32, u32)>>,
     /// Keyboard-interactive prompts and what came for them.
     pub answers: Mutex<Vec<(String, String)>>,
+    /// What the keys that logged in signed with.
+    pub signed_with: Mutex<Vec<Algorithm>>,
     /// Bytes received on the shell channel (any input).
     pub received: std::sync::atomic::AtomicUsize,
     /// Every client session, for `disconnect_all`.
@@ -242,6 +252,9 @@ impl russh::server::Handler for Handler {
         let ok = self.opts.methods == Methods::PublicKey
             && user == USER
             && self.allowed_keys.iter().any(|k| k.key_data() == key.public_key.key_data());
+        if ok {
+            self.shared.signed_with.lock().unwrap().push(key.algorithm.clone());
+        }
         Ok(if ok { Auth::Accept } else { self.reject() })
     }
 
@@ -454,9 +467,11 @@ pub async fn start(opts: ServerOptions) -> TestServer {
     let host = host_private_key();
     let host_key = host.public_key().clone();
     let mut allowed = vec![PublicKey::from_openssh(include_str!("id_ed25519.pub")).unwrap()];
-    allowed.push(russh::keys::decode_secret_key(&ppk_key(), Some(PPK_PASSPHRASE)).unwrap().public_key().clone());
+    for key in [ppk_key(), rsa_key()] {
+        allowed.push(russh::keys::decode_secret_key(&key, Some(PPK_PASSPHRASE)).unwrap().public_key().clone());
+    }
 
-    let mut preferred = Preferred::default();
+    let mut preferred = Preferred { key: Cow::Owned(opts.key_algorithms.clone()), ..Preferred::default() };
     if opts.legacy_only {
         preferred.kex = Cow::Owned(vec![russh::kex::DH_G14_SHA1]);
     }

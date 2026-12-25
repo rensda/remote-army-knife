@@ -574,6 +574,7 @@
     "queued": "In attesa…",
     "done": "{{files}} file trasferiti",
     "done_skipped": "{{files}} file trasferiti, {{skipped}} saltati",
+    "links_out": "I collegamenti a file esterni alla cartella non vengono caricati: {{names}}. Se un file del genere serve sul server, lo carichi separatamente.",
     "cancelled": "Annullato",
     "failed": "Non riuscito: {{error}}",
     "conflict_title": "Esiste già",

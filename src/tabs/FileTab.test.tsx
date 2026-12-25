@@ -219,7 +219,7 @@ test("finished upload into current dir refreshes the list", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Upload files…" }));
   const calls = vi.mocked(api.filesList).mock.calls.length;
   send()({ type: "queued", id: 5, direction: "up", label: "x.bin" });
-  send()({ type: "finished", id: 5, files: 1, skipped: 0 });
+  send()({ type: "finished", id: 5, files: 1, skipped: 0, linksOut: 0, linkNames: [] });
   await waitFor(() => expect(vi.mocked(api.filesList).mock.calls.length).toBe(calls + 1));
   expect(api.filesList).toHaveBeenLastCalledWith("t1", "/home/u");
 });
@@ -246,6 +246,22 @@ test("an upload that left the old and the new file under other names names both"
   const row = screen.getByText("f").closest("li") as HTMLElement;
   const names = within(row).getByText(/\.f\.old\.0123456789abcdef\.rmpart, \.f\.rmpart/);
   expect(names).toHaveTextContent(/^Failed: The new file could not take the place of the old one\..* \.f\.rmpart$/);
+});
+
+// Whoever relied on such a link has to learn which files are missing on the server.
+test("an upload names the links it left out because they lead out of the folder", async () => {
+  const send = captureTransfers();
+  await connected();
+  const linkNames = ["web/.env", "web/a\nb", "web/c", "web/d"];
+  send()({ type: "queued", id: 9, direction: "up", label: "web" });
+  send()({ type: "finished", id: 9, files: 7, skipped: 6, linksOut: 5, linkNames });
+  send()({ type: "queued", id: 10, direction: "up", label: "docs" });
+  send()({ type: "finished", id: 10, files: 1, skipped: 1, linksOut: 0, linkNames: [] });
+  const row = screen.getByText("web").closest("li") as HTMLElement;
+  expect(within(row).getByText("7 file(s) transferred, 6 skipped")).toBeInTheDocument();
+  const note = within(row).getByText(/outside the folder are not uploaded: web\/\.env, web\/a\uFFFDb, web\/c \(\+2\)\./);
+  expect(note).toHaveAttribute("title", "web/.env\nweb/a\uFFFDb\nweb/c\nweb/d");
+  expect(screen.getAllByText(/outside the folder/)).toHaveLength(1);
 });
 
 test("conflict questions go to the prompt store", async () => {
@@ -521,7 +537,7 @@ test("the end of an upload does not stop the opening of another folder", async (
   await userEvent.click(screen.getByRole("button", { name: "Upload files…" }));
   const arrive = openDocsSlowly();
   send()({ type: "queued", id: 5, direction: "up", label: "x.bin" });
-  send()({ type: "finished", id: 5, files: 1, skipped: 0 });
+  send()({ type: "finished", id: 5, files: 1, skipped: 0, linksOut: 0, linkNames: [] });
   await arrive();
 });
 

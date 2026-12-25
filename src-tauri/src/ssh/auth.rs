@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
 use zeroize::Zeroizing;
 
@@ -79,7 +79,7 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
         Auth::Key { private_key, passphrase } => {
             if ctx.offers(MethodKind::PublicKey) {
                 let key = load_key(private_key, passphrase.as_ref(), ctx).await?;
-                let hash = h.best_supported_rsa_hash().await.ok().flatten().flatten();
+                let hash = rsa_hash(h, p.legacy).await;
                 let r = h
                     .authenticate_publickey(ctx.user.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                     .await
@@ -91,7 +91,7 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
             }
         }
         Auth::Agent => {
-            if ctx.offers(MethodKind::PublicKey) && agent_auth(h, ctx).await? {
+            if ctx.offers(MethodKind::PublicKey) && agent_auth(h, ctx, p.legacy).await? {
                 return Ok(());
             }
         }
@@ -102,6 +102,17 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
     }
 
     prompt_rounds(h, ctx).await
+}
+
+/// What an RSA key signs with (other keys ignore it): the best that the server names. `None` is SHA-1.
+/// A server that names nothing usually takes SHA-256; the devices that know only SHA-1 are the ones
+/// that need `legacy`, the session's switch for outdated algorithms.
+async fn rsa_hash(h: &H, legacy: bool) -> Option<HashAlg> {
+    match h.best_supported_rsa_hash().await.ok().flatten() {
+        Some(named) => named,
+        None if legacy => None,
+        None => Some(HashAlg::Sha256),
+    }
 }
 
 /// Decode the private key; ask for the passphrase when it is missing or wrong.
@@ -208,18 +219,18 @@ async fn prompt_rounds(h: &mut H, ctx: &mut Ctx<'_>) -> Result<(), SshError> {
 
 /// Try every identity of the running SSH agent (Windows OpenSSH agent, then Pageant;
 /// `SSH_AUTH_SOCK` elsewhere).
-async fn agent_auth(h: &mut H, ctx: &mut Ctx<'_>) -> Result<bool, SshError> {
+async fn agent_auth(h: &mut H, ctx: &mut Ctx<'_>, legacy: bool) -> Result<bool, SshError> {
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ClientOptions;
         if let Ok(pipe) = ClientOptions::new().open(r"\\.\pipe\openssh-ssh-agent") {
             let mut agent = russh::keys::agent::client::AgentClient::connect(pipe);
-            if try_agent_identities(h, ctx, &mut agent).await? {
+            if try_agent_identities(h, ctx, &mut agent, legacy).await? {
                 return Ok(true);
             }
         }
         if let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_pageant().await {
-            if try_agent_identities(h, ctx, &mut agent).await? {
+            if try_agent_identities(h, ctx, &mut agent, legacy).await? {
                 return Ok(true);
             }
         }
@@ -227,7 +238,7 @@ async fn agent_auth(h: &mut H, ctx: &mut Ctx<'_>) -> Result<bool, SshError> {
     #[cfg(unix)]
     {
         if let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_env().await {
-            if try_agent_identities(h, ctx, &mut agent).await? {
+            if try_agent_identities(h, ctx, &mut agent, legacy).await? {
                 return Ok(true);
             }
         }
@@ -239,12 +250,13 @@ async fn try_agent_identities<S>(
     h: &mut H,
     ctx: &mut Ctx<'_>,
     agent: &mut russh::keys::agent::client::AgentClient<S>,
+    legacy: bool,
 ) -> Result<bool, SshError>
 where
     S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
 {
     let Ok(ids) = agent.request_identities().await else { return Ok(false) };
-    let hash = h.best_supported_rsa_hash().await.ok().flatten().flatten();
+    let hash = rsa_hash(h, legacy).await;
     for id in ids {
         let key = match id {
             russh::keys::agent::AgentIdentity::PublicKey { key, .. } => key,

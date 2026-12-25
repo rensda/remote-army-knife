@@ -14,6 +14,7 @@ use remote_manager_lib::ssh::client::{
 };
 use remote_manager_lib::ssh::manager::SshManager;
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
+use russh::keys::{Algorithm, HashAlg};
 use support::*;
 use zeroize::Zeroizing;
 
@@ -417,6 +418,31 @@ async fn ppk_key_with_passphrase_prompts_for_passphrase() {
     let auth = Auth::Key { private_key: Secret::new(ppk_key()), passphrase: None };
     connect(params(s.port, auth), known_for(&s), ui.clone()).await.unwrap();
     assert_eq!(ui.requests.lock().unwrap()[0].0, "passphrase");
+}
+
+/// SHA-1 only for a server that names nothing better, and only if the session allows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_rsa_key_signs_with_sha1_only_where_outdated_algorithms_are_allowed() {
+    let rsa = |hash| Algorithm::Rsa { hash };
+    let (sha1, sha256, sha512) = (rsa(None), rsa(Some(HashAlg::Sha256)), rsa(Some(HashAlg::Sha512)));
+    let cases = [
+        // The server names no algorithm for RSA keys.
+        (vec![], false, &sha256),
+        (vec![], true, &sha1),
+        // The best it names counts, whatever the session allows.
+        (vec![sha1.clone(), sha256.clone()], true, &sha256),
+        (vec![sha1.clone(), sha256.clone(), sha512.clone()], false, &sha512),
+        (vec![sha1.clone()], false, &sha1),
+    ];
+    for (named, legacy, want) in cases {
+        let what = format!("{named:?}, legacy {legacy}");
+        let key_algorithms = [vec![Algorithm::Ed25519], named].concat();
+        let s = start(ServerOptions { methods: Methods::PublicKey, key_algorithms, ..Default::default() }).await;
+        let auth = Auth::Key { private_key: Secret::new(rsa_key()), passphrase: Some(Secret::new(PPK_PASSPHRASE.into())) };
+        let p = ConnectParams { legacy, ..params(s.port, auth) };
+        connect(p, known_for(&s), TestUi::trusting()).await.expect(&what);
+        assert_eq!(*s.shared.signed_with.lock().unwrap(), std::slice::from_ref(want), "{what}");
+    }
 }
 
 /// A colleague can put any key into a shared session. The panic left the tab connecting for ever.

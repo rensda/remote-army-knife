@@ -1022,6 +1022,12 @@ body.dragging * {
   white-space: nowrap;
 }
 
+/* On a line of its own below the row. */
+.transfer-note {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
+}
+
 .transfer-bar {
   height: 6px;
   border-radius: 3px;
