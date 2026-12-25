@@ -38,7 +38,8 @@ const CI_PLATFORMS = [
 /**
  * Programs that the checks and the release build start. `npm run` looks into node_modules/.bin
  * first, so a command of that name would run in their place. This holds on every platform and
- * before the installation; other names are left to `--installed`.
+ * before the installation. The commands of npm packages that they start (`vite`, `eslint` ...)
+ * are safe in another way: no second package may bring the same one.
  */
 const TOOLS = new Set(
   [
@@ -47,10 +48,12 @@ const TOOLS = new Set(
     "awk basename cat chmod cp cut dirname find grep head ls mkdir mktemp mv rm sed sleep sort tail tee tr uname wc xargs",
   ].flatMap((names) => names.split(" ")),
 );
-const isTool = (command) => {
-  const name = command.toLowerCase().replace(/\.[^.]*$/, ""); // `node.exe` is `node` on Windows
-  return TOOLS.has(name) || /^(cargo|clang)-/.test(name);
-};
+/** A command as the system finds it: `node.exe` is `node` on Windows, and case does not count there. */
+const asFound = (command) => command.toLowerCase().replace(/\.[^.]*$/, "");
+const isTool = (command) => TOOLS.has(asFound(command)) || /^(cargo|clang)-/.test(asFound(command));
+
+/** Commands that these packages, and no others, may bring together. */
+const SHARED_COMMANDS = new Map([["tsc", "node_modules/@typescript/old, node_modules/typescript"]]);
 
 /** The folder name of an entry, which is the name of the package unless it is an alias. */
 function folderOf(path) {
@@ -103,6 +106,25 @@ function neededEntries(packages, project, isCompared) {
   return needed;
 }
 
+/**
+ * Commands that more than one package brings to the project's own node_modules/.bin, the only one
+ * that `npm run` searches. npm links such a command to the package whose path sorts first, so an
+ * update of any package could take the place of `vite` or `eslint`.
+ */
+function commandsBroughtTwice(packages) {
+  const owners = new Map();
+  for (const [path, entry] of Object.entries(packages)) {
+    if (path !== `node_modules/${folderOf(path)}`) continue; // the project itself or inside another package
+    for (const command of new Set(Object.keys(commandsOf(entry, nameOf(path))).map(asFound))) {
+      owners.set(command, [...(owners.get(command) ?? []), path]);
+    }
+  }
+  return [...owners]
+    .map(([command, paths]) => [command, paths.sort().join(", ")])
+    .filter(([command, paths]) => paths.includes(", ") && SHARED_COMMANDS.get(command) !== paths)
+    .map(([command, paths]) => `${paths}: only one package may bring the command ${JSON.stringify(command)}`);
+}
+
 /** Does CI install this entry on one of its platforms? The rules of npm for `os`, `cpu` and `libc`. */
 function isForCi({ os, cpu, libc }) {
   const allows = (list, value) =>
@@ -153,6 +175,7 @@ export function checkLockfile(lock, project) {
       if (!/^[\w.-]+$/.test(command) || isTool(command)) problems.push(`${path}: may not install a command ${JSON.stringify(command)}`);
     }
   }
+  problems.push(...commandsBroughtTwice(lock.packages));
   if (checked === 0) problems.push("no packages found");
   return problems;
 }

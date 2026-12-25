@@ -246,6 +246,49 @@ const tests = {
     });
     assert.deepEqual(paths(checkLockfile(lock, PROJECT)), ["node_modules/git"]);
   },
+  lockfile_rejects_a_command_that_two_packages_bring() {
+    // npm links it to the one whose path sorts first, so a package could replace `vite` or `eslint`
+    const problems = (names, path = "node_modules/b") => {
+      const lock = withPackages((p) => {
+        p["node_modules/a"].dependencies.b = "^1.0.0";
+        p["node_modules/a"].dependencies.vite = "^1.0.0";
+        p["node_modules/vite"] = entry("vite", { bin: { vite: "bin/vite.js" } });
+        p[path] = entry("b", { bin: Object.fromEntries(names.map((name) => [name, "x.js"])) });
+      });
+      return paths(checkLockfile(lock, PROJECT));
+    };
+    assert.deepEqual(problems(["b"]), []);
+    // `Vite` is the same file on Windows and macOS, `vite.cmd` the same command on Windows
+    for (const name of ["vite", "Vite", "vite.cmd"]) {
+      assert.deepEqual(problems([name]), ["node_modules/b, node_modules/vite"], name);
+    }
+    // inside another package it is not in the PATH of `npm run`
+    assert.deepEqual(problems(["vite"], "node_modules/a/node_modules/b"), []);
+  },
+  lockfile_accepts_tsc_from_both_typescript_packages_only() {
+    const withTsc = (change) => {
+      const lock = withPackages((p) => {
+        p["node_modules/@typescript/old"].bin = { tsc: "bin/tsc" };
+        p["node_modules/typescript"] = entry("typescript", { bin: { tsc: "bin/tsc" } });
+        change?.(p);
+      });
+      return paths(checkLockfile(lock, { ...PROJECT, dependencies: { ...PROJECT.dependencies, typescript: "^7", c: "1" } }));
+    };
+    assert.deepEqual(withTsc(), []);
+    const third = "node_modules/@typescript/old, node_modules/c, node_modules/typescript";
+    assert.deepEqual(
+      withTsc((p) => (p["node_modules/c"] = entry("c", { bin: { tsc: "x.js" } }))),
+      [third],
+    );
+    // the exception is for these two packages, not for the command
+    assert.deepEqual(
+      withTsc((p) => {
+        p["node_modules/c"] = entry("c", { bin: { tsc: "x.js" } });
+        delete p["node_modules/@typescript/old"].bin;
+      }),
+      ["node_modules/c, node_modules/typescript"],
+    );
+  },
   installed_packages_match_the_lock_file() {
     assert.deepEqual(installed(good(), goodPackages()), []);
     // npm writes some fields in another form than the package

@@ -52,12 +52,15 @@ The workflows (in `.github/workflows/`):
   (`# v7.0.1`), not a moving `v7`.
 - `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts:
   every package comes from the npm registry under its own name, `package.json` leads to it (not only
-  through an optional peer dependency), and it brings no command with the name of a build tool (`node`,
-  `cargo`, `git` ...). With `--installed` it runs again right after `npm ci` and compares version,
-  dependencies and commands of each installed package with the lock file; packages for another system are
-  compared in the job on that system. Both are started with `node`, because `npm run` would take a `node`
-  that a package installed. Install scripts of packages do not run (`npm ci --ignore-scripts`); no package
-  needs one.
+  through an optional peer dependency), it has no `npm-shrinkwrap.json` of its own (npm would install
+  what that file names, from any address), and it brings no command with the name of a build tool (`node`,
+  `cargo`, `git` ...) or of another package at the top level (npm links only one of the two, so a package
+  could replace `vite`). `tsc`, which both TypeScript versions bring, is the listed exception. With
+  `--installed` it runs again right after `npm ci`, compares version, dependencies and commands of each
+  installed package with the lock file and refuses folders that the lock file does not name; packages for
+  another system are compared in the job on that system. Both are started with `node`, because `npm run`
+  would take a `node` that a package installed. Install scripts of packages do not run (`npm ci
+  --ignore-scripts`); no package needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
