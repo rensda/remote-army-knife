@@ -235,9 +235,9 @@
 - The installed and the portable RAK cannot run at the same time on one PC.
 - A session's own recording folder is stored in the vault, so in a team vault a colleague can
   set it. Network paths (`\\server\share`) are refused, and RAK records to any other folder only
-  after you allowed it on this PC: by setting it in the session editor here, or in a question that
-  RAK asks once for each session and folder (also for one that was there when this PC first saw the
-  vault). Until then, and after a "no", recordings go to the default folder of this PC. The question
+  after you allowed it on this PC, in a question that RAK asks once for each session and folder (also
+  for one you set in the session editor yourself, and for one that was there when this PC first saw
+  the vault). Until then, and after a "no", recordings go to the default folder of this PC. The question
   shows the folder but not who can read it: a drive letter that points to a network share on your PC
   (for example `Z:\Team\logs`) is accepted, and whoever can read that share can then read your
   recordings of that session. The same goes on Windows for a local folder that other accounts of the

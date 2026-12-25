@@ -365,7 +365,8 @@ impl VaultService {
 
     /// The session's own recording folder comes from the vault, where a colleague may have set
     /// it: before a recording goes there, this PC asks once per session and folder. `None`:
-    /// nothing to ask (none of its own, not on this PC, answered, or set in the editor here).
+    /// nothing to ask (none of its own, not on this PC, or answered). One set in the editor here is
+    /// asked about as well: the page sends it.
     /// Unlike a connection target, a folder that was already in the vault when this PC first
     /// saw it is asked about as well: few sessions have one, the question interrupts nothing,
     /// and a folder a colleague set before would otherwise be taken over without a word.
@@ -951,6 +952,7 @@ mod tests {
         let id = f.svc.session_save(ok).unwrap();
         let d = f.svc.session_get(&id).unwrap();
         assert!(d.options.log_enabled);
+        answer(&mut f, &id, true);
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(f.vault_dir.clone()));
     }
 
@@ -984,6 +986,7 @@ mod tests {
         i.options.log_enabled = true;
         i.options.log_dir = Some(f.vault_dir.to_string_lossy().into_owned());
         let id = f.svc.session_save(i).unwrap();
+        answer(&mut f, &id, true);
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(f.vault_dir.clone()));
         // A colleague writes the vault file past `session_save`: the path is not even looked at.
         // `//<existing folder>` is a folder Linux would find.
@@ -1036,6 +1039,7 @@ mod tests {
         let id = f.svc.session_save(i).unwrap();
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), None, "None = the default folder");
         fs::create_dir(&elsewhere).unwrap();
+        answer(&mut f, &id, true);
         assert_eq!(f.svc.session_log_dir(&id).unwrap(), Some(elsewhere));
     }
 
@@ -1070,7 +1074,10 @@ mod tests {
         let mut f = team();
         let (a, b) = folders(&f);
         let tel = f.svc.session_save(recording("tel", Some(&a))).unwrap();
-        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a), "set in the editor here");
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None, "set in the editor here: the page sends that");
+        assert_eq!(folder_question(&f, &tel).unwrap().0, a);
+        answer(&mut f, &tel, true);
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a));
         assert_eq!(folder_question(&f, &tel), None);
 
         kollege(&f).session_save(edited(recording("tel", Some(&b)), &tel)).unwrap();
@@ -1129,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_edit_of_the_folder_itself_allows_it() {
+    fn no_edit_allows_a_folder() {
         let mut f = team();
         let (a, b) = folders(&f);
         let tel = f.svc.session_save(recording("tel", None)).unwrap();
@@ -1145,12 +1152,13 @@ mod tests {
         answer(&mut f, &tel, false);
         f.svc.session_save(edited(recording("tel", Some(&a)), &tel)).unwrap();
         assert!(folder_question(&f, &tel).is_some());
-        // A yes stays with such a change, and a folder set here is allowed.
+        // A yes stays with such a change, but holds for no other folder, also not for one set here.
         answer(&mut f, &tel, true);
         f.svc.session_save(edited(recording("web", Some(&a)), &tel)).unwrap();
         assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a));
         f.svc.session_save(edited(recording("web", Some(&b)), &tel)).unwrap();
-        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b));
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, b);
     }
 
     #[test]
@@ -1176,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_counts_as_set_here_if_the_form_did_not_show_it() {
+    fn a_folder_is_asked_about_whatever_the_form_showed() {
         let mut f = team();
         let (a, b) = folders(&f);
         let tel = f.svc.session_save(recording("tel", None)).unwrap();
@@ -1203,9 +1211,11 @@ mod tests {
         f.svc.session_save(untouched).unwrap();
         assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
         assert_eq!(folder_question(&f, &tel).unwrap().0, a);
-        // Another folder typed into that form is the user's own, also saved over a newer state.
+        // Another folder typed into that form as well, also saved over a newer state.
+        answer(&mut f, &tel, true);
         f.svc.session_save(typed).unwrap();
-        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(b));
+        assert_eq!(f.svc.session_log_dir(&tel).unwrap(), None);
+        assert_eq!(folder_question(&f, &tel).unwrap().0, b);
     }
 
     /// What the input field may drop from a name (a line break) does not make it a folder that
@@ -1262,6 +1272,7 @@ mod tests {
         let mut f = team();
         let (a, b) = folders(&f);
         let own = f.svc.session_save(recording("own", Some(&a))).unwrap();
+        answer(&mut f, &own, true);
         let copy = f.svc.session_duplicate(&own).unwrap();
         assert_eq!(f.svc.session_log_dir(&copy).unwrap(), Some(a));
         let theirs = kollege(&f).session_save(recording("theirs", Some(&b))).unwrap();
@@ -1277,6 +1288,7 @@ mod tests {
         let mut f = unlocked();
         let (a, _) = folders(&f);
         let tel = f.svc.session_save(recording("tel", Some(&a))).unwrap();
+        answer(&mut f, &tel, true);
         reopened(&mut f);
         f.svc.vault_team_upgrade(true).unwrap();
         assert_eq!(f.svc.session_log_dir(&tel).unwrap(), Some(a.clone()));

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Session recording: RAK now also asks once before it records in a folder that you set in the session editor yourself. Before, a folder set there counted as allowed, so a script in RAK's page could have chosen one without a question. Until you agree, recordings go to the default folder. Folders you already use stay allowed.
+
 ## 1.9.6 – 2026-12-25
 
 ### Security

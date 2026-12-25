@@ -19,11 +19,16 @@ pub fn log_dir_question(q: &crate::service::LogDirQuestion) -> String {
             "\nWarning: the name of the folder contains invisible characters.",
         ),
     };
+    // A vault of one person does not say who changed a session.
+    let (by_de, by_en) = match by.as_str() {
+        "?" => Default::default(),
+        by => (format!("\nSitzung zuletzt geändert von: {by}"), format!("\nSession last changed by: {by}")),
+    };
     format!(
-        "Aufzeichnungen der Sitzung „{name}“ in diesem Ordner speichern?\n{dir}{de}\nSitzung zuletzt geändert von: {by}\n\n\
+        "Aufzeichnungen der Sitzung „{name}“ in diesem Ordner speichern?\n{dir}{de}{by_de}\n\n\
          Der Ordner steht im Tresor. Wer ihn lesen kann, liest alles mit, was die Sitzung anzeigt. Bis Sie zustimmen, \
          zeichnet RAK im Standardordner dieses PCs auf.\n\n\
-         Save the recordings of the session \"{name}\" in this folder?\n{dir}{en}\nSession last changed by: {by}\n\n\
+         Save the recordings of the session \"{name}\" in this folder?\n{dir}{en}{by_en}\n\n\
          The folder is set in the vault. Whoever can read it can read everything the session shows. Until you agree, \
          RAK records to the default folder of this PC."
     )
@@ -473,5 +478,8 @@ mod tests {
         assert!(text.lines().all(|l| !l.starts_with(' ') && l != "x"), "{text}");
         let text = log_dir_question(&q("/srv/lo\ngs"));
         assert!(text.contains("unsichtbare Zeichen") && text.contains("invisible characters"), "{text}");
+        // A vault of one person does not say who changed a session.
+        let text = log_dir_question(&crate::service::LogDirQuestion { changed_by: "?".into(), ..q("/srv/logs") });
+        assert!(!text.contains("geändert von") && !text.contains("changed by"), "{text}");
     }
 }
