@@ -2,7 +2,7 @@
 
 > **Never publish a draft release by hand** (on the web page or with `gh release edit`). That skips
 > the attestation, checksum and signature checks. Only `release-publish.yml` or, in an emergency,
-> `npm run release:finish` publishes a draft.
+> `node scripts/release-finish.mjs` publishes a draft.
 
 A release runs in GitHub Actions and needs no computer of the maintainer, only two actions in the
 browser: start it, and approve it. GitHub builds and attests the files, creates a **draft** and then
@@ -52,12 +52,16 @@ The workflows (in `.github/workflows/`):
   (`# v7.0.1`), not a moving `v7`.
 - `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts:
   every package comes from the npm registry under its own name, `package.json` leads to it (not only
-  through an optional peer dependency), and it brings no command with the name of a build tool (`node`,
-  `cargo`, `git` ...). With `--installed` it runs again right after `npm ci` and compares version,
-  dependencies and commands of each installed package with the lock file; packages for another system are
-  compared in the job on that system. Both are started with `node`, because `npm run` would take a `node`
-  that a package installed. Install scripts of packages do not run (`npm ci --ignore-scripts`); no package
-  needs one.
+  through an optional peer dependency), its entry has only known fields (`hasShrinkwrap`, for example,
+  makes npm install what a file inside the package names, from any address, and is refused), and it
+  brings only the commands listed for it in the script. `npm run` looks for commands in
+  `node_modules/.bin` first, so a package with a command `node` or `vite` could take their place. When
+  an update brings a new command, the check fails until somebody adds it to `COMMANDS` there. With
+  `--installed` it runs again right after `npm ci`, compares version, dependencies and commands of each
+  installed package with the lock file and refuses folders that the lock file does not name; packages
+  for another system are compared in the job on that system. Both are started with `node`, because `npm
+  run` would take a `node` that a package installed. Install scripts of packages do not run (`npm ci
+  --ignore-scripts`); no package needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
@@ -205,7 +209,7 @@ token of `release-tag.yml` is not an admin.
 
 **What a `v*` tag does not prove:** that the maintainer set it, or that its commit is on `main`.
 Everybody with write access can create one, also with a stolen token. Such a tag does not lead to the
-key: the environment accepts only runs on `main`, and `release-publish.yml` and `release:finish` refuse
+key: the environment accepts only runs on `main`, and `release-publish.yml` and `release-finish.mjs` refuse
 a tag whose commit is not on `main`. The same check in `release.yml` is no barrier, because GitHub runs
 the `release.yml` of the tagged commit, and that one can be changed. Files built that way have an
 attestation that fits the repository, the workflow and the tag, and only the commit gives them away.
@@ -234,9 +238,9 @@ draft stays editable, which is why the manifest is uploaded before publishing.
   test. It has to stay safe when the GitHub account is not; the scripts refuse it as
   `RAK_SIGNING_KEY`.
 - If the release key is lost or stolen, an update signed with the reserve key brings in a new key
-  pair. Neither GitHub's way nor `release:finish` takes that key: use the
+  pair. Neither GitHub's way nor `release-finish.mjs` takes that key: use the
   [local build](#emergency-local-build) and sign there with
-  `npm run release:sign -- <v> --key <path>/rak-reserve-key.enc`.
+  `cargo run --release --locked -p rak-sign -- sign <v> --key <path>/rak-reserve-key.enc`.
 - Whoever takes over the maintainer's GitHub account can approve a release or remove the protection. An
   access token with the maintainer's rights is enough to approve one through the API, without a password
   or a second factor. The `gh` login on the maintainer's computer can be such a token, so log out
@@ -266,8 +270,11 @@ or Windows), which needs the key file `~/.rak-release/update-key.enc`.
    ```bash
    git fetch origin tag v<v>
    git checkout v<v>
-   npm run release:finish -- <v>
+   node scripts/release-finish.mjs <v>
    ```
+
+   Start it like this and not with `npm run`: that looks for commands in `node_modules/.bin` first, so
+   a package installed earlier could answer in place of `node` and ask for the key password.
 
    The script checks that `origin` is the GitHub repository and that the tag commit is on
    `origin/main`, downloads the 24 draft files into four folders (`dist-release/<v>/`,
@@ -305,10 +312,10 @@ verify where the files were built; say so in the release notes.
    the hashes.
 2. Copy the folders `dist-release/<v>-macos/` and `dist-release/<v>-linux/` to the Windows PC,
    preferably over the local network.
-3. Run `npm.cmd run release:sign -- <v>` (default key `%USERPROFILE%\.rak-release\update-key.enc`). It
-   shows the SHA-256 of the DMG and of the Linux files and signs only if you answer "ja" to both
-   questions because they equal the hashes the Mac and Linux scripts showed. Then it asks for the key
-   password and writes the manifest and its signature to `dist-release/<v>/`. `--windows-only` signs
-   without the Mac and Linux files (emergency only).
+3. Run `cargo run --release --locked -p rak-sign -- sign <v>`, not `npm run`, for the same reason (default
+   key `%USERPROFILE%\.rak-release\update-key.enc`). It shows the SHA-256 of the DMG and of the
+   Linux files and signs only if you answer "ja" to both questions because they equal the hashes the Mac
+   and Linux scripts showed. Then it asks for the key password and writes the manifest and its signature
+   to `dist-release/<v>/`. `--windows-only` signs without the Mac and Linux files (emergency only).
 4. Publish the GitHub release with all files, including the manifest and the signature
    (`gh release create v<v> ...`), then log out with `gh auth logout` (see [Keys](#keys)).

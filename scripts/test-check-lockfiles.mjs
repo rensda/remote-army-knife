@@ -124,7 +124,20 @@ const tests = {
     lock.packages["node_modules/l"] = { resolved: "../l", link: true };
     lock.packages["../l"] = { version: "1.0.0" };
     assert.equal(checkLockfile(lock, PROJECT).length, 2);
-    assert.equal(withA({ resolved: undefined, inBundle: true }).length, 1);
+    assert.equal(withA({ resolved: undefined, inBundle: true }).length, 2);
+  },
+  lockfile_rejects_packages_with_a_lock_file_of_their_own() {
+    // npm installs what that file names, from any address, and no entry here shows it
+    for (const field of ["hasShrinkwrap", "_hasShrinkwrap"]) {
+      assert.deepEqual(withA({ [field]: true }), [`node_modules/a: unknown field "${field}"`]);
+    }
+  },
+  lockfile_rejects_fields_it_does_not_know() {
+    for (const field of ["bundleDependencies", "inBundle", "link", "scripts", "directories", "x"]) {
+      assert.deepEqual(withA({ [field]: { x: "1" } }), [`node_modules/a: unknown field "${field}"`]);
+    }
+    const harmless = { dev: true, license: "MIT", engines: { node: ">=22" }, funding: "https://example.com", deprecated: "old" };
+    assert.deepEqual(withA(harmless), []);
   },
   lockfile_rejects_files_that_replace_it() {
     const dir = mkdtempSync(join(tmpdir(), "rak-lock-"));
@@ -154,8 +167,9 @@ const tests = {
     onlyX();
     // package.json counts, not its copy in the lock file
     onlyX((p) => (p[""].dependencies = X));
-    // npm reads this field in package.json only
-    onlyX((p) => (p["node_modules/a"].devDependencies = X));
+    // npm reads this field in package.json only, and does not write it to an entry
+    const dev = withPackages((p) => ((p["node_modules/x"] = entry("x")), (p["node_modules/a"].devDependencies = X)));
+    assert.deepEqual(paths(checkLockfile(dev, PROJECT)), ["node_modules/a", "node_modules/x"]);
     // two that only name each other
     const pair = (p) => {
       p["node_modules/x"] = entry("x", { dependencies: { y: "^1.0.0" } });
@@ -228,17 +242,35 @@ const tests = {
       assert.deepEqual(problems(platform), [], JSON.stringify(platform));
     }
   },
-  lockfile_rejects_commands_with_the_name_of_a_build_tool() {
-    for (const name of ["node", "npm", "npx", "cargo", "git", "bash", "sh", "Node", "node.exe", "cargo-audit", "rustc", "../x", "a b"]) {
-      assert.equal(withA({ bin: { ok: "a.js", [name]: "b.js" } }).length, 1, name);
+  lockfile_rejects_commands_that_are_not_listed() {
+    // the package `name` with these commands, at the top level or inside another package
+    const problems = (name, commands, path = `node_modules/${name}`) => {
+      const lock = withPackages((p) => {
+        p["node_modules/a"].dependencies[name] = "^1.0.0";
+        p[path] = entry(name, { bin: Object.fromEntries(commands.map((command) => [command, "x.js"])) });
+      });
+      return paths(checkLockfile(lock, PROJECT));
+    };
+    for (const inside of ["", "node_modules/a/"]) {
+      assert.deepEqual(problems("vite", ["vite"], `${inside}node_modules/vite`), []);
+      assert.deepEqual(problems("which", ["node-which"], `${inside}node_modules/which`), []);
+      assert.deepEqual(problems("x", ["x"], `${inside}node_modules/x`), [`${inside}node_modules/x`]);
     }
-    for (const name of ["a", "node-which", "semver", "tsc6"]) assert.deepEqual(withA({ bin: { [name]: "a.js" } }), [], name);
-    // a command without a name of its own has the one of the package
-    const lock = withPackages((p) => {
-      p["node_modules/a"].dependencies.git = "^1.0.0";
-      p["node_modules/git"] = entry("git", { bin: "a.js" });
-    });
-    assert.deepEqual(paths(checkLockfile(lock, PROJECT)), ["node_modules/git"]);
+    // a build tool, a command of another package, and one that is the same file on Windows or macOS
+    for (const command of ["node", "cargo", "as", "seq", "node.exe", "eslint", "Vite", "vite.cmd", "../x", "a b", "__proto__"]) {
+      assert.deepEqual(problems("vite", ["vite", command]), ["node_modules/vite"], command);
+      assert.deepEqual(problems("csstype", [command]), ["node_modules/csstype"], command);
+    }
+    // an alias has the commands of the real package
+    const alias = (command) => withPackages((p) => (p["node_modules/@typescript/old"].bin = { [command]: "x.js" }));
+    assert.deepEqual(checkLockfile(alias("tsc"), PROJECT), []);
+    assert.deepEqual(paths(checkLockfile(alias("old"), PROJECT)), ["node_modules/@typescript/old"]);
+  },
+  lockfile_rejects_commands_in_a_form_npm_does_not_write() {
+    // npm also takes a list and names each command after its file, here `node`
+    for (const bin of [["bin/node"], "bin/a.js", null, [], { ok: ["a.js"] }]) {
+      assert.deepEqual(paths(withA({ bin })), ["node_modules/a"], JSON.stringify(bin));
+    }
   },
   installed_packages_match_the_lock_file() {
     assert.deepEqual(installed(good(), goodPackages()), []);
@@ -253,15 +285,18 @@ const tests = {
     assert.deepEqual(installed(lock, packages), []);
     a.bin = { a: "./bin/a.js" };
     assert.deepEqual(installed(lock, packages), []);
+    lock.packages["node_modules/a"].bin = { "a.js": "bin/a.js" };
+    a.bin = ["./bin/a.js"];
+    assert.deepEqual(installed(lock, packages), []);
   },
   installed_packages_reject_an_invented_dependency() {
     for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
       const lock = withPackages((p) => {
         p["node_modules/a"][field] = { ...p["node_modules/a"][field], x: "^1.0.0" };
-        p["node_modules/x"] = entry("x", { bin: { eslint: "x.js" } });
+        p["node_modules/x"] = entry("x");
       });
       assert.deepEqual(checkLockfile(lock, PROJECT), [], field); // nothing to see before npm ci
-      const x = { name: "x", version: "1.0.0", bin: { eslint: "x.js" } };
+      const x = { name: "x", version: "1.0.0" };
       const problems = installed(lock, { ...goodPackages(), "node_modules/x": x });
       assert.equal(problems.length, 1, field);
       assert.ok(problems[0].startsWith(`node_modules/a: ${field} `), problems[0]);
@@ -298,6 +333,17 @@ const tests = {
       assert.deepEqual(paths(installed(good(), packages)), ["node_modules/a"], JSON.stringify(change));
     }
     assert.throws(() => installed(good(), { ...goodPackages(), "node_modules/a": null }), /ENOENT/); // no package.json
+  },
+  installed_packages_reject_a_folder_that_the_lock_file_does_not_name() {
+    const extra = (...folders) =>
+      paths(installed(good(), { ...goodPackages(), ...Object.fromEntries(folders.map((f) => [f, { name: "x", version: "1.0.0" }])) }));
+    for (const folder of ["node_modules/x", "node_modules/@s/x", "node_modules/a/node_modules/x", "node_modules/a/node_modules/@s/x"]) {
+      assert.deepEqual(extra(folder), [folder]);
+    }
+    // what npm and Vite put there themselves
+    assert.deepEqual(extra("node_modules/.bin", "node_modules/.vite", "node_modules/a/node_modules/.bin"), []);
+    // deeper inside a package it is one of its own files, which the hash covers
+    assert.deepEqual(extra("node_modules/a/test/node_modules/x"), []);
   },
   installed_packages_may_lack_only_optional_ones() {
     const lock = withPackages((p) => {

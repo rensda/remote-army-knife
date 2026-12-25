@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- The translation library i18next is updated to 27.2.16 (GHSA-5xg9-f724-hv46). RAK's texts use none of the affected options, so no way to exploit it in RAK is known.
+
 ## 1.9.5 – 2026-12-24
 
 ### Security

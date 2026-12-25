@@ -6,7 +6,7 @@
 // it is there: `--installed` compares them with node_modules. Run that right after `npm ci
 // --ignore-scripts`, before any `npm run` or `npx`, and both with `node` itself.
 // Usage: node scripts/check-lockfiles.mjs [--installed] <package-lock.json...>
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -14,6 +14,16 @@ const REGISTRY = "https://registry.npmjs.org/";
 const NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+
+// The fields an entry may have. npm knows a few more, which are refused on purpose: those for packages
+// inside another package, and `hasShrinkwrap`, with which npm also installs what the
+// npm-shrinkwrap.json inside the package names, from any address and without a hash.
+const FIELDS = new Set(
+  [
+    "name version resolved integrity license funding engines deprecated workspaces hasInstallScript bin",
+    "dev optional devOptional peer os cpu libc dependencies optionalDependencies peerDependencies peerDependenciesMeta",
+  ].flatMap((fields) => fields.split(" ")),
+);
 
 // Packages installed under another name (`npm:` aliases): folder name -> real package. The name
 // inside a lock file entry proves nothing, so a new alias has to be added here by hand.
@@ -36,21 +46,35 @@ const CI_PLATFORMS = [
 ];
 
 /**
- * Programs that the checks and the release build start. `npm run` looks into node_modules/.bin
- * first, so a command of that name would run in their place. This holds on every platform and
- * before the installation; other names are left to `--installed`.
+ * The commands each package may bring. `npm run` looks into node_modules/.bin first, also for the
+ * programs that the checks and the release build start there (`node`, `cargo`, `sh`, `seq` ...), and
+ * npm links a command that two packages bring to the one whose path sorts first. So an update of
+ * any package could take the place of `node` or `vite`. When a package really needs a new command,
+ * add it here by hand.
  */
-const TOOLS = new Set(
-  [
-    "node npm npx corepack git gh cargo rustc rustdoc rustfmt rustup cc gcc clang cl link ld lld ar ranlib make cmake nasm perl",
-    "python python3 pkg-config xcrun codesign hdiutil lipo dpkg-deb bash sh env cmd powershell pwsh curl tar unzip sha256sum shasum",
-    "awk basename cat chmod cp cut dirname find grep head ls mkdir mktemp mv rm sed sleep sort tail tee tr uname wc xargs",
-  ].flatMap((names) => names.split(" ")),
-);
-const isTool = (command) => {
-  const name = command.toLowerCase().replace(/\.[^.]*$/, ""); // `node.exe` is `node` on Windows
-  return TOOLS.has(name) || /^(cargo|clang)-/.test(name);
-};
+const COMMANDS = new Map([
+  ["@babel/parser", ["parser"]],
+  ["@cyclonedx/cyclonedx-npm", ["cyclonedx-npm"]],
+  ["@typescript/typescript6", ["tsc6"]],
+  ["acorn", ["acorn"]],
+  ["baseline-browser-mapping", ["baseline-browser-mapping"]],
+  ["browserslist", ["browserslist"]],
+  ["eslint", ["eslint"]],
+  ["jsesc", ["jsesc"]],
+  ["json5", ["json5"]],
+  ["lz-string", ["lz-string"]],
+  ["nanoid", ["nanoid"]],
+  ["prettier", ["prettier"]],
+  ["rolldown", ["rolldown"]],
+  ["semver", ["semver"]],
+  ["tldts", ["tldts"]],
+  ["typescript", ["tsc", "tsserver"]],
+  ["update-browserslist-db", ["update-browserslist-db"]],
+  ["vite", ["vite"]],
+  ["vitest", ["vitest"]],
+  ["which", ["node-which"]],
+  ["why-is-node-running", ["why-is-node-running"]],
+]);
 
 /** The folder name of an entry, which is the name of the package unless it is an alias. */
 function folderOf(path) {
@@ -61,9 +85,15 @@ const nameOf = (path) => ALIASES.get(folderOf(path)) ?? folderOf(path);
 
 /** The commands of an entry or a package.json: name -> file, as npm writes it to the lock file. */
 function commandsOf({ bin }, name) {
-  const commands = typeof bin === "string" ? { [name.split("/").pop()]: bin } : (bin ?? {});
+  let commands = bin ?? {};
+  if (typeof bin === "string") commands = { [name.split("/").pop()]: bin };
+  if (Array.isArray(bin)) commands = Object.fromEntries(bin.map((file) => [posix.basename(String(file)), file]));
   return Object.fromEntries(Object.entries(commands).map(([command, file]) => [command, posix.normalize(String(file))]));
 }
+
+/** npm writes the commands of an entry as name -> file, whatever form the package has. */
+const isWrittenByNpm = (bin) =>
+  typeof bin === "object" && bin !== null && !Array.isArray(bin) && Object.values(bin).every((file) => typeof file === "string");
 
 /** The fields npm installs other packages for. */
 const DEPENDENCIES = ["dependencies", "optionalDependencies", "peerDependencies"];
@@ -144,14 +174,38 @@ export function checkLockfile(lock, project) {
     if (typeof entry.integrity !== "string" || !SHA512.test(entry.integrity)) {
       problems.push(`${path}: no sha512 integrity`);
     }
+    for (const field of Object.keys(entry)) if (!FIELDS.has(field)) problems.push(`${path}: unknown field ${JSON.stringify(field)}`);
     if (!needed.has(path))
       problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
-    for (const command of Object.keys(commandsOf(entry, name))) {
-      if (!/^[\w.-]+$/.test(command) || isTool(command)) problems.push(`${path}: may not install a command ${JSON.stringify(command)}`);
+    if (entry.bin !== undefined && !isWrittenByNpm(entry.bin)) {
+      problems.push(`${path}: commands not as npm writes them: ${JSON.stringify(entry.bin)}`);
+      continue;
+    }
+    for (const command of Object.keys(entry.bin ?? {})) {
+      if (!COMMANDS.get(name)?.includes(command))
+        problems.push(`${path}: may not bring the command ${JSON.stringify(command)}, see COMMANDS`);
     }
   }
   if (checked === 0) problems.push("no packages found");
   return problems;
+}
+
+/** The package folders in `dir`/node_modules and in those of its packages, as in a lock file. */
+function installedFolders(dir, from = "") {
+  const inside = (path) => {
+    const at = join(dir, path);
+    if (!existsSync(at)) return [];
+    // `.bin`, `.package-lock.json`, `.vite`: no package can have such a name
+    return readdirSync(at, { withFileTypes: true }).filter((item) => !item.name.startsWith(".") && !item.isFile());
+  };
+  const found = [];
+  for (const { name } of inside(`${from}node_modules`)) {
+    const path = `${from}node_modules/${name}`;
+    for (const folder of name.startsWith("@") ? inside(path).map((item) => `${path}/${item.name}`) : [path]) {
+      found.push(folder, ...installedFolders(dir, `${folder}/`));
+    }
+  }
+  return found;
 }
 
 /**
@@ -185,6 +239,9 @@ export function checkInstalled(lock, project, dir) {
     // peerDependenciesMeta says which peers are optional; npm installs the others
     for (const field of [...DEPENDENCIES, "peerDependenciesMeta"]) same(path, field, entry[field], pkg[field]);
     same(path, "bin", commandsOf(entry, name), commandsOf(pkg, name));
+  }
+  for (const path of installedFolders(dir)) {
+    if (!Object.hasOwn(lock.packages, path)) problems.push(`${path}: installed, but not in the lock file`);
   }
   const needed = neededEntries(lock.packages, project, (path) => compared.has(path));
   for (const path of compared) if (!needed.has(path)) problems.push(`${path}: not needed by package.json or by an installed package`);
