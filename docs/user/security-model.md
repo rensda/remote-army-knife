@@ -94,8 +94,9 @@
   with the stored password, and only if it is a single question whose answer is hidden. You are asked
   everything else. If the server asks more than 32 questions at once, RAK ends the login with a message
   instead of asking you.
-- An RSA key signs the SSH login with the best algorithm that the server names, SHA-512 or SHA-256. If
-  the server names none, RAK uses SHA-256, or SHA-1 if the session allows outdated algorithms.
+- An RSA key signs the SSH login with the best algorithm that the server names: SHA-512, then SHA-256,
+  and the outdated SHA-1 only if the server names nothing better for RSA keys. If the server names no
+  algorithm for them, RAK uses SHA-256, or SHA-1 if the session allows outdated algorithms.
 - SSH works in one direction only: RAK opens channels on the server (also the tunnel for VNC), never
   the other way round. It does not use remote port, agent or X11 forwarding and refuses a server
   that tries to open a channel.
@@ -103,10 +104,13 @@
   that can come up while you type have the focus on the safe answer, so an Enter meant for
   something else confirms nothing.
 - Uploading a folder sends only what lies in it. RAK leaves out links that lead to a file outside the
-  folder, also over further links, and names them in the list of transfers; otherwise a folder that
-  somebody prepared could send along your private SSH key. RAK checks this again right before it sends a
-  file. Links to files in the same folder are uploaded as files, links to folders never. A link that you
-  choose by itself is uploaded: you named it.
+  folder, also over further links. The list of transfers names the first ones and counts the rest.
+  Otherwise a folder that somebody prepared could send along your private SSH key. RAK checks this again
+  right before it sends a file. Links to files in the same folder are uploaded as files, links to folders
+  never. RAK also leaves out a link if it cannot find out where it leads, for example on some virtual
+  drives. A link that you choose yourself is uploaded. This also goes for a selection: if you open a
+  folder, select everything in it and upload that, RAK follows the links among the selected files. If
+  you did not fill a folder yourself, upload the folder and not its content.
 - An upload goes to a new hidden file next to the target (its name ends in `.rmpart`) and gets the real
   name only when it is complete. RAK never writes into a file, or through a link, that somebody else put
   there meanwhile. Over SCP a gap remains on some servers when the file gets its real name, see "Known

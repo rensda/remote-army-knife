@@ -45,7 +45,8 @@ export default function TransferList({ tabId }: { tabId: string }) {
   const linksOut = (r: TransferRow): string => {
     const names = (r.linkNames ?? []).slice(0, LINKS_SHOWN);
     const more = (r.linksOut ?? 0) - names.length;
-    return t("files.links_out", { names: names.map(visibleText).join(", ") + (more > 0 ? ` (+${more})` : "") });
+    // The mark keeps the count behind a name in Hebrew or Arabic.
+    return t("files.links_out", { names: names.map(visibleText).join(", ") + (more > 0 ? `\u200E (+${more})` : "") });
   };
 
   return (

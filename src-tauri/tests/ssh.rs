@@ -420,16 +420,17 @@ async fn ppk_key_with_passphrase_prompts_for_passphrase() {
     assert_eq!(ui.requests.lock().unwrap()[0].0, "passphrase");
 }
 
-/// SHA-1 only for a server that names nothing better, and only if the session allows it.
+/// The best the server names counts, even if that is SHA-1. For a server that names nothing the session
+/// has to allow SHA-1.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_rsa_key_signs_with_sha1_only_where_outdated_algorithms_are_allowed() {
+async fn an_rsa_key_signs_with_the_best_the_server_names_or_else_sha256() {
     let rsa = |hash| Algorithm::Rsa { hash };
     let (sha1, sha256, sha512) = (rsa(None), rsa(Some(HashAlg::Sha256)), rsa(Some(HashAlg::Sha512)));
     let cases = [
         // The server names no algorithm for RSA keys.
         (vec![], false, &sha256),
         (vec![], true, &sha1),
-        // The best it names counts, whatever the session allows.
+        // It names some.
         (vec![sha1.clone(), sha256.clone()], true, &sha256),
         (vec![sha1.clone(), sha256.clone(), sha512.clone()], false, &sha512),
         (vec![sha1.clone()], false, &sha1),

@@ -5,6 +5,7 @@
 //! - server-supplied names pass `sanitize_local_name` before touching the local disk;
 //! - recursion never follows directory symlinks (remote) or symlinks/junctions (local);
 //! - an uploaded folder sends no file from outside it: links that lead out are left out and named;
+//!   what the user chose is no way out either if something else takes its place meanwhile;
 //! - downloads go to `<name>.rmpart` and are renamed only when complete;
 //! - a failed or cancelled upload removes the partial remote file it created.
 
@@ -400,16 +401,41 @@ fn remote_part_name(mode: FsMode, name: &str, i: u32) -> String {
     }
 }
 
-/// Whether a link on the way from the chosen `root` down to `p` leads to a place outside `root`. If
-/// that cannot be found out, it does. `root` itself may be a link, for the user chose it.
-fn leads_out(root: &Path, p: &Path) -> bool {
-    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    if !p.ancestors().take_while(|a| *a != root).any(is_link) {
-        return false;
+/// A file or folder the user chose for an upload.
+struct Chosen {
+    path: PathBuf,
+    /// Where that was when RAK read it; `None`: the drive does not say.
+    real: Option<PathBuf>,
+    /// It was a link itself. The user named it, so it may lead anywhere.
+    link: bool,
+}
+
+impl Chosen {
+    fn new(path: PathBuf) -> Chosen {
+        let (real, link) = (path.canonicalize().ok(), is_link(&path));
+        Chosen { path, real, link }
     }
-    match (root.canonicalize(), p.canonicalize()) {
-        (Ok(root), Ok(p)) => !p.starts_with(root),
-        _ => true,
+
+    /// Whether `p`, which is what was chosen or lies in it, is by now or always was a way out of it:
+    /// over a link in there, or because something else has taken the place of what was chosen. If that
+    /// cannot be found out, it is one.
+    fn leads_out(&self, p: &Path) -> bool {
+        if p == self.path && self.link {
+            return false;
+        }
+        if self.path.canonicalize().ok() != self.real {
+            return true;
+        }
+        let inside = |p: PathBuf| self.real.as_ref().is_some_and(|real| p.starts_with(real));
+        p.ancestors().take_while(|a| *a != self.path).any(is_link) && !p.canonicalize().is_ok_and(inside)
+    }
+}
+
+/// What cannot be looked at may be a link; what is not there is none.
+fn is_link(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => m.file_type().is_symlink(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -420,10 +446,10 @@ struct LeftOut {
     links: LinksOut,
 }
 
-/// Walk the local source `root` (blocking), of which `p` is a part. Symlinks to files count as files,
-/// unless they lead out of `root`; symlinks and junctions to directories are skipped (`std` reports
+/// Walk what the user chose (blocking); `p` is that or lies in it. Symlinks to files count as files,
+/// unless they lead out of it; symlinks and junctions to directories are skipped (`std` reports
 /// both as symlinks).
-fn scan_local(root: &Path, p: &Path, cancel: &Cancel, left: &mut LeftOut, depth: usize) -> R<Option<Node<PathBuf>>> {
+fn scan_local(chosen: &Chosen, p: &Path, cancel: &Cancel, left: &mut LeftOut, depth: usize) -> R<Option<Node<PathBuf>>> {
     if cancel.is_set() {
         return Err(Stop::Cancelled);
     }
@@ -435,8 +461,8 @@ fn scan_local(root: &Path, p: &Path, cancel: &Cancel, left: &mut LeftOut, depth:
     };
     if md.file_type().is_symlink() {
         let file = std::fs::metadata(p).ok().filter(|t| t.is_file());
-        if file.is_some() && leads_out(root, p) {
-            left.links.add(root, p);
+        if file.is_some() && chosen.leads_out(p) {
+            left.links.add(&chosen.path, p);
         } else if let Some(t) = file {
             return Ok(Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t), access: None }));
         }
@@ -458,7 +484,7 @@ fn scan_local(root: &Path, p: &Path, cancel: &Cancel, left: &mut LeftOut, depth:
     entries.sort();
     let mut children = Vec::new();
     for e in entries {
-        if let Some(n) = scan_local(root, &e, cancel, left, depth + 1)? {
+        if let Some(n) = scan_local(chosen, &e, cancel, left, depth + 1)? {
             children.push(n);
         }
     }
@@ -729,8 +755,9 @@ impl<'a> Run<'a> {
             let mut left = LeftOut::default();
             let mut nodes = Vec::new();
             for s in sources {
-                if let Some(n) = scan_local(&s, &s, &cancel, &mut left, 0)? {
-                    nodes.push((s, n));
+                let chosen = Chosen::new(s);
+                if let Some(n) = scan_local(&chosen, &chosen.path, &cancel, &mut left, 0)? {
+                    nodes.push((Arc::new(chosen), n));
                 }
             }
             Ok::<_, Stop>((nodes, left))
@@ -741,8 +768,8 @@ impl<'a> Run<'a> {
         self.skipped += left.skipped;
         self.links = left.links;
         self.total = nodes.iter().map(|(_, n)| n.size()).sum();
-        for (root, n) in &nodes {
-            self.up_node(root, n, &remote_dir).await?;
+        for (chosen, n) in &nodes {
+            self.up_node(chosen, n, &remote_dir).await?;
         }
         Ok(())
     }
@@ -759,8 +786,8 @@ impl<'a> Run<'a> {
         Err(io_stop("files.exists", name))
     }
 
-    /// `n` is, or lies in, the chosen file or folder `root`.
-    fn up_node<'b>(&'b mut self, root: &'b Path, n: &'b Node<PathBuf>, dir: &'b str) -> BoxFut<'b, R<()>> {
+    /// `n` is what the user chose, or lies in it.
+    fn up_node<'b>(&'b mut self, chosen: &'b Arc<Chosen>, n: &'b Node<PathBuf>, dir: &'b str) -> BoxFut<'b, R<()>> {
         Box::pin(async move {
             self.check()?;
             match n {
@@ -785,7 +812,7 @@ impl<'a> Run<'a> {
                         self.fs.mkdir(&target).await.map_err(remote_err(name))?;
                     }
                     for c in children {
-                        self.up_node(root, c, &target).await?;
+                        self.up_node(chosen, c, &target).await?;
                     }
                     Ok(())
                 }
@@ -806,13 +833,13 @@ impl<'a> Run<'a> {
                             _ => target = path::join(dir, &self.free_remote(dir, name).await?),
                         },
                     }
-                    match self.open_local(root, src).await? {
+                    match self.open_local(chosen, src).await? {
                         Some(f) => {
                             self.upload_file(f, &target, *size, *mtime, replaces).await?;
                             self.files += 1;
                         }
                         None => {
-                            self.links.add(root, src);
+                            self.links.add(&chosen.path, src);
                             self.skip_node(n);
                         }
                     }
@@ -822,11 +849,14 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Open the file `src` of the chosen `root`. `None`: since the walk, which may be long ago,
-    /// somebody has put a link there, or in place of a folder on the way, that leads out of `root`.
-    async fn open_local(&self, root: &Path, src: &Path) -> R<Option<tokio::fs::File>> {
-        let (root, src) = (root.to_path_buf(), src.to_path_buf());
-        let open = move || if leads_out(&root, &src) { Ok(None) } else { std::fs::File::open(&src).map(Some) };
+    /// Open the file `src` to send it. `None`: since the walk, which may be long ago, somebody has put
+    /// something in its place, or in place of a folder on the way, that leads out of what was chosen.
+    async fn open_local(&self, chosen: &Arc<Chosen>, src: &Path) -> R<Option<tokio::fs::File>> {
+        let (chosen, src) = (chosen.clone(), src.to_path_buf());
+        let open = move || {
+            // What is gone is no way out: it fails like any file that cannot be read.
+            std::fs::File::open(&src).map(|f| (!chosen.leads_out(&src)).then_some(f))
+        };
         match tokio::task::spawn_blocking(open).await {
             Ok(Ok(f)) => Ok(f.map(tokio::fs::File::from_std)),
             _ => Err(io_stop(LOCAL, &self.file)),
@@ -1369,6 +1399,78 @@ mod tests {
         assert_eq!(finished(end), (2, 2));
         assert_eq!(remote_names(&fs, "/home/u/proj"), ["a", "sub", "z"]);
         assert!(remote_names(&fs, "/home/u/proj/sub").is_empty());
+    }
+
+    /// The same for what the user chose, and for a folder above it.
+    #[tokio::test]
+    async fn a_link_put_in_place_of_what_was_chosen_during_the_upload_is_left_out() {
+        for (moved, left) in [("share/proj", "proj/id_rsa"), ("share", "proj/id_rsa"), ("share/note", "note")] {
+            let fs = MemFs::new();
+            let local = tempfile::tempdir().unwrap();
+            let at = |p: &str| local.path().join(p);
+            let files = ["first", "home/id_rsa", "home/proj/id_rsa", "home/note", "share/proj/id_rsa", "share/note"];
+            for file in files {
+                std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
+                std::fs::write(at(file), file.split('/').next().unwrap()).unwrap();
+            }
+            if !link(&at("probe"), "first") {
+                return;
+            }
+            fs.v().put("/home/u/first", b"old", 0o644);
+            let (from, aside) = (at(moved), at("aside"));
+            // "share" itself becomes a link to "home", what lies in it one to its namesake there.
+            let to = if moved == "share" { at("home") } else { at("home").join(at(moved).file_name().unwrap()) };
+            let swap = move || {
+                std::fs::rename(&from, &aside).unwrap();
+                assert!(link(&from, &to));
+            };
+            let ui = Arc::new(TestUi::default());
+            let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+            let sources = ["first", "share/proj", "share/note"].map(at).to_vec();
+            let end = ui.wait_end(q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })).await;
+            let (count, names) = links_out(&end);
+            assert!(names.contains(&left.to_string()), "{moved}: {names:?}");
+            assert_eq!(finished(end), (3 - count, count), "{moved}");
+            for sent in ["proj/id_rsa", "note"] {
+                let content = fs.v().read(&format!("/home/u/{sent}")).ok();
+                let want = (!names.contains(&sent.to_string())).then(|| b"share".to_vec());
+                assert_eq!(content, want, "{moved}: {sent}");
+            }
+        }
+    }
+
+    /// Editors save by putting a new file in place of the old one. A chosen link may lead elsewhere by then.
+    #[tokio::test]
+    async fn a_file_saved_anew_and_a_chosen_link_turned_during_the_upload_are_sent() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        std::fs::create_dir(at("proj")).unwrap();
+        for file in ["first", "proj/a", "note", "monday.log", "tuesday.log"] {
+            std::fs::write(at(file), "old").unwrap();
+        }
+        if !link(&at("latest.log"), "monday.log") {
+            return;
+        }
+        fs.v().put("/home/u/first", b"old", 0o644);
+        let (dir, turned) = (local.path().to_path_buf(), at("latest.log"));
+        let swap = move || {
+            for file in ["proj/a", "note", "tuesday.log"] {
+                std::fs::write(dir.join("new"), "new").unwrap();
+                std::fs::rename(dir.join("new"), dir.join(file)).unwrap();
+            }
+            std::fs::remove_file(&turned).unwrap();
+            assert!(link(&turned, "tuesday.log"));
+        };
+        let ui = Arc::new(TestUi::default());
+        let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+        let sources = ["first", "proj", "note", "latest.log"].map(at).to_vec();
+        let end = ui.wait_end(q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })).await;
+        assert_eq!(links_out(&end), (0, vec![]));
+        assert_eq!(finished(end), (4, 0));
+        for sent in ["proj/a", "note", "latest.log"] {
+            assert_eq!(fs.v().read(&format!("/home/u/{sent}")).unwrap(), b"new", "{sent}");
+        }
     }
 
     #[tokio::test]

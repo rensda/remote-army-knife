@@ -104,9 +104,9 @@ async fn run(h: &mut H, p: &ConnectParams, ctx: &mut Ctx<'_>) -> Result<(), SshE
     prompt_rounds(h, ctx).await
 }
 
-/// What an RSA key signs with (other keys ignore it): the best that the server names. `None` is SHA-1.
-/// A server that names nothing usually takes SHA-256; the devices that know only SHA-1 are the ones
-/// that need `legacy`, the session's switch for outdated algorithms.
+/// What an RSA key signs with (other keys ignore it): the best that the server names, even if that is
+/// SHA-1 (`None`). A server that names nothing usually takes SHA-256. One that knows only SHA-1, such as
+/// an old switch or OpenSSH before 7.2, needs `legacy`, the session's switch for outdated algorithms.
 async fn rsa_hash(h: &H, legacy: bool) -> Option<HashAlg> {
     match h.best_supported_rsa_hash().await.ok().flatten() {
         Some(named) => named,

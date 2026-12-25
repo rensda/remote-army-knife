@@ -259,7 +259,7 @@ test("an upload names the links it left out because they lead out of the folder"
   send()({ type: "finished", id: 10, files: 1, skipped: 1, linksOut: 0, linkNames: [] });
   const row = screen.getByText("web").closest("li") as HTMLElement;
   expect(within(row).getByText("7 file(s) transferred, 6 skipped")).toBeInTheDocument();
-  const note = within(row).getByText(/outside the folder are not uploaded: web\/\.env, web\/a\uFFFDb, web\/c \(\+2\)\./);
+  const note = within(row).getByText(/outside the folder are not uploaded: web\/\.env, web\/a\uFFFDb, web\/c\u200E \(\+2\)\./);
   expect(note).toHaveAttribute("title", "web/.env\nweb/a\uFFFDb\nweb/c\nweb/d");
   expect(screen.getAllByText(/outside the folder/)).toHaveLength(1);
 });
