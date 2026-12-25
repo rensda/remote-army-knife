@@ -574,6 +574,7 @@
     "queued": "En espera…",
     "done": "{{files}} archivo(s) transferido(s)",
     "done_skipped": "{{files}} archivo(s) transferido(s), {{skipped}} omitido(s)",
+    "links_out": "Los enlaces a archivos que están fuera de la carpeta no se suben: {{names}}. Si necesita uno de esos archivos en el servidor, súbalo por separado.",
     "cancelled": "Cancelada",
     "failed": "Error: {{error}}",
     "conflict_title": "Ya existe",

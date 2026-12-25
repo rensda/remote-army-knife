@@ -10,7 +10,7 @@ test("queued → progress → finished updates one row", () => {
   expect(rows()[0]).toMatchObject({ id: 1, state: "queued", label: "a.txt", direction: "up" });
   s.apply("t1", { type: "progress", id: 1, doneBytes: 5, totalBytes: 10, file: "a.txt" });
   expect(rows()[0]).toMatchObject({ state: "running", doneBytes: 5, totalBytes: 10 });
-  s.apply("t1", { type: "finished", id: 1, files: 1, skipped: 0 });
+  s.apply("t1", { type: "finished", id: 1, files: 1, skipped: 0, linksOut: 0, linkNames: [] });
   expect(rows()).toHaveLength(1);
   expect(rows()[0]).toMatchObject({ state: "done", files: 1, skipped: 0 });
 });
@@ -27,7 +27,7 @@ test("clearFinished keeps running rows", () => {
   s.apply("t1", { type: "queued", id: 1, direction: "up", label: "a" });
   s.apply("t1", { type: "queued", id: 2, direction: "up", label: "b" });
   s.apply("t1", { type: "queued", id: 3, direction: "up", label: "c" });
-  s.apply("t1", { type: "finished", id: 1, files: 1, skipped: 0 });
+  s.apply("t1", { type: "finished", id: 1, files: 1, skipped: 0, linksOut: 0, linkNames: [] });
   s.apply("t1", { type: "cancelled", id: 2 });
   s.clearFinished("t1");
   expect(rows().map((r) => r.id)).toEqual([3]);

@@ -10,6 +10,9 @@ const NONE: TransferRow[] = [];
 /** The text of this error has the names in it: beside it there may be no room for them. */
 const NAMES_FILES = "files.both_kept";
 
+/** So many of the links an upload left out are named in its row; the tooltip has more. */
+const LINKS_SHOWN = 3;
+
 function percent(r: TransferRow): number {
   if (r.state === "done") return 100;
   return r.totalBytes > 0 ? Math.floor((r.doneBytes * 100) / r.totalBytes) : 0;
@@ -39,6 +42,13 @@ export default function TransferList({ tabId }: { tabId: string }) {
     }
   };
 
+  const linksOut = (r: TransferRow): string => {
+    const names = (r.linkNames ?? []).slice(0, LINKS_SHOWN);
+    const more = (r.linksOut ?? 0) - names.length;
+    // The mark keeps the count behind a name in Hebrew or Arabic.
+    return t("files.links_out", { names: names.map(visibleText).join(", ") + (more > 0 ? `\u200E (+${more})` : "") });
+  };
+
   return (
     <section className="transfers" aria-label={t("files.transfers")}>
       <header>
@@ -64,6 +74,11 @@ export default function TransferList({ tabId }: { tabId: string }) {
               <span className="transfer-status">{status(r)}</span>
               {r.state === "failed" && r.file && r.code !== NAMES_FILES && (
                 <span className="transfer-file muted">{visibleText(r.file)}</span>
+              )}
+              {!!r.linksOut && (
+                <span className="transfer-note muted" title={r.linkNames?.map(visibleText).join("\n")}>
+                  {linksOut(r)}
+                </span>
               )}
               {!isFinished(r) && (
                 <button

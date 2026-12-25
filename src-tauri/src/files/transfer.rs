@@ -4,6 +4,8 @@
 //! Safety rules (spec / plan 3):
 //! - server-supplied names pass `sanitize_local_name` before touching the local disk;
 //! - recursion never follows directory symlinks (remote) or symlinks/junctions (local);
+//! - an uploaded folder sends no file from outside it: links that lead out are left out and named;
+//!   what the user chose is no way out either if something else takes its place from then on;
 //! - downloads go to `<name>.rmpart` and are renamed only when complete;
 //! - a failed or cancelled upload removes the partial remote file it created.
 
@@ -19,6 +21,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
+use tokio::task::JoinHandle;
 
 use super::fs::{Access, Entry, EntryKind, FsError, FsMode, RemoteFs, TreeRoom, Writer, MAX_DEPTH};
 use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name, PART_SUFFIX};
@@ -26,6 +29,8 @@ use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name, 
 const BUF: usize = 256 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const MAX_KEEP_BOTH: u32 = 10_000;
+/// How many links that lead out of an uploaded folder are named; more are only counted.
+const MAX_LINK_NAMES: usize = 20;
 
 pub enum Job {
     Upload { sources: Vec<PathBuf>, remote_dir: String },
@@ -67,6 +72,9 @@ pub enum TransferEvent {
         id: u64,
         files: u32,
         skipped: u32,
+        /// How many of the skipped are links that lead out of the uploaded folder, and the first of them.
+        links_out: u32,
+        link_names: Vec<String>,
     },
     Failed {
         id: u64,
@@ -128,8 +136,15 @@ pub struct TransferQueue {
     inner: Arc<Inner>,
 }
 
+/// A [`Job`] that waits for its turn, perhaps for hours. What an upload sends is noted right away: later
+/// somebody else may have put a link in its place.
+enum Waiting {
+    Upload { chosen: JoinHandle<Vec<Arc<Chosen>>>, remote_dir: String },
+    Download { sources: Vec<String>, local_dir: PathBuf },
+}
+
 struct Inner {
-    tx: mpsc::UnboundedSender<(u64, Job)>,
+    tx: mpsc::UnboundedSender<(u64, Waiting)>,
     next: AtomicU64,
     cancels: Cancels,
     ui: Arc<dyn TransferUi>,
@@ -158,9 +173,11 @@ impl TransferQueue {
         TransferQueue { inner: Arc::new(Inner { tx, next: AtomicU64::new(0), cancels, ui, shut }) }
     }
 
+    /// Needs a Tokio runtime too.
     pub fn enqueue(&self, job: Job) -> u64 {
         let id = self.inner.next.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.inner.cancels).insert(id, Arc::default());
+        let cancel: Arc<Cancel> = Arc::default();
+        lock(&self.inner.cancels).insert(id, cancel.clone());
         let (direction, names) = match &job {
             Job::Upload { sources, .. } => {
                 ("up", sources.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect())
@@ -168,6 +185,13 @@ impl TransferQueue {
             Job::Download { sources, .. } => ("down", sources.iter().map(|s| path::file_name(s).to_string()).collect()),
         };
         self.inner.ui.event(TransferEvent::Queued { id, direction, label: label(names) });
+        let job = match job {
+            Job::Upload { sources, remote_dir } => {
+                let look = move || sources.into_iter().take_while(|_| !cancel.is_set()).map(|p| Arc::new(Chosen::new(p))).collect();
+                Waiting::Upload { chosen: tokio::task::spawn_blocking(look), remote_dir }
+            }
+            Job::Download { sources, local_dir } => Waiting::Download { sources, local_dir },
+        };
         let _ = self.inner.tx.send((id, job));
         id
     }
@@ -190,7 +214,7 @@ impl TransferQueue {
 async fn worker(
     fs: Arc<dyn RemoteFs>,
     ui: Arc<dyn TransferUi>,
-    mut rx: mpsc::UnboundedReceiver<(u64, Job)>,
+    mut rx: mpsc::UnboundedReceiver<(u64, Waiting)>,
     mut shut: watch::Receiver<bool>,
     cancels: Cancels,
 ) {
@@ -215,6 +239,7 @@ async fn worker(
                 total: 0,
                 files: 0,
                 skipped: 0,
+                links: LinksOut::default(),
                 last: None,
                 room: TreeRoom::default(),
                 sticky_dir: None,
@@ -222,13 +247,21 @@ async fn worker(
                 file: String::new(),
             };
             let r = match job {
-                Job::Download { sources, local_dir } => run.download(sources, local_dir).await,
-                Job::Upload { sources, remote_dir } => run.upload(sources, remote_dir).await,
+                Waiting::Download { sources, local_dir } => run.download(sources, local_dir).await,
+                Waiting::Upload { chosen, remote_dir } => tokio::select! {
+                    biased;
+                    _ = cancel.wait() => Err(Stop::Cancelled),
+                    chosen = chosen => match chosen {
+                        Ok(chosen) => run.upload(chosen, remote_dir).await,
+                        Err(_) => Err(io_stop(LOCAL, "")),
+                    },
+                },
             };
             match r {
                 Ok(()) => {
                     run.progress(true);
-                    TransferEvent::Finished { id, files: run.files, skipped: run.skipped }
+                    let LinksOut { count: links_out, names: link_names } = run.links;
+                    TransferEvent::Finished { id, files: run.files, skipped: run.skipped, links_out, link_names }
                 }
                 Err(Stop::Cancelled) => TransferEvent::Cancelled { id },
                 Err(Stop::Failed { code, file }) => TransferEvent::Failed { id, code: code.to_string(), file },
@@ -269,6 +302,24 @@ impl<S> Node<S> {
     }
 }
 
+/// Links in an uploaded folder to files outside it.
+#[derive(Default)]
+struct LinksOut {
+    count: u32,
+    names: Vec<String>,
+}
+
+impl LinksOut {
+    /// `p` lies in the folder `root`; it is named from there on, with the name of `root`.
+    fn add(&mut self, root: &Path, p: &Path) {
+        self.count += 1;
+        if self.names.len() < MAX_LINK_NAMES {
+            let shown = root.parent().and_then(|above| p.strip_prefix(above).ok()).unwrap_or(p);
+            self.names.push(shown.to_string_lossy().into_owned());
+        }
+    }
+}
+
 struct Run<'a> {
     fs: &'a dyn RemoteFs,
     ui: &'a dyn TransferUi,
@@ -277,7 +328,9 @@ struct Run<'a> {
     done: u64,
     total: u64,
     files: u32,
+    /// Everything left out, also `links`.
     skipped: u32,
+    links: LinksOut,
     last: Option<Instant>,
     /// For the trees of a download, which are read completely before the first file.
     room: TreeRoom,
@@ -372,43 +425,103 @@ fn remote_part_name(mode: FsMode, name: &str, i: u32) -> String {
     }
 }
 
-/// Walk local sources (blocking). Symlinks to files count as files; symlinks and
-/// junctions to directories are skipped (`std` reports both as symlinks).
-fn scan_local(p: &Path, cancel: &Cancel, skipped: &mut u32, depth: usize) -> R<Option<Node<PathBuf>>> {
+/// A file or folder the user chose for an upload.
+struct Chosen {
+    path: PathBuf,
+    /// Where that was at the time; `None`: the drive does not say.
+    real: Option<PathBuf>,
+    /// It was a link itself. The user named it, so the file it leads to may lie anywhere.
+    link: bool,
+}
+
+impl Chosen {
+    fn new(path: PathBuf) -> Chosen {
+        let real = path.canonicalize().ok();
+        let link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+        Chosen { path, real, link }
+    }
+
+    /// Whether the path leads somewhere else by now: over a link in place of what was chosen, or of a
+    /// folder above it.
+    fn moved(&self) -> bool {
+        !self.link && self.path.canonicalize().ok() != self.real
+    }
+
+    /// Whether `p`, which is what was chosen or lies in it, leads to something else. If that cannot be
+    /// found out, it does.
+    fn leads_out(&self, p: &Path) -> bool {
+        let inside = |p: PathBuf| self.real.as_ref().is_some_and(|real| p.starts_with(real));
+        self.moved() || p.ancestors().take_while(|a| *a != self.path).any(is_link) && !p.canonicalize().is_ok_and(inside)
+    }
+}
+
+/// What cannot be looked at may be a link; what is not there is none.
+fn is_link(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => m.file_type().is_symlink(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// At the end of a path Windows drops spaces and dots, but not in the middle: `sub ` is looked at as its
+/// neighbour `sub`, while `sub \key` lies in `sub `. So RAK would not see that `sub ` is a link.
+fn cut_by_windows(name: &str) -> bool {
+    cfg!(windows) && name.ends_with([' ', '.'])
+}
+
+/// What a walk over local sources leaves out.
+#[derive(Default)]
+struct LeftOut {
+    skipped: u32,
+    links: LinksOut,
+}
+
+/// Walk what the user chose (blocking); `p` is that or lies in it. Symlinks to files count as files,
+/// unless they lead out of it; symlinks and junctions to directories are skipped (`std` reports
+/// both as symlinks).
+fn scan_local(chosen: &Chosen, p: &Path, cancel: &Cancel, left: &mut LeftOut, depth: usize) -> R<Option<Node<PathBuf>>> {
     if cancel.is_set() {
         return Err(Stop::Cancelled);
     }
-    let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let md = std::fs::symlink_metadata(p).map_err(|_| io_stop(LOCAL, &shown))?;
-    let Some(name) = p.file_name().and_then(|n| n.to_str()).filter(|n| valid_remote_name(n)).map(str::to_string) else {
-        *skipped += 1;
+    let Some(name) =
+        p.file_name().and_then(|n| n.to_str()).filter(|n| valid_remote_name(n) && !cut_by_windows(n)).map(str::to_string)
+    else {
+        left.skipped += 1;
         return Ok(None);
     };
+    let md = std::fs::symlink_metadata(p).map_err(|_| io_stop(LOCAL, &name))?;
+    // A chosen link may lead anywhere, but only as the one file it was.
+    if depth == 0 && (chosen.moved() || chosen.link && md.is_dir()) {
+        left.links.add(p, p);
+        left.skipped += 1;
+        return Ok(None);
+    }
     if md.file_type().is_symlink() {
-        return Ok(match std::fs::metadata(p) {
-            Ok(t) if t.is_file() => Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t), access: None }),
-            _ => {
-                *skipped += 1;
-                None
-            }
-        });
+        let file = std::fs::metadata(p).ok().filter(|t| t.is_file());
+        if file.is_some() && chosen.leads_out(p) {
+            left.links.add(&chosen.path, p);
+        } else if let Some(t) = file {
+            return Ok(Some(Node::File { src: p.to_path_buf(), name, size: t.len(), mtime: mtime_of(&t), access: None }));
+        }
+        left.skipped += 1;
+        return Ok(None);
     }
     if md.is_file() {
         return Ok(Some(Node::File { src: p.to_path_buf(), name, size: md.len(), mtime: mtime_of(&md), access: None }));
     }
     if !md.is_dir() {
-        *skipped += 1;
+        left.skipped += 1;
         return Ok(None);
     }
     if depth >= MAX_DEPTH {
-        return Err(io_stop("files.too_deep", &shown));
+        return Err(io_stop("files.too_deep", &name));
     }
     let mut entries: Vec<PathBuf> =
-        std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &shown))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &name))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     let mut children = Vec::new();
     for e in entries {
-        if let Some(n) = scan_local(&e, cancel, skipped, depth + 1)? {
+        if let Some(n) = scan_local(chosen, &e, cancel, left, depth + 1)? {
             children.push(n);
         }
     }
@@ -673,25 +786,26 @@ impl<'a> Run<'a> {
 
     // ----- upload ----------------------------------------------------------------------
 
-    async fn upload(&mut self, sources: Vec<PathBuf>, remote_dir: String) -> R<()> {
+    async fn upload(&mut self, chosen: Vec<Arc<Chosen>>, remote_dir: String) -> R<()> {
         let cancel = self.cancel.clone();
         let scanned = tokio::task::spawn_blocking(move || {
-            let mut skipped = 0;
+            let mut left = LeftOut::default();
             let mut nodes = Vec::new();
-            for s in &sources {
-                if let Some(n) = scan_local(s, &cancel, &mut skipped, 0)? {
-                    nodes.push(n);
+            for c in chosen {
+                if let Some(n) = scan_local(&c, &c.path, &cancel, &mut left, 0)? {
+                    nodes.push((c, n));
                 }
             }
-            Ok::<_, Stop>((nodes, skipped))
+            Ok::<_, Stop>((nodes, left))
         })
         .await
         .map_err(|_| io_stop(LOCAL, ""))?;
-        let (nodes, skipped) = scanned?;
-        self.skipped += skipped;
-        self.total = nodes.iter().map(Node::size).sum();
-        for n in &nodes {
-            self.up_node(n, &remote_dir).await?;
+        let (nodes, left) = scanned?;
+        self.skipped += left.skipped;
+        self.links = left.links;
+        self.total = nodes.iter().map(|(_, n)| n.size()).sum();
+        for (chosen, n) in &nodes {
+            self.up_node(chosen, n, &remote_dir).await?;
         }
         Ok(())
     }
@@ -708,7 +822,8 @@ impl<'a> Run<'a> {
         Err(io_stop("files.exists", name))
     }
 
-    fn up_node<'b>(&'b mut self, n: &'b Node<PathBuf>, dir: &'b str) -> BoxFut<'b, R<()>> {
+    /// `n` is what the user chose, or lies in it.
+    fn up_node<'b>(&'b mut self, chosen: &'b Arc<Chosen>, n: &'b Node<PathBuf>, dir: &'b str) -> BoxFut<'b, R<()>> {
         Box::pin(async move {
             self.check()?;
             match n {
@@ -733,7 +848,7 @@ impl<'a> Run<'a> {
                         self.fs.mkdir(&target).await.map_err(remote_err(name))?;
                     }
                     for c in children {
-                        self.up_node(c, &target).await?;
+                        self.up_node(chosen, c, &target).await?;
                     }
                     Ok(())
                 }
@@ -754,12 +869,34 @@ impl<'a> Run<'a> {
                             _ => target = path::join(dir, &self.free_remote(dir, name).await?),
                         },
                     }
-                    self.upload_file(src, &target, *size, *mtime, replaces).await?;
-                    self.files += 1;
+                    match self.open_local(chosen, src).await? {
+                        Some(f) => {
+                            self.upload_file(f, &target, *size, *mtime, replaces).await?;
+                            self.files += 1;
+                        }
+                        None => {
+                            self.links.add(&chosen.path, src);
+                            self.skip_node(n);
+                        }
+                    }
                     Ok(())
                 }
             }
         })
+    }
+
+    /// Open the file `src` to send it. `None`: since the walk, which may be long ago, somebody has put
+    /// something in its place, or in place of a folder on the way, that leads out of what was chosen.
+    async fn open_local(&self, chosen: &Arc<Chosen>, src: &Path) -> R<Option<tokio::fs::File>> {
+        let (chosen, src) = (chosen.clone(), src.to_path_buf());
+        let open = move || {
+            // What is gone is no way out: it fails like any file that cannot be read.
+            std::fs::File::open(&src).map(|f| (!chosen.leads_out(&src)).then_some(f))
+        };
+        match tokio::task::spawn_blocking(open).await {
+            Ok(Ok(f)) => Ok(f.map(tokio::fs::File::from_std)),
+            _ => Err(io_stop(LOCAL, &self.file)),
+        }
     }
 
     /// A folder, and over SCP a link to one too: [`RemoteFs::replace`] would refuse it, but only
@@ -824,8 +961,14 @@ impl<'a> Run<'a> {
     /// an interrupted upload (cancel, closed tab, lost connection, quit) never leaves a
     /// truncated file under the real name, and an overwritten original survives. If the server
     /// ends up with both under other names, both stay.
-    async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>, replaces: Option<Access>) -> R<()> {
-        let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
+    async fn upload_file(
+        &mut self,
+        mut f: tokio::fs::File,
+        target: &str,
+        size: u64,
+        mtime: Option<i64>,
+        replaces: Option<Access>,
+    ) -> R<()> {
         let (part, w) = self.create_remote_part(target, size, replaces).await?;
         let sent: R<()> = async {
             let mut w = w;
@@ -935,6 +1078,32 @@ mod tests {
 
     fn queue(fs: &MemFs, ui: &Arc<TestUi>) -> TransferQueue {
         TransferQueue::new(Arc::new(fs.clone()), ui.clone())
+    }
+
+    /// The links that an upload left out because they lead out of its folder.
+    fn links_out(e: &TransferEvent) -> (u32, Vec<String>) {
+        match e {
+            TransferEvent::Finished { links_out, link_names, .. } => {
+                (*links_out, link_names.iter().map(|n| n.replace('\\', "/")).collect())
+            }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    /// `false`: Windows did not let this account make a link.
+    #[must_use]
+    fn link(link: &std::path::Path, to: impl AsRef<std::path::Path>) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, link).map(|()| true).unwrap();
+        #[cfg(windows)]
+        {
+            let dir = link.parent().unwrap().join(&to).is_dir();
+            let made = if dir { std::os::windows::fs::symlink_dir(to, link) } else { std::os::windows::fs::symlink_file(to, link) };
+            if made.is_err() {
+                println!("skipped: no right to make links");
+            }
+            made.is_ok()
+        }
     }
 
     fn finished(e: TransferEvent) -> (u32, u32) {
@@ -1158,6 +1327,284 @@ mod tests {
         assert_eq!(v.read("/home/u/proj/README.md").unwrap(), b"readme");
         assert_eq!(v.read("/home/u/proj/src/main.rs").unwrap(), b"fn main() {}");
         assert_eq!(v.read("/home/u/single.txt").unwrap(), b"one");
+    }
+
+    /// A folder that somebody prepared must not send the user's own files along.
+    #[tokio::test]
+    async fn links_out_of_an_uploaded_folder_are_left_out_and_named() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        for (file, text) in [("id_rsa", "secret"), ("proj/a.txt", "a"), ("proj/sub/b.txt", "b"), ("proj-old/c.txt", "c")] {
+            std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
+            std::fs::write(at(file), text).unwrap();
+        }
+        let links = [
+            // Stay in the folder.
+            ("proj/current", "a.txt".into()),
+            ("proj/sub/up", at("proj/a.txt")),
+            // Lead out: straight, relative, over another link, into a folder whose name starts the same.
+            ("proj/key", at("id_rsa")),
+            ("proj/old", at("proj-old/c.txt")),
+            ("proj/sub/deep", ["..", "..", "id_rsa"].iter().collect()),
+            ("proj/to-key", "key".into()),
+            // No file at all.
+            ("proj/dir", at("proj-old")),
+            ("proj/nothing", "missing".into()),
+        ];
+        if !links.iter().all(|(l, to)| link(&at(l), to)) {
+            return;
+        }
+        // RAK does not ask whether to overwrite what it leaves out.
+        fs.v().put("/home/u/proj/key", b"theirs", 0o644);
+        let ui = TestUi::with_answers(vec![answer(ConflictChoice::Overwrite, true)]);
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![at("proj")], remote_dir: "/home/u".into() });
+        let end = ui.wait_end(id).await;
+        assert_eq!(*ui.asked.lock().unwrap(), ["proj"]);
+        let left = ["proj/key", "proj/old", "proj/sub/deep", "proj/to-key"];
+        assert_eq!(links_out(&end), (4, left.map(String::from).to_vec()));
+        assert_eq!(finished(end), (4, 6));
+        assert_eq!(remote_names(&fs, "/home/u/proj"), ["a.txt", "current", "key", "sub"]);
+        assert_eq!(fs.v().read("/home/u/proj/key").unwrap(), b"theirs");
+        assert_eq!(remote_names(&fs, "/home/u/proj/sub"), ["b.txt", "up"]);
+        assert_eq!(fs.v().read("/home/u/proj/current").unwrap(), b"a");
+    }
+
+    /// Whoever chooses a link by itself wants the file behind it. A folder may be reached over one, too.
+    #[tokio::test]
+    async fn a_chosen_link_and_a_folder_behind_a_link_are_uploaded() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        std::fs::create_dir_all(at("real/proj")).unwrap();
+        std::fs::write(at("real/proj/a.txt"), "a").unwrap();
+        std::fs::write(at("notes.txt"), "notes").unwrap();
+        let links = [("chosen", "notes.txt"), ("way", "real"), ("real/proj/current", "a.txt")];
+        if !links.iter().all(|(l, to)| link(&at(l), to)) {
+            return;
+        }
+        let ui = Arc::new(TestUi::default());
+        let sources = vec![at("chosen"), at("way").join("proj")];
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() });
+        let end = ui.wait_end(id).await;
+        assert_eq!(links_out(&end), (0, vec![]));
+        assert_eq!(finished(end), (3, 0));
+        assert_eq!(fs.v().read("/home/u/chosen").unwrap(), b"notes");
+        assert_eq!(fs.v().read("/home/u/proj/current").unwrap(), b"a");
+    }
+
+    /// Answers the first question only after `then` has run.
+    struct Meanwhile<F>(Arc<TestUi>, F);
+
+    #[async_trait]
+    impl<F: Fn() + Send + Sync + 'static> TransferUi for Meanwhile<F> {
+        fn event(&self, e: TransferEvent) {
+            self.0.event(e);
+        }
+        async fn conflict(&self, _transfer: u64, _name: &str, _is_dir: bool) -> ConflictAnswer {
+            (self.1)();
+            answer(ConflictChoice::Overwrite, true)
+        }
+    }
+
+    /// The folder is read before the first file is sent, and a question can stay open for hours.
+    #[tokio::test]
+    async fn a_link_put_into_the_folder_during_the_upload_is_left_out_too() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        for (file, text) in [("ssh/id_rsa", "secret"), ("proj/a", "a"), ("proj/b", "b"), ("proj/sub/id_rsa", "mine"), ("proj/z", "z")]
+        {
+            std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
+            std::fs::write(at(file), text).unwrap();
+        }
+        if !link(&at("probe"), "ssh") {
+            return;
+        }
+        fs.v().put("/home/u/proj/a", b"old", 0o644);
+        let (b, sub, secrets) = (at("proj/b"), at("proj/sub"), at("ssh"));
+        let swap = move || {
+            std::fs::remove_file(&b).unwrap();
+            std::fs::remove_dir_all(&sub).unwrap();
+            assert!(link(&b, secrets.join("id_rsa")) && link(&sub, &secrets));
+        };
+        let ui = Arc::new(TestUi::default());
+        let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+        // The first question is about the folder itself.
+        let id = q.enqueue(Job::Upload { sources: vec![at("proj")], remote_dir: "/home/u".into() });
+        let end = ui.wait_end(id).await;
+        assert_eq!(links_out(&end), (2, vec!["proj/b".into(), "proj/sub/id_rsa".into()]));
+        assert_eq!(finished(end), (2, 2));
+        assert_eq!(remote_names(&fs, "/home/u/proj"), ["a", "sub", "z"]);
+        assert!(remote_names(&fs, "/home/u/proj/sub").is_empty());
+    }
+
+    /// The same for what the user chose, and for a folder above it.
+    #[tokio::test]
+    async fn a_link_put_in_place_of_what_was_chosen_during_the_upload_is_left_out() {
+        for (moved, left) in [("share/proj", "proj/id_rsa"), ("share", "proj/id_rsa"), ("share/note", "note")] {
+            let fs = MemFs::new();
+            let local = tempfile::tempdir().unwrap();
+            let at = |p: &str| local.path().join(p);
+            let files = ["first", "home/id_rsa", "home/proj/id_rsa", "home/note", "share/proj/id_rsa", "share/note"];
+            for file in files {
+                std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
+                std::fs::write(at(file), file.split('/').next().unwrap()).unwrap();
+            }
+            if !link(&at("probe"), "first") {
+                return;
+            }
+            fs.v().put("/home/u/first", b"old", 0o644);
+            let (from, aside) = (at(moved), at("aside"));
+            // "share" itself becomes a link to "home", what lies in it one to its namesake there.
+            let to = if moved == "share" { at("home") } else { at("home").join(at(moved).file_name().unwrap()) };
+            let swap = move || {
+                std::fs::rename(&from, &aside).unwrap();
+                assert!(link(&from, &to));
+            };
+            let ui = Arc::new(TestUi::default());
+            let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+            let sources = ["first", "share/proj", "share/note"].map(at).to_vec();
+            let end = ui.wait_end(q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })).await;
+            let (count, names) = links_out(&end);
+            assert!(names.contains(&left.to_string()), "{moved}: {names:?}");
+            assert_eq!(finished(end), (3 - count, count), "{moved}");
+            for sent in ["proj/id_rsa", "note"] {
+                let content = fs.v().read(&format!("/home/u/{sent}")).ok();
+                let want = (!names.contains(&sent.to_string())).then(|| b"share".to_vec());
+                assert_eq!(content, want, "{moved}: {sent}");
+            }
+        }
+    }
+
+    /// An upload may wait for hours until the one before it is done.
+    #[test]
+    fn a_link_put_in_place_of_what_waits_for_its_upload_is_left_out() {
+        // One thread for the disk: it looks at both uploads before it reads the first.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(put_a_link_in_place_of_what_waits());
+    }
+
+    async fn put_a_link_in_place_of_what_waits() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        for file in ["first", "home/note", "home/proj/id_rsa", "home/docs/id_rsa", "note", "proj/a", "share/docs/b", "other"] {
+            std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
+            std::fs::write(at(file), file).unwrap();
+        }
+        if !link(&at("latest"), "first") || !link(&at("way"), "home") {
+            return;
+        }
+        fs.v().put("/home/u/first", b"old", 0o644);
+        let dir = local.path().to_path_buf();
+        let swap = move || {
+            for (from, to) in [("note", "home/note"), ("proj", "home/proj"), ("share", "home"), ("latest", "other")] {
+                std::fs::rename(dir.join(from), dir.join(format!("{from}.old"))).unwrap();
+                assert!(link(&dir.join(from), dir.join(to)));
+            }
+            // A link the user chose turns into a folder with a link in it.
+            std::fs::rename(dir.join("way"), dir.join("way.old")).unwrap();
+            std::fs::create_dir(dir.join("way")).unwrap();
+            assert!(link(&dir.join("way/key"), dir.join("home/note")));
+        };
+        let ui = Arc::new(TestUi::default());
+        let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+        let upload = |sources: &[&str]| {
+            let sources = sources.iter().map(|s| at(s)).collect();
+            q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })
+        };
+        let (first, second) = (upload(&["first"]), upload(&["note", "proj", "share/docs", "latest", "way"]));
+        assert_eq!(finished(ui.wait_end(first).await), (1, 0));
+        let end = ui.wait_end(second).await;
+        assert_eq!(links_out(&end), (4, ["note", "proj", "docs", "way"].map(String::from).to_vec()));
+        assert_eq!(finished(end), (1, 4));
+        assert_eq!(remote_names(&fs, "/home/u"), ["first", "latest"]);
+        assert_eq!(fs.v().read("/home/u/latest").unwrap(), b"other");
+    }
+
+    /// Windows looks at `sub` for `sub `, but lists and opens what is in `sub `.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn names_that_windows_cuts_are_left_out() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let (proj, home) = (local.path().join("proj"), local.path().join("home"));
+        for dir in [&proj, &home, &proj.join("sub")] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(proj.join("a"), "a").unwrap();
+        std::fs::write(home.join("id_rsa"), "secret").unwrap();
+        // Only a path like \\?\C:\… keeps the space.
+        let exact = proj.canonicalize().unwrap();
+        std::fs::write(exact.join("a "), "hidden").unwrap();
+        std::fs::write(exact.join("without a neighbour."), "hidden").unwrap();
+        let made = std::os::windows::fs::symlink_dir(home.canonicalize().unwrap(), exact.join("sub ")).is_ok();
+        if made {
+            // The trap: without the rule the walk goes this way.
+            assert!(proj.join("sub ").join("id_rsa").is_file());
+            assert!(!is_link(&proj.join("sub ")));
+        }
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![proj], remote_dir: "/home/u".into() });
+        assert_eq!(finished(ui.wait_end(id).await), (1, 2 + u32::from(made)));
+        assert_eq!(remote_names(&fs, "/home/u/proj"), ["a", "sub"]);
+        assert!(remote_names(&fs, "/home/u/proj/sub").is_empty());
+    }
+
+    /// Editors save by putting a new file in place of the old one. A chosen link may lead elsewhere by then.
+    #[tokio::test]
+    async fn a_file_saved_anew_and_a_chosen_link_turned_during_the_upload_are_sent() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        let at = |p: &str| local.path().join(p);
+        std::fs::create_dir(at("proj")).unwrap();
+        for file in ["first", "proj/a", "note", "monday.log", "tuesday.log"] {
+            std::fs::write(at(file), "old").unwrap();
+        }
+        if !link(&at("latest.log"), "monday.log") {
+            return;
+        }
+        fs.v().put("/home/u/first", b"old", 0o644);
+        let (dir, turned) = (local.path().to_path_buf(), at("latest.log"));
+        let swap = move || {
+            for file in ["proj/a", "note", "tuesday.log"] {
+                std::fs::write(dir.join("new"), "new").unwrap();
+                std::fs::rename(dir.join("new"), dir.join(file)).unwrap();
+            }
+            std::fs::remove_file(&turned).unwrap();
+            assert!(link(&turned, "tuesday.log"));
+        };
+        let ui = Arc::new(TestUi::default());
+        let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
+        let sources = ["first", "proj", "note", "latest.log"].map(at).to_vec();
+        let end = ui.wait_end(q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })).await;
+        assert_eq!(links_out(&end), (0, vec![]));
+        assert_eq!(finished(end), (4, 0));
+        for sent in ["proj/a", "note", "latest.log"] {
+            assert_eq!(fs.v().read(&format!("/home/u/{sent}")).unwrap(), b"new", "{sent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn many_links_out_of_a_folder_are_counted_but_not_all_named() {
+        let fs = MemFs::new();
+        let local = tempfile::tempdir().unwrap();
+        std::fs::create_dir(local.path().join("proj")).unwrap();
+        std::fs::write(local.path().join("secret"), "secret").unwrap();
+        for i in 0..=MAX_LINK_NAMES {
+            if !link(&local.path().join(format!("proj/{i:03}")), local.path().join("secret")) {
+                return;
+            }
+        }
+        let ui = Arc::new(TestUi::default());
+        let q = queue(&fs, &ui);
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("proj")], remote_dir: "/home/u".into() });
+        let (count, names) = links_out(&ui.wait_end(id).await);
+        assert_eq!((count as usize, names.len()), (MAX_LINK_NAMES + 1, MAX_LINK_NAMES));
     }
 
     #[tokio::test]
@@ -1443,6 +1890,27 @@ mod tests {
         q.cancel(id);
         assert!(matches!(ui.wait_end(id).await, TransferEvent::Cancelled { .. }));
         assert!(!fs.v().exists("/home/u/big.bin"));
+    }
+
+    #[test]
+    fn cancel_works_while_the_disk_is_busy() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+            let fs = MemFs::new();
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("a"), "a").unwrap();
+            let ui = Arc::new(TestUi::default());
+            let q = queue(&fs, &ui);
+            let upload = || q.enqueue(Job::Upload { sources: vec![local.path().join("a")], remote_dir: "/home/u".into() });
+            let (first, second) = (upload(), upload());
+            tokio::task::yield_now().await;
+            q.cancel(first);
+            assert!(matches!(ui.wait_end(first).await, TransferEvent::Cancelled { .. }));
+            free.send(()).unwrap();
+            assert_eq!(finished(ui.wait_end(second).await), (1, 0));
+        });
     }
 
     #[tokio::test]

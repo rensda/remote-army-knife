@@ -574,6 +574,7 @@
     "queued": "En attente…",
     "done": "{{files}} fichier(s) transféré(s)",
     "done_skipped": "{{files}} fichier(s) transféré(s), {{skipped}} ignoré(s)",
+    "links_out": "Les liens vers des fichiers situés hors du dossier ne sont pas envoyés : {{names}}. Si vous avez besoin d’un tel fichier sur le serveur, envoyez-le séparément.",
     "cancelled": "Annulé",
     "failed": "Échec : {{error}}",
     "conflict_title": "Existe déjà",

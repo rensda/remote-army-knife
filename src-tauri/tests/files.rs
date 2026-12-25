@@ -455,7 +455,7 @@ mod queue {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let found = ui.0.lock().unwrap().iter().find_map(|e| match e {
-                TransferEvent::Finished { id: i, files, skipped } if *i == id => Some(Ok((*files, *skipped))),
+                TransferEvent::Finished { id: i, files, skipped, .. } if *i == id => Some(Ok((*files, *skipped))),
                 TransferEvent::Failed { id: i, code, .. } if *i == id => Some(Err(code.clone())),
                 TransferEvent::Cancelled { id: i } if *i == id => Some(Err("cancelled".into())),
                 _ => None,

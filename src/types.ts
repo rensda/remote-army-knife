@@ -558,7 +558,8 @@ export type FileMode = "sftp" | "scp";
 export type TransferEvent =
   | { type: "queued"; id: number; direction: "up" | "down"; label: string }
   | { type: "progress"; id: number; doneBytes: number; totalBytes: number; file: string }
-  | { type: "finished"; id: number; files: number; skipped: number }
+  /** `linksOut`: how many of the skipped are links that lead out of the uploaded folder; `linkNames`: the first of them. */
+  | { type: "finished"; id: number; files: number; skipped: number; linksOut: number; linkNames: string[] }
   | { type: "failed"; id: number; code: string; file: string | null }
   | { type: "cancelled"; id: number }
   | { type: "conflict"; promptId: number; id: number; name: string; isDir: boolean };
