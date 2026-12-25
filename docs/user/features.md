@@ -3,7 +3,7 @@
 - **SSH terminal**
   - Checks host keys.
   - Logs in with a password, keyboard-interactive, OpenSSH or PuTTY keys, or the SSH agent. If a server that offers only keyboard-interactive login asks for more than the stored password, for example a one-time code, RAK asks you.
-  - Offers legacy algorithms only when you enable them per session.
+  - Offers legacy algorithms only when you enable them per session. One exception: an RSA key signs with SHA-1 if the server names nothing better, see [Security model](security-model.md).
 - **SFTP file transfer**, with SCP as a fallback. A folder listing shows at most 100,000 entries, and one download takes at most 1,000,000 files and folders.
   - Browse, upload by drag & drop from Explorer/Finder, download, rename and delete.
   - Shows progress and asks what to do on conflicts.

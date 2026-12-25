@@ -105,10 +105,12 @@
   something else confirms nothing.
 - Uploading a folder sends only what lies in it. RAK leaves out links that lead to a file outside the
   folder, also over further links. The list of transfers names the first ones and counts the rest.
-  Otherwise a folder that somebody prepared could send along your private SSH key. RAK checks this again
-  right before it sends a file. Links to files in the same folder are uploaded as files, links to folders
-  never. RAK also leaves out a link if it cannot find out where it leads, for example on some virtual
-  drives. A link that you choose yourself is uploaded. This also goes for a selection: if you open a
+  Otherwise a folder that somebody prepared could send along your private SSH key. RAK checks this
+  again right before it sends a file, also whether what you chose is still in its place. Links to
+  files in the same folder are uploaded as files, links to folders never. RAK also leaves out a link
+  if it cannot find out where it leads, for example on some virtual drives, and on Windows whatever
+  has a name that ends in a space or a dot, because Windows takes it for its neighbour without them. A
+  link to a file that you choose yourself is uploaded. This also goes for a selection: if you open a
   folder, select everything in it and upload that, RAK follows the links among the selected files. If
   you did not fill a folder yourself, upload the folder and not its content.
 - An upload goes to a new hidden file next to the target (its name ends in `.rmpart`) and gets the real
@@ -254,9 +256,9 @@
   recordings of that session. The same goes on Windows for a local folder that other accounts of the
   PC can read (for example `C:\Users\Public`). On macOS and Linux a new recording gets permissions
   for your account only (0600); a network share or a FAT/exFAT drive may ignore them.
-- Somebody who can change a folder on your PC while you upload it can still put a link to a file outside
-  in place of a file in the moment between RAK's check and the opening of the file. A hard link looks
-  like any other file, so RAK cannot leave it out.
+- Somebody who can change a folder on your PC while you upload it can still get a file from outside sent
+  along, by putting a link to it in place of a file just for the moment in which RAK opens and checks that
+  file. A hard link looks like any other file, so RAK cannot leave it out.
 - Deleting a folder over SFTP takes many steps. RAK checks before each one that the folder is still
   in its place and stops if not, but SFTP cannot do both in one step. Some servers do not follow
   links in their answer, among them the OpenSSH server built into Windows: there the check has no

@@ -4,7 +4,7 @@
 
 ### Security
 
-- File tab: uploading a folder no longer sends files that lie outside it. If the folder holds a link to such a file, RAK leaves it out and says so in the list of transfers, with the name of the link. Before, a folder that somebody prepared could send along, for example, your private SSH key. Links to files in the same folder are uploaded as before, and so is a link that you choose yourself, also in a selection of several files. If you use such links on purpose, for example for a shared configuration file, upload these files on their own.
+- File tab: uploading a folder no longer sends files that lie outside it. If the folder holds a link to such a file, RAK leaves it out and says so in the list of transfers, with the name of the link. Before, a folder that somebody prepared could send along, for example, your private SSH key. Links to files in the same folder are uploaded as before, and so is a link to a file that you choose yourself, also in a selection of several files. If you use such links on purpose, for example for a shared configuration file, upload these files on their own.
 - SSH: an RSA key now signs with SHA-256 if the server does not say which algorithms it knows. Before, RAK used the outdated SHA-1 there, also if the session does not allow outdated algorithms, and servers that refuse SHA-1 rejected a valid key. If the session allows outdated algorithms, SHA-1 stays for such servers, so old switches still work. If an old server or device (for example with OpenSSH before 7.2) now rejects your RSA key or asks for a password instead, turn on "Allow outdated algorithms" in the session. This goes for keys in the vault and in the SSH agent; other kinds of keys are not affected.
 
 ## 1.9.6 – 2026-12-25
