@@ -4,7 +4,7 @@ members = ["crates/rm-vault", "crates/rm-update", "tools/rak-sign", "src-tauri"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.9.5"
+version = "1.9.6"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
