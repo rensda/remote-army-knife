@@ -15,6 +15,16 @@ const NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
+// What npm writes to the entry of a package from the registry. It reads more than that, for example
+// `hasShrinkwrap`: then it also installs what the npm-shrinkwrap.json inside the package names, from
+// any address and without a hash.
+const FIELDS = new Set(
+  [
+    "name version resolved integrity license funding engines deprecated workspaces hasInstallScript bin",
+    "dev optional devOptional peer os cpu libc dependencies optionalDependencies peerDependencies peerDependenciesMeta",
+  ].flatMap((fields) => fields.split(" ")),
+);
+
 // Packages installed under another name (`npm:` aliases): folder name -> real package. The name
 // inside a lock file entry proves nothing, so a new alias has to be added here by hand.
 const ALIASES = new Map([["@typescript/old", "typescript"]]);
@@ -43,7 +53,7 @@ const CI_PLATFORMS = [
  */
 const TOOLS = new Set(
   [
-    "node npm npx corepack git gh cargo rustc rustdoc rustfmt rustup cc gcc clang cl link ld lld ar ranlib make cmake nasm perl",
+    "node npm npx corepack git gh cargo rustc rustdoc rustfmt rustup cc gcc clang cl link as ld lld ar ranlib make cmake nasm perl",
     "python python3 pkg-config xcrun codesign hdiutil lipo dpkg-deb bash sh env cmd powershell pwsh curl tar unzip sha256sum shasum",
     "awk basename cat chmod cp cut dirname find grep head ls mkdir mktemp mv rm sed sleep sort tail tee tr uname wc xargs",
   ].flatMap((names) => names.split(" ")),
@@ -64,9 +74,15 @@ const nameOf = (path) => ALIASES.get(folderOf(path)) ?? folderOf(path);
 
 /** The commands of an entry or a package.json: name -> file, as npm writes it to the lock file. */
 function commandsOf({ bin }, name) {
-  const commands = typeof bin === "string" ? { [name.split("/").pop()]: bin } : (bin ?? {});
+  let commands = bin ?? {};
+  if (typeof bin === "string") commands = { [name.split("/").pop()]: bin };
+  if (Array.isArray(bin)) commands = Object.fromEntries(bin.map((file) => [posix.basename(String(file)), file]));
   return Object.fromEntries(Object.entries(commands).map(([command, file]) => [command, posix.normalize(String(file))]));
 }
+
+/** npm writes the commands of an entry as name -> file, whatever form the package has. */
+const isWrittenByNpm = (bin) =>
+  typeof bin === "object" && bin !== null && !Array.isArray(bin) && Object.values(bin).every((file) => typeof file === "string");
 
 /** The fields npm installs other packages for. */
 const DEPENDENCIES = ["dependencies", "optionalDependencies", "peerDependencies"];
@@ -107,8 +123,8 @@ function neededEntries(packages, project, isCompared) {
 }
 
 /**
- * Commands that more than one package brings to the project's own node_modules/.bin, the only one
- * that `npm run` searches. npm links such a command to the package whose path sorts first, so an
+ * Commands that more than one package brings to the project's own node_modules/.bin, where
+ * `npm run` looks first. npm links such a command to the package whose path sorts first, so an
  * update of any package could take the place of `vite` or `eslint`.
  */
 function commandsBroughtTwice(packages) {
@@ -166,11 +182,13 @@ export function checkLockfile(lock, project) {
     if (typeof entry.integrity !== "string" || !SHA512.test(entry.integrity)) {
       problems.push(`${path}: no sha512 integrity`);
     }
-    if (entry.hasShrinkwrap) {
-      problems.push(`${path}: has an npm-shrinkwrap.json of its own, which may name packages from any address`);
-    }
+    for (const field of Object.keys(entry)) if (!FIELDS.has(field)) problems.push(`${path}: unknown field ${JSON.stringify(field)}`);
     if (!needed.has(path))
       problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
+    if (entry.bin !== undefined && !isWrittenByNpm(entry.bin)) {
+      problems.push(`${path}: commands not as npm writes them: ${JSON.stringify(entry.bin)}`);
+      continue;
+    }
     for (const command of Object.keys(commandsOf(entry, name))) {
       if (!/^[\w.-]+$/.test(command) || isTool(command)) problems.push(`${path}: may not install a command ${JSON.stringify(command)}`);
     }

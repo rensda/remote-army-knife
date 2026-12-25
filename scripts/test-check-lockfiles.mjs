@@ -124,13 +124,20 @@ const tests = {
     lock.packages["node_modules/l"] = { resolved: "../l", link: true };
     lock.packages["../l"] = { version: "1.0.0" };
     assert.equal(checkLockfile(lock, PROJECT).length, 2);
-    assert.equal(withA({ resolved: undefined, inBundle: true }).length, 1);
+    assert.equal(withA({ resolved: undefined, inBundle: true }).length, 2);
   },
   lockfile_rejects_packages_with_a_lock_file_of_their_own() {
     // npm installs what that file names, from any address, and no entry here shows it
-    assert.equal(withA({ hasShrinkwrap: true }).length, 1);
-    assert.match(withA({ hasShrinkwrap: true })[0], /^node_modules\/a: .*npm-shrinkwrap\.json/);
-    assert.deepEqual(withA({ hasShrinkwrap: false }), []);
+    for (const field of ["hasShrinkwrap", "_hasShrinkwrap"]) {
+      assert.deepEqual(withA({ [field]: true }), [`node_modules/a: unknown field "${field}"`]);
+    }
+  },
+  lockfile_rejects_fields_it_does_not_know() {
+    for (const field of ["bundleDependencies", "inBundle", "link", "scripts", "directories", "x"]) {
+      assert.deepEqual(withA({ [field]: { x: "1" } }), [`node_modules/a: unknown field "${field}"`]);
+    }
+    const harmless = { dev: true, license: "MIT", engines: { node: ">=22" }, funding: "https://example.com", deprecated: "old" };
+    assert.deepEqual(withA(harmless), []);
   },
   lockfile_rejects_files_that_replace_it() {
     const dir = mkdtempSync(join(tmpdir(), "rak-lock-"));
@@ -160,8 +167,9 @@ const tests = {
     onlyX();
     // package.json counts, not its copy in the lock file
     onlyX((p) => (p[""].dependencies = X));
-    // npm reads this field in package.json only
-    onlyX((p) => (p["node_modules/a"].devDependencies = X));
+    // npm reads this field in package.json only, and does not write it to an entry
+    const dev = withPackages((p) => ((p["node_modules/x"] = entry("x")), (p["node_modules/a"].devDependencies = X)));
+    assert.deepEqual(paths(checkLockfile(dev, PROJECT)), ["node_modules/a", "node_modules/x"]);
     // two that only name each other
     const pair = (p) => {
       p["node_modules/x"] = entry("x", { dependencies: { y: "^1.0.0" } });
@@ -235,7 +243,22 @@ const tests = {
     }
   },
   lockfile_rejects_commands_with_the_name_of_a_build_tool() {
-    for (const name of ["node", "npm", "npx", "cargo", "git", "bash", "sh", "Node", "node.exe", "cargo-audit", "rustc", "../x", "a b"]) {
+    for (const name of [
+      "node",
+      "npm",
+      "npx",
+      "cargo",
+      "git",
+      "as",
+      "bash",
+      "sh",
+      "Node",
+      "node.exe",
+      "cargo-audit",
+      "rustc",
+      "../x",
+      "a b",
+    ]) {
       assert.equal(withA({ bin: { ok: "a.js", [name]: "b.js" } }).length, 1, name);
     }
     for (const name of ["a", "node-which", "semver", "tsc6"]) assert.deepEqual(withA({ bin: { [name]: "a.js" } }), [], name);
@@ -245,6 +268,12 @@ const tests = {
       p["node_modules/git"] = entry("git", { bin: "a.js" });
     });
     assert.deepEqual(paths(checkLockfile(lock, PROJECT)), ["node_modules/git"]);
+  },
+  lockfile_rejects_commands_in_a_form_npm_does_not_write() {
+    // npm also takes a list and names each command after its file, here `node`
+    for (const bin of [["bin/node"], "bin/a.js", null, [], { ok: ["a.js"] }]) {
+      assert.deepEqual(paths(withA({ bin })), ["node_modules/a"], JSON.stringify(bin));
+    }
   },
   lockfile_rejects_a_command_that_two_packages_bring() {
     // npm links it to the one whose path sorts first, so a package could replace `vite` or `eslint`
@@ -301,6 +330,9 @@ const tests = {
     a.dependencies.f = "1"; // npm leaves it out here, it is optional
     assert.deepEqual(installed(lock, packages), []);
     a.bin = { a: "./bin/a.js" };
+    assert.deepEqual(installed(lock, packages), []);
+    lock.packages["node_modules/a"].bin = { "a.js": "bin/a.js" };
+    a.bin = ["./bin/a.js"];
     assert.deepEqual(installed(lock, packages), []);
   },
   installed_packages_reject_an_invented_dependency() {
