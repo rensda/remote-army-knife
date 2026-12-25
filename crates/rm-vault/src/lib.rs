@@ -19,7 +19,7 @@ pub mod unlock_key;
 pub mod writelock;
 
 pub use error::VaultError;
-pub use format::MAX_REVISION;
+pub use format::{MAX_FIRST_REVISION, MAX_REVISION, MAX_REVISION_STEP};
 pub use kdf::KdfParams;
 pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Side};
 pub use model::*;

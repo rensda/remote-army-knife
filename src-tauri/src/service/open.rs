@@ -40,7 +40,7 @@ impl VaultService {
         // A team vault from the start: nobody with an older RAK has used it yet.
         let data = VaultData { vault_id: Some(Uuid::new_v4()), ..VaultData::default() };
         let v = UnlockedVault::create_with(path, password, self.kdf(), data)?;
-        let _ = lockfile::write(v.path(), lock_host());
+        let _ = lockfile::write(v.file(), lock_host());
         self.install(v);
         self.failed_attempts = 0;
         // A new file: the marks of whatever lay at this path before do not apply to it, nor
@@ -88,14 +88,22 @@ impl VaultService {
     /// service behind `svc`: the back-off delay and the key derivation run without its lock
     /// (see [`unlock_outside`]). The current vault is locked first. Attempts must not overlap
     /// (the caller serialises them), so each one waits the back-off of the failures before it.
+    ///
+    /// A recovery copy in this PC's own data folder opens at any revision the first time: RAK 1.9.5
+    /// and older gave it that of the vault, also a raised one. A mark of the file still counts (a
+    /// link there may lead to the vault), and the mark made then is the copy's own
+    /// ([`mark_key`](crate::settings::mark_key)).
     pub fn open_outside<G: DerefMut<Target = VaultService>>(
         svc: impl Fn() -> G,
         path: &Path,
         password: &str,
         accept_revision: Option<u64>,
     ) -> Res<OpenResult> {
-        let open =
-            |marks: &FileMarks| UnlockedVault::open_above_by(path, password, |file| marks.floor_for(&file.key), accept_revision);
+        let own_copy = path.parent() == Some(svc().recovery_dir().as_path());
+        let open = |marks: &FileMarks| {
+            let floor = |file: &Floor| marks.floor_for(file).or(own_copy.then_some(*file));
+            UnlockedVault::open_above_by(path, password, floor, accept_revision)
+        };
         Self::open_outside_by(svc, path, VaultNames::resolve_patiently(path), accept_revision, open)
     }
 
@@ -177,8 +185,8 @@ impl VaultService {
         };
         self.failed_attempts = 0;
         self.mark_names = Some(plan.marks.names_for(&v.key_fingerprint()));
-        let lock_holder = lock_notice(path, rm_vault::now_ms(), crate::platform::process_alive);
-        let _ = lockfile::write(path, lock_host());
+        let lock_holder = lock_notice(v.file(), rm_vault::now_ms(), crate::platform::process_alive);
+        let _ = lockfile::write(v.file(), lock_host());
         self.install(v);
         self.raise_mark();
         self.adopt_bindings();
@@ -203,7 +211,7 @@ impl VaultService {
     /// What a reload, reopen or password change of the open vault derives its key against.
     pub(super) fn key_plan(&self) -> Res<KeyPlan> {
         let v = self.vault()?;
-        Ok(KeyPlan { path: v.path().to_path_buf(), floor: v.floor(), key: v.key_fingerprint(), epoch: self.epoch })
+        Ok(KeyPlan { path: v.file().to_path_buf(), floor: v.floor(), key: v.key_fingerprint(), epoch: self.epoch })
     }
 
     /// After a derivation without the lock for `plan`: `Some` to stop with, when the vault it
@@ -282,7 +290,7 @@ impl VaultService {
                     let _ = self.settings.save(&self.data_dir);
                 }
             }
-            lockfile::remove(v.path(), lock_host());
+            lockfile::remove(v.file(), lock_host());
         }
     }
 
@@ -354,6 +362,8 @@ impl VaultService {
             return Unlocked::Done(Err(self.vault_error(e)));
         }
         self.check_audit();
+        // The open vault may be a recovery copy itself: its file and `.bak` have the new key already.
+        let copies = copies.into_iter().filter(|c| !self.vault().is_ok_and(|v| v.shares_key_with(c))).collect();
         Unlocked::Done(Ok(Rekey { copies, kdf }))
     }
 
@@ -692,6 +702,94 @@ mod tests {
         assert!(UnlockedVault::open(&f.data_dir.join("recovery").join("other-1.rmvault"), "fremd").is_ok());
     }
 
+    /// Revisions no vault gets to by its saves, up to those above which nothing is written.
+    const RAISED: [u64; 6] = [(1 << 40) + 1, 1 << 50, 1 << 62, (1 << 62) + 5, 1 << 63, u64::MAX];
+
+    /// A locked team vault with a recovery copy at `revision`: RAK 1.9.5 and older wrote it with
+    /// that of the vault, while somebody had raised it.
+    fn recovery_copy_at(revision: u64) -> (Fixture, PathBuf) {
+        let mut f = team();
+        let id = f.svc.session_save(ssh("web")).unwrap();
+        colleague(&f).session_save(edited(ssh("theirs"), &id)).unwrap();
+        assert_eq!(f.svc.session_save(edited(ssh("mine"), &id)).unwrap_err().code, "vault.merge_conflict");
+        f.svc.vault_lock();
+        let copy = recovery_files(&f).remove(0);
+        forge_revision(&copy, revision);
+        (f, copy)
+    }
+
+    #[test]
+    fn change_password_keeps_a_recovery_copy_of_any_revision() {
+        for revision in RAISED {
+            let (mut f, copy) = recovery_copy_at(revision);
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            f.svc.vault_change_password("master", "new").unwrap();
+            assert!(copy.exists(), "{revision}: the user's change is still there");
+            assert!(UnlockedVault::open(&copy, "master").is_err(), "{revision}: old password opens nothing any more");
+            f.svc.vault_open(&copy, "new").unwrap();
+            assert_eq!(names(&f.svc), ["mine"], "{revision}");
+            f.svc.session_save(ssh("next")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_recovery_copy_of_any_revision_opens_and_leaves_the_vault_alone() {
+        for revision in RAISED {
+            let (f, copy) = recovery_copy_at(revision);
+            let seen = remembered(&f.svc, &f.path());
+            let elsewhere = f.vault_dir.join("elsewhere.rmvault");
+            fs::copy(&copy, &elsewhere).unwrap();
+            // After the update.
+            let mut svc = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+            assert_eq!(svc.vault_status().recovery.as_deref(), Some(copy.to_string_lossy().as_ref()), "{revision}");
+            for _ in 0..2 {
+                svc.vault_open(&copy, "master").unwrap_or_else(|e| panic!("{revision}: {e:?}"));
+                assert_eq!(names(&svc), ["mine"], "{revision}");
+                assert_eq!(svc.vault_status().recovery, None, "{revision}");
+            }
+            // Its number stays with the copy: the vault goes on, and is refused with such a number.
+            assert_eq!((remembered(&svc, &copy), remembered(&svc, &f.path())), (revision, seen), "{revision}");
+            svc.vault_open(&f.path(), "master").unwrap();
+            svc.session_save(ssh("next")).unwrap();
+            assert_eq!((self::revision(&f.path()), remembered(&svc, &f.path())), (seen + 2, seen + 2), "{revision}");
+            colleague(&f).session_save(ssh("db")).unwrap();
+            forge_revision(&f.path(), revision);
+            for refused in [f.path(), elsewhere] {
+                svc.failed_attempts = 0;
+                assert_eq!(svc.vault_open(&refused, "master").unwrap_err().code, "vault.corrupt", "{revision}: {refused:?}");
+            }
+            assert_eq!(remembered(&svc, &f.path()), seen + 2, "{revision}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_among_the_recovery_copies_does_not_bring_the_raised_vault_in() {
+        let (mut f, copy) = recovery_copy_at(1 << 50);
+        let seen = remembered(&f.svc, &f.path());
+        forge_revision(&f.path(), 1 << 50);
+        fs::remove_file(&copy).unwrap();
+        std::os::unix::fs::symlink(f.path(), &copy).unwrap();
+        assert_eq!(f.svc.vault_open(&copy, "master").unwrap_err().code, "vault.corrupt");
+        assert_eq!(remembered(&f.svc, &f.path()), seen);
+    }
+
+    #[test]
+    fn change_password_of_an_open_recovery_copy_keeps_it() {
+        let mut f = conflicted();
+        f.svc.vault_lock();
+        let copy = recovery_files(&f).remove(0);
+        f.svc.vault_open(&copy, "master").unwrap();
+        f.svc.upgrade_declined = true;
+        f.svc.session_save(input("next", Protocol::Ssh, keep(AuthKind::None))).unwrap(); // makes its .bak
+        f.svc.vault_change_password("master", "new").unwrap();
+        for file in [copy.clone(), rm_vault::store::bak_path(&copy)] {
+            assert!(UnlockedVault::open(&file, "master").is_err(), "{file:?}");
+            assert_eq!(UnlockedVault::open(&file, "new").unwrap().data.sessions.len(), 2, "{file:?}");
+        }
+        f.svc.session_save(input("last", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+    }
+
     #[test]
     fn recovery_copy_from_a_previous_run_is_reported() {
         let mut f = conflicted();
@@ -888,6 +986,249 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_a_revision_no_vault_gets_to_changes_nothing() {
+        for revision in [(1 << 32) + 5, 1 << 40, (1 << 40) + 1, 1 << 62, 1 << 63, (1 << 63) + 1, u64::MAX] {
+            let mut f = team();
+            let oldest = fs::read(f.path()).unwrap();
+            f.svc.session_save(ssh("web")).unwrap();
+            let backup = f.vault_dir.join("backup.rmvault");
+            f.svc.vault_export(&backup).unwrap();
+            let older = fs::read(f.path()).unwrap();
+            f.svc.session_save(ssh("db")).unwrap();
+            let mut b = kollege(&f); // open all the time
+            let mut c = VaultService::new(f.vault_dir.with_file_name("data-c"), Some(KdfParams::MIN)); // off meanwhile
+            c.vault_open(&f.path(), "master").unwrap();
+            c.vault_lock();
+            let mark = remembered(&f.svc, &f.path());
+            assert_eq!(mark, 2);
+            forge_revision(&f.path(), revision);
+            let forged = fs::read(f.path()).unwrap();
+
+            for svc in [&mut f.svc, &mut b] {
+                assert_eq!(poll(svc, &f.vault_dir.join("main.rmvault")), RefreshOutcome::Unchanged, "{revision}");
+                assert_eq!(svc.session_save(ssh("lost")).unwrap_err().code, "vault.corrupt", "{revision}");
+                assert_eq!(names(svc), ["db", "web"], "{revision}");
+            }
+            assert_eq!(restore(&mut f.svc, &backup, "master").unwrap_err().code, "vault.corrupt", "{revision}");
+            assert_eq!(f.svc.vault_reload("master").unwrap_err().code, "vault.corrupt", "{revision}");
+            assert_eq!(f.svc.vault_reopen("master").unwrap_err().code, "vault.corrupt", "{revision}");
+            f.svc.vault_lock();
+            assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.corrupt", "{revision}");
+            let r = f.svc.vault_open_accept_older(&f.path(), "master", revision);
+            assert_eq!(r.unwrap_err().code, "vault.corrupt", "{revision}");
+            assert_eq!([&f.svc, &b, &c].map(|s| remembered(s, &f.path())), [mark; 3], "{revision}: nothing remembered");
+            assert_eq!(fs::read(f.path()).unwrap(), forged, "{revision}: nothing written");
+
+            // A good file is put back. It is older than what the PCs saw: one of them takes it over.
+            fs::write(f.path(), &older).unwrap();
+            next_file_time();
+            assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back", "{revision}");
+            f.svc.vault_open_accept_older(&f.path(), "master", 1).unwrap();
+            assert_eq!(remembered(&f.svc, &f.path()), mark + 1, "{revision}");
+            // The others follow, whether they were open or not, also a new one.
+            assert!(matches!(poll(&mut b, &f.path()), RefreshOutcome::Updated { .. }), "{revision}");
+            c.vault_open(&f.path(), "master").unwrap();
+            let mut d = VaultService::new(f.vault_dir.with_file_name("data-d"), Some(KdfParams::MIN));
+            d.vault_open(&f.path(), "master").unwrap();
+            for svc in [&mut f.svc, &mut b, &mut c, &mut d] {
+                svc.session_save(ssh("next")).unwrap();
+            }
+            // And an older file is still told from a newer one.
+            c.vault_lock();
+            fs::write(f.path(), &oldest).unwrap();
+            assert_eq!(c.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back", "{revision}");
+        }
+    }
+
+    #[test]
+    fn a_pc_that_missed_a_step_of_the_revision_opens_an_export() {
+        // The limit security-model.md names: a step small enough to be taken over, while b is off.
+        let mut f = team();
+        let mut b = colleague(&f);
+        b.vault_lock();
+        forge_revision(&f.path(), 1 << 32);
+        f.take_over();
+        f.svc.session_save(ssh("web")).unwrap();
+        assert_eq!(b.vault_open(&f.path(), "master").unwrap_err().code, "vault.corrupt");
+        let export = f.vault_dir.join("export.rmvault");
+        f.svc.vault_export(&export).unwrap();
+        for svc in [&mut b, &mut f.svc] {
+            svc.vault_open(&export, "master").unwrap();
+            svc.session_save(ssh("next")).unwrap();
+        }
+        assert!(revision(&export) < 10, "it starts again");
+    }
+
+    #[test]
+    fn a_pc_that_remembers_a_revision_no_vault_gets_to_takes_the_good_file() {
+        // The good file has revision 1. Up to 2^28 above it a file is older: writes could get there.
+        let far = 1 + (1 << 28);
+        let near_the_end = (1 << 62) - (1 << 40);
+        for revision in [
+            far,
+            far + 1,
+            (1 << 32) + 50,
+            1 << 41,
+            1 << 50,
+            1 << 61,
+            near_the_end,
+            near_the_end + 1,
+            (1 << 62) + 5,
+            1 << 63,
+            u64::MAX,
+        ] {
+            let mut f = team();
+            let older = fs::read(f.path()).unwrap();
+            f.svc.session_save(ssh("web")).unwrap();
+            let mut b = colleague(&f);
+            let mut c = VaultService::new(f.vault_dir.with_file_name("data-c"), Some(KdfParams::MIN)); // off meanwhile
+            c.vault_open(&f.path(), "master").unwrap();
+            for svc in [&mut f.svc, &mut b, &mut c] {
+                svc.vault_lock();
+            }
+            for svc in [&mut f.svc, &mut b] {
+                remember_revision(svc, &f.vault_dir.join("main.rmvault"), revision);
+            }
+            // Nothing is asked, on no PC, and the next state counts again.
+            let mut a = VaultService::new(f.data_dir.clone(), Some(KdfParams::MIN));
+            let mut d = VaultService::new(f.vault_dir.with_file_name("data-d"), Some(KdfParams::MIN));
+            for svc in [&mut a, &mut b, &mut c, &mut d] {
+                svc.vault_open(&f.path(), "master").unwrap_or_else(|e| panic!("{revision}: {e:?}"));
+                assert_eq!(svc.vault_status().settings_reset, None, "{revision}");
+                assert_eq!(remembered(svc, &f.path()), 1, "{revision}");
+            }
+            for _ in 0..3 {
+                a.session_save(ssh("db")).unwrap();
+            }
+            for svc in [&mut b, &mut c, &mut d] {
+                assert!(matches!(poll(svc, &f.path()), RefreshOutcome::Updated { .. }), "{revision}");
+                svc.session_save(ssh("mail")).unwrap();
+            }
+            take_over(&mut a, &f.path());
+            fs::write(f.path(), &older).unwrap();
+            for svc in [&mut a, &mut b, &mut c, &mut d] {
+                svc.vault_lock();
+                assert_eq!(svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back", "{revision}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_only_one_pc_took_over_locks_nobody_out() {
+        for step in [1 << 28, (1 << 28) + 1, 1 << 31, 1 << 32] {
+            let mut f = team();
+            f.svc.session_save(ssh("web")).unwrap();
+            let (good, mark) = (fs::read(f.path()).unwrap(), revision(&f.path()));
+            let mut c = colleague(&f);
+            c.vault_lock(); // off meanwhile
+            forge_revision(&f.path(), mark + step);
+            f.take_over();
+            f.svc.session_save(ssh("db")).unwrap();
+            // The good file is back: this PC follows, and says that the change log got shorter.
+            next_file_time();
+            fs::write(f.path(), &good).unwrap();
+            f.take_over();
+            assert_eq!(names(&f.svc), ["web"], "{step}");
+            assert!(f.svc.vault_status().audit_warning.is_some(), "{step}");
+            for _ in 0..3 {
+                f.svc.session_save(ssh("next")).unwrap();
+            }
+            c.vault_open(&f.path(), "master").unwrap();
+            f.svc.vault_lock();
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            let mut new = VaultService::new(f.vault_dir.with_file_name("data-new"), Some(KdfParams::MIN));
+            new.vault_open(&f.path(), "master").unwrap();
+        }
+    }
+
+    #[test]
+    fn older_files_taken_over_one_pc_after_the_other_lock_nobody_out() {
+        // Several PCs remember steps that count, each a little higher: every one asks and writes above it.
+        let mut f = team();
+        let mut c = colleague(&f);
+        c.vault_lock(); // off all the time
+        for _ in 0..10 {
+            f.svc.vault_lock();
+            let file = revision(&f.path());
+            remember_revision(&mut f.svc, &f.vault_dir.join("main.rmvault"), file + (1 << 28) - 1);
+            assert_eq!(f.svc.vault_open(&f.path(), "master").unwrap_err().code, "vault.rolled_back");
+            f.svc.vault_open_accept_older(&f.path(), "master", file).unwrap();
+            assert_eq!(revision(&f.path()), file + (1 << 28));
+        }
+        c.vault_open(&f.path(), "master").unwrap();
+        c.session_save(ssh("web")).unwrap();
+    }
+
+    #[test]
+    fn a_vault_whose_revision_was_raised_before_goes_on_and_can_move() {
+        // RAK 1.9.5 and older took the raised file over on both PCs.
+        for raised in [1 << 50, (1 << 62) + 5, (1 << 63) - 1] {
+            let mut f = team();
+            f.svc.session_save(ssh("web")).unwrap();
+            let good = fs::read(f.path()).unwrap();
+            let mut b = colleague(&f);
+            for svc in [&mut f.svc, &mut b] {
+                svc.vault_lock();
+                remember_revision(svc, &f.vault_dir.join("main.rmvault"), raised);
+            }
+            forge_revision(&f.path(), raised);
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            b.vault_open(&f.path(), "master").unwrap();
+            if raised < 1 << 62 {
+                f.svc.session_save(ssh("db")).unwrap();
+                assert!(matches!(poll(&mut b, &f.path()), RefreshOutcome::Updated { .. }), "{raised}");
+                // A backup of it is as high.
+                let backup = rm_vault::store::bak_path(&f.path());
+                restore(&mut f.svc, &backup, "master").unwrap();
+                take_over(&mut b, &f.path());
+            } else {
+                assert_eq!(b.session_save(ssh("db")).unwrap_err().code, "vault.corrupt", "{raised}: no room to write");
+            }
+            assert_eq!(names(&b), ["web"], "{raised}");
+
+            // A new PC refuses that file, but opens an export of it, and so does everybody else.
+            let mut new = VaultService::new(f.vault_dir.with_file_name("data-new"), Some(KdfParams::MIN));
+            assert_eq!(new.vault_open(&f.path(), "master").unwrap_err().code, "vault.corrupt", "{raised}");
+            let moved = f.vault_dir.join("moved.rmvault");
+            b.vault_export(&moved).unwrap();
+            for svc in [&mut new, &mut f.svc, &mut b] {
+                svc.vault_open(&moved, "master").unwrap();
+                svc.session_save(ssh("next")).unwrap();
+            }
+            // The other way out: the good file is put back, and every PC goes on with it.
+            let path = f.path();
+            fs::write(&path, &good).unwrap();
+            for svc in [&mut new, &mut f.svc, &mut b] {
+                svc.vault_open(&path, "master").unwrap_or_else(|e| panic!("{raised}: {e:?}"));
+                svc.session_save(ssh("mail")).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_backup_made_while_the_revision_was_raised_is_restored_into_the_export() {
+        for raised in [(1 << 32) + 2, 1 << 50, (1 << 62) + 5, u64::MAX] {
+            let mut f = team();
+            f.svc.session_save(ssh("web")).unwrap();
+            f.svc.vault_lock();
+            remember_revision(&mut f.svc, &f.vault_dir.join("main.rmvault"), raised);
+            forge_revision(&f.path(), raised);
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            let nightly = f.vault_dir.join("nightly.rmvault");
+            fs::copy(f.path(), &nightly).unwrap();
+            let export = f.vault_dir.join("export.rmvault");
+            f.svc.vault_export(&export).unwrap();
+            f.svc.vault_open(&export, "master").unwrap();
+            f.svc.session_save(ssh("db")).unwrap();
+            let before = revision(&export);
+            restore(&mut f.svc, &nightly, "master").unwrap_or_else(|e| panic!("{raised}: {e:?}"));
+            assert_eq!(names_on_disk(&export), ["web"], "{raised}");
+            // The number of the backup goes nowhere.
+            assert_eq!((revision(&export), mark_of(&f.svc, &export)), (before + 1, Some(before + 1)), "{raised}");
+        }
+    }
+
+    #[test]
     fn accept_older_refuses_a_different_file_than_confirmed() {
         let mut f = team();
         let oldest = fs::read(f.path()).unwrap();
@@ -1014,6 +1355,96 @@ mod tests {
             // The deliberate way out clears that name as well.
             f.svc.vault_forget_mark(&path).unwrap();
             f.svc.vault_open(&path, "master").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_opened_through_a_link_is_saved_where_the_link_leads() {
+        for way in 0..5 {
+            let mut f = team();
+            let mut b = colleague(&f); // by its own path
+            f.svc.vault_lock();
+            let (way, path) = own_ways(&f)[way].clone();
+            f.svc.vault_open(&path, "master").unwrap();
+            let shown = f.svc.vault_status().path.map(PathBuf::from);
+            assert_eq!(shown.as_ref(), Some(&path), "{way}: shown and remembered as opened");
+            assert_eq!(f.svc.settings_get().recent_vaults[0], path, "{way}");
+
+            // Saved, and noticed by the colleague; and the other way round.
+            f.svc.session_save(ssh("web")).unwrap();
+            assert_eq!(names_on_disk(&f.path()), ["web"], "{way}");
+            take_over(&mut b, &f.path());
+            b.session_save(ssh("db")).unwrap();
+            let (watched, _) = f.svc.watch_target().unwrap();
+            assert!(matches!(poll(&mut f.svc, &watched), RefreshOutcome::Updated { .. }), "{way}");
+            assert_eq!(names(&f.svc), ["db", "web"], "{way}");
+            // Restored from the .bak beside the vault.
+            let bak = f.svc.vault_files()[1].clone();
+            restore(&mut f.svc, &bak, "master").unwrap();
+            assert_eq!(names_on_disk(&f.path()), ["web"], "{way}");
+            // A changed master password holds for the vault itself.
+            f.svc.vault_change_password("master", "neu").unwrap();
+            assert!(UnlockedVault::open(&f.path(), "master").is_err(), "{way}");
+            assert!(UnlockedVault::open(&f.path(), "neu").is_ok(), "{way}");
+            // Read again, and with a password the colleague changed.
+            f.svc.vault_reload("neu").unwrap();
+            f.svc.session_save(ssh("mail")).unwrap();
+            b.vault_reopen("neu").unwrap();
+            b.vault_change_password("neu", "drei").unwrap();
+            f.svc.vault_reopen("drei").unwrap();
+            f.svc.session_save(ssh("ftp")).unwrap();
+            assert_eq!(f.svc.vault_status().path.map(PathBuf::from).as_ref(), Some(&path), "{way}: still shown as opened");
+            assert_eq!(UnlockedVault::open(&f.path(), "drei").unwrap().data.sessions.len(), 3, "{way}");
+
+            // The path itself is as the user made it, and nothing lies beside it.
+            let resolved = fs::canonicalize(f.path()).unwrap();
+            assert_eq!(fs::canonicalize(&path).unwrap(), resolved, "{way}");
+            assert!(fs::symlink_metadata(f.path()).unwrap().is_file(), "{way}");
+            if way != "linked folder" {
+                assert!(fs::symlink_metadata(&path).unwrap().is_symlink(), "{way}");
+                assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 3, "{way}: the three links");
+            }
+            // Known by every name: the vault opens by its own path, an older file does not.
+            f.svc.vault_lock();
+            let (older, now) = (fs::read(&bak).unwrap(), revision(&f.path()));
+            for p in [&f.path(), &path] {
+                f.svc.vault_open(p, "drei").unwrap_or_else(|e| panic!("{way}, {p:?}: {e:?}"));
+                assert_eq!(mark_of(&f.svc, p), Some(now), "{way}, {p:?}");
+                f.svc.vault_lock();
+            }
+            fs::write(f.path(), older).unwrap();
+            for p in [&f.path(), &path] {
+                assert_eq!(f.svc.vault_open(p, "drei").unwrap_err().code, "vault.rolled_back", "{way}, {p:?}");
+            }
+            // Taken over on purpose, it is written above the mark in the vault itself.
+            let older = revision(&f.path());
+            f.svc.vault_open_accept_older(&path, "drei", older).unwrap();
+            assert_eq!(revision(&f.path()), now + 1, "{way}");
+            assert_eq!(fs::canonicalize(&path).unwrap(), resolved, "{way}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_opened_through_a_link_shares_its_lock_files() {
+        for way in 0..5 {
+            let mut f = team();
+            f.svc.vault_lock();
+            let (way, path) = own_ways(&f)[way].clone();
+            let lock = lockfile::lock_path(&f.path());
+            fs::write(&lock, format!("OTHER-PC\n4242\n{}\n", rm_vault::now_ms())).unwrap();
+            let r = f.svc.vault_open(&path, "master").unwrap();
+            assert_eq!(r.lock_holder.map(|h| h.host).as_deref(), Some("OTHER-PC"), "{way}");
+            assert_eq!(lockfile::read(&f.path()).unwrap().host, lock_host(), "{way}: seen by the colleagues");
+            // A colleague saving by the vault's own path makes this PC wait.
+            let writing = rm_vault::writelock::writing_path(&f.path());
+            fs::write(&writing, "b@pc2\n42\n1\n").unwrap();
+            assert_eq!(f.svc.session_save(ssh("web")).unwrap_err().code, "vault.busy", "{way}");
+            fs::remove_file(&writing).unwrap();
+            f.svc.vault_save().unwrap();
+            f.svc.vault_lock();
+            assert!(!lock.exists(), "{way}");
         }
     }
 
@@ -1194,7 +1625,7 @@ mod tests {
                     fs::remove_file(&link).unwrap();
                     std::os::unix::fs::symlink(&path, &link).unwrap();
                 }
-                UnlockedVault::open_above_by(&link, "master", |file| marks.floor_for(&file.key), None)
+                UnlockedVault::open_above_by(&link, "master", |file| marks.floor_for(file), None)
             },
         );
         assert_eq!(r.unwrap_err().code, "vault.rolled_back");

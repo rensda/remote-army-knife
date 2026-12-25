@@ -22,7 +22,9 @@ impl VaultService {
     /// Remember a certificate the user confirmed. Replaces the previous one for host:port,
     /// because Windows renews self-signed RDP certificates by itself (spec 7).
     pub fn rdp_cert_trust(&mut self, host: &str, port: u16, fingerprint: &str) -> Res<()> {
-        if self.rdp_cert_check(host, port, fingerprint)? == CertStatus::Trusted {
+        let status = self.rdp_cert_check(host, port, fingerprint)?;
+        self.trust_after_delete(TrustKind::RdpCert, host, port, fingerprint);
+        if status == CertStatus::Trusted {
             return Ok(());
         }
         let host = hostkeys::normalize_host(host);
@@ -54,7 +56,9 @@ impl VaultService {
     /// Remember a host key the user confirmed. Never replaces a different key for the same
     /// host/port/algorithm — that one must be deleted explicitly first.
     pub fn known_host_trust(&mut self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Res<()> {
-        match self.known_host_check(host, port, algorithm, fingerprint)? {
+        let status = self.known_host_check(host, port, algorithm, fingerprint)?;
+        self.trust_after_delete(TrustKind::SshHostKey, host, port, fingerprint);
+        match status {
             HostKeyStatus::Trusted => return Ok(()),
             HostKeyStatus::Changed { .. } => return Err(CommandError::invalid()),
             HostKeyStatus::Unknown { .. } => {}
@@ -104,9 +108,11 @@ impl VaultService {
 
     /// Deletes the known host the core's own question named (`shown`). The user takes back their
     /// trust in exactly this key: this PC forgets it, for sessions with and without a stored
-    /// secret, so the next connection asks as at a first contact. Another key it trusted there
-    /// stays: the entry may be one that a colleague put in its place. No such entry any more (the
-    /// vault changed while the question was open, or another one was opened): `input.invalid`,
+    /// secret, so the next connection asks as at a first contact, also about a key that another
+    /// entry holds for this server, now or later ([`Self::asks_again`]). Another key it trusted
+    /// there stays: the entry may be one that a colleague put in its place. Then only a quick connect
+    /// asks ([`Self::quick_connect_asks`]). No such entry any more (the vault changed while the
+    /// question was open, or another one was opened): `input.invalid`,
     /// nothing is deleted. Did a colleague change the entry in the file, but this PC has not taken
     /// that over yet, the save ends in a conflict: this PC forgets the key only once the delete is
     /// saved after all, so that their key is still asked about if the user takes theirs. The same
@@ -125,7 +131,8 @@ impl VaultService {
         }
         // Gone in memory: saved, or waiting.
         if result.as_ref().is_err_and(|e| self.in_conflict(e, shown)) {
-            self.deletes_in_conflict.push(shown.clone());
+            let left = self.known_at(shown);
+            self.deletes_in_conflict.push((shown.clone(), left));
         } else if self.forget_key(shown) {
             let _ = self.settings.save(&self.data_dir);
         }
@@ -146,13 +153,19 @@ impl VaultService {
         }
     }
 
+    /// The fingerprints the vault holds for the server of `k`.
+    fn known_at(&self, k: &KnownHostQuestion) -> Vec<String> {
+        let there = |x: &&KnownHost| (x.kind, &x.host, x.port) == (k.kind, &k.host, k.port);
+        let known = self.vault().map(|v| v.data.known_hosts.iter()).unwrap_or_default();
+        known.filter(there).map(|x| x.fingerprint_sha256.clone()).collect()
+    }
+
     /// The vault was saved: this PC forgets the keys whose delete was in conflict until now,
-    /// unless the user took the colleague's entry.
+    /// unless the user took the colleague's entry. That is one the delete had not left there.
     pub(super) fn forget_deleted_keys(&mut self) {
         let mut changed = false;
-        for k in std::mem::take(&mut self.deletes_in_conflict) {
-            let there = |x: &KnownHost| (x.kind, &x.host, x.port) == (k.kind, &k.host, k.port);
-            if self.vault().is_ok_and(|v| !v.data.known_hosts.iter().any(there)) {
+        for (k, left) in std::mem::take(&mut self.deletes_in_conflict) {
+            if self.known_at(&k).iter().all(|fingerprint| left.contains(fingerprint)) {
                 changed |= self.forget_key(&k);
             }
         }
@@ -161,19 +174,52 @@ impl VaultService {
         }
     }
 
+    /// The user trusts `fingerprint` at `host:port`, after RAK's own question. Where they deleted
+    /// the known key before, this PC remembers this one from now on, also after a quick connect,
+    /// and whatever becomes of the entry in the vault: it is asked about once.
+    fn trust_after_delete(&mut self, kind: TrustKind, host: &str, port: u16, fingerprint: &str) {
+        let host = hostkeys::normalize_host(host);
+        let mut changed = self.asks_again(kind, &host, port).is_some() && self.pin_key(kind, &host, port, fingerprint);
+        changed |= self.quick_connect_answered(kind, &host, port);
+        if changed {
+            let _ = self.settings.save(&self.data_dir);
+        }
+    }
+
     /// This PC forgets that it trusted the key `k` names, also where the vault lay before, or
-    /// under an id it had: it may go back there. Returns whether anything changed (not saved yet).
+    /// under an id it had: it may go back there. It asks about any key there until the user trusts
+    /// one ([`Self::asks_again`]); if it trusts another one at this server, only a quick connect
+    /// does ([`Self::quick_connect_asks`]). Returns whether anything changed (not saved yet).
     fn forget_key(&mut self, k: &KnownHostQuestion) -> bool {
+        let mine = self.kept_key(k.kind, &k.host, k.port).map(KeptKey::fingerprints).unwrap_or_default();
+        let trusts_another = !mine.is_empty() && !mine.contains(&k.fingerprint.as_str());
         let (Ok(v), Some(names)) = (self.vault(), &self.mark_names) else { return false };
         let id = v.data.vault_id;
         let mut scopes: HashSet<String> = names.iter().flat_map(|n| self.settings.pin_scopes_of(id, n)).collect();
-        // The file may have been opened by another path as well (a drive letter, a link), which
-        // nothing ties to this one: the key goes there too. For another vault without `vault_id`
-        // that trusts the same key at the same place, its list then counts alone until the next
-        // connection there, as at a first contact.
-        let by_path = self.settings.key_pins.keys().chain(self.settings.personal.keys());
-        scopes.extend(by_path.filter(|s| s.starts_with('|')).cloned());
         let mut changed = false;
+        // Another vault that lay at one of these paths, too, keeps the other key it trusts there.
+        let here = self.pin_scopes();
+        let is_another = |kept: KeptKey| kept.fingerprints().iter().any(|fingerprint| *fingerprint != k.fingerprint);
+        let of_another = |s: &String| !here.contains(s) && self.settings.kept_key(s, k.kind, &k.host, k.port).is_some_and(is_another);
+        let ask: Vec<String> = scopes.iter().filter(|s| trusts_another || !of_another(s)).cloned().collect();
+        for scope in &ask {
+            changed |= match trusts_another {
+                true => self.settings.set_quick_connect_asks(scope, k.kind, &k.host, k.port, true),
+                false => self.settings.ask_key_again(scope, k.kind, &k.host, k.port),
+            };
+        }
+        // The file may have been opened by another path as well (a drive letter, a link), which
+        // nothing ties to this one: the key goes there too. Another vault without `vault_id` that
+        // trusts the same key at the same place then asks once as well. One with a `vault_id` of its
+        // own that nothing ties to this one keeps the key: it is another vault for sure.
+        let trusts_it = |id: &String| self.settings.key_pin(id, k.kind, &k.host, k.port) == Some(k.fingerprint.as_str());
+        let of_a_vault_apart = |path: &str| {
+            let ids = self.settings.baseline_scopes_at(crate::settings::path_of(path));
+            ids.iter().any(|id| !id.starts_with('|') && !scopes.contains(id) && trusts_it(id))
+        };
+        let by_path = self.settings.key_pins.keys().chain(self.settings.personal.keys());
+        let by_path: Vec<String> = by_path.filter(|s| s.starts_with('|') && !of_a_vault_apart(s)).cloned().collect();
+        scopes.extend(by_path);
         for scope in scopes {
             changed |= self.settings.drop_key_pin(&scope, k.kind, &k.host, k.port, &k.fingerprint);
         }
@@ -257,14 +303,6 @@ mod tests {
 
     fn mine(f: &Fixture, session: &str) -> Option<String> {
         f.svc.connect_params(session, 80, 24, false).unwrap().confirmed_key
-    }
-
-    /// Somebody writes the known hosts of `f`'s vault with an own tool; this PC takes them over.
-    fn known_hosts_written(f: &mut Fixture, change: impl FnOnce(&mut Vec<KnownHost>)) {
-        let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
-        change(&mut file.data.known_hosts);
-        file.save().unwrap();
-        f.take_over();
     }
 
     #[test]
@@ -378,8 +416,8 @@ mod tests {
                 // With theirs, the colleague's key is asked about; with the delete, it is a new host.
                 assert_eq!(f.svc.known_hosts_raw().unwrap().len(), usize::from(left.is_some()));
                 assert_eq!(pinned(&f, &session).as_deref(), left, "{kind:?} {side:?}");
-                let on_disk = Settings::load(&f.data_dir).key_pins.values().any(|pins| !pins.is_empty());
-                assert_eq!(on_disk, left.is_some());
+                let on_disk = std::fs::read_to_string(f.data_dir.join("settings.json")).unwrap();
+                assert_eq!(on_disk.contains("SHA256:a"), left.is_some());
             }
         }
     }
@@ -523,8 +561,361 @@ mod tests {
                 f.svc.vault_lock();
                 f.svc.vault_open(&path, "master").unwrap();
                 assert_eq!(mine(&f, &web), None, "{case}, before the delete: {step_first}");
+                let asks = f.svc.asks_again(TrustKind::SshHostKey, "host.example", 22);
+                assert_eq!(asks, Some(vec![]), "{case}, before the delete: {step_first}");
             }
         }
+    }
+
+    /// Somebody writes another key for the server of the first entry into the vault (`first`: in
+    /// front of the others).
+    fn planted(f: &mut Fixture, first: bool, algorithm: &str, fingerprint: &str) {
+        let port = f.svc.session_get(&f.svc.tree().unwrap().sessions[0].id).unwrap().summary.port;
+        let kind = if port == 3389 { TrustKind::RdpCert } else { TrustKind::SshHostKey };
+        known_hosts_written(f, |k| {
+            let at = if first { 0 } else { k.len() };
+            let entry = KnownHost {
+                id: Uuid::new_v4(),
+                host: "host.example".into(),
+                port,
+                kind,
+                algorithm: algorithm.into(),
+                fingerprint_sha256: fingerprint.into(),
+                added_ms: 0,
+                modified_by: Some("kollege@pc2".into()),
+            };
+            k.insert(at, entry);
+        });
+    }
+
+    #[test]
+    fn a_deleted_key_does_not_hand_its_trust_to_another_entry_of_the_host() {
+        let of_ssh = [(Protocol::Ssh, "ssh-ed25519"), (Protocol::Ssh, "ecdsa-sha2-nistp256"), (Protocol::Rdp, "x509")];
+        // The other entry is in the vault before the delete (in front of the genuine one, or behind
+        // it), or gets there afterwards.
+        for (when, first) in [("before", true), ("before", false), ("after", false)] {
+            for (protocol, algorithm) in of_ssh {
+                for auth in [keep(AuthKind::None), pw("pw1")] {
+                    let case = format!("{protocol:?} {algorithm} {:?}, {when} the delete, in front: {first}", auth.kind);
+                    let mut f = team();
+                    let id = f.svc.session_save(input("a", protocol, auth)).unwrap();
+                    let (kind, own) = match protocol {
+                        Protocol::Rdp => (TrustKind::RdpCert, "x509"),
+                        _ => (TrustKind::SshHostKey, "ssh-ed25519"),
+                    };
+                    trusted_by_the_user(&mut f, &id, kind, own, "SHA256:a");
+                    if when == "before" {
+                        planted(&mut f, first, algorithm, "SHA256:evil");
+                        assert_eq!(verdict(&f, Some(&id), kind, algorithm, "SHA256:evil"), "changed", "{case}");
+                    }
+                    let entry = f.svc.known_hosts_list().unwrap().into_iter().find(|k| k.fingerprint == "SHA256:a").unwrap().id;
+                    delete_known_host(&mut f.svc, &entry).unwrap();
+                    if when == "after" {
+                        planted(&mut f, first, algorithm, "SHA256:evil");
+                    }
+                    reopened(&mut f);
+                    // Asked, and in a way the user can answer; a quick connect asks as well.
+                    for session in [Some(id.as_str()), None] {
+                        assert_eq!(verdict(&f, session, kind, algorithm, "SHA256:evil"), "asked", "{case}, {session:?}");
+                    }
+                    // A yes counts for good, and only for this key.
+                    trusted_by_the_user(&mut f, &id, kind, algorithm, "SHA256:evil");
+                    reopened(&mut f);
+                    for session in [Some(id.as_str()), None] {
+                        assert_eq!(verdict(&f, session, kind, algorithm, "SHA256:evil"), "trusted", "{case}, {session:?}");
+                    }
+                    known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:third".into());
+                    assert_eq!(verdict(&f, Some(&id), kind, algorithm, "SHA256:third"), "changed", "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_yes_to_a_quick_connect_after_a_delete_counts_for_good() {
+        for (mut f, id, kind, entry) in known_of_both_kinds() {
+            let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+            planted(&mut f, false, &algorithm, "SHA256:evil");
+            delete_known_host(&mut f.svc, &entry).unwrap();
+            match kind {
+                TrustKind::SshHostKey => f.svc.known_host_trust("Host.Example", 22, &algorithm, "SHA256:evil").unwrap(),
+                TrustKind::RdpCert => f.svc.rdp_cert_trust("Host.Example", 3389, "SHA256:evil").unwrap(),
+            }
+            for session in [Some(id.as_str()), None] {
+                assert_eq!(verdict(&f, session, kind, &algorithm, "SHA256:evil"), "trusted", "{kind:?}, {session:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_connect_asks_after_a_delete_also_where_this_pc_trusts_another_key() {
+        // A quick connect goes by the vault's list alone, whatever this PC trusts there.
+        for yes_in in ["a quick connect", "a session"] {
+            for (mut f, id, kind, _) in known_of_both_kinds() {
+                let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+                let port = if kind == TrustKind::RdpCert { 3389 } else { 22 };
+                // The user deletes the entry a colleague put in place of theirs, then there is another.
+                known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:b".into());
+                let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+                delete_known_host(&mut f.svc, &entry).unwrap();
+                planted(&mut f, false, &algorithm, "SHA256:evil");
+                // A session that connects to the genuine server says nothing about the vault's list.
+                f.svc.session_key_seen(&id, kind, "host.example", port, "SHA256:a").unwrap();
+                f.svc.vault_lock();
+                let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+                file.data.vault_id = Some(Uuid::new_v4());
+                file.save().unwrap();
+                f.svc.vault_open(&f.path(), "master").unwrap();
+                let of = |f: &Fixture, session| verdict(f, session, kind, &algorithm, "SHA256:evil");
+                assert_eq!((of(&f, None), of(&f, Some(&id))), ("asked", "changed"), "{kind:?}");
+                // Until the user trusts one. A yes to a quick connect changes nothing for the sessions.
+                let later = if yes_in == "a quick connect" {
+                    match kind {
+                        TrustKind::SshHostKey => f.svc.known_host_trust("Host.Example", port, &algorithm, "SHA256:evil").unwrap(),
+                        TrustKind::RdpCert => f.svc.rdp_cert_trust("Host.Example", port, "SHA256:evil").unwrap(),
+                    }
+                    "changed"
+                } else {
+                    match kind {
+                        TrustKind::SshHostKey => {
+                            let shown = f.svc.session_trust_key_question(&id, "SHA256:evil").unwrap();
+                            f.svc.session_trust_key(&id, "SHA256:evil", &shown).unwrap();
+                        }
+                        TrustKind::RdpCert => trusted_by_the_user(&mut f, &id, kind, &algorithm, "SHA256:evil"),
+                    }
+                    "trusted"
+                };
+                reopened(&mut f);
+                assert_eq!((of(&f, None), of(&f, Some(&id))), ("trusted", later), "{kind:?}, a yes in {yes_in}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_delete_leaves_the_key_another_vault_trusts_there() {
+        // The first vault was moved to an archive, and a new one made in its place: both know the
+        // server, with different keys. Of the new one this PC may know several (`unsure`).
+        let cases = known_of_both_kinds().into_iter().zip([false; 2]).chain(known_of_both_kinds().into_iter().zip([true; 2]));
+        for ((mut f, _, kind, entry), unsure) in cases {
+            let protocol = if kind == TrustKind::RdpCert { Protocol::Rdp } else { Protocol::Ssh };
+            let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+            let archive = f.vault_dir.join("archive.rmvault");
+            f.svc.vault_lock();
+            std::fs::rename(f.path(), &archive).unwrap();
+            f.svc.vault_create(&f.path(), "master").unwrap();
+            let id = f.svc.session_save(input("b", protocol, pw("pw1"))).unwrap();
+            trusted_by_the_user(&mut f, &id, kind, &algorithm, "SHA256:b");
+            for scope in f.svc.pin_scopes().iter().filter(|_| unsure) {
+                f.svc.settings.set_key_pin(scope, kind, "host.example", protocol.default_port(), "ask SHA256:b SHA256:c");
+            }
+            f.svc.vault_open(&archive, "master").unwrap();
+            delete_known_host(&mut f.svc, &entry).unwrap();
+            f.svc.vault_open(&f.path(), "master").unwrap();
+            for session in [Some(id.as_str()), None] {
+                let expected = if unsure { "asked" } else { "trusted" };
+                assert_eq!(verdict(&f, session, kind, &algorithm, "SHA256:b"), expected, "{kind:?}, {session:?}");
+            }
+            // Nor does a colleague's swap pass for a first contact there.
+            known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:evil".into());
+            assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), "changed", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_delete_leaves_a_vault_alone_that_never_had_to_do_with_this_one() {
+        // Both trust the same key. The other one got the team upgrade on this PC, or was made where
+        // an earlier one had been.
+        for upgraded in [true, false] {
+            for (mut f, _, kind, entry) in known_of_both_kinds() {
+                let protocol = if kind == TrustKind::RdpCert { Protocol::Rdp } else { Protocol::Ssh };
+                let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+                let other = f.vault_dir.join("other.rmvault");
+                f.svc.vault_lock();
+                if upgraded {
+                    UnlockedVault::create(&other, "master", KdfParams::MIN).unwrap();
+                    f.svc.vault_open(&other, "master").unwrap();
+                    f.svc.vault_save().unwrap_err();
+                    f.svc.vault_team_upgrade(true).unwrap();
+                } else {
+                    f.svc.vault_create(&other, "master").unwrap();
+                    f.svc.vault_lock();
+                    std::fs::rename(&other, f.vault_dir.join("earlier.rmvault")).unwrap();
+                    f.svc.vault_create(&other, "master").unwrap();
+                }
+                let id = f.svc.session_save(input("b", protocol, keep(AuthKind::None))).unwrap();
+                trusted_by_the_user(&mut f, &id, kind, &algorithm, "SHA256:a");
+                f.svc.vault_open(&f.path(), "master").unwrap();
+                delete_known_host(&mut f.svc, &entry).unwrap();
+                f.svc.vault_open(&other, "master").unwrap();
+                let case = format!("{kind:?}, upgraded: {upgraded}");
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:a"), "trusted", "{case}");
+                known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:evil".into());
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), "changed", "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_key_of_a_jump_does_not_hand_its_trust_to_another_entry() {
+        let mut f = team();
+        let jump = f.svc.session_save(input("jump", Protocol::Ssh, keep(AuthKind::Agent))).unwrap();
+        let mut v = at(input("vnc", Protocol::Vnc, keep(AuthKind::None)), "localhost", "admin");
+        v.options.vnc_tunnel = Some(jump.clone());
+        let vnc = f.svc.session_save(v).unwrap();
+        trusted_by_the_user(&mut f, &jump, TrustKind::SshHostKey, "ssh-ed25519", "SHA256:a");
+        let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+        delete_known_host(&mut f.svc, &entry).unwrap();
+        let tunnel = |f: &Fixture| f.svc.vnc_params(&vnc, false).unwrap().tunnel.unwrap();
+        assert_eq!((tunnel(&f).confirmed_key, tunnel(&f).ask_again), (None, Some(vec![])));
+        trusted_by_the_user(&mut f, &jump, TrustKind::SshHostKey, "ssh-ed25519", "SHA256:b");
+        assert_eq!((tunnel(&f).confirmed_key.as_deref(), tunnel(&f).ask_again), (Some("SHA256:b"), None));
+    }
+
+    #[test]
+    fn a_key_deleted_before_this_pc_met_it_is_asked_about_too() {
+        for protocol in [Protocol::Ssh, Protocol::Rdp] {
+            let mut f = team();
+            let id = f.svc.session_save(input("a", protocol, pw("pw1"))).unwrap();
+            let (kind, algorithm) = match protocol {
+                Protocol::Rdp => (TrustKind::RdpCert, "x509"),
+                _ => (TrustKind::SshHostKey, "ssh-ed25519"),
+            };
+            planted(&mut f, false, algorithm, "SHA256:evil");
+            assert_eq!(verdict(&f, Some(&id), kind, algorithm, "SHA256:evil"), "trusted", "the vault's list decides");
+            known_hosts_written(&mut f, |k| {
+                k.push(KnownHost { fingerprint_sha256: "SHA256:a".into(), id: Uuid::new_v4(), ..k[0].clone() })
+            });
+            let entry = f.svc.known_hosts_list().unwrap().into_iter().find(|k| k.fingerprint == "SHA256:a").unwrap().id;
+            delete_known_host(&mut f.svc, &entry).unwrap();
+            assert_eq!(verdict(&f, Some(&id), kind, algorithm, "SHA256:evil"), "asked", "{protocol:?}");
+        }
+    }
+
+    #[test]
+    fn a_connection_from_before_the_delete_does_not_bring_the_trust_back() {
+        for (mut f, id, kind, entry) in known_of_both_kinds() {
+            let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+            planted(&mut f, false, &algorithm, "SHA256:evil");
+            delete_known_host(&mut f.svc, &entry).unwrap();
+            // It was checked against the list of before, and is told only now.
+            let port = if kind == TrustKind::RdpCert { 3389 } else { 22 };
+            for fingerprint in ["SHA256:a", "SHA256:evil"] {
+                f.svc.session_key_seen(&id, kind, "host.example", port, fingerprint).unwrap();
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), "asked", "{kind:?} {fingerprint}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_key_is_asked_about_at_every_path_and_id_of_the_vault() {
+        let id_written = |f: &Fixture, id| {
+            let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+            file.data.vault_id = id;
+            file.save().unwrap();
+        };
+        for what in ["moved", "another id", "another id while open", "no id"] {
+            for (mut f, id, kind, entry) in known_of_both_kinds() {
+                let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+                planted(&mut f, false, &algorithm, "SHA256:evil");
+                delete_known_host(&mut f.svc, &entry).unwrap();
+                let mut path = f.path();
+                if what == "another id while open" {
+                    id_written(&f, Some(Uuid::new_v4()));
+                    f.take_over();
+                } else {
+                    f.svc.vault_lock();
+                    match what {
+                        "moved" => {
+                            path = f.vault_dir.join("moved.rmvault");
+                            std::fs::rename(f.path(), &path).unwrap();
+                        }
+                        "another id" => id_written(&f, Some(Uuid::new_v4())),
+                        _ => id_written(&f, None),
+                    }
+                    f.svc.vault_open(&path, "master").unwrap();
+                }
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), "asked", "{kind:?}: {what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deleted_key_is_asked_about_also_where_a_session_still_holds_an_older_one() {
+        for (mut f, a, kind, _) in known_of_both_kinds() {
+            let protocol = f.svc.session_get(&a).unwrap().summary.protocol;
+            let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+            // `b` met only the first key, `c` the new one as well.
+            let mut session = |name: &str| {
+                let id = f.svc.session_save(input(name, protocol, pw("pw1"))).unwrap();
+                f.svc.session_key_seen(&id, kind, "host.example", protocol.default_port(), "SHA256:a").unwrap();
+                id
+            };
+            let (b, c) = (session("b"), session("c"));
+            new_key_accepted(&mut f, &c, kind, "SHA256:new");
+            let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+            delete_known_host(&mut f.svc, &entry).unwrap();
+            planted(&mut f, false, &algorithm, "SHA256:a");
+            for session in [&a, &b, &c] {
+                assert_eq!(verdict(&f, Some(session), kind, &algorithm, "SHA256:a"), "asked", "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_whose_delete_was_not_saved_is_not_asked_about() {
+        use rm_vault::Side;
+        // In conflict until the user decides: theirs, or the delete after all.
+        for (side, later) in [(Side::Theirs, "changed"), (Side::Mine, "asked")] {
+            for (mut f, id, kind, entry) in known_of_both_kinds() {
+                let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+                swapped_on_disk(&f);
+                assert_eq!(delete_known_host(&mut f.svc, &entry).unwrap_err().code, "vault.merge_conflict");
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:a"), "trusted", "{kind:?}: not decided yet");
+                let c = f.svc.vault_conflicts();
+                f.svc.vault_resolve(vec![PickDto { kind: c[0].kind, key: c[0].key.clone(), side }]).unwrap();
+                if side == Side::Mine {
+                    planted(&mut f, false, &algorithm, "SHA256:evil");
+                }
+                assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), later, "{kind:?} {side:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_deleted_while_the_file_was_gone_is_asked_about_whatever_a_colleague_did() {
+        for (mut f, id, kind, entry) in known_of_both_kinds() {
+            let algorithm = f.svc.known_hosts_list().unwrap()[0].algorithm.clone();
+            let parked = f.vault_dir.join("parked");
+            std::fs::rename(f.path(), &parked).unwrap(); // USB stick pulled
+            assert_eq!(delete_known_host(&mut f.svc, &entry).unwrap_err().code, "vault.missing");
+            std::fs::rename(&parked, f.path()).unwrap();
+            swapped_on_disk(&f);
+            assert_eq!(f.svc.vault_save().unwrap_err().code, "vault.merge_conflict");
+            let c = f.svc.vault_conflicts();
+            f.svc.vault_resolve(vec![PickDto { kind: c[0].kind, key: c[0].key.clone(), side: rm_vault::Side::Theirs }]).unwrap();
+            assert_eq!(verdict(&f, Some(&id), kind, &algorithm, "SHA256:evil"), "asked", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_delete_the_user_insists_on_counts_also_where_another_entry_of_the_host_stays() {
+        // The key the colleague changed is the first one of the host in the file: a merge goes by it.
+        let mut f = team();
+        let id = f.svc.session_save(input("a", Protocol::Ssh, keep(AuthKind::None))).unwrap();
+        trusted_by_the_user(&mut f, &id, TrustKind::SshHostKey, "ssh-ed25519", "SHA256:a");
+        planted(&mut f, false, "ecdsa-sha2-nistp256", "SHA256:evil");
+        let mut b = kollege(&f);
+        let before = b.snapshot().unwrap();
+        b.vault_mut().unwrap().data.known_hosts[0].fingerprint_sha256 = "SHA256:theirs".into();
+        b.commit(before).unwrap();
+        let entry = f.svc.known_hosts_list().unwrap().into_iter().find(|k| k.fingerprint == "SHA256:a").unwrap().id;
+        assert_eq!(delete_known_host(&mut f.svc, &entry).unwrap_err().code, "vault.merge_conflict");
+        let c = f.svc.vault_conflicts();
+        f.svc.vault_resolve(vec![PickDto { kind: c[0].kind, key: c[0].key.clone(), side: rm_vault::Side::Mine }]).unwrap();
+        let left: Vec<_> = f.svc.known_hosts_raw().unwrap().into_iter().map(|k| k.fingerprint_sha256).collect();
+        assert_eq!(left, ["SHA256:evil"]);
+        assert_eq!(pinned(&f, &id), None, "the deleted key");
+        assert_eq!(verdict(&f, Some(&id), TrustKind::SshHostKey, "ecdsa-sha2-nistp256", "SHA256:evil"), "asked");
     }
 
     #[test]

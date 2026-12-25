@@ -659,6 +659,8 @@ pub struct TargetDto {
     pub tunnel_name: Option<String>,
     /// VNC: where that session logs in. `None`: no tunnel, or a binding recorded before this was.
     pub tunnel_target: Option<crate::settings::Jump>,
+    /// Hyper-V: the VM on the host. `None`: another protocol, or a binding recorded before this was.
+    pub vm: Option<String>,
 }
 
 /// Where a stored secret comes from, for the UI.

@@ -72,6 +72,33 @@ impl Access {
         let both = (self.mode >> 3) & self.mode & 0o7;
         (self.mode & 0o700) | (both << 3) | both
     }
+
+    /// What is left for a file that the folder `dir` no longer protects: who could not enter the
+    /// folder could do nothing with the file, whatever its mode.
+    pub fn outside(self, dir: Access) -> Access {
+        // If the groups differ, the members of either one are "others" for the other one.
+        let enter = if dir.gid.is_some() && dir.gid == self.gid { dir.mode } else { dir.mode_for_another_group() };
+        let mut mode = self.mode & 0o700;
+        for who in [0o070, 0o007] {
+            if enter & who & 0o011 != 0 {
+                mode |= self.mode & who;
+            }
+        }
+        // Root could give the new file to the old owner, who did not get in for sure either.
+        let owner_too = enter & 0o011 == 0o011 || dir.uid == self.uid;
+        Access { mode, uid: self.uid.filter(|_| owner_too), ..self }
+    }
+
+    /// What of this a file in place of `old` gets. The mode of a device, pipe or socket is about no
+    /// content: everybody may write to /dev/null. If everybody may read there, the new file is like
+    /// any other new one (`None`), otherwise it is for its owner only.
+    pub fn in_place_of(self, old: &Entry) -> Option<Access> {
+        // Some servers leave out the type bits.
+        if matches!(old.mode.unwrap_or(0) & 0o170000, 0 | 0o100000) {
+            return Some(self);
+        }
+        (self.mode & 0o044 != 0o044).then_some(Access { mode: self.mode & 0o600, ..self })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +129,12 @@ pub enum FsError {
     TooMany,
     /// More folders and files below one folder than [`TreeRoom`] has room for.
     TreeTooLarge,
+    /// [`RemoteFs::replace`] could neither finish nor undo: the names that the old and the new
+    /// file have now.
+    BothKept {
+        old: String,
+        new: String,
+    },
     /// Anything else; the text is for diagnostics only, never shown untranslated.
     Io(String),
 }
@@ -116,6 +149,7 @@ impl FsError {
             FsError::TooDeep => "files.too_deep",
             FsError::TooMany => "files.too_many",
             FsError::TreeTooLarge => "files.tree_too_large",
+            FsError::BothKept { .. } => "files.both_kept",
             FsError::Io(_) => "files.remote_io",
         }
     }
@@ -187,6 +221,15 @@ pub trait RemoteFs: Send + Sync {
     fn mode(&self) -> FsMode;
     /// `"."` = home directory.
     async fn canonicalize(&self, path: &str) -> Result<String, FsError>;
+    /// Where the file behind the link `link` really is. Fails if the server does not say it.
+    async fn real_path(&self, link: &str) -> Result<String, FsError> {
+        let real = self.canonicalize(link).await?;
+        // Some servers do not follow links in their answer.
+        if self.lstat(&real).await?.kind == EntryKind::Symlink {
+            return Err(FsError::Unsupported);
+        }
+        Ok(real)
+    }
     /// Directory contents without `.` and `..`, and without names that are no single path
     /// component (`../x`). A server can send such a name, and over SCP so can anybody who may
     /// create a symlink there: `ls` prints a line break in its target as it is, and the rest
@@ -198,7 +241,8 @@ pub trait RemoteFs: Send + Sync {
     async fn mkdir(&self, path: &str) -> Result<(), FsError>;
     /// Fails with `Exists` if `to` exists.
     async fn rename(&self, from: &str, to: &str) -> Result<(), FsError>;
-    /// Rename a finished temp file onto `to`, replacing a file there (upload commit).
+    /// Rename a finished temp file onto `to`, replacing a file there (upload commit). If that
+    /// fails, `to` still is the old file; [`FsError::BothKept`] is the exception.
     async fn replace(&self, from: &str, to: &str) -> Result<(), FsError>;
     async fn remove_file(&self, path: &str) -> Result<(), FsError>;
     /// Only empty directories.
@@ -213,8 +257,9 @@ pub trait RemoteFs: Send + Sync {
     ///
     /// `replaces`: the access of the file whose place it will take. The new one never allows
     /// anybody more, also not while it is written, and gets the same owner, group and mode as
-    /// far as the server lets RAK do that. `None` = the server's default for new files. An ACL is
-    /// lost, and SFTP does not show it: then the mode may allow the group more than the ACL did.
+    /// far as the server lets RAK do that; without a `uid` it stays with RAK's login. `None` =
+    /// the server's default for new files. An ACL is lost, and SFTP does not show it: then the
+    /// mode may allow the group more than the ACL did.
     async fn open_write(&self, path: &str, size: u64, replaces: Option<Access>) -> Result<Writer, FsError>;
 }
 
@@ -304,6 +349,58 @@ mod tests {
         {
             let access = Access { mode, uid: None, gid: None };
             assert_eq!(access.mode_for_another_group(), want, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn who_could_not_enter_the_folder_gets_nothing_outside() {
+        let file = Access { mode: 0o644, uid: Some(1), gid: Some(1) };
+        let outside = |mode, uid, gid| {
+            let a = file.outside(Access { mode, uid, gid });
+            (a.mode, a.uid)
+        };
+        let (me, other) = (Some(1), Some(2));
+        for (mode, uid, gid, want) in [
+            (0o755, other, other, (0o644, me)),
+            (0o711, None, None, (0o644, me)),
+            (0o750, me, me, (0o640, me)),
+            (0o750, me, other, (0o600, me)),
+            (0o750, other, me, (0o640, None)),
+            (0o705, me, me, (0o604, me)),
+            (0o705, me, other, (0o600, me)),
+            (0o766, me, me, (0o600, me)),
+            (0o700, other, other, (0o600, None)),
+            (0, None, None, (0o600, None)),
+        ] {
+            assert_eq!(outside(mode, uid, gid), want, "{mode:o} of {uid:?}, {gid:?}");
+        }
+        // Not even if the server names no group for either.
+        let nameless = Access { gid: None, ..file };
+        assert_eq!(nameless.outside(Access { mode: 0o750, uid: me, gid: None }).mode, 0o600);
+    }
+
+    #[test]
+    fn only_a_file_passes_its_mode_on() {
+        let in_place_of = |mode| {
+            let old = Entry {
+                name: "x".into(),
+                kind: EntryKind::from_mode(mode),
+                size: 0,
+                modified: None,
+                mode: Some(mode),
+                link_target_kind: None,
+                uid: Some(1),
+                gid: Some(1),
+            };
+            Access::of(&old).unwrap().in_place_of(&old).map(|a| a.mode)
+        };
+        assert_eq!(in_place_of(0o100666), Some(0o666));
+        // No type bits: nothing says that this is no file.
+        assert_eq!(in_place_of(0o640), Some(0o640));
+        for (mode, want) in
+            [(0o020666, None), (0o140777, None), (0o010604, Some(0o600)), (0o060660, Some(0o600)), (0o010200, Some(0o200))]
+        {
+            assert_eq!(in_place_of(mode), want, "{mode:o}");
         }
     }
 

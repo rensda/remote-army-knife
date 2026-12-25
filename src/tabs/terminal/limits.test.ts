@@ -1,6 +1,6 @@
 /** The limits against the real xterm.js: they reach into its internals, so an update of it has to pass here. */
 import { Terminal, type ILink } from "@xterm/xterm";
-import { limitWork, onTerminalData, writeOutput } from "./limits";
+import { keepZeroWidths, limitWork, onTerminalData, writeOutput } from "./limits";
 
 const COLS = 20;
 const ROWS = 6;
@@ -94,21 +94,34 @@ function longestCell(term: Terminal): number {
 }
 
 test.each([
-  ["a mark", "\u0301"],
-  ["a joiner", "\u200d"],
-  ["a Hangul vowel", "\u1160"],
-])("a cell repeated into itself does not grow: %s", async (_name, mark) => {
+  ["a mark", "\u0301", 32],
+  ["a joiner", "\u200d", 10],
+  ["a Hangul vowel", "\u1160", 10],
+])("a cell repeated into itself does not grow: %s", async (_name, mark, most) => {
   const term = terminal(true);
   // Without line wrap the wide character is left out in the last column. xterm.js then repeats the
   // cell with the marks, and adds them to the same cell: twice the text each time.
   await write(term, `\x1b[?7l\x1b[999C\x1b[2D${mark}${mark}\u4e00\x1b[9999b${"\u4e00\x1b[b".repeat(16)}`);
-  expect(longestCell(term)).toBe(32);
+  expect(longestCell(term)).toBe(most);
 });
 
 test("a cell takes a limited number of marks, and what comes after them is shown", async () => {
   const term = terminal(true);
   await writeAll(term, `x${"\u0301".repeat(32 * 1024)}y\u0301`);
   expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe(`x${"\u0301".repeat(31)}y\u0301`);
+});
+
+test.each([
+  ["joiners after a letter", `a${"\u200c".repeat(31)}b`, `a${"\u200c".repeat(9)}b`],
+  ["joiners after what draws nothing", `\u180e${"\u200c".repeat(31)}b`, `\u180e${"\u200c".repeat(9)}b`],
+  ["marks of several scripts", `a${"\u0e31\u0901\u05b0\u064b".repeat(7)}b`, `a${"\u0e31\u0901\u05b0\u064b".repeat(3).slice(0, 9)}b`],
+  ["what takes two units of a string", `a${"\u{e0061}".repeat(15)}b`, `a${"\u{e0061}".repeat(9)}b`],
+  ["accents between them", `a${"\u0301\u200c".repeat(15)}\u0301b`, `a${"\u0301\u200c".repeat(9)}${"\u0301".repeat(7)}b`],
+])("a cell takes fewer of what the page draws slowly: %s", async (_name, text, shown) => {
+  const term = terminal(true);
+  term.resize(80, ROWS);
+  await write(term, text);
+  expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe(shown);
 });
 
 test.each([
@@ -119,6 +132,8 @@ test.each([
   ["Hindi", "\u0939\u093f\u0928\u094d\u0926\u0940 \u0915\u094d\u0937\u0947"],
   ["Arabic with marks", "\u0628\u0650\u0633\u0652\u0645\u0650 \u0671\u0644\u0644\u0651\u064e\u0647\u0650"],
   ["Hangul in parts", "\u1112\u1161\u11ab\u1100\u1173\u11af"],
+  ["Hebrew with points and an accent", "\u05d1\u05bc\u05b0\u05e8\u05b5\u05d0\u05e9\u05c1\u05b4\u0596\u05d9\u05ea"],
+  ["a Tibetan syllable of nine signs", "\u0f67\u0f90\u0fb5\u0fa8\u0fb3\u0fba\u0fbc\u0fbb\u0f82."],
   ["as many marks as stream-safe text has", `a${"\u0301".repeat(30)}b`],
 ])("real text is shown in full: %s", async (_name, text) => {
   const term = terminal(true);
@@ -133,6 +148,67 @@ test("the limit of a cell is set once, however many terminals are opened", () =>
     return term._core.buffer.lines.get(0).addCodepointToCell;
   };
   expect(add()).toBe(add());
+});
+
+interface WidthCache {
+  _container: HTMLElement;
+  _measure(c: string, variant: number): number;
+  get(c: string, bold: boolean, italic: boolean): number;
+}
+
+/**
+ * The widths xterm.js keeps for drawing, of a real terminal that is open. jsdom has no layout: what
+ * the page would measure is in `page`, and it counts how often xterm.js asks.
+ */
+function openedWidths() {
+  const page = { shown: true, width: 0, asked: 0 };
+  const term = terminal(true);
+  term.open(document.body.appendChild(document.createElement("div")));
+  const cache = (term as unknown as { _core: { _renderService: { _renderer: { value: { _widthCache: WidthCache } } } } })._core
+    ._renderService._renderer.value._widthCache;
+  cache._container.getClientRects = () => (page.shown ? [new DOMRect()] : []) as unknown as DOMRectList;
+  for (const el of cache._container.children)
+    Object.defineProperty(el, "offsetWidth", { get: () => (page.asked++, page.shown ? 32 * page.width : 0) });
+  keepZeroWidths(term);
+  return { page, cache };
+}
+
+test.each([
+  ["a soft hyphen", "\u00ad", false],
+  ["a soft hyphen in bold", "\u00ad", true],
+  ["a Mongolian separator with joiners", `\u180e${"\u200c".repeat(31)}`, false],
+])("what draws nothing is measured once, not with every redraw: %s", (_name, cell, bold) => {
+  const { page, cache } = openedWidths();
+  // The space after a character is its cell less this width: the same as with 0.
+  for (let i = 0; i < 5; i++) expect(9 - cache.get(cell, bold, false)).toBe(9);
+  expect(page.asked).toBe(1);
+});
+
+test("a width of 0 is not kept while the tab is hidden, where the page measures 0 for all text", () => {
+  const { page, cache } = openedWidths();
+  page.width = 9;
+  // xterm.js can still draw once after a tab is hidden.
+  page.shown = false;
+  for (const text of ["Q", "\u00fc", "e\u0301"]) expect(cache.get(text, false, false)).toBe(0);
+  page.shown = true;
+  for (const text of ["Q", "\u00fc", "e\u0301"]) expect(cache.get(text, false, false)).toBe(9);
+});
+
+test("a terminal whose renderer is built differently still works, without the limit", () => {
+  const measure = () => 0;
+  for (const core of [
+    {},
+    { _renderService: {} },
+    { _renderService: { _renderer: {} } },
+    { _renderService: { _renderer: { value: {} } } },
+    { _renderService: { _renderer: { value: { _widthCache: {} } } } },
+  ])
+    expect(() => keepZeroWidths({ _core: core } as unknown as Terminal)).not.toThrow();
+  // Without the container nothing tells whether the tab is hidden, so a width of 0 is not kept.
+  const cache: Pick<WidthCache, "_measure"> = { _measure: measure };
+  keepZeroWidths({ _core: { _renderService: { _renderer: { value: { _widthCache: cache } } } } } as unknown as Terminal);
+  expect(cache._measure).not.toBe(measure);
+  expect(cache._measure("a", 0)).toBe(0);
 });
 
 // Counts that take xterm.js alone some seconds; the highest is two billion.

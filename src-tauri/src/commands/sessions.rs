@@ -135,7 +135,7 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: T
     // macOS: overlay title bar, the traffic lights stay at their default place.
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-    if builder.build().is_err() {
+    if builder.build().and_then(|w| crate::platform::refuse_web_dialogs(&w)).is_err() {
         state.forget_tab_window(&label);
         return Err(CommandError::new("window.open_failed"));
     }

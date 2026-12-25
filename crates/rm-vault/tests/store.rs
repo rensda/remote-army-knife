@@ -295,6 +295,25 @@ fn stale_lock_and_tmp_do_not_block_open() {
     assert!(!tmp.exists());
 }
 
+/// Only beside a vault: a link in the vault's place may lead to any file of this PC.
+#[cfg(unix)]
+#[test]
+fn old_tmp_files_beside_a_file_that_is_no_vault_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report.txt");
+    fs::write(&report, b"my report").unwrap();
+    let draft = dir.path().join("report.txt.tmp-draft");
+    fs::write(&draft, b"my draft").unwrap();
+    let f = fs::File::options().write(true).open(&draft).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(2 * 3600)).unwrap();
+    drop(f);
+    let link = vault_path(dir.path());
+    std::os::unix::fs::symlink(&report, &link).unwrap();
+
+    assert!(UnlockedVault::open(&link, "pw").is_err());
+    assert!(draft.exists());
+}
+
 #[test]
 fn lockfile_write_read_remove() {
     let dir = tempfile::tempdir().unwrap();

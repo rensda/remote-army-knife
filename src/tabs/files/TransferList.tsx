@@ -2,9 +2,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api";
 import { errorKey } from "../../i18n";
+import { visibleText } from "../../lib/dialogText";
 import { isFinished, useTransfers, type TransferRow } from "../../stores/transfers";
 
 const NONE: TransferRow[] = [];
+
+/** The text of this error has the names in it: beside it there may be no room for them. */
+const NAMES_FILES = "files.both_kept";
 
 function percent(r: TransferRow): number {
   if (r.state === "done") return 100;
@@ -29,7 +33,7 @@ export default function TransferList({ tabId }: { tabId: string }) {
       case "done":
         return r.skipped ? t("files.done_skipped", { files: r.files, skipped: r.skipped }) : t("files.done", { files: r.files });
       case "failed":
-        return t("files.failed", { error: t(errorKey(r.code ?? "unknown")) });
+        return t("files.failed", { error: t(errorKey(r.code ?? "unknown"), { names: visibleText(r.file) }) });
       case "cancelled":
         return t("files.cancelled");
     }
@@ -49,16 +53,18 @@ export default function TransferList({ tabId }: { tabId: string }) {
       {open && (
         <ul>
           {rows.map((r) => (
-            <li key={r.id} className={`transfer ${r.state}`} title={r.file || r.label}>
+            <li key={r.id} className={`transfer ${r.state}`} title={visibleText(r.file || r.label)}>
               <span className="transfer-dir" aria-hidden="true">
                 {r.direction === "up" ? "↑" : "↓"}
               </span>
-              <span className="transfer-label">{r.label}</span>
+              <span className="transfer-label">{visibleText(r.label)}</span>
               <span className="transfer-bar" aria-hidden="true">
                 <span style={{ width: `${percent(r)}%` }} />
               </span>
               <span className="transfer-status">{status(r)}</span>
-              {r.state === "failed" && r.file && <span className="transfer-file muted">{r.file}</span>}
+              {r.state === "failed" && r.file && r.code !== NAMES_FILES && (
+                <span className="transfer-file muted">{visibleText(r.file)}</span>
+              )}
               {!isFinished(r) && (
                 <button
                   className="tab-close"

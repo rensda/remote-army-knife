@@ -340,10 +340,11 @@ fn activation_config(p: &RdpParams, account: &super::config::Account, size: (u16
 }
 
 /// Preconnection PDU version 2 (MS-RDPEPS 2.2.1.2) with `Id = 0` and `vm_id` as the string.
-pub fn preconnection_bytes(vm_id: &str) -> Vec<u8> {
+/// Fails for a `vm_id` whose length does not fit its 16-bit field.
+pub fn preconnection_bytes(vm_id: &str) -> Result<Vec<u8>, RdpError> {
     let pdu =
         ironrdp_pdu::pcb::PreconnectionBlob { version: ironrdp_pdu::pcb::PcbVersion::V2, id: 0, v2_payload: Some(vm_id.into()) };
-    ironrdp_core::encode_vec(&pdu).expect("encoding a preconnection PDU into a Vec cannot fail")
+    ironrdp_core::encode_vec(&pdu).map_err(|e| RdpError::Protocol(e.to_string()))
 }
 
 /// One network attempt: TCP, negotiation, TLS (policy via [`CertGate`]), then CredSSP and
@@ -420,8 +421,9 @@ async fn attempt_inner(
     if let Some(vm) = &p.vm_id {
         // Hyper-V names the VM in a Preconnection PDU that precedes the X.224 request.
         use tokio::io::AsyncWriteExt;
+        let pcb = preconnection_bytes(vm)?;
         let sent = async {
-            tcp.write_all(&preconnection_bytes(vm)).await?;
+            tcp.write_all(&pcb).await?;
             tcp.flush().await
         };
         sent.await.map_err(|e| RdpError::Protocol(e.to_string()))?;
@@ -912,7 +914,7 @@ mod preconnection_tests {
     #[test]
     fn preconnection_pdu_v2_layout() {
         let vm = "0a1b2c3d-0000-4000-8000-000000000001";
-        let b = preconnection_bytes(vm);
+        let b = preconnection_bytes(vm).unwrap();
         let chars = vm.len() + 1; // 37 incl. NUL
         let total = 16 + 2 + chars * 2;
         assert_eq!(b.len(), total);
@@ -935,7 +937,7 @@ mod preconnection_tests {
     #[tokio::test]
     async fn rdp_with_vm_sends_preconnection_first() {
         let vm = "0a1b2c3d-0000-4000-8000-000000000001";
-        let want = preconnection_bytes(vm);
+        let want = preconnection_bytes(vm).unwrap();
         let got = first_bytes(Some(vm)).await;
         assert!(got.starts_with(&want), "PCB is the first thing on the wire");
     }
@@ -948,7 +950,7 @@ mod preconnection_tests {
         let port = l.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (mut s, _) = l.accept().await.unwrap();
-            let mut buf = vec![0u8; preconnection_bytes(vm).len()];
+            let mut buf = vec![0u8; preconnection_bytes(vm).unwrap().len()];
             s.read_exact(&mut buf).await.unwrap();
             // dropped: the connection closes
         });
@@ -959,6 +961,22 @@ mod preconnection_tests {
         assert_eq!(e.code(), "rdp.hyperv_vm");
         assert!(started.elapsed() < Duration::from_secs(5));
         server.await.unwrap();
+    }
+
+    /// The length of the string is a 16-bit number, its NUL included.
+    #[tokio::test]
+    async fn a_vm_too_long_for_the_preconnection_pdu_is_an_error() {
+        for len in [65_534, 65_535, 70_000] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let server = tokio::spawn(async move { drop(l.accept().await.unwrap()) });
+            let setup: ChannelSetup = Arc::new(|c| c);
+            let p = params(port, Some(&"a".repeat(len)));
+            let connecting = tokio::spawn(async move { connect(&p, (800, 600), 100, &NoUi, setup).await.map(drop) });
+            let e = connecting.await.expect("no panic").expect_err("an error");
+            assert_eq!(e.code(), "rdp.hyperv_vm", "{len}");
+            server.await.unwrap();
+        }
     }
 
     #[test]

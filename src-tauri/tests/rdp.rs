@@ -23,6 +23,7 @@ struct TestUi {
     /// Who changed the vault's entry; the fingerprint this PC trusted (M5).
     known_by: Option<String>,
     confirmed: Option<String>,
+    ask_again: Option<Vec<String>>,
     confirm: bool,
     password: Option<&'static str>,
     log: Mutex<Vec<String>>,
@@ -55,7 +56,8 @@ impl RdpUi for TestUi {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));
     }
     fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
-        KnownCert { shared: self.known.clone(), shared_by: self.known_by.clone(), confirmed: self.confirmed.clone(), by_ca: None }
+        let (shared, shared_by, confirmed) = (self.known.clone(), self.known_by.clone(), self.confirmed.clone());
+        KnownCert { shared, shared_by, confirmed, by_ca: None, ask_again: self.ask_again.clone() }
     }
     fn cert_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.accepted.lock().unwrap().push(fingerprint.to_string());
@@ -154,6 +156,18 @@ async fn cert_the_vault_trusts_but_this_pc_did_not_asks_and_names_who_changed_it
     assert_eq!(ui.log(), vec![format!("confirm {fp} old=Some(\"SHA256:MINE\")")]);
     assert_eq!(*ui.asked_by.lock().unwrap(), vec![Some("kollege@pc2".to_string())]);
     assert!(ui.accepted.lock().unwrap().is_empty());
+    assert_eq!(server.bytes_after_tls(), 0, "no password went out");
+}
+
+#[tokio::test]
+async fn cert_only_the_vault_trusts_is_asked_about_after_the_known_one_was_deleted() {
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { known: Some(fp.clone()), ask_again: Some(vec![]), confirm: false, ..Default::default() };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None")], "as at a first contact");
     assert_eq!(server.bytes_after_tls(), 0, "no password went out");
 }
 

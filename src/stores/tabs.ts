@@ -25,6 +25,8 @@ export interface Tab {
     cert?: "ca" | "pinned";
     size?: string;
     scaled?: boolean;
+    /** Hyper-V: the VM on that host, as the core told it. */
+    vm?: string;
     /** VNC: name of the SSH tunnel session, view-only mode. */
     tunnel?: string;
     /** VNC: where that session logs in, as the core told it. */

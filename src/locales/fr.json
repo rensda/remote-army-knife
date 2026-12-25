@@ -60,6 +60,7 @@
       "key_too_costly": "La clé privée n’a pas été utilisée : l’ouvrir demanderait bien plus de temps de calcul ou de mémoire que d’habitude, ou bien elle est endommagée. Enregistrez à nouveau la clé avec les réglages habituels, puis ajoutez-la de nouveau à la session.",
       "auth_failed": "Échec de la connexion.",
       "no_auth_methods": "Le serveur ne propose aucune méthode de connexion prise en charge.",
+      "too_many_prompts": "Le serveur a posé plus de 32 questions à la fois pendant la connexion. RAK n’en affiche pas autant et a mis fin à la connexion.",
       "cancelled": "Connexion annulée.",
       "unreachable": "Le serveur est injoignable.",
       "protocol": "La connexion a échoué à cause d’une erreur de protocole.",
@@ -73,6 +74,7 @@
       "invalid_name": "Ce nom n’est pas autorisé (pas de « / », ni « . » ou « .. »).",
       "local_io": "Impossible de lire ou d’écrire le fichier sur cet ordinateur.",
       "remote_io": "Le serveur a signalé une erreur.",
+      "both_kept": "Le nouveau fichier n’a pas pu remplacer l’ancien. Les deux sont encore dans le dossier, peut-être sous ces noms (celui de l’ancien contient « .old. ») : {{names}}",
       "unsupported": "Le serveur ne prend pas cela en charge.",
       "not_connected": "Non connecté.",
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
@@ -101,7 +103,7 @@
       "disconnected": "La session distante a été déconnectée.",
       "account_restricted": "Le compte est verrouillé, désactivé ou son mot de passe a expiré.",
       "credssp_outdated": "Le serveur utilise une version obsolète et non sécurisée du protocole d'authentification CredSSP (CVE-2018-0886). Pour des raisons de sécurité, RAK ne s'y connecte pas. Le serveur doit être mis à jour (Windows : mars 2018 ou plus récent).",
-      "hyperv_vm": "L’hôte Hyper-V a fermé la connexion. Vérifiez que l’ID de la VM est correct et que la VM est démarrée.\nÀ exécuter sur l’hôte : Get-VM | Select-Object Name, Id",
+      "hyperv_vm": "L’hôte Hyper-V a fermé la connexion, ou la session n’indique pas de VM valide. Vérifiez que l’ID de la VM est correct et que la VM est démarrée.\nÀ exécuter sur l’hôte : Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Échec de la connexion : nom d'utilisateur ou mot de passe incorrect. Le compte doit en outre appartenir au groupe Administrateurs Hyper-V sur l’hôte."
     },
     "vnc": {
@@ -721,6 +723,7 @@
     "secret_credential": "entrée « {{name}} »",
     "secret_credential_unnamed": "entrée centrale",
     "tunnel": "via le tunnel « {{name}} »",
+    "vm": "VM « {{name}} »",
     "never_connected": "jamais connectée depuis ce PC"
   },
   "update": {
@@ -885,7 +888,8 @@
     },
     "warning": {
       "password_removed": "Le mot de passe enregistré de « {{detail}} » sera supprimé.",
-      "key_removed": "La clé enregistrée de « {{detail}} » sera supprimée."
+      "key_removed": "La clé enregistrée de « {{detail}} » sera supprimée.",
+      "hyperv_vm": "« {{detail}} » n’indique pas de VM valide. RAK ne se connectera que lorsque vous aurez saisi l’ID de la VM dans la session."
     }
   },
   "serial": {

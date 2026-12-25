@@ -448,6 +448,8 @@ export interface TargetDto {
   tunnelName: string | null;
   /** Where the tunnel's SSH session logs in; null or absent: no tunnel, or not recorded yet. */
   tunnelTarget?: { host: string; port: number; username?: string } | null;
+  /** Hyper-V: the VM on the host; null or absent: another protocol, or not recorded yet. */
+  vm?: string | null;
 }
 
 /** Payload of `session.target_unconfirmed`. `old`: null for a session this PC never confirmed. */
@@ -568,7 +570,8 @@ export type RdpResolution = { mode: "fit" } | { mode: "fixed"; width: number; he
 
 /** Events of an RDP tab (core → UI). */
 export type RdpEvent =
-  | { type: "connecting"; address: ConnAddress }
+  /** `vm`: the VM a Hyper-V session names to the host. */
+  | { type: "connecting"; address: ConnAddress; vm?: string }
   | { type: "credentials"; promptId: number; username: string; failed: number }
   | { type: "connected"; width: number; height: number; cert: "ca" | "pinned"; address: ConnAddress }
   | { type: "resizable" }

@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
-use crate::format::{decode, decode_with_dek, decode_with_kek, encode, new_header, next_revision, Header, TEAM_VERSION};
+use crate::format::{
+    decode, decode_with_dek, decode_with_kek, encode, new_header, next_revision, Header, MAX_FIRST_REVISION, MAX_REVISION_STEP,
+    TEAM_VERSION,
+};
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
 use crate::transient::{self, injected, Op, Patience};
@@ -29,12 +32,20 @@ pub const MAX_VAULT_BYTES: u64 = 256 * 1024 * 1024;
 /// Leftover temp files older than this are removed when a vault is opened.
 const STALE_TMP_AGE: Duration = Duration::from_secs(3600);
 
+/// Links followed one after the other from the path a vault is opened by to its file; Linux stops
+/// at as many.
+const MAX_LINKS: usize = 40;
+
 /// The writer until [`UnlockedVault::set_writer`] is called, and an unknown one.
 const UNKNOWN_WRITER: &str = "?";
 
 /// A decrypted vault. Dropping it wipes the data key.
 pub struct UnlockedVault {
+    /// As the caller opened it: what the user knows the vault by.
     path: PathBuf,
+    /// The file itself, where `path` was a link to it ([`link_target`]). Everything is read and
+    /// written here, so a rename replaces the vault and never the link.
+    file: PathBuf,
     header: Header,
     dek: Zeroizing<[u8; 32]>,
     /// SHA-256 of the file bytes as last read or written by us.
@@ -46,7 +57,8 @@ pub struct UnlockedVault {
     /// Size and modification time of the file as last read or written by us.
     stamp: Option<FileStamp>,
     /// The newest state of this file the caller saw before (its high-water mark), if it
-    /// is above our own; see [`UnlockedVault::floor`].
+    /// is above our own; see [`UnlockedVault::floor`]. Gone with the first state we read or write
+    /// after it: that is at or above it, or it does not count for that one.
     floor: Option<Floor>,
     /// Vault-level audit events waiting for the next successful write.
     events: Vec<PendingEntry>,
@@ -75,12 +87,37 @@ impl Floor {
         Floor { revision: h.revision, key: key_fingerprint(&h.salt, &h.kdf) }
     }
 
+    /// Whether this floor counts for the file at `file`. No vault gets so far above an older copy
+    /// by its writes: somebody gave a file such a revision, and this PC took it over (RAK 1.9.5 and
+    /// older took any). If it counted, the good file put back would be older here, and the state
+    /// written above the floor to take it over ([`UnlockedVault::write_back`]) would be refused by
+    /// the PCs that never saw the raised file. The limit is a small part of [`MAX_REVISION_STEP`],
+    /// so several PCs can write above floors that count, one after the other, and those PCs still
+    /// follow.
+    pub fn counts_for(&self, file: &Floor) -> bool {
+        self.revision.saturating_sub(file.revision) < MAX_REVISION_STEP / 16
+    }
+
     /// Whether the file at `file` is below this floor: a lower revision (with any key), or
     /// the same revision with another key. Every writer takes the larger revision plus one
     /// under the write lock, so a file that was only written to since is never refused,
     /// also not after a password change (new key, higher revision).
     pub fn refuses(&self, file: &Floor) -> bool {
-        file.revision < self.revision || (file.revision == self.revision && file.key != self.key)
+        self.counts_for(file) && (file.revision < self.revision || (file.revision == self.revision && file.key != self.key))
+    }
+
+    /// Whether a PC takes the file at `file` whose newest state seen is `floor` (`None`: first
+    /// contact). Below it: [`VaultError::RolledBack`]. A revision no writer gets to from there
+    /// ([`MAX_REVISION_STEP`], [`MAX_FIRST_REVISION`]) is [`VaultError::Corrupt`]: anybody with the
+    /// master password can write one, and it must not become the state to keep. A floor that does
+    /// not count for the file still tells that this PC knows the vault at such revisions.
+    pub fn check(floor: Option<Floor>, file: &Floor) -> Result<(), VaultError> {
+        let highest = floor.map_or(MAX_FIRST_REVISION, |f| f.revision.saturating_add(MAX_REVISION_STEP));
+        match floor {
+            Some(f) if f.refuses(file) => Err(f.rolled_back(file)),
+            _ if file.revision > highest => Err(VaultError::Corrupt),
+            _ => Ok(()),
+        }
     }
 
     fn rolled_back(&self, file: &Floor) -> VaultError {
@@ -184,6 +221,29 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 pub fn bak_path(path: &Path) -> PathBuf {
     with_suffix(path, ".bak")
+}
+
+/// The file the vault path `path` leads to: `path` itself, unless its last component is a link.
+/// Links in the folders above are left to the system, also where they lead elsewhere later. A
+/// link that leads to no file, or that the system does not follow, is an error.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_symlink() => {}
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => return Ok(at),
+        }
+        // Windows follows no link that lies on a share unless it is told to: anybody who can write
+        // there could lead RAK to a file of this PC. `read_link` alone tells the way all the same.
+        fs::metadata(&at)?;
+        let to = fs::read_link(&at)?;
+        // A relative link counts from the folder it really lies in: Windows takes a `..` after a
+        // linked folder off the text of the path.
+        let dir = at.parent().unwrap_or(Path::new(""));
+        at = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join(to);
+    }
+    Err(io::Error::other("too many links"))
 }
 
 /// Write `bytes` to a random temp file next to `path`, flush it to disk and rename it
@@ -346,6 +406,7 @@ fn merge_conflict(mut conflicts: Vec<MergeConflict>, theirs: &VaultData) -> Vaul
 impl UnlockedVault {
     fn loaded(
         path: &Path,
+        file: PathBuf,
         header: Header,
         dek: Zeroizing<[u8; 32]>,
         bytes: &[u8],
@@ -354,6 +415,7 @@ impl UnlockedVault {
     ) -> UnlockedVault {
         UnlockedVault {
             path: path.to_path_buf(),
+            file,
             header,
             dek,
             loaded_hash: sha256(bytes),
@@ -379,7 +441,7 @@ impl UnlockedVault {
         let header = header.for_data(&data)?;
         let bytes = encode(&header, &dek, &data)?;
         write_new(path, &bytes)?;
-        Ok(Self::loaded(path, header, dek, &bytes, data, file_stamp(path).ok()))
+        Ok(Self::loaded(path, path.to_path_buf(), header, dek, &bytes, data, file_stamp(path).ok()))
     }
 
     pub fn open(path: &Path, password: &str) -> Result<UnlockedVault, VaultError> {
@@ -387,12 +449,13 @@ impl UnlockedVault {
     }
 
     /// [`Self::open`] on a PC that saw this file before: `floor` is the newest state it saw
-    /// there (`None`: first contact, nothing is checked). A file below it is
-    /// [`VaultError::RolledBack`], told from the header alone before any key derivation, so
-    /// an earlier master password is not even tried. `accept_revision`: the user confirmed
-    /// taking over the older file at exactly this revision (then [`Self::write_back`] puts
-    /// it above the floor); a file below the floor at any other revision, or with another
-    /// key, is refused all the same, with its own values. The vault keeps `floor`.
+    /// there (`None`: first contact). A file below it is [`VaultError::RolledBack`], one far above
+    /// it [`VaultError::Corrupt`] ([`Floor::check`]), told from the header alone before any key
+    /// derivation, so an earlier master password is not even tried. `accept_revision`: the
+    /// user confirmed taking over the older file at exactly this revision (then
+    /// [`Self::write_back`] puts it above the floor); a file below the floor at any other
+    /// revision, or with another key, is refused all the same, with its own values. The vault
+    /// keeps `floor`.
     pub fn open_above(
         path: &Path,
         password: &str,
@@ -432,21 +495,21 @@ impl UnlockedVault {
         accept_revision: Option<u64>,
         decode: impl FnOnce(&[u8]) -> Result<(Header, Zeroizing<[u8; 32]>, VaultData), VaultError>,
     ) -> Result<UnlockedVault, VaultError> {
-        remove_stale_tmp_files(path);
+        let file = transient::retry(Op::Read, || link_target(path))?;
         // Stamp first: should the file change while we read, the next poll reads it again.
-        let stamp = file_stamp(path).ok();
-        let bytes = read_patiently(path)?;
+        let stamp = file_stamp(&file).ok();
+        let bytes = read_patiently(&file)?;
         let theirs = peek(&bytes)?;
         let floor = floor(&theirs);
-        if let Some(f) = floor {
-            let confirmed = accept_revision == Some(theirs.revision) && theirs.key == f.key;
-            if f.refuses(&theirs) && !confirmed {
-                return Err(f.rolled_back(&theirs));
-            }
+        match Floor::check(floor, &theirs) {
+            Err(VaultError::RolledBack { other_key: false, .. }) if accept_revision == Some(theirs.revision) => {}
+            checked => checked?,
         }
         let (header, dek, data) = decode(&bytes)?;
-        let mut v = Self::loaded(path, header, dek, &bytes, data, stamp);
-        v.floor = floor;
+        // Only beside a vault of ours: a link in its place could lead to any file of this PC.
+        remove_stale_tmp_files(&file);
+        let mut v = Self::loaded(path, file, header, dek, &bytes, data, stamp);
+        v.set_floor(floor);
         Ok(v)
     }
 
@@ -455,8 +518,21 @@ impl UnlockedVault {
         KeyCheck::of(&self.header)
     }
 
+    /// The path the vault was opened by, for showing it and knowing it again.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The vault file itself: [`Self::path`], or where that led to when the vault was opened if
+    /// it is a link to the file. The `.bak` and the lock files lie beside this one.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// This vault, opened from [`Self::file`] of `old`, instead of `old`: it keeps the path that
+    /// one was opened by, and its file.
+    pub fn in_place_of(self, old: &UnlockedVault) -> UnlockedVault {
+        UnlockedVault { path: old.path.clone(), file: old.file.clone(), ..self }
     }
 
     /// The format version of the file as we last read or wrote it (every write makes it
@@ -486,13 +562,27 @@ impl UnlockedVault {
         let header = Header { version, ..header };
         let bytes = encode(&header, &dek, &data)?;
         write_new(path, &bytes)?;
-        Ok(Self::loaded(path, header, dek, &bytes, data, file_stamp(path).ok()))
+        Ok(Self::loaded(path, path.to_path_buf(), header, dek, &bytes, data, file_stamp(path).ok()))
+    }
+
+    /// Tests: give the vault file at `path` the revision `revision`, as anybody with the master
+    /// password can. Returns its bytes.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn set_revision_of(path: &Path, password: &str, revision: u64) -> Result<Vec<u8>, VaultError> {
+        let (header, dek, data) = decode(&read_vault_file(path)?, password)?;
+        let bytes = encode(&Header { revision, ..header }, &dek, &data)?;
+        fs::write(path, &bytes)?;
+        Ok(bytes)
     }
 
     /// The newest state of this file the caller saw before (its high-water mark, e.g. kept
-    /// in the local settings); `None` if there is none.
+    /// in the local settings); `None` if there is none. One that does not count for the state last
+    /// read or written ([`Floor::counts_for`]) is dropped: it must not count once the vault gets
+    /// nearer to it.
     pub fn set_floor(&mut self, floor: Option<Floor>) {
-        self.floor = floor;
+        let own = Floor::of(&self.header);
+        self.floor = floor.filter(|f| f.counts_for(&own));
     }
 
     /// The lowest file state this vault accepts: the higher of the floor it was given and
@@ -513,14 +603,10 @@ impl UnlockedVault {
         key_fingerprint(&self.header.salt, &self.header.kdf)
     }
 
-    /// [`VaultError::RolledBack`] if the file `bytes` is below [`Self::floor`]. A file whose
-    /// header cannot be read is left to the caller, as before.
-    fn refuse_below_floor(&self, bytes: &[u8]) -> Result<(), VaultError> {
-        let floor = self.floor();
-        match peek(bytes) {
-            Ok(theirs) if floor.refuses(&theirs) => Err(floor.rolled_back(&theirs)),
-            _ => Ok(()),
-        }
+    /// [`Floor::check`] of the file `bytes` against [`Self::floor`]. A file whose header cannot be
+    /// read is left to the caller, as before.
+    fn check_floor(&self, bytes: &[u8]) -> Result<(), VaultError> {
+        peek(bytes).map_or(Ok(()), |theirs| Floor::check(Some(self.floor()), &theirs))
     }
 
     /// `Benutzer@Rechner` written into `modified_by`, `last_writer` and the write lock.
@@ -540,7 +626,7 @@ impl UnlockedVault {
     }
 
     fn read_file(&self) -> Result<Vec<u8>, VaultError> {
-        match read_patiently(&self.path) {
+        match read_patiently(&self.file) {
             Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
             other => other,
         }
@@ -577,7 +663,7 @@ impl UnlockedVault {
     /// The write lock `<vault>.writing`. A vanished folder (USB stick removed) is
     /// [`VaultError::Missing`], as for the file itself.
     fn write_lock(&self) -> Result<WriteLock, VaultError> {
-        match writelock::acquire(&self.path, &self.writer, writelock::TIMEOUT) {
+        match writelock::acquire(&self.file, &self.writer, writelock::TIMEOUT) {
             Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
             other => other,
         }
@@ -587,9 +673,10 @@ impl UnlockedVault {
     /// events and the change note it carried are done.
     fn written(&mut self, header: Header, bytes: &[u8]) {
         self.header = header;
+        self.floor = None;
         self.loaded_hash = sha256(bytes);
         self.base = self.data.clone();
-        self.stamp = file_stamp(&self.path).ok();
+        self.stamp = file_stamp(&self.file).ok();
         self.events.clear();
         self.change_note = None;
     }
@@ -663,12 +750,12 @@ impl UnlockedVault {
     /// differently fail with [`VaultError::MergeConflict`] until `picks` decides them;
     /// `data` keeps the own change then. Records new or changed since the last read get `modified_by`. Should
     /// the write lock have been lost meanwhile (we hung past its stale limit), or the file
-    /// have changed anyway, nothing is written: [`VaultError::Busy`]. A file below
-    /// [`Self::floor`] is neither merged nor overwritten: [`VaultError::RolledBack`].
+    /// have changed anyway, nothing is written: [`VaultError::Busy`]. A file below or far above
+    /// [`Self::floor`] is neither merged nor overwritten ([`Floor::check`]).
     pub fn save_with(&mut self, picks: &Picks) -> Result<SaveOutcome, VaultError> {
         let lock = self.write_lock()?;
         let previous = self.read_file()?;
-        self.refuse_below_floor(&previous)?;
+        self.check_floor(&previous)?;
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
         let mut outcome = SaveOutcome::default();
         let mut revision = self.header.revision;
@@ -689,7 +776,8 @@ impl UnlockedVault {
             their_header?;
             let (their_header, theirs) = decode_with_dek(&previous, &self.dek)?;
             let m = merge(&self.base, &self.data, &theirs, picks).map_err(|c| merge_conflict(c, &theirs))?;
-            revision = revision.max(their_header.revision);
+            // At or above ours, or ours does not count for it ([`Self::check_floor`]).
+            revision = their_header.revision;
             let from = theirs.last_writer.map_or_else(|| UNKNOWN_WRITER.to_string(), |w| w.who);
             outcome = SaveOutcome { merged_from: Some(from), restored: m.restored };
             merged = Some(m.data);
@@ -702,8 +790,8 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(revision)?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic(&bak_path(&self.path), &previous)?;
-        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
+        write_atomic(&bak_path(&self.file), &previous)?;
+        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(outcome)
@@ -729,7 +817,7 @@ impl UnlockedVault {
     /// change (read before it finished), or an own change not saved yet. A file with
     /// another data key (a colleague changed the master password):
     /// [`VaultError::PasswordChanged`]. A file below [`Self::floor`] that is still on disk
-    /// as read: [`VaultError::RolledBack`].
+    /// as read: [`VaultError::RolledBack`]; one far above it: [`VaultError::Corrupt`].
     pub fn refresh_from(&mut self, bytes: &[u8], stamp: FileStamp) -> Result<Refreshed, VaultError> {
         let hash = sha256(bytes);
         if hash == self.loaded_hash {
@@ -739,17 +827,15 @@ impl UnlockedVault {
         let their_header = Header::parse(bytes)?;
         let floor = self.floor();
         let theirs = Floor::of(&their_header);
-        if floor.refuses(&theirs) {
-            // Every writer takes the larger revision plus one under the write lock, so these
-            // bytes were either read before our own last write finished (the file has moved
-            // on since: no news, the next poll sees it), or the file was put back to an
-            // older state. Only the content tells: the stamp may not change within one
-            // tick of a share's clock.
-            if read_vault_file(&self.path).ok().as_deref() != Some(bytes) {
-                return Ok(Refreshed::Unchanged);
-            }
-            return Err(floor.rolled_back(&theirs));
+        // Every writer takes the larger revision plus one under the write lock, so these
+        // bytes were either read before our own last write finished (the file has moved
+        // on since: no news, the next poll sees it), or the file was put back to an
+        // older state. Only the content tells: the stamp may not change within one
+        // tick of a share's clock.
+        if theirs.revision <= floor.revision && read_vault_file(&self.file).ok().as_deref() != Some(bytes) {
+            return Ok(Refreshed::Unchanged);
         }
+        Floor::check(Some(floor), &theirs)?;
         if !self.same_key(&their_header) {
             return Err(VaultError::PasswordChanged);
         }
@@ -760,6 +846,7 @@ impl UnlockedVault {
         self.header.revision = their_header.revision;
         // A colleague's save may have moved the file to another format version.
         self.header.version = their_header.version;
+        self.floor = None;
         self.loaded_hash = hash;
         self.stamp = Some(stamp);
         self.base = data.clone();
@@ -774,28 +861,25 @@ impl UnlockedVault {
     /// [`Self::save_with`] resolves it. A wrong password changes nothing, nor does a file
     /// below [`Self::floor`] ([`VaultError::RolledBack`], before the password is tried).
     pub fn reopen(&mut self, password: &str) -> Result<(), VaultError> {
-        let fresh = match UnlockedVault::open_above(&self.path, password, Some(self.floor()), None) {
+        let fresh = match UnlockedVault::open_above(&self.file, password, Some(self.floor()), None) {
             Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
             other => other,
         }?;
         self.reopen_with(fresh)
     }
 
-    /// [`Self::reopen`] with the file already opened with the new password (`fresh`, by
+    /// [`Self::reopen`] with [`Self::file`] already opened with the new password (`fresh`, by
     /// [`Self::open_above`] with [`Self::floor`]), e.g. without the caller's own lock held
     /// while the key was derived. `fresh` must be this vault's file; should the floor have
     /// risen meanwhile above the file read, [`VaultError::RolledBack`] and nothing changes.
     pub fn reopen_with(&mut self, fresh: UnlockedVault) -> Result<(), VaultError> {
-        if fresh.path != self.path {
+        if fresh.path != self.file {
             return Err(VaultError::Conflict);
         }
-        let floor = self.floor();
-        let file = Floor::of(&fresh.header);
-        if floor.refuses(&file) {
-            return Err(floor.rolled_back(&file));
-        }
+        Floor::check(Some(self.floor()), &Floor::of(&fresh.header))?;
         let UnlockedVault { header, dek, loaded_hash, base: theirs, stamp, .. } = fresh;
         self.header = header;
+        self.floor = None;
         self.dek = dek;
         // Without an own change the file's state is taken as it is, like in `refresh_from`: a
         // merge may repair it (an entry twice, a lost folder), and that would count as an own
@@ -838,7 +922,7 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(floor.revision.max(theirs.revision))?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &previous))?;
+        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(SaveOutcome::default())
@@ -859,8 +943,14 @@ impl UnlockedVault {
 
     /// Write the current state (encrypted with the same key) to a new file.
     pub fn save_as_copy(&self, dest: &Path) -> Result<(), VaultError> {
-        let bytes = encode(&self.header.for_data(&self.data)?, &self.dek, &self.data)?;
-        write_new(dest, &bytes)
+        let header = Header { revision: self.copy_revision(), ..self.header.for_data(&self.data)? };
+        write_new(dest, &encode(&header, &self.dek, &self.data)?)
+    }
+
+    /// The revision of a copy in a file of its own: the vault's. Where that is one no vault gets to
+    /// by its writes, it starts again like a new vault, so that a first contact takes the copy.
+    fn copy_revision(&self) -> u64 {
+        Some(self.header.revision).filter(|r| *r <= MAX_REVISION_STEP).unwrap_or_default()
     }
 
     /// New salt, new data key, everything re-encrypted. The `.bak` is rewritten with the
@@ -878,7 +968,7 @@ impl UnlockedVault {
     pub fn change_password_to(&mut self, key: NewKey) -> Result<(), VaultError> {
         let lock = self.write_lock()?;
         let on_disk = self.read_file()?;
-        self.refuse_below_floor(&on_disk)?;
+        self.check_floor(&on_disk)?;
         if sha256(&on_disk) != self.loaded_hash {
             return Err(VaultError::Conflict);
         }
@@ -892,13 +982,13 @@ impl UnlockedVault {
         let mut header = fresh.for_data(&data)?;
         header.revision = next_revision(self.header.revision)?;
         let bytes = encode(&header, &dek, &data)?;
-        write_atomic_with(&self.path, &bytes, || still_ours(&self.path, &lock, &on_disk))?;
+        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
         self.dek = dek;
         self.data = data;
         self.written(header, &bytes);
 
-        let bak_file = bak_path(&self.path);
+        let bak_file = bak_path(&self.file);
         let bak = encode(&self.header, &self.dek, &self.data)?;
         if write_atomic(&bak_file, &bak).is_err() {
             match fs::remove_file(&bak_file) {
@@ -914,24 +1004,31 @@ impl UnlockedVault {
     /// [`Self::save_as_copy`] (the wrapped key itself differs between format versions).
     /// Unreadable files: `false`.
     pub fn shares_key_with(&self, path: &Path) -> bool {
-        read_vault_file(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
+        read_patiently(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
     }
 
     /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
-    /// place and without a `.bak`.
+    /// place and without a `.bak`. At any revision: RAK 1.9.5 and older gave a copy that of the
+    /// vault, also a raised one, and the caller deletes a copy that keeps the old password. The
+    /// new revision is one above [`Self::copy_revision`], so a first contact takes it.
     pub fn rekey_file(path: &Path, old_password: &str, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
-        let v = UnlockedVault::open(path, old_password)?;
+        let v = UnlockedVault::open_above_by(path, old_password, |file| Some(*file), None)?;
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut header = fresh.for_data(&v.data)?;
-        header.revision = next_revision(v.header.revision)?;
+        header.revision = next_revision(v.copy_revision())?;
         let bytes = encode(&header, &dek, &v.data)?;
-        write_atomic(path, &bytes)?;
+        write_atomic(&v.file, &bytes)?;
         Ok(())
     }
 
-    /// Copy the encrypted vault file as it is on disk to `dest`.
+    /// Copy the encrypted vault file as it is on disk to `dest` (at another revision only where
+    /// [`Self::copy_revision`] says so).
     pub fn export_backup(&self, dest: &Path) -> Result<(), VaultError> {
-        let bytes = self.current_file_unchanged()?;
+        let mut bytes = self.current_file_unchanged()?;
+        let revision = self.copy_revision();
+        if revision != self.header.revision {
+            bytes = encode(&Header { revision, ..self.header.clone() }, &self.dek, &self.base)?;
+        }
         write_new(dest, &bytes)
     }
 }
@@ -939,7 +1036,6 @@ impl UnlockedVault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::MAX_REVISION;
     use crate::model::{Folder, Uuid};
 
     fn team(dir: &Path) -> PathBuf {
@@ -966,28 +1062,216 @@ mod tests {
         n
     }
 
+    /// What a PC that never saw a vault takes at most, and how far above its mark one that did.
+    const FIRST: u64 = 1 << 40;
+    const STEP: u64 = 1 << 32;
+    /// A mark this far above a file does not count for it.
+    const FAR: u64 = 1 << 28;
+    /// The highest revision a write gives.
+    const TOP: u64 = 1 << 62;
+
     /// The team vault at `p` with the revision `revision`, as anybody with the master password
     /// can write it. Returns its bytes.
     fn at_revision(p: &Path, revision: u64) -> Vec<u8> {
-        let v = UnlockedVault::open(p, "pw").unwrap();
-        let header = Header { revision, ..v.header.for_data(&v.data).unwrap() };
-        let bytes = encode(&header, &v.dek, &v.data).unwrap();
-        fs::write(p, &bytes).unwrap();
-        bytes
+        UnlockedVault::set_revision_of(p, "pw", revision).unwrap()
     }
 
     #[test]
-    fn a_revision_no_vault_reaches_is_a_damaged_file() {
+    fn a_revision_far_above_the_known_state_is_a_damaged_file() {
         let dir = tempfile::tempdir().unwrap();
-        for revision in [MAX_REVISION + 1, u64::MAX] {
+        for revision in [STEP + 2, FIRST, FIRST + 1, 1 << 53, TOP - STEP, TOP, TOP + 1, 1 << 63, (1 << 63) + 1, u64::MAX] {
             let p = team(&dir.path().join(revision.to_string()));
             let mut a = opened_by(&p, "a@pc1");
+            a.save().unwrap();
+            let (seen, good) = (a.floor(), fs::read(&p).unwrap());
+            assert_eq!(seen.revision, 1);
             let bytes = at_revision(&p, revision);
-            // From the header alone, so before anybody could remember it as the newest state.
-            assert!(matches!(peek(&bytes), Err(VaultError::Corrupt)));
-            assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::Corrupt)));
-            assert!(matches!(a.refresh_from(&bytes, file_stamp(&p).unwrap()), Err(VaultError::Corrupt)));
-            assert!(a.floor().revision < 10, "the state it saw stays: {:?}", a.floor());
+            fs::remove_file(bak_path(&p)).unwrap();
+
+            // Nothing takes it over: the poll, a save that would merge with it, any other write.
+            assert!(matches!(a.refresh_from(&bytes, file_stamp(&p).unwrap()), Err(VaultError::Corrupt)), "{revision}");
+            a.data.folders.push(folder("mine"));
+            assert!(matches!(a.save(), Err(VaultError::Corrupt)), "{revision}");
+            assert!(matches!(a.write_back(), Err(VaultError::Corrupt)), "{revision}");
+            assert!(a.change_password("other", KdfParams::MIN).is_err(), "{revision}");
+            assert!(matches!(a.reopen("pw"), Err(VaultError::Corrupt)), "{revision}");
+            // An open on a PC that saw the vault before, also of the file the user confirmed.
+            for accepted in [None, Some(revision)] {
+                let r = UnlockedVault::open_above(&p, "pw", Some(seen), accepted);
+                assert!(matches!(r, Err(VaultError::Corrupt)), "{revision}, {accepted:?}");
+            }
+            assert_eq!(a.floor(), seen, "{revision}: the state it saw stays");
+            assert_eq!(fs::read(&p).unwrap(), bytes, "{revision}: nothing written");
+            assert!(!bak_path(&p).exists() && tmp_files(p.parent().unwrap()).is_empty(), "{revision}");
+            // First contact.
+            let first = UnlockedVault::open(&p, "pw");
+            assert_eq!(first.is_ok(), revision <= FIRST, "{revision}: {first:?}");
+
+            // The good file is back: the own change is saved onto it, one revision above.
+            fs::write(&p, &good).unwrap();
+            a.save().unwrap();
+            assert_eq!(peek(&fs::read(&p).unwrap()).unwrap().revision, 2, "{revision}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_another_key_and_a_far_revision_does_not_ask_for_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let mut a = opened_by(&p, "a@pc1");
+        opened_by(&p, "b@pc2").change_password("other", KdfParams::MIN).unwrap();
+        let bytes = UnlockedVault::set_revision_of(&p, "other", FIRST).unwrap();
+        assert!(matches!(a.refresh_from(&bytes, file_stamp(&p).unwrap()), Err(VaultError::Corrupt)));
+        assert!(matches!(a.save(), Err(VaultError::Corrupt)));
+        assert!(matches!(a.reopen("other"), Err(VaultError::Corrupt)));
+        assert!(a.reopen("pw").is_err());
+        assert_eq!(a.floor().revision, 0);
+    }
+
+    #[test]
+    fn a_pc_that_was_away_for_long_still_takes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [100_000, STEP] {
+            let p = team(&dir.path().join(revision.to_string()));
+            let (mut a, mut b) = (opened_by(&p, "a@pc1"), opened_by(&p, "b@pc2"));
+            let seen = a.floor();
+            let bytes = at_revision(&p, revision);
+            assert!(UnlockedVault::open_above(&p, "pw", Some(seen), None).is_ok(), "{revision}");
+            assert!(matches!(a.refresh_from(&bytes, file_stamp(&p).unwrap()), Ok(Refreshed::Updated { .. })), "{revision}");
+            assert_eq!(a.floor().revision, revision);
+            b.data.folders.push(folder("mine"));
+            b.save().unwrap();
+            assert_eq!(b.floor().revision, revision + 1, "merged with it");
+        }
+    }
+
+    #[test]
+    fn a_mark_far_above_a_good_file_does_not_block_it() {
+        // The state a PC keeps after it took a file with such a revision over.
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [FAR, FAR + 1, FAR + 2, STEP, STEP + 50, FIRST + 1, 1 << 50, TOP - FIRST, TOP, TOP + 1, 1 << 63, u64::MAX] {
+            let p = team(&dir.path().join(revision.to_string()));
+            let good = fs::read(&p).unwrap();
+            let mark = Floor { revision, ..peek(&good).unwrap() };
+            let mut v = UnlockedVault::open_above(&p, "pw", Some(mark), None).unwrap();
+            assert_eq!(v.floor().revision, 0, "{revision}: the mark to keep from now on");
+            // Nor does it come back while the vault gets nearer to it.
+            for next in 1..4 {
+                v.save().unwrap();
+                assert_eq!(v.floor().revision, next, "{revision}");
+            }
+            v.reopen("pw").unwrap();
+        }
+        let p = team(&dir.path().join("near"));
+        let mark = Floor { revision: FAR - 1, ..peek(&fs::read(&p).unwrap()).unwrap() };
+        let r = UnlockedVault::open_above(&p, "pw", Some(mark), None);
+        assert!(matches!(r, Err(VaultError::RolledBack { .. })), "a nearer one counts: {r:?}");
+    }
+
+    #[test]
+    fn a_good_file_put_back_while_the_vault_is_open_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [FAR, FAR + 1, FAR + 2, STEP, 1 << 50, TOP, u64::MAX] {
+            for how in ["poll", "save", "reopen"] {
+                let case = format!("{revision}-{how}");
+                let p = team(&dir.path().join(&case));
+                let good = fs::read(&p).unwrap();
+                let forged = at_revision(&p, revision);
+                let mut v = UnlockedVault::open_above(&p, "pw", Some(peek(&forged).unwrap()), None).unwrap();
+                fs::write(&p, &good).unwrap();
+                let stamp = file_stamp(&p).unwrap();
+                match how {
+                    "poll" => assert!(matches!(v.refresh_from(&good, stamp), Ok(Refreshed::Updated { .. })), "{case}"),
+                    "reopen" => v.reopen("pw").unwrap(),
+                    _ => v.data.folders.push(folder("mine")),
+                }
+                if how != "save" {
+                    assert_eq!(v.floor().revision, 0, "{case}: the mark to keep from now on");
+                }
+                for _ in 0..3 {
+                    v.save().unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                }
+                assert_eq!(v.floor().revision, 3, "{case}");
+                assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data).len(), usize::from(how == "save"), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_from_before_a_large_step_are_not_taken_once_the_file_moved_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let read_before = fs::read(&p).unwrap();
+        let mut v = opened_by(&p, "a@pc1");
+        let forged = at_revision(&p, STEP);
+        assert!(matches!(v.refresh_from(&forged, file_stamp(&p).unwrap()), Ok(Refreshed::Updated { .. })));
+        assert_eq!(v.refresh_from(&read_before, file_stamp(&p).unwrap()).unwrap(), Refreshed::Unchanged);
+        assert_eq!(v.floor().revision, STEP);
+    }
+
+    #[test]
+    fn a_vault_with_a_high_revision_goes_on_where_it_is_known() {
+        // Written while an earlier RAK took it over, and used since.
+        let dir = tempfile::tempdir().unwrap();
+        for high in [FIRST + 5, 1 << 50, TOP - 5, TOP + 5, u64::MAX] {
+            let p = team(&dir.path().join(high.to_string()));
+            let before = at_revision(&p, high - 1);
+            let mark = peek(&at_revision(&p, high)).unwrap();
+            let mut a = UnlockedVault::open_above(&p, "pw", Some(mark), None).unwrap();
+            let mut b = UnlockedVault::open_above(&p, "pw", Some(mark), None).unwrap();
+            a.data.folders.push(folder("from-a"));
+            // Above the highest revision it can only be read.
+            assert_eq!(a.save().is_ok(), high < TOP, "{high}");
+            if high < TOP {
+                let bytes = fs::read(&p).unwrap();
+                assert!(matches!(b.refresh_from(&bytes, file_stamp(&p).unwrap()), Ok(Refreshed::Updated { .. })), "{high}");
+                // An older file is still older, and taken over on purpose it is the newest for all.
+                fs::write(&p, &before).unwrap();
+                assert!(matches!(b.save(), Err(VaultError::RolledBack { .. })), "{high}");
+                a.write_back().unwrap();
+                assert_eq!(a.floor().revision, high + 2);
+                let bytes = fs::read(&p).unwrap();
+                assert!(matches!(b.refresh_from(&bytes, file_stamp(&p).unwrap()), Ok(Refreshed::Updated { .. })), "{high}");
+                // Raised once more, it is back at the state from before.
+                let known = fs::read(&p).unwrap();
+                let forged = at_revision(&p, high + STEP);
+                assert!(matches!(b.refresh_from(&forged, file_stamp(&p).unwrap()), Ok(Refreshed::Updated { .. })), "{high}");
+                fs::write(&p, &known).unwrap();
+                assert!(UnlockedVault::open_above(&p, "pw", Some(b.floor()), None).is_ok(), "{high}");
+            }
+            // A PC that does not know it cannot tell; a copy starts again and opens everywhere.
+            assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::Corrupt)), "{high}");
+            let copy = p.with_file_name("copy.rmvault");
+            a.save_as_copy(&copy).unwrap();
+            let mut v = UnlockedVault::open(&copy, "pw").unwrap();
+            assert_eq!(names(&v.data), ["from-a"], "{high}");
+            v.save().unwrap();
+            let export = p.with_file_name("export.rmvault");
+            UnlockedVault::open_above(&p, "pw", Some(a.floor()), None).unwrap().export_backup(&export).unwrap();
+            UnlockedVault::open(&export, "pw").unwrap().save().unwrap();
+            // Put in place of the vault, it is the vault for the PCs that know it as well.
+            fs::copy(&export, &p).unwrap();
+            assert!(UnlockedVault::open_above(&p, "pw", Some(a.floor()), None).is_ok(), "{high}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_any_revision_gets_a_new_password() {
+        // RAK 1.9.5 and older wrote a copy with the revision of the vault, however high that was.
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [0, STEP, STEP + 1, FIRST + 1, TOP - 1, TOP, TOP + 1, u64::MAX] {
+            let p = team(&dir.path().join(revision.to_string()));
+            let mut v = opened_by(&p, "a@pc1");
+            v.data.folders.push(folder("mine"));
+            v.save().unwrap();
+            at_revision(&p, revision);
+            UnlockedVault::rekey_file(&p, "pw", "new", KdfParams::MIN).unwrap_or_else(|e| panic!("{revision}: {e:?}"));
+            assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::WrongPasswordOrCorrupt)), "{revision}");
+            // Any PC takes it, and it can be written.
+            let mut v = UnlockedVault::open(&p, "new").unwrap();
+            assert_eq!(names(&v.data), ["mine"], "{revision}");
+            assert_eq!(v.floor().revision, if revision <= STEP { revision + 1 } else { 1 }, "{revision}");
+            v.save().unwrap();
         }
     }
 
@@ -995,24 +1279,23 @@ mod tests {
     fn no_write_goes_above_the_highest_revision() {
         let dir = tempfile::tempdir().unwrap();
         let p = team(dir.path());
-        let older = fs::read(&p).unwrap();
-        let bytes = at_revision(&p, MAX_REVISION);
-        let mut a = opened_by(&p, "a@pc1");
-        assert_eq!(a.floor().revision, MAX_REVISION);
+        let older = at_revision(&p, TOP - 1);
+        let bytes = at_revision(&p, TOP);
+        let mark = peek(&bytes).unwrap();
+        let mut a = UnlockedVault::open_above(&p, "pw", Some(mark), None).unwrap();
+        assert_eq!(a.floor().revision, TOP);
         a.data.folders.push(folder("neu"));
         assert!(matches!(a.save(), Err(VaultError::Corrupt)));
         assert!(matches!(a.change_password("other", KdfParams::MIN), Err(VaultError::Corrupt)));
-        assert!(matches!(UnlockedVault::rekey_file(&p, "pw", "other", KdfParams::MIN), Err(VaultError::Corrupt)));
         assert_eq!(fs::read(&p).unwrap(), bytes, "nothing written");
         fs::write(&p, &older).unwrap();
         assert!(matches!(a.write_back(), Err(VaultError::Corrupt)));
         assert_eq!(fs::read(&p).unwrap(), older, "nothing written");
         // The last one that still goes.
-        at_revision(&p, MAX_REVISION - 1);
-        let mut b = opened_by(&p, "b@pc2");
+        let mut b = UnlockedVault::open_above(&p, "pw", Some(peek(&older).unwrap()), None).unwrap();
         b.save().unwrap();
-        assert_eq!(b.floor().revision, MAX_REVISION);
-        assert!(UnlockedVault::open(&p, "pw").is_ok());
+        assert_eq!(b.floor().revision, TOP);
+        assert!(UnlockedVault::open_above(&p, "pw", Some(b.floor()), None).is_ok());
     }
 
     fn tmp_files(dir: &Path) -> Vec<String> {
@@ -1083,6 +1366,117 @@ mod tests {
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert_eq!(read_vault_file(&link).unwrap(), fs::read(&p).unwrap());
         assert!(UnlockedVault::open(&link, "pw").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_behind_a_link_is_written_where_the_link_leads() {
+        use std::os::unix::fs::symlink;
+        for way in ["absolute", "relative", "chain", "relative, in a linked folder"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (share, home) = (dir.path().join("share"), dir.path().join("deep/home"));
+            let p = team(&share);
+            fs::create_dir_all(&home).unwrap();
+            let link = home.join("mine.rmvault");
+            let mut opened = link.clone();
+            match way {
+                "absolute" => symlink(&p, &link).unwrap(),
+                "chain" => {
+                    symlink("second", &link).unwrap();
+                    symlink(dir.path().join("third"), home.join("second")).unwrap();
+                    symlink("share/team.rmvault", dir.path().join("third")).unwrap();
+                }
+                _ => symlink("../../share/team.rmvault", &link).unwrap(),
+            }
+            if way == "relative, in a linked folder" {
+                symlink(&home, dir.path().join("short")).unwrap();
+                opened = dir.path().join("short/mine.rmvault");
+            }
+            let before = fs::read(&p).unwrap();
+            let mut v = opened_by(&opened, "a@pc1");
+            assert_eq!(v.path(), opened, "{way}: shown as it was opened");
+            v.data.folders.push(folder("from-a"));
+            v.save().unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "{way}: the link stays");
+            assert_eq!(names(&UnlockedVault::open(&p, "pw").unwrap().data), ["from-a"], "{way}");
+            assert_eq!(fs::read(bak_path(&p)).unwrap(), before, "{way}: the .bak lies beside the vault");
+            v.change_password("other", KdfParams::MIN).unwrap();
+            for f in [&p, &opened, &bak_path(&p)] {
+                assert!(UnlockedVault::open(f, "pw").is_err(), "{way}: the old password opens nothing, {f:?}");
+                assert!(UnlockedVault::open(f, "other").is_ok(), "{way}, {f:?}");
+            }
+            // Written back and opened again, too.
+            fs::write(&p, &before).unwrap();
+            v.write_back().unwrap();
+            v.reopen("other").unwrap();
+            assert_eq!(names(&UnlockedVault::open(&p, "other").unwrap().data), ["from-a"], "{way}");
+            let mut beside: Vec<_> = fs::read_dir(&share).unwrap().map(|e| e.unwrap().file_name()).collect();
+            beside.sort();
+            assert_eq!(beside, ["team.rmvault", "team.rmvault.bak"], "{way}: no lock or temp file is left");
+            let links = if way == "chain" { 2 } else { 1 };
+            assert_eq!(fs::read_dir(&home).unwrap().count(), links, "{way}: nothing beside the link");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_exchanged_while_the_vault_is_open_does_not_move_the_writes() {
+        use std::os::unix::fs::symlink;
+        for users_link in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = team(dir.path());
+            let (link, other) = (dir.path().join("mine.rmvault"), dir.path().join("other.rmvault"));
+            symlink(&p, &link).unwrap();
+            let mut v = opened_by(&link, "a@pc1");
+            // The user's link, or the place of the vault itself, leads to another file now. It has
+            // the same content: only its place tells it from the vault.
+            fs::copy(&p, &other).unwrap();
+            let exchanged = if users_link { &link } else { &p };
+            fs::remove_file(exchanged).unwrap();
+            symlink(&other, exchanged).unwrap();
+            let before = fs::read(&other).unwrap();
+            v.data.folders.push(folder("from-a"));
+            v.save().unwrap();
+            v.change_password("other", KdfParams::MIN).unwrap();
+            assert_eq!(fs::read(&other).unwrap(), before, "users_link: {users_link}");
+            assert!(fs::symlink_metadata(&p).unwrap().is_file(), "users_link: {users_link}");
+            assert_eq!(names(&UnlockedVault::open(&p, "other").unwrap().data), ["from-a"], "users_link: {users_link}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_that_lead_nowhere_are_an_error() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|n| dir.path().join(n));
+        symlink(&a, &b).unwrap();
+        symlink(&b, &a).unwrap();
+        assert!(matches!(UnlockedVault::open(&a, "pw"), Err(VaultError::Io(_))));
+        fs::remove_file(&a).unwrap();
+        assert!(matches!(UnlockedVault::open(&b, "pw"), Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "nothing made");
+    }
+
+    /// Like a link on a share that Windows does not follow: `read_link` tells all the same where it
+    /// leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_the_system_does_not_follow_is_an_error() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        let at = |i: usize| dir.path().join(format!("link-{i}"));
+        symlink(".", dir.path().join("here")).unwrap();
+        symlink(&p, at(0)).unwrap();
+        // Two links each: too many for the system, though not on the way to the file alone.
+        for i in 1..=30 {
+            symlink(format!("here/link-{}", i - 1), at(i)).unwrap();
+        }
+        assert!(UnlockedVault::open(&at(5), "pw").is_ok());
+        assert!(fs::read(at(30)).is_err(), "the system does not follow it");
+        let r = UnlockedVault::open(&at(30), "pw");
+        assert!(matches!(r, Err(VaultError::Io(_))), "{r:?}");
     }
 
     #[test]
@@ -1210,6 +1604,22 @@ mod tests {
         assert_eq!(fs::read(bak_path(&p)).unwrap(), before, "the .bak is the previous file");
         assert!(tmp_files(dir.path()).is_empty(), "{:?}", tmp_files(dir.path()));
         assert!(!writelock::writing_path(&p).exists());
+    }
+
+    /// The caller deletes a copy that seems to have another key (a password change).
+    #[test]
+    fn a_copy_blocked_for_a_moment_still_shares_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = opened_by(&team(dir.path()), "a@pc1");
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let w = waited.clone();
+        transient::fail_next(Op::Read, move || {
+            w.set(true);
+            busy()
+        });
+        assert!(v.shares_key_with(v.file()));
+        transient::clear_faults();
+        assert!(waited.get());
     }
 
     #[test]

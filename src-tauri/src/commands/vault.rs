@@ -35,7 +35,7 @@ pub fn accept_older_question_for(file: u64, mark: u64, path: &Path) -> String {
 pub fn accept_older_question_now(state: &AppState, path: &Path, expected_revision: u64) -> Res<String> {
     let names = crate::settings::VaultNames::resolve_patiently(path).map_err(rm_vault::VaultError::Io)?;
     let file = rm_vault::peek(&rm_vault::read_patiently(path)?)?;
-    let mark = state.svc().settings_get().marks_of(&names).floor_for(&file.key);
+    let mark = state.svc().settings_get().marks_of(&names).floor_for(&file);
     let mark = mark.ok_or_else(CommandError::invalid)?.revision;
     Ok(accept_older_question_for(expected_revision, mark, path))
 }
@@ -288,11 +288,8 @@ pub async fn vault_restore_pick(app: AppHandle, state: State<'_, AppState>, pass
         let mut svc = state.svc();
         svc.vault_restore_cancel(); // a new pick drops the previous one, even if cancelled
         state.drop_backup_pick();
-        let status = svc.vault_status();
-        if !status.unlocked {
-            return Err(CommandError::locked());
-        }
-        status.path.map(PathBuf::from).and_then(|p| p.parent().map(Path::to_path_buf))
+        // Beside the vault file itself: the `.bak` lies there.
+        svc.lock_target().ok_or_else(CommandError::locked)?.parent().map(Path::to_path_buf)
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().add_filter("RAK", &["rmvault", "bak"]);
@@ -324,7 +321,7 @@ pub async fn vault_restore_confirm(
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
-    expected_revision: u64,
+    expected_revision: f64,
 ) -> Res<bool> {
     let shown = state.check_restore_revision(expected_revision)?;
     if !native_confirm(&app, Some(&window), restore_question(&shown.info), "Wiederherstellen", "Abbrechen").await {
@@ -655,11 +652,31 @@ mod tests {
     #[test]
     fn restore_confirm_needs_the_revision_of_the_kept_pick() {
         let (_d, state) = state();
-        assert_eq!(state.check_restore_revision(5).unwrap_err().code, "input.invalid", "no pick kept");
+        assert_eq!(state.check_restore_revision(5.0).unwrap_err().code, "input.invalid", "no pick kept");
         let kept = state.keep_backup_pick(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 1 });
-        assert_eq!(state.check_restore_revision(6).unwrap_err().code, "input.invalid");
+        assert_eq!(state.check_restore_revision(6.0).unwrap_err().code, "input.invalid");
         assert!(state.picked_backup.lock().unwrap().is_some(), "a mismatch keeps the pick");
-        assert_eq!(state.check_restore_revision(5).unwrap(), kept);
+        assert_eq!(state.check_restore_revision(5.0).unwrap(), kept);
+    }
+
+    #[test]
+    fn restore_confirm_takes_the_revision_as_the_page_has_it() {
+        let (_d, state) = state();
+        // What the page sends back for each revision: its numbers are exact up to 2^53 only.
+        for (revision, sent) in [
+            (5, "5"),
+            ((1 << 50) + 5, "1125899906842629"),
+            ((1 << 53) + 1, "9007199254740992"),
+            ((1 << 62) + 5, "4611686018427388000"),
+            ((1 << 63) - 1, "9223372036854776000"),
+            (u64::MAX, "18446744073709552000"),
+        ] {
+            let kept = state.keep_backup_pick(BackupInfo { revision, saved_at_ms: None, by: None, sessions: 1 });
+            // Tauri reads the arguments of a command from such a value.
+            let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+            let expected = serde_json::from_value(sent).unwrap_or_else(|e| panic!("{revision}: {e}"));
+            assert_eq!(state.check_restore_revision(expected).unwrap_or_else(|e| panic!("{revision}: {e:?}")), kept);
+        }
     }
 
     #[test]
@@ -705,7 +722,7 @@ mod tests {
         let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
         let info = BackupInfo { revision: 7, saved_at_ms: Some(1), by: Some("anna@pc1".into()), sessions: 3 };
         state.keep_backup_pick(info.clone());
-        let shown = state.check_restore_revision(7).unwrap();
+        let shown = state.check_restore_revision(7.0).unwrap();
         // While the native question shows anna's backup, another one with the same revision is picked.
         state.keep_backup_pick(BackupInfo { by: Some("mallory@pc9".into()), sessions: 1, ..info.clone() });
         assert_eq!(restore_if_confirmed(&state, &mut svc, &shown).unwrap_err().code, "input.invalid");
@@ -736,13 +753,13 @@ mod tests {
         let (d, state) = state();
         let mut svc = VaultService::new(d.path().join("svc"), Some(KdfParams::MIN));
         state.keep_backup_pick(BackupInfo { revision: 5, saved_at_ms: None, by: None, sessions: 0 });
-        let confirmed = state.check_restore_revision(5).unwrap();
+        let confirmed = state.check_restore_revision(5.0).unwrap();
         state.keep_backup_pick(BackupInfo { revision: 7, saved_at_ms: None, by: None, sessions: 0 });
         // The user confirmed revision 5, but another pick (7) replaced it meanwhile.
         assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "input.invalid");
         assert!(state.picked_backup.lock().unwrap().is_some(), "the newer pick stays");
         // The confirmed one goes on to the service (locked here: its own error, the pick is used up).
-        let confirmed = state.check_restore_revision(7).unwrap();
+        let confirmed = state.check_restore_revision(7.0).unwrap();
         assert_eq!(restore_if_confirmed(&state, &mut svc, &confirmed).unwrap_err().code, "vault.locked");
         assert!(state.picked_backup.lock().unwrap().is_none());
     }

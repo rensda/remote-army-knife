@@ -25,6 +25,7 @@ pub(super) fn target(
         secret_name: name.map(String::from),
         tunnel_name: None,
         tunnel_target: None,
+        vm: None,
     }
 }
 

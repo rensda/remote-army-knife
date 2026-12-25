@@ -678,6 +678,35 @@ fn secret_removal_requires_native_confirmation() {
     assert_eq!(f.svc.session_get(&b).unwrap().summary.auth_kind, AuthKind::Credential);
 }
 
+/// RAK exports what the vault holds, so such a file must stay readable; the connection refuses the VM.
+#[test]
+fn import_warns_about_a_hyperv_vm_it_will_not_connect_to() {
+    let mut f = fx();
+    let vm = "0a1b2c3d-0000-4000-8000-000000000001";
+    let long = "x".repeat(101);
+    let line = |name: &str, vm: &str| format!("  <session name=\"{name}\" protocol=\"hyperv\" host=\"hv.example\"{vm}/>\n");
+    let with = |name: &str, vm: &str| line(name, &format!(" hyperv_vm=\"{vm}\""));
+    let xml = doc(&[
+        with("id", vm),
+        with("name", "Win11"),
+        with("enhanced", &format!("{vm};EnhancedMode=1")),
+        with("long", &long),
+        line("none", ""),
+    ]
+    .concat());
+    for again in [false, true] {
+        let p = f.preview(&xml, ImportMode::Merge, None);
+        assert_eq!((p.created, p.unchanged), if again { (0, 5) } else { (5, 0) });
+        let warned: Vec<&str> = p.warnings.iter().map(|n| n.detail.as_str()).collect();
+        assert_eq!(warned, ["enhanced", "long", "none"], "{:?}", p.warnings);
+        assert!(p.warnings.iter().all(|n| n.key == "import.warning.hyperv_vm"), "{:?}", p.warnings);
+        assert!(p.errors.is_empty());
+        f.import(&xml, ImportMode::Merge, None);
+    }
+    let kept = f.svc.session_get(&f.one("enhanced").id).unwrap().options.hyperv_vm;
+    assert_eq!(kept, Some(format!("{vm};EnhancedMode=1")));
+}
+
 #[test]
 fn import_creates_and_updates_serial_and_hyperv_sessions() {
     let mut f = fx();

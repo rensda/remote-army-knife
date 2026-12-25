@@ -121,6 +121,13 @@ test("apply calls sessionsImportApply with the preview token", async () => {
   expect(await screen.findByText(/Import finished: 2 new, 1 changed, 0 deleted/)).toBeInTheDocument();
 });
 
+test("a session whose VM the connection refuses is named, and the file can still be imported", async () => {
+  previewMock.mockResolvedValue(preview({ warnings: [{ line: 4, key: "import.warning.hyperv_vm", detail: "console" }] }));
+  open();
+  expect(await screen.findByText(/“console” names no valid VM/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
+});
+
 test("a declined native confirmation keeps the dialog open without an error", async () => {
   applyMock.mockRejectedValue(new ApiError("import.cancelled"));
   open();

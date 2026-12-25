@@ -100,7 +100,8 @@ async fn read_entries(raw: &RawSftpSession, handle: &SftpHandle) -> Result<Vec<(
 /// the open file: its path could lead to another one by now.
 async fn take_access(f: &File, old: Access) -> Result<(), SftpError> {
     let mut new = f.metadata().await?;
-    if let (Some(uid), Some(gid), Some(own)) = (old.uid, old.gid, new.uid) {
+    if let (Some(gid), Some(own)) = (old.gid, new.uid) {
+        let uid = old.uid.unwrap_or(own);
         let give = |uid| f.set_metadata(FileAttributes { uid: Some(uid), gid: Some(gid), ..FileAttributes::empty() });
         if (own, new.gid) != (uid, Some(gid)) {
             // Only root may give a file to somebody else, but anybody to another group of theirs.
@@ -136,6 +137,40 @@ impl SftpFs {
                 Ok(raw)
             })
             .await
+    }
+
+    /// [`RemoteFs::replace`] for servers where a rename needs a free name: the old file gets a
+    /// hidden one and is deleted only once the new file is in place.
+    async fn replace_in_steps(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let old = &path::join(&path::parent(to), &path::random_part_name(path::file_name(to), ".old"));
+        if let Err(e) = self.session.rename(to, old).await {
+            // The answer of a slow server may only be late.
+            return Err(if self.is_gone(old).await { map_err(e) } else { self.put_back(old, to, from, e).await });
+        }
+        if let Err(e) = self.session.rename(from, to).await {
+            return Err(self.put_back(old, to, from, e).await);
+        }
+        match self.session.remove_file(old).await {
+            Err(e) if !self.is_gone(old).await => {
+                // The server deletes nothing, or this is a folder and it did not say so.
+                let _ = self.session.rename(to, from).await;
+                Err(self.put_back(old, to, from, e).await)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Give the file `old` its name `to` back, because `replace_in_steps` failed with `e`.
+    async fn put_back(&self, old: &str, to: &str, from: &str, e: SftpError) -> FsError {
+        if self.session.rename(old, to).await.is_ok() {
+            return map_err(e);
+        }
+        let new = if self.is_gone(from).await { to } else { from };
+        FsError::BothKept { old: path::file_name(old).into(), new: path::file_name(new).into() }
+    }
+
+    async fn is_gone(&self, path: &str) -> bool {
+        matches!(self.lstat(path).await, Err(FsError::NotFound))
     }
 
     /// A failed mkdir/rename/create is usually "target exists" (SFTP v3 only says "failure").
@@ -207,13 +242,15 @@ impl RemoteFs for SftpFs {
     }
 
     async fn replace(&self, from: &str, to: &str) -> Result<(), FsError> {
-        if self.session.symlink_metadata(to).await.is_ok() {
-            // Atomic where the server has the OpenSSH extension; otherwise remove first
-            // (the old file stays until the new one is completely uploaded).
+        if let Ok(there) = self.session.symlink_metadata(to).await {
+            // Atomic where the server has the OpenSSH extension.
             if self.session.posix_rename(from, to).await.map_err(map_err)? {
                 return Ok(());
             }
-            self.session.remove_file(to).await.map_err(map_err)?;
+            if there.permissions.map(EntryKind::from_mode) == Some(EntryKind::Dir) {
+                return Err(FsError::Exists);
+            }
+            return self.replace_in_steps(from, to).await;
         }
         self.session.rename(from, to).await.map_err(map_err)
     }

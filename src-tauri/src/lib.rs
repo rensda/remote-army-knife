@@ -389,7 +389,7 @@ pub fn run() {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true)
                 .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0));
-            builder.build()?;
+            builder.build().and_then(|w| platform::refuse_web_dialogs(&w))?;
             #[cfg(target_os = "macos")]
             {
                 let lang = app.state::<AppState>().svc().settings_get().language.unwrap_or_else(|| "en".into());

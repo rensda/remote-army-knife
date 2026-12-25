@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { addressText, nameText } from "../lib/dialogText";
+import { addressText, nameText, vmText } from "../lib/dialogText";
 import { PROTOCOL_BADGE, type TargetChange, type TargetDto } from "../types";
 
 /**
@@ -26,6 +26,7 @@ export function describeTarget(t: TFunction, d: TargetDto, asKept = false): stri
     const at = d.tunnelTarget ? ` = ${addressText(d.tunnelTarget, asKept)}` : "";
     parts.push(t("targetConfirm.tunnel", { name: nameText(d.tunnelName) }) + at);
   }
+  if (d.vm) parts.push(t("targetConfirm.vm", { name: vmText(d.vm) }));
   return parts.length ? `${where} (${parts.join(", ")})` : where;
 }
 

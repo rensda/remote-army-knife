@@ -21,11 +21,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
 use super::fs::{Access, Entry, EntryKind, FsError, FsMode, RemoteFs, TreeRoom, Writer, MAX_DEPTH};
-use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name};
+use super::path::{self, keep_both_name, sanitize_local_name, valid_remote_name, PART_SUFFIX};
 
 const BUF: usize = 256 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
-const PART_SUFFIX: &str = ".rmpart";
 const MAX_KEEP_BOTH: u32 = 10_000;
 
 pub enum Job {
@@ -364,10 +363,7 @@ fn remote_part_name(mode: FsMode, name: &str, i: u32) -> String {
     if mode == FsMode::Scp {
         // `scp` writes to whatever has the name and follows a link there. So nobody may know the
         // name before the file exists: it is random and not looked up before (`ps` would show it).
-        let id = getrandom::u64().expect("operating system RNG unavailable");
-        // The start of the name is enough to recognise the file and never makes it too long.
-        let start: String = name.chars().take(40).collect();
-        return format!(".{start}.{id:016x}{PART_SUFFIX}");
+        return path::random_part_name(name, "");
     }
     if i == 0 {
         format!(".{name}{PART_SUFFIX}")
@@ -773,19 +769,39 @@ impl<'a> Run<'a> {
         existing.kind == EntryKind::Dir || linked
     }
 
-    /// The access that a file in place of `existing` gets: the same, or for a link that of the
-    /// file it leads to. `None` = the server's default, as for any new file.
+    /// The access that a file in place of `existing` gets: the same, or for a link what the file it
+    /// leads to allows in its folders. `None` = the server's default, as for any new file.
     async fn access_of(&self, target: &str, existing: &Entry) -> R<Option<Access>> {
         if existing.kind != EntryKind::Symlink {
-            return Ok(Access::of(existing));
+            return Ok(Access::of(existing).and_then(|a| a.in_place_of(existing)));
         }
         match self.fs.stat(target).await {
             // Leads to no file (some `ls` show a dangling link itself): nothing to protect.
             Ok(t) if matches!(t.kind, EntryKind::Dir | EntryKind::Symlink) => Ok(None),
             Err(FsError::NotFound) => Ok(None),
-            Ok(t) => Ok(Access::of(&t)),
+            Ok(t) => match Access::of(&t) {
+                Some(access) => Ok(self.outside_its_folders(access, target).await?.in_place_of(&t)),
+                None => Ok(None),
+            },
             Err(e) => Err(remote_err(&self.file)(e)),
         }
+    }
+
+    /// `access` of the file behind the link `link`, for a new file in the link's own place: without
+    /// what the folders of the old file did not allow. Those that the link lies in as well protect
+    /// the new file too. One that cannot be checked counts as closed.
+    async fn outside_its_folders(&self, mut access: Access, link: &str) -> R<Access> {
+        const CLOSED: Access = Access { mode: 0, uid: None, gid: None };
+        let here = self.fs.canonicalize(&path::parent(link)).await;
+        let (Ok(here), Ok(file)) = (here, self.fs.real_path(link).await) else { return Ok(access.outside(CLOSED)) };
+        let mut dir = path::parent(&file);
+        while !path::is_within(&here, &dir) {
+            self.check()?;
+            let folder = self.fs.lstat(&dir).await.ok().filter(|e| e.kind == EntryKind::Dir);
+            access = access.outside(folder.and_then(|e| Access::of(&e)).unwrap_or(CLOSED));
+            dir = path::parent(&dir);
+        }
+        Ok(access)
     }
 
     /// Create a new hidden temp file next to `target`; never opens a file or link that is there.
@@ -806,11 +822,12 @@ impl<'a> Run<'a> {
 
     /// Upload to a hidden temp file and rename it onto `target` only when complete, so
     /// an interrupted upload (cancel, closed tab, lost connection, quit) never leaves a
-    /// truncated file under the real name, and an overwritten original survives.
+    /// truncated file under the real name, and an overwritten original survives. If the server
+    /// ends up with both under other names, both stay.
     async fn upload_file(&mut self, src: &Path, target: &str, size: u64, mtime: Option<i64>, replaces: Option<Access>) -> R<()> {
         let mut f = tokio::fs::File::open(src).await.map_err(|_| io_stop(LOCAL, &self.file))?;
         let (part, w) = self.create_remote_part(target, size, replaces).await?;
-        let r: R<()> = async {
+        let sent: R<()> = async {
             let mut w = w;
             self.copy(&mut f, &mut w, LOCAL, REMOTE).await?;
             let cancel = self.cancel.clone();
@@ -826,10 +843,17 @@ impl<'a> Run<'a> {
                 res = finish => res.map_err(|_| io_stop(REMOTE, &self.file))?,
             }
             drop(w);
-            self.check()?;
-            self.fs.replace(&part, target).await.map_err(remote_err(&self.file.clone()))
+            self.check()
         }
         .await;
+        let r = match sent {
+            Ok(()) => match self.fs.replace(&part, target).await {
+                // The part file may be the only one with the new content.
+                Err(FsError::BothKept { old, new }) => return Err(io_stop("files.both_kept", &format!("{old}, {new}"))),
+                r => r.map_err(remote_err(&self.file)),
+            },
+            stopped => stopped,
+        };
         if r.is_err() {
             let _ = self.fs.remove_file(&part).await;
         }

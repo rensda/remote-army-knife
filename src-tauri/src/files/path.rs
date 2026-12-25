@@ -3,6 +3,9 @@
 /// Longest local file name we produce (bytes of UTF-8; the common limit of NTFS, ext4, APFS).
 const MAX_NAME_BYTES: usize = 255;
 
+/// Ends the name of a file that is not finished.
+pub const PART_SUFFIX: &str = ".rmpart";
+
 /// `dir` + `/` + `name`, with exactly one slash between them.
 pub fn join(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
@@ -22,6 +25,21 @@ pub fn parent(path: &str) -> String {
 pub fn file_name(path: &str) -> &str {
     let p = path.trim_end_matches('/');
     p.rsplit('/').next().unwrap_or("")
+}
+
+/// A hidden name for a temp file next to `name`, `.name` + `mark` + `.0123456789abcdef.rmpart`.
+/// Nobody can know it before the file exists, so it is free.
+pub fn random_part_name(name: &str, mark: &str) -> String {
+    let id = getrandom::u64().expect("operating system RNG unavailable");
+    // The start of the name is enough to recognise the file and never makes it too long.
+    let start: String = name.chars().take(40).collect();
+    format!(".{start}{mark}.{id:016x}{PART_SUFFIX}")
+}
+
+/// Whether `path` is the folder `dir` or lies in it. Both without links, `.` and `..`.
+pub fn is_within(path: &str, dir: &str) -> bool {
+    let dir = dir.trim_end_matches('/');
+    dir.is_empty() || path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// A name the user typed for a new remote folder or a rename: one path component.
@@ -112,6 +130,24 @@ pub fn keep_both_name(name: &str, n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_holds_itself_and_what_is_below() {
+        for (path, dir, want) in [
+            ("/a/b", "/a/b", true),
+            ("/a/b/c", "/a/b", true),
+            ("/a/b/", "/a/b", true),
+            ("/a/b", "/", true),
+            ("/", "/", true),
+            ("/a/bc", "/a/b", false),
+            ("/a", "/a/b", false),
+            ("/", "/a", false),
+            // Never without an end when asked for one parent after the other.
+            ("C:/a", "/", true),
+        ] {
+            assert_eq!(is_within(path, dir), want, "{path} {dir}");
+        }
+    }
 
     #[test]
     fn join_parent_name() {

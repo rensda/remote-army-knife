@@ -56,6 +56,12 @@ test("rdp status while connecting", () => {
   expect(screen.getByText("RDP · dc01 · TLS + NLA · Connecting…")).toBeInTheDocument();
 });
 
+test("hyperv status names the VM", () => {
+  const vm = "0a1b2c3d-0000-4000-8000-000000000001";
+  show({ protocol: "hyperv", title: "DC01", state: "connecting", info: { target: "admin@hv01:2179", vm } });
+  expect(screen.getByText(`RDP · admin@hv01:2179 · TLS + NLA · VM “${vm}” · Connecting…`)).toBeInTheDocument();
+});
+
 test("a long address wraps instead of running out of the window", () => {
   const target = `admin@web01.corp.${"a".repeat(80)}.evil.example:22`;
   show({ protocol: "ssh", info: { target } });

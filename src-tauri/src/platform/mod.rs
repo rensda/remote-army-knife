@@ -184,6 +184,39 @@ pub fn window_focused(window: &tauri::Window) -> bool {
     window.is_focused().unwrap_or(false)
 }
 
+/// Called on the main thread: run `f` there once it has built and drawn everything that waits for
+/// it. Linux only, where GTK does that last; elsewhere at once.
+pub fn when_idle(f: impl FnOnce() + Send + 'static) {
+    #[cfg(target_os = "linux")]
+    linux::when_idle(f);
+    #[cfg(not(target_os = "linux"))]
+    f();
+}
+
+/// Keep the web engine of `window` from opening the dialogs that [`uncover_questions`] cannot deal
+/// with. Linux only: elsewhere wry gives RAK no say in it.
+pub fn refuse_web_dialogs(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::refuse_web_dialogs(window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+/// Called on the main thread again and again while a native question is open: hide every window that
+/// lies over one and is not RAK's own. The web engine has many, and a script in the page can open most
+/// of them, some with any text it likes. From the first call on, `uncovered` runs each time such a
+/// window has gone, whoever closed it, and when a question closes that was still covered, before its
+/// answer is known. Linux only: elsewhere RAK does not know of these windows.
+pub fn uncover_questions(uncovered: fn()) {
+    #[cfg(target_os = "linux")]
+    linux::uncover_questions(uncovered);
+    #[cfg(not(target_os = "linux"))]
+    let _ = uncovered;
+}
+
 /// The keyboard layout of this process as a KLID number (e.g. 0x0407 for German), sent to
 /// RDP servers so the remote side interprets the physical keys like the local keyboard.
 /// 0 where unknown (the server then uses its own default).

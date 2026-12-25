@@ -30,7 +30,7 @@ impl VaultService {
         names: std::io::Result<VaultNames>,
         key: &rm_vault::UnlockKey,
     ) -> Res<OpenResult> {
-        let open = |marks: &FileMarks| UnlockedVault::open_above_with_key(path, key, |file| marks.floor_for(&file.key), None);
+        let open = |marks: &FileMarks| UnlockedVault::open_above_with_key(path, key, |file| marks.floor_for(file), None);
         Self::open_outside_by(svc, path, names, None, open)
     }
 

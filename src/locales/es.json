@@ -60,6 +60,7 @@
       "key_too_costly": "No se usó la clave privada: abrirla exigiría mucho más tiempo de cálculo o memoria de lo habitual, o la clave está dañada. Vuelva a guardar la clave con los ajustes habituales y añádala de nuevo a la sesión.",
       "auth_failed": "Error de inicio de sesión.",
       "no_auth_methods": "El servidor no ofrece ningún método de inicio de sesión compatible.",
+      "too_many_prompts": "El servidor hizo más de 32 preguntas a la vez durante el inicio de sesión. RAK no muestra tantas y terminó el inicio de sesión.",
       "cancelled": "Inicio de sesión cancelado.",
       "unreachable": "No se puede contactar con el servidor.",
       "protocol": "La conexión falló por un error de protocolo.",
@@ -73,6 +74,7 @@
       "invalid_name": "Este nombre no está permitido (sin «/», ni «.» ni «..»).",
       "local_io": "No se pudo leer ni escribir el archivo en este equipo.",
       "remote_io": "El servidor informó de un error.",
+      "both_kept": "El archivo nuevo no pudo sustituir al antiguo. Ambos siguen en la carpeta, quizá con estos nombres (el del antiguo contiene «.old.»): {{names}}",
       "unsupported": "El servidor no lo admite.",
       "not_connected": "No conectado.",
       "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo.",
@@ -101,7 +103,7 @@
       "disconnected": "La sesión remota se ha desconectado.",
       "account_restricted": "La cuenta está bloqueada, deshabilitada o su contraseña ha caducado.",
       "credssp_outdated": "El servidor usa una versión obsoleta e insegura del protocolo de inicio de sesión CredSSP (CVE-2018-0886). Por seguridad, RAK no inicia sesión en él. El servidor necesita una actualización (Windows: marzo de 2018 o posterior).",
-      "hyperv_vm": "El host de Hyper-V cerró la conexión. Compruebe que el ID de la VM es correcto y que la VM está en ejecución.\nEjecute en el host: Get-VM | Select-Object Name, Id",
+      "hyperv_vm": "El host de Hyper-V cerró la conexión, o la sesión no indica una VM válida. Compruebe que el ID de la VM es correcto y que la VM está en ejecución.\nEjecute en el host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Error de inicio de sesión: usuario o contraseña incorrectos. Además, la cuenta debe pertenecer al grupo Administradores de Hyper-V en el host."
     },
     "vnc": {
@@ -721,6 +723,7 @@
     "secret_credential": "entrada «{{name}}»",
     "secret_credential_unnamed": "entrada central",
     "tunnel": "mediante el túnel «{{name}}»",
+    "vm": "VM «{{name}}»",
     "never_connected": "nunca conectada desde este PC"
   },
   "update": {
@@ -885,7 +888,8 @@
     },
     "warning": {
       "password_removed": "Se eliminará la contraseña guardada de «{{detail}}».",
-      "key_removed": "Se eliminará la clave guardada de «{{detail}}»."
+      "key_removed": "Se eliminará la clave guardada de «{{detail}}».",
+      "hyperv_vm": "«{{detail}}» no indica una VM válida. RAK no se conectará hasta que introduzca el ID de la VM en la sesión."
     }
   },
   "serial": {

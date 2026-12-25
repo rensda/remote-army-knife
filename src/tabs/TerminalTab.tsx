@@ -20,10 +20,10 @@ import { terminalBackend } from "./terminal/backend";
 import { LEFT_OUT, LineRecorder, logSize, MAX_WAITING } from "./terminal/lineRecorder";
 import { zoomKey, zoomStep } from "./terminal/zoom";
 import { terminalShortcut } from "./terminal/keys";
-import { addressText, hostText } from "../lib/dialogText";
+import { addressText, dialogText, hostText, REASON_MAX } from "../lib/dialogText";
 import { isInputMethodKey } from "../lib/inputMethod";
 import { isMac, primaryMod } from "../lib/platform";
-import { limitWork, onTerminalData, writeOutput } from "./terminal/limits";
+import { keepZeroWidths, limitWork, onTerminalData, writeOutput } from "./terminal/limits";
 import { activateLink, plainLinksAddon } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
 import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
@@ -284,7 +284,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
           const message = endedByUser.current
             ? t("tabmenu.ended")
             : e.reason === "network"
-              ? t("terminal.network_lost", { message: e.message ?? "" })
+              ? t("terminal.network_lost", { message: dialogText(e.message ?? "", REASON_MAX) })
               : e.exitStatus != null
                 ? t("terminal.closed_exit", { code: e.exitStatus })
                 : t("terminal.closed_by_server");
@@ -448,6 +448,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     // A plain link that may not be what the user sees goes as "terminal_osc8": asks first.
     tm.loadAddon(plainLinksAddon(tm, (kind, u) => api.linkOpen(kind, u).catch(() => {})));
     tm.open(host.current);
+    keepZeroWidths(tm);
     // The web view's own paste (Shift+Insert, middle click on Linux, Edit menu) fires a paste
     // event that xterm would send raw. Catch it first (capture phase) and take the safe path.
     const hostEl = host.current;

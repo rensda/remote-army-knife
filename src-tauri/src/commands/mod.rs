@@ -261,13 +261,20 @@ fn answered_yes(answer: &MessageDialogResult, ok: &str) -> bool {
 }
 
 /// When the last native question or file dialog of RAK closed, whichever window it belonged to,
-/// or a window of RAK uncovered what is under it ([`AppState::note_window_event`]).
+/// or another window uncovered what is under it ([`AppState::note_window_event`],
+/// [`question_uncovered`]).
 static DIALOG_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// A native question or file dialog has just closed: the first thing in the callback of each.
 /// Returns when the one before it did.
 fn native_dialog_closed() -> Option<Instant> {
     DIALOG_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).replace(Instant::now())
+}
+
+/// A window that is not RAK's own covered a question and has gone, or the question went first
+/// ([`crate::platform::uncover_questions`]).
+fn question_uncovered() {
+    native_dialog_closed();
 }
 
 /// How long a question that opened at `opened` and was answered at `answered` could be read.
@@ -288,14 +295,101 @@ fn answer_counts(yes: bool, open: Duration) -> bool {
     !yes || open >= YES_AFTER
 }
 
-/// The question that opened at `opened` closes with `answer`: whether that is the button `ok`, and
-/// how long it could be read.
-fn question_closed(answer: &MessageDialogResult, ok: &str, opened: Instant) -> (bool, Duration) {
-    (answered_yes(answer, ok), readable_for(opened, native_dialog_closed(), Instant::now()))
+/// How often the main thread is asked for a beat while a question is open.
+const BEAT_EVERY: Duration = Duration::from_millis(100);
+
+/// The longest time between two beats that is no stall.
+const BEAT_GAP: Duration = Duration::from_millis(500);
+
+/// How much of the time between two beats counts at most as time to read. A main thread that is not
+/// busy beats more often than that; in the rest of a longer gap the question may not be on the screen
+/// yet, or a click on it may be waiting.
+const BEAT_COUNTS: Duration = Duration::from_millis(200);
+
+/// The beats of the main thread since a question opened. It shows the question and hands over the
+/// click on a button, and a script in the page can keep it busy for seconds: the question is not on
+/// the screen yet then, or a click right after it came up is answered late.
+#[derive(Debug, Default)]
+struct Heartbeat {
+    /// Whether the main thread runs anything RAK asks for while a question is open.
+    runs: bool,
+    /// The last beat.
+    last: Option<Instant>,
+    /// How long the main thread had kept up at the last beat.
+    steady: Duration,
+}
+
+impl Heartbeat {
+    /// How long the main thread had kept up at `now`: nothing after a gap longer than [`BEAT_GAP`],
+    /// and at most [`BEAT_COUNTS`] of a shorter one.
+    fn steady_at(&self, now: Instant) -> Duration {
+        match self.last.map(|last| now.saturating_duration_since(last)) {
+            Some(gap) if gap <= BEAT_GAP => self.steady + gap.min(BEAT_COUNTS),
+            _ => Duration::ZERO,
+        }
+    }
+
+    fn beat(&mut self, now: Instant) {
+        (self.runs, self.last, self.steady) = (true, Some(now), self.steady_at(now));
+    }
+
+    /// How long the main thread had kept up when the question was answered at `answered`. `None`:
+    /// not known, it ran nothing.
+    fn steady_for(&self, answered: Instant) -> Option<Duration> {
+        self.runs.then(|| self.steady_at(answered))
+    }
+}
+
+/// What becomes of the answer to a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Counts,
+    /// Too early ([`answer_counts`]): the question is shown again.
+    TooEarly,
+    /// Only the main thread speaks against it: the question is shown again.
+    Stalled,
+}
+
+/// The verdict on the answer `yes` to a question that could be read for `open` ([`answer_counts`])
+/// while the main thread had kept up for `steady` ([`Heartbeat::steady_for`]). The answer right
+/// after one that was [`Verdict::Stalled`] (`before`) goes by `open` alone: on a system that keeps
+/// the main thread waiting while a question is open, no yes would ever count otherwise.
+fn verdict(yes: bool, open: Duration, steady: Option<Duration>, before: Option<Verdict>) -> Verdict {
+    if !answer_counts(yes, open) {
+        return Verdict::TooEarly;
+    }
+    match steady {
+        Some(steady) if before != Some(Verdict::Stalled) && !answer_counts(yes, steady) => Verdict::Stalled,
+        _ => Verdict::Counts,
+    }
+}
+
+/// The question that opened at `opened` closes with `answer`: whether that is the button `ok`, how
+/// long it could be read, and how long the main thread had kept up ([`Heartbeat::steady_for`]).
+fn question_closed(
+    answer: &MessageDialogResult,
+    ok: &str,
+    opened: Instant,
+    heart: &Mutex<Heartbeat>,
+) -> (bool, Duration, Option<Duration>) {
+    let now = Instant::now();
+    let steady = heart.lock().unwrap_or_else(|e| e.into_inner()).steady_for(now);
+    (answered_yes(answer, ok), readable_for(opened, native_dialog_closed(), now), steady)
+}
+
+/// Ask the main thread for a beat, once it has shown what waits to be shown. Before that it hides what
+/// covers a question, also when it is too busy for the beat.
+fn ask_for_beat(app: &AppHandle, heart: &Arc<Mutex<Heartbeat>>) {
+    let heart = heart.clone();
+    let _ = app.run_on_main_thread(move || {
+        heart.lock().unwrap_or_else(|e| e.into_inner()).runs = true;
+        crate::platform::uncover_questions(question_uncovered);
+        crate::platform::when_idle(move || heart.lock().unwrap_or_else(|e| e.into_inner()).beat(Instant::now()));
+    });
 }
 
 /// The core's own warning; `true` only if the user pressed the button `ok` ([`question_buttons`]).
-/// A yes that came too early ([`answer_counts`]) shows the same question again. A callback and a
+/// A yes that does not count ([`verdict`]) shows the same question again. A callback and a
 /// oneshot, so no worker thread waits while the dialog is open.
 pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> bool {
     native_answer(app, parent, text, ok, cancel).await.0
@@ -303,8 +397,9 @@ pub(crate) async fn native_confirm(app: &AppHandle, parent: Option<&tauri::Windo
 
 /// [`native_confirm`], and how long the question could be read when it was answered.
 async fn native_answer(app: &AppHandle, parent: Option<&tauri::Window>, text: String, ok: &str, cancel: &str) -> (bool, Duration) {
+    let mut before = None;
     loop {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         let mut dialog =
             app.dialog().message(text.as_str()).title("RAK").kind(MessageDialogKind::Warning).buttons(question_buttons(ok, cancel));
         if let Some(w) = parent {
@@ -313,14 +408,26 @@ async fn native_answer(app: &AppHandle, parent: Option<&tauri::Window>, text: St
             dialog = dialog.parent(&w);
         }
         let label = ok.to_string();
+        let heart = Arc::new(Mutex::new(Heartbeat::default()));
+        let beats = heart.clone();
         let opened = Instant::now();
         dialog.show_with_result(move |answer| {
-            let _ = tx.send(question_closed(&answer, &label, opened));
+            let _ = tx.send(question_closed(&answer, &label, opened, &beats));
         });
-        let Ok((yes, open)) = rx.await else { return (false, Duration::ZERO) };
-        if answer_counts(yes, open) {
+        let answer = loop {
+            // The first one right behind the question itself, which waits for the main thread too.
+            ask_for_beat(app, &heart);
+            tokio::select! {
+                answer = &mut rx => break answer,
+                _ = tokio::time::sleep(BEAT_EVERY) => {}
+            }
+        };
+        let Ok((yes, open, steady)) = answer else { return (false, Duration::ZERO) };
+        let verdict = verdict(yes, open, steady, before);
+        if verdict == Verdict::Counts {
             return (yes, open);
         }
+        before = Some(verdict);
     }
 }
 
@@ -340,10 +447,12 @@ impl AppState {
         }
     }
 
-    /// The revision the user confirms must be the one of the backup the core keeps: that pick.
-    pub fn check_restore_revision(&self, expected: u64) -> Res<BackupPick> {
+    /// The revision the user confirms must be the one of the backup the core keeps: that pick. It is
+    /// compared as the page has it, whose numbers are exact up to 2^53 only: a backup made while
+    /// somebody had raised the revision can be above that. [`BackupPick::serial`] tells picks apart.
+    pub fn check_restore_revision(&self, expected: f64) -> Res<BackupPick> {
         match &*self.picked_backup.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(pick) if pick.info.revision == expected => Ok(pick.clone()),
+            Some(pick) if pick.info.revision as f64 == expected => Ok(pick.clone()),
             _ => Err(CommandError::invalid()),
         }
     }
@@ -898,6 +1007,104 @@ mod tests {
         assert_eq!(readable_for(start, Some(start + ms(9)), start + ms(5)), ms(0), "answered while the other one closes");
     }
 
+    /// The verdict on a yes `answered` ms after the question opened, with the main thread's beats at
+    /// `beats` ms; `before`: the verdict on the answer before it.
+    fn yes_with_beats(beats: impl IntoIterator<Item = u64>, answered: u64, before: Option<Verdict>) -> Verdict {
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let mut heart = Heartbeat::default();
+        beats.into_iter().for_each(|b| heart.beat(start + ms(b)));
+        let answered = start + ms(answered);
+        verdict(true, readable_for(start, None, answered), heart.steady_for(answered), before)
+    }
+
+    #[test]
+    fn a_yes_counts_while_the_main_thread_keeps_up() {
+        use Verdict::{Counts, TooEarly};
+        assert_eq!(yes_with_beats((0..1500).step_by(100), 1500, None), Counts);
+        assert_eq!(yes_with_beats((0..60_000).step_by(100), 60_000, None), Counts);
+        assert_eq!(yes_with_beats((0..3000).step_by(200), 3000, None), Counts, "a slow PC");
+        assert_eq!(yes_with_beats((0..4000).step_by(500), 4000, None), Counts, "a very slow one takes longer");
+        assert_eq!(yes_with_beats((0..1400).step_by(100), 1400, None), TooEarly);
+    }
+
+    #[test]
+    fn a_yes_after_the_main_thread_stalled_does_not_count() {
+        use Verdict::{Counts, Stalled};
+        // Before the question was on the screen: what piled up runs at once, and then the click.
+        assert_eq!(yes_with_beats([8000, 8001, 8002, 8100, 8200], 8300, None), Stalled);
+        assert_eq!(yes_with_beats([0, 8000, 8001, 8100, 8200], 8300, None), Stalled);
+        // Between that and the answer: the click waited, and is handled before or after the next beat.
+        assert_eq!(yes_with_beats([0, 100, 200], 1900, None), Stalled);
+        assert_eq!(yes_with_beats([0, 100, 200, 1899], 1900, None), Stalled);
+        // Long read, but the last click waited all the same.
+        assert_eq!(yes_with_beats((0..10_000).step_by(100), 10_500, None), Stalled);
+        // It can be read again for one and a half seconds.
+        assert_eq!(yes_with_beats((8000..9500).step_by(100), 9500, None), Counts);
+    }
+
+    #[test]
+    fn a_hang_too_short_for_a_stall_is_hardly_time_to_read() {
+        use Verdict::{Counts, Stalled};
+        // The question comes up at 490 ms, and a click at 1050 ms waits until 1520 ms.
+        assert_eq!(yes_with_beats([0, 490, 590, 690, 790, 890, 990, 1040], 1520, None), Stalled);
+        // One such hang after the other.
+        assert_eq!(yes_with_beats([0, 436, 854, 1314, 1805], 1820, None), Stalled);
+        assert_eq!(yes_with_beats((0..3000).step_by(500), 3000, None), Stalled);
+        // After one such hang, a little more time is enough.
+        assert_eq!(yes_with_beats([0, 490, 590, 690, 790, 890, 990, 1090, 1190, 1290, 1390, 1490, 1590, 1690], 1800, None), Counts);
+    }
+
+    #[test]
+    fn without_a_beat_the_time_alone_decides() {
+        // The main thread of Windows or macOS might run nothing for RAK while a question is open.
+        assert_eq!(yes_with_beats([], 1500, None), Verdict::Counts);
+        assert_eq!(yes_with_beats([], 1499, None), Verdict::TooEarly);
+        // It runs what RAK asks for, but never got to a beat: that is a stall.
+        let waits = Heartbeat { runs: true, ..Heartbeat::default() };
+        assert_eq!(waits.steady_for(Instant::now()), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_stall_never_keeps_a_question_from_being_answered() {
+        use Verdict::{Counts, Stalled, TooEarly};
+        // The main thread stops with the first beat, each time.
+        assert_eq!(yes_with_beats([0], 5000, None), Stalled);
+        assert_eq!(yes_with_beats([0], 5000, Some(Stalled)), Counts, "the next answer: the time alone");
+        assert_eq!(yes_with_beats([0], 1499, Some(Stalled)), TooEarly);
+        assert_eq!(yes_with_beats([0], 5000, Some(TooEarly)), Stalled, "only the one right after a stall");
+        // A no always counts.
+        for steady in [None, Some(Duration::ZERO)] {
+            assert_eq!(verdict(false, Duration::ZERO, steady, None), Counts);
+        }
+    }
+
+    #[test]
+    fn a_yes_right_after_something_covered_the_question_does_not_count() {
+        let start = Instant::now();
+        question_uncovered();
+        let closed = native_dialog_closed();
+        assert!(closed.is_some_and(|t| t >= start), "the time starts anew");
+        // Open for four seconds, and the main thread kept up.
+        let read = Duration::from_secs(4);
+        let open = readable_for(start.checked_sub(read).unwrap(), closed, Instant::now());
+        assert_eq!(verdict(true, open, Some(read), None), Verdict::TooEarly);
+        assert_eq!(verdict(false, open, Some(read), None), Verdict::Counts, "a no always does");
+    }
+
+    /// Without a beat the time alone decides, so no other test would notice that nobody asks for one.
+    #[test]
+    fn an_open_question_asks_the_main_thread_for_beats() {
+        let src = include_str!("mod.rs");
+        let body = |name: &str| src.split(&format!("fn {name}(")).nth(1).and_then(|b| b.split("\n}\n").next()).unwrap();
+        let wait = body("native_answer").split("let answer = loop {").nth(1).unwrap();
+        assert!(wait.split("tokio::select!").next().unwrap().contains("\n            ask_for_beat(app, &heart);\n"));
+        assert!(wait.contains("\n                _ = tokio::time::sleep(BEAT_EVERY) => {}\n"));
+        let on_main_thread = body("ask_for_beat").split("\n    let _ = app.run_on_main_thread(move || {\n").nth(1).unwrap();
+        let (first, beat) = on_main_thread.split_once("\n        crate::platform::when_idle(move || heart.lock()").unwrap();
+        assert!(beat.contains("beat(Instant::now())"));
+        assert!(first.contains("\n        crate::platform::uncover_questions(question_uncovered);"), "not only when it is idle");
+    }
+
     #[test]
     fn a_dialog_that_closed_is_known_to_the_next_answer() {
         let start = Instant::now();
@@ -911,8 +1118,9 @@ mod tests {
         let yes = MessageDialogResult::Custom("Vertrauen".into());
         let long_ago = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
         // The question on top, then the one it covered.
-        question_closed(&MessageDialogResult::Custom("Hier aufzeichnen".into()), "Hier aufzeichnen", long_ago);
-        let (yes, open) = question_closed(&yes, "Vertrauen", long_ago);
+        let heart = Mutex::default();
+        question_closed(&MessageDialogResult::Custom("Hier aufzeichnen".into()), "Hier aufzeichnen", long_ago, &heart);
+        let (yes, open, _) = question_closed(&yes, "Vertrauen", long_ago, &heart);
         assert!(yes && !answer_counts(yes, open), "{open:?}");
     }
 
@@ -964,7 +1172,7 @@ mod tests {
                     let body = after.strip_prefix("move |r| {").or_else(|| after.strip_prefix("move |answer| {"));
                     let first = body.unwrap_or_default().trim_start();
                     let told = match call {
-                        "show_with_result" => first.starts_with("let _ = tx.send(question_closed(&answer, &label, opened));"),
+                        "show_with_result" => first.starts_with("let _ = tx.send(question_closed(&answer, &label, opened, &beats));"),
                         _ => first.starts_with("native_dialog_closed();"),
                     };
                     assert!(told, "{call} in {}", p.display());
@@ -973,9 +1181,33 @@ mod tests {
             }
         }
         assert!(found >= 10, "{found}");
-        // The web view's own file dialog tells nobody.
+    }
+
+    /// The file dialog and the print dialog of the web engine are refused on Linux, because nothing
+    /// else keeps them off a question (`platform::refuse_web_dialogs`). The UI does without them.
+    #[test]
+    fn no_window_opens_the_dialogs_of_the_web_engine() {
         for (p, text) in sources("src", ".tsx") {
-            assert!(!text.contains("type=\"file\""), "{}", p.display());
+            for opens in ["type=\"file\"", ".print("] {
+                assert!(!text.contains(opens), "{opens} in {}", p.display());
+            }
+        }
+        let mut found = 0;
+        for (p, text) in sources("src-tauri/src", ".rs") {
+            for after in text.split(&format!("{}::new(", "WebviewWindowBuilder")).skip(1) {
+                let built = after.split("builder.build()").nth(1).unwrap_or_default();
+                let call = built.strip_prefix(".and_then(|w| ").map(|b| b.trim_start_matches("crate::"));
+                assert!(call.is_some_and(|c| c.starts_with("platform::refuse_web_dialogs(&w))")), "{}", p.display());
+                found += 1;
+            }
+        }
+        assert_eq!(found, 2, "the main window and the tab windows");
+        // The handlers need a real web view.
+        let src = include_str!("../platform/linux.rs").split("pub fn refuse_web_dialogs(").nth(1).unwrap();
+        let src: String = src.split("\n}\n").next().unwrap().split_whitespace().collect();
+        for handler in ["webview.connect_run_file_chooser(|_,request|{request.cancel();true});", "webview.connect_print(|_,_|true);"]
+        {
+            assert!(src.contains(handler), "{handler}");
         }
     }
 

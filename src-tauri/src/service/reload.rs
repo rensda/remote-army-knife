@@ -28,9 +28,10 @@ impl VaultService {
         if self.vault.as_ref().map(UnlockedVault::floor) != Some(plan.floor) {
             return Unlocked::Again;
         }
-        let fresh = match fresh {
-            Ok(fresh) => fresh,
-            Err(e) => return Unlocked::Done(Err(self.vault_error(e))),
+        let fresh = match (fresh, &self.vault) {
+            (Ok(fresh), Some(v)) => fresh.in_place_of(v),
+            (Ok(_), None) => return Unlocked::Done(Err(CommandError::locked())),
+            (Err(e), _) => return Unlocked::Done(Err(self.vault_error(e))),
         };
         self.install(fresh);
         self.unsaved = false;
@@ -65,7 +66,9 @@ impl VaultService {
     pub fn vault_restore_pick(&mut self, backup: &Path, password: &str) -> Res<BackupInfo> {
         self.picked_backup = None;
         let own_id = self.team_id()?;
-        let mut b = UnlockedVault::open(backup, password)?;
+        // At any revision: a backup from before the vault moved to an export of itself can be far
+        // above it, and its revision goes nowhere.
+        let mut b = UnlockedVault::open_above_by(backup, password, |file| Some(*file), None)?;
         if b.data.vault_id.is_some_and(|id| Some(id) != own_id) {
             return Err(CommandError::new("vault.backup_foreign"));
         }
@@ -143,13 +146,14 @@ impl VaultService {
     /// advisory `.lock` and the write lock. An export must never be written over any of them.
     pub fn vault_files(&self) -> Vec<PathBuf> {
         let Some(v) = self.vault.as_ref() else { return Vec::new() };
-        let path = v.path();
+        let path = v.file();
         vec![path.to_path_buf(), rm_vault::store::bak_path(path), lockfile::lock_path(path), rm_vault::writelock::writing_path(path)]
     }
 
-    /// The open vault's path, for renewing its lock file; also with an unsaved change.
+    /// The open vault's file, for what lies beside it (the lock file to renew, the `.bak`); also
+    /// with an unsaved change.
     pub fn lock_target(&self) -> Option<PathBuf> {
-        self.vault.as_ref().map(|v| v.path().to_path_buf())
+        self.vault.as_ref().map(|v| v.file().to_path_buf())
     }
 
     /// Where the background poll looks: the vault file and the stamp it was last read at.
@@ -160,15 +164,16 @@ impl VaultService {
     pub fn watch_target(&self) -> Option<(PathBuf, Option<FileStamp>)> {
         let v = self.vault.as_ref().filter(|_| !self.unsaved || self.rolled_back)?;
         let given_up = self.refused.filter(|(_, reads)| *reads >= REFUSED_READS).map(|(stamp, _)| stamp);
-        Some((v.path().to_path_buf(), given_up.or(v.stamp())))
+        Some((v.file().to_path_buf(), given_up.or(v.stamp())))
     }
 
     /// Take over the file's state read by the poll (`bytes` at `stamp`, no lock held while
     /// reading). Checks again that the vault is unlocked and has no unsaved change, as
-    /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file
-    /// keeps the old state, quietly: it is probably being written right now. A file below
-    /// the mark is not taken over; the newer state in memory then counts as unsaved until
-    /// the file is back at or above the mark ([`Self::after_rollback`]).
+    /// either may have changed since [`Self::watch_target`]. A damaged or unreadable file (or one
+    /// with a revision no vault gets to, [`Floor::check`]) keeps the old state, quietly: it is
+    /// probably being written right now. A file below the mark is not taken over; the newer
+    /// state in memory then counts as unsaved until the file is back at or above the mark
+    /// ([`Self::after_rollback`]).
     pub fn apply_refresh(&mut self, bytes: &[u8], stamp: FileStamp) -> Res<RefreshOutcome> {
         if self.unsaved && !self.rolled_back {
             return Ok(RefreshOutcome::Unchanged);

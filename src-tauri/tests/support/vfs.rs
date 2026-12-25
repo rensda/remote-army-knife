@@ -20,6 +20,7 @@ pub enum VKind {
 /// uid and gid.
 pub type Owner = (u32, u32);
 
+/// A `File` with type bits in `mode` is a device, pipe or socket.
 #[derive(Clone, Debug)]
 pub enum Node {
     File { data: Vec<u8>, mode: u32, mtime: i64, owner: Owner },
@@ -48,10 +49,18 @@ pub enum VErr {
     NotEmpty,
 }
 
+fn file_type(mode: u32) -> u32 {
+    if mode & 0o170000 == 0 {
+        0o100000
+    } else {
+        0
+    }
+}
+
 impl Node {
     fn meta(&self) -> Meta {
         let (kind, size, mode, mtime, (uid, gid)) = match self {
-            Node::File { data, mode, mtime, owner } => (VKind::File, data.len() as u64, 0o100000 | mode, *mtime, *owner),
+            Node::File { data, mode, mtime, owner } => (VKind::File, data.len() as u64, file_type(*mode) | mode, *mtime, *owner),
             Node::Dir { mode, mtime, owner, .. } => (VKind::Dir, 4096, 0o40000 | mode, *mtime, *owner),
             Node::Link { target, mtime } => (VKind::Link, target.len() as u64, 0o120777, *mtime, LOGIN),
         };
@@ -70,6 +79,14 @@ pub enum Modes {
     Fixed,
     /// It says yes to another owner or group and changes nothing.
     KeepsOwner,
+}
+
+/// What goes wrong with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Refused,
+    /// Done, but the client hears that it failed (as if the answer had come too late).
+    DoneAllTheSame,
 }
 
 pub struct Vfs {
@@ -91,6 +108,13 @@ pub struct Vfs {
     pub plant: Option<(String, String)>,
     /// The `mv` of the server does not know the option `-T`.
     pub plain_mv: bool,
+    /// The server does not say where a link leads: SFTP does not follow it in the answer to REALPATH,
+    /// and `readlink` does not know the option `-f`.
+    pub hides_targets: bool,
+    /// The SFTP server has the extension `posix-rename@openssh.com`.
+    pub posix_rename: bool,
+    /// What goes wrong with `remove`, `rename` or `posix-rename` of a path over SFTP.
+    pub fault: Option<fn(&str, &str) -> Option<Fault>>,
     /// The login shell writes these lines to stderr, one before each command, over and over.
     pub shell_noise: Vec<String>,
     /// Paths whose attributes the client changed by path and not through an open file.
@@ -119,6 +143,9 @@ impl Default for Vfs {
             swap: None,
             plant: None,
             plain_mv: false,
+            hides_targets: false,
+            posix_rename: false,
+            fault: None,
             shell_noise: vec![],
             setstat_paths: vec![],
             login: LOGIN,
@@ -504,6 +531,7 @@ impl Vfs {
 
     /// Rename; fails with `Exists` if the target exists (SFTP v3 semantics).
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), VErr> {
+        self.plant_at(to)?;
         let (fp, fname) = self.split(from)?;
         let (tp, tname) = self.split(to)?;
         if self.dir_children_mut(&tp)?.contains_key(&tname) {

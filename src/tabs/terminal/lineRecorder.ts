@@ -67,8 +67,9 @@ const BATCH_CHARS = 1_000_000;
 /** Stands in the recording once for all that is missing there. */
 export const LEFT_OUT = "[lines left out]";
 
+/** Characters in the lines. Each line counts one more: a blank one takes memory as well, and few bytes make a screen of them. */
 export const logSize = (lines: LogLine[]) =>
-  lines.reduce((n, l) => n + (typeof l === "string" ? l.length : l.before.length + l.text.length + l.after.length), 0);
+  lines.reduce((n, l) => n + 1 + (typeof l === "string" ? l.length : l.before.length + l.text.length + l.after.length), 0);
 
 /** Rows `from..=to` as logical lines (wrapped rows joined), as long as there is room for more characters. */
 function linesOf(b: IBuffer, from: number, to: number, room: number): LogLine[] {

@@ -20,7 +20,8 @@ use crate::dto::*;
 use crate::hostkeys::{self, CertStatus, HostKeyStatus};
 use crate::rdp::RdpParams;
 use crate::settings::{
-    binding_scope, AckedTarget, AuditAckDto, Binding, FileMarks, Jump, LogFolder, PersonalSession, SecretSource, Settings, VaultNames,
+    binding_scope, AckedTarget, AuditAckDto, Binding, FileMarks, Jump, KeptKey, LogFolder, PersonalSession, SecretSource, Settings,
+    VaultNames,
 };
 use crate::ssh::client::ConnectParams;
 use crate::telnet::client::TelnetParams;
@@ -290,8 +291,9 @@ pub struct VaultService {
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
     /// Known hosts deleted here while a colleague changed them (or the master password): this PC
-    /// forgets their keys once the delete is saved ([`Self::known_host_delete`]).
-    deletes_in_conflict: Vec<KnownHostQuestion>,
+    /// forgets their keys once the delete is saved ([`Self::known_host_delete`]). With the
+    /// fingerprints the delete left for the server.
+    deletes_in_conflict: Vec<(KnownHostQuestion, Vec<String>)>,
     /// Deleted records that saves brought back because something still uses them (names),
     /// until [`Self::take_restored`].
     restored: Vec<String>,
@@ -520,6 +522,27 @@ fn valid_vm_id(v: &str) -> bool {
     v.len() == 36 && Uuid::parse_str(v).is_ok()
 }
 
+/// The longest VM name, in UTF-16 units.
+pub(crate) const VM_NAME_MAX: usize = 100;
+
+/// The VM of a Hyper-V session as RAK names it to the host: its id, or its name (an import may bring
+/// one), without white space around it. `None`: RAK does not connect to it. What stands behind a
+/// semicolon is an option for the host: with `;EnhancedMode=1` the desktop would come from within the
+/// VM, which could then get the login for the host. With a hidden character in it, the VM would read
+/// like another one.
+pub(crate) fn connect_vm(v: &str) -> Option<&str> {
+    let name = v.trim();
+    let refused =
+        name.is_empty() || v.contains(|c| c == ';' || crate::text::hidden_char(c)) || name.encode_utf16().count() > VM_NAME_MAX;
+    (!refused).then_some(name)
+}
+
+/// The VM as RAK compares it: [`clean_name`], in lower case (only A to Z: other letters that are
+/// the same in lower case can be another name to the host).
+pub(crate) fn normalize_vm(v: &str) -> String {
+    clean_name(v).to_ascii_lowercase()
+}
+
 /// Colour depth 16/24/32; a fixed size within the DisplayControl limits with an even width.
 fn valid_rdp_options(o: &SessionOptionsDto) -> bool {
     let size_ok = match o.rdp_resolution {
@@ -583,7 +606,7 @@ fn non_empty(s: &Option<Secret>) -> bool {
 /// as `session_get` gave them; the source of the secret follows the stored auth, which
 /// `build_auth` keeps for an untouched form (and an entry id that does not exist is refused);
 /// the tunnel is a session id, sent back as given (one that is not an SSH session is refused),
-/// and its jump is read from the same vault on both sides;
+/// and its jump is read from the same vault on both sides; the VM has passed [`normalize_vm`];
 /// the fingerprint is not part of [`Binding::same_target`].
 fn comparable(b: &Binding) -> Binding {
     Binding {

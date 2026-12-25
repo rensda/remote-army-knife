@@ -31,6 +31,8 @@ const screenState = vi.hoisted(() => ({
   /** The sequences whose count is limited, the sizes of the writes, and the listener for what the terminal sends. */
   limited: [] as string[],
   writes: [] as number[],
+  /** The widths of the text on the screen, there once the terminal is open. The page measures 0 for all text. */
+  widths: null as { _measure(text: string, style: number): number; _container: Pick<Element, "getClientRects"> } | null,
   /** Runs when the terminal works through output. */
   show: null as (() => void) | null,
   /** Set: the terminal is behind, and what waits for its writes runs in {@link catchUp}. */
@@ -123,6 +125,7 @@ vi.mock("@xterm/xterm", () => ({
     _core = {
       _inputHandler: { _parser: { registerCsiHandler: (id: { final: string }) => screenState.limited.push(id.final) } },
       _oscLinkService: {},
+      _renderService: { _renderer: { value: undefined as unknown } },
     };
     registerMarker() {
       return { line: screenState.cursorY, isDisposed: false, dispose() {} };
@@ -138,6 +141,8 @@ vi.mock("@xterm/xterm", () => ({
       ta.addEventListener("paste", (e) => screenState.raw.push((e as ClipboardEvent).clipboardData!.getData("text/plain")));
       el.appendChild(ta);
       screenState.textarea = ta;
+      screenState.widths = { _measure: () => 0, _container: { getClientRects: () => [{}] as unknown as DOMRectList } };
+      this._core._renderService._renderer.value = { _widthCache: screenState.widths };
     }
     onData(listener: (data: string) => void) {
       screenState.data = listener;
@@ -424,6 +429,8 @@ test("output_cannot_keep_the_page_busy_and_answers_go_out_in_one_call", async ()
   open({ protocol: "ssh" });
   await waitFor(() => expect(api.sshConnect).toHaveBeenCalledTimes(1));
   expect(screenState.limited).toContain("b");
+  // xterm keeps only a width above 0: what draws nothing would be measured again with each redraw.
+  expect(screenState.widths!._measure("\u00ad", 0)).toBeGreaterThan(0);
   const data = vi.mocked(api.sshConnect).mock.calls[0][0].data as unknown as { onmessage: (buf: ArrayBuffer) => void };
   data.onmessage(new ArrayBuffer(3000));
   // Nothing else without a recording: xterm shows the first write after a key press at once.
@@ -689,6 +696,34 @@ test("what_waits_for_the_folder_question_of_a_recording_is_limited", async () =>
   expect(written).toHaveLength(13);
   expect(written[0]).toEqual(lines);
   expect(written.slice(11)).toEqual([["[lines left out]"], ["later"]]);
+});
+
+test("blank_rows_count_too_while_a_recording_waits_for_the_folder_question", async () => {
+  let opened: (path: string) => void = () => {};
+  vi.mocked(api.terminalLogStart).mockImplementationOnce(() => new Promise<string>((done) => (opened = done)));
+  recordingTab();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => tabCommands.send("t1", "recordStart"));
+  await waitFor(() => expect(api.terminalLogStart).toHaveBeenCalledTimes(1));
+  const { output } = channels(0);
+  /** A thousand such rows for 11 bytes: up to the first one, line feed, down to the last one, line feed. */
+  const rows = (text: string) => {
+    screenState.rows = Array<string>(1000).fill(text);
+    for (const y of [0, 999]) {
+      screenState.cursorY = y;
+      screenState.lineFeed();
+    }
+    output(11);
+  };
+  // Little room is left after these: it takes 100,000 blank rows then, not ten million.
+  for (let i = 0; i < 11; i++) act(() => rows("x".repeat(900)));
+  for (let i = 0; i < 500; i++) act(() => rows(""));
+  await act(async () => opened("/logs/h.txt"));
+  act(() => tabCommands.send("t1", "recordStop"));
+  await waitFor(() => expect(api.terminalLogStop).toHaveBeenCalledWith("t1", "stopped"));
+  const written = vi.mocked(api.terminalLogWrite).mock.calls.flatMap((c) => c[1]);
+  expect(written.filter((line) => line === "[lines left out]").length).toBe(1);
+  expect(written.filter((line) => line === "").length).toBeLessThan(100_000);
 });
 
 // A serial line goes on whether RAK reads or not: what is not read there is lost.
@@ -1341,6 +1376,15 @@ test("serial connection loss shows connection lost and reconnect connects again"
   expect(await screen.findByText("The connection was lost: device removed")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
   await waitFor(() => expect(api.serialConnect).toHaveBeenCalledTimes(2));
+});
+
+test("the reason for a lost connection is cut and cleaned", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(serialDetail());
+  connectsAndReportsConnected(api.serialConnect as never);
+  openSerial();
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  act(() => serialEvents().onmessage({ type: "closed", reason: "network", message: `\u202E${"\u0E01".repeat(5000)}` }));
+  expect(await screen.findByText(`The connection was lost: ${"\u0E01".repeat(299)}…`)).toBeInTheDocument();
 });
 
 test("serial break and password commands go to the core", async () => {

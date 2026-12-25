@@ -130,9 +130,14 @@ pub struct TestServer {
 impl TestServer {
     /// Drop every client connection (simulates a network failure / server going away).
     pub async fn disconnect_all(&self) {
+        self.disconnect_saying("bye").await;
+    }
+
+    /// End every client connection with `message` as the reason.
+    pub async fn disconnect_saying(&self, message: &str) {
         let handles: Vec<_> = self.shared.sessions.lock().unwrap().drain(..).collect();
         for h in handles {
-            let _ = h.disconnect(Disconnect::ByApplication, "bye".into(), "en".into()).await;
+            let _ = h.disconnect(Disconnect::ByApplication, message.into(), "en".into()).await;
         }
     }
 }

@@ -40,6 +40,7 @@ impl VaultService {
             can_save: !without_stored_secret && matches!(s.auth, Auth::Password { .. } | Auth::None | Auth::Credential { .. }),
             connect_timeout: crate::ssh::client::CONNECT_TIMEOUT,
             confirmed_key: self.confirmed_fingerprint(s),
+            ask_again: self.asks_again(TrustKind::SshHostKey, &s.host, s.port),
         })
     }
 
@@ -58,6 +59,7 @@ impl VaultService {
             can_save: false,
             connect_timeout: crate::ssh::client::CONNECT_TIMEOUT,
             confirmed_key: None,
+            ask_again: self.quick_connect_asks(TrustKind::SshHostKey, host, port).then(Vec::new),
         })
     }
 
@@ -235,6 +237,14 @@ impl VaultService {
         if !matches!(s.protocol, Protocol::Rdp | Protocol::HyperV) {
             return Err(CommandError::invalid());
         }
+        // Before the check: a VM that RAK does not connect to is no other target to ask about.
+        let vm_id = match s.protocol {
+            Protocol::HyperV => {
+                let vm = s.options.hyperv_vm.as_deref().and_then(connect_vm);
+                Some(vm.ok_or_else(|| CommandError::new("rdp.hyperv_vm"))?.to_string())
+            }
+            _ => None,
+        };
         let (username, auth) = if without_stored_secret {
             (s.username.clone(), Auth::None)
         } else {
@@ -255,7 +265,7 @@ impl VaultService {
             clipboard: s.options.rdp_clipboard,
             session_id: Some(s.id.to_string()),
             keyboard_layout: 0,
-            vm_id: s.options.hyperv_vm.clone().filter(|_| s.protocol == Protocol::HyperV),
+            vm_id,
         })
     }
 
@@ -410,8 +420,6 @@ mod tests {
     use crate::service::test_support::*;
     use std::fs;
 
-    const VM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
-
     #[test]
     fn hyperv_params_use_port_2179_and_vm() {
         let mut f = unlocked();
@@ -420,6 +428,63 @@ mod tests {
         assert_eq!((p.port, p.vm_id.as_deref()), (2179, Some(VM_A)));
         let rdp = f.svc.session_save(input("rdp", Protocol::Rdp, keep(AuthKind::None))).unwrap();
         assert_eq!(f.svc.rdp_params(&rdp, false).unwrap().vm_id, None);
+    }
+
+    /// `vm` in the record of session `id`, as another program or an import may have written it:
+    /// the editor takes an id only.
+    fn with_vm(f: &mut Fixture, id: &str, vm: Option<&str>) {
+        let id = parse_id(id).unwrap();
+        let s = f.svc.vault_mut().unwrap().data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.options.hyperv_vm = vm.map(String::from);
+    }
+
+    #[test]
+    fn a_hyperv_vm_that_is_no_id_and_no_name_is_refused() {
+        let mut f = unlocked();
+        let bare = f.svc.session_save(hyperv("bare", Some(VM_A))).unwrap();
+        let stored = f.svc.session_save(SessionInput { auth: pw("s3cret"), ..hyperv("stored", Some(VM_A)) }).unwrap();
+        let enhanced = format!("{VM_A};EnhancedMode=1");
+        let (long, wide) = ("x".repeat(101), "\u{1F5A5}".repeat(51));
+        let huge = "a".repeat(65_535);
+        let refused = [
+            enhanced.as_str(),
+            ";",
+            "Win11\0",
+            "Win\u{85}11",
+            "Win11\r\n",
+            "\tWin11",
+            // Shown without them, it would read like another VM.
+            "Win\u{200B}11",
+            "\u{202E}11niW",
+            &long,
+            &wide,
+            &huge,
+            "",
+            "  ",
+        ];
+        for vm in refused.into_iter().map(Some).chain([None]) {
+            for id in [&bare, &stored] {
+                with_vm(&mut f, id, vm);
+                for without_stored_secret in [false, true] {
+                    let shown = vm.map(|v| v.chars().take(60).collect::<String>());
+                    let refused = f.svc.rdp_params(id, without_stored_secret).map(|p| p.vm_id).unwrap_err();
+                    assert_eq!(refused.code, "rdp.hyperv_vm", "{shown:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hyperv_vm_named_by_an_import_still_connects() {
+        let mut f = unlocked();
+        let id = f.svc.session_save(hyperv("vm", Some(VM_A))).unwrap();
+        let (upper, longest, wide) = (VM_A.to_uppercase(), "x".repeat(100), "\u{1F5A5}".repeat(50));
+        for vm in ["Win11", "Win11 <Test>", "B\u{FC}ro, 2. Stock (neu)", &upper, &longest, &wide] {
+            with_vm(&mut f, &id, Some(vm));
+            assert_eq!(f.svc.rdp_params(&id, false).unwrap().vm_id.as_deref(), Some(vm), "as it is written");
+        }
+        with_vm(&mut f, &id, Some(" Win11 "));
+        assert_eq!(f.svc.rdp_params(&id, false).unwrap().vm_id.as_deref(), Some("Win11"));
     }
 
     #[test]

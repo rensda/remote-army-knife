@@ -83,6 +83,13 @@ test("a login names where it goes: the tab's address, or the one of the tunnel t
   expect(dialog()).not.toHaveTextContent("localhost");
 });
 
+test("a login for a Hyper-V session names the VM", () => {
+  useSshPrompts.setState({ byTab: { t1: [{ ...login(7, ""), kind: "password" }] } });
+  const vm = "0a1b2c3d-0000-4000-8000-000000000001";
+  render(<PromptLayer tab={{ ...tab("hyperv"), info: { target: "admin@hv01:2179", vm } }} locked={false} />);
+  expect(screen.getByRole("dialog")).toHaveTextContent(`Connection to admin@hv01:2179 (VM “${vm}”)`);
+});
+
 test("the address of a login is shown whole and without hidden characters", () => {
   const host = `web01.corp.${"a".repeat(80)}.evil\u202e.example`;
   useSshPrompts.setState({ byTab: { t1: [{ ...login(7, "Code:"), address: { host, port: 22, username: "admin" } }] } });
