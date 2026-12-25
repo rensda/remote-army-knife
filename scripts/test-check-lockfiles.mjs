@@ -242,81 +242,35 @@ const tests = {
       assert.deepEqual(problems(platform), [], JSON.stringify(platform));
     }
   },
-  lockfile_rejects_commands_with_the_name_of_a_build_tool() {
-    for (const name of [
-      "node",
-      "npm",
-      "npx",
-      "cargo",
-      "git",
-      "as",
-      "bash",
-      "sh",
-      "Node",
-      "node.exe",
-      "cargo-audit",
-      "rustc",
-      "../x",
-      "a b",
-    ]) {
-      assert.equal(withA({ bin: { ok: "a.js", [name]: "b.js" } }).length, 1, name);
+  lockfile_rejects_commands_that_are_not_listed() {
+    // the package `name` with these commands, at the top level or inside another package
+    const problems = (name, commands, path = `node_modules/${name}`) => {
+      const lock = withPackages((p) => {
+        p["node_modules/a"].dependencies[name] = "^1.0.0";
+        p[path] = entry(name, { bin: Object.fromEntries(commands.map((command) => [command, "x.js"])) });
+      });
+      return paths(checkLockfile(lock, PROJECT));
+    };
+    for (const inside of ["", "node_modules/a/"]) {
+      assert.deepEqual(problems("vite", ["vite"], `${inside}node_modules/vite`), []);
+      assert.deepEqual(problems("which", ["node-which"], `${inside}node_modules/which`), []);
+      assert.deepEqual(problems("x", ["x"], `${inside}node_modules/x`), [`${inside}node_modules/x`]);
     }
-    for (const name of ["a", "node-which", "semver", "tsc6"]) assert.deepEqual(withA({ bin: { [name]: "a.js" } }), [], name);
-    // a command without a name of its own has the one of the package
-    const lock = withPackages((p) => {
-      p["node_modules/a"].dependencies.git = "^1.0.0";
-      p["node_modules/git"] = entry("git", { bin: "a.js" });
-    });
-    assert.deepEqual(paths(checkLockfile(lock, PROJECT)), ["node_modules/git"]);
+    // a build tool, a command of another package, and one that is the same file on Windows or macOS
+    for (const command of ["node", "cargo", "as", "seq", "node.exe", "eslint", "Vite", "vite.cmd", "../x", "a b", "__proto__"]) {
+      assert.deepEqual(problems("vite", ["vite", command]), ["node_modules/vite"], command);
+      assert.deepEqual(problems("csstype", [command]), ["node_modules/csstype"], command);
+    }
+    // an alias has the commands of the real package
+    const alias = (command) => withPackages((p) => (p["node_modules/@typescript/old"].bin = { [command]: "x.js" }));
+    assert.deepEqual(checkLockfile(alias("tsc"), PROJECT), []);
+    assert.deepEqual(paths(checkLockfile(alias("old"), PROJECT)), ["node_modules/@typescript/old"]);
   },
   lockfile_rejects_commands_in_a_form_npm_does_not_write() {
     // npm also takes a list and names each command after its file, here `node`
     for (const bin of [["bin/node"], "bin/a.js", null, [], { ok: ["a.js"] }]) {
       assert.deepEqual(paths(withA({ bin })), ["node_modules/a"], JSON.stringify(bin));
     }
-  },
-  lockfile_rejects_a_command_that_two_packages_bring() {
-    // npm links it to the one whose path sorts first, so a package could replace `vite` or `eslint`
-    const problems = (names, path = "node_modules/b") => {
-      const lock = withPackages((p) => {
-        p["node_modules/a"].dependencies.b = "^1.0.0";
-        p["node_modules/a"].dependencies.vite = "^1.0.0";
-        p["node_modules/vite"] = entry("vite", { bin: { vite: "bin/vite.js" } });
-        p[path] = entry("b", { bin: Object.fromEntries(names.map((name) => [name, "x.js"])) });
-      });
-      return paths(checkLockfile(lock, PROJECT));
-    };
-    assert.deepEqual(problems(["b"]), []);
-    // `Vite` is the same file on Windows and macOS, `vite.cmd` the same command on Windows
-    for (const name of ["vite", "Vite", "vite.cmd"]) {
-      assert.deepEqual(problems([name]), ["node_modules/b, node_modules/vite"], name);
-    }
-    // inside another package it is not in the PATH of `npm run`
-    assert.deepEqual(problems(["vite"], "node_modules/a/node_modules/b"), []);
-  },
-  lockfile_accepts_tsc_from_both_typescript_packages_only() {
-    const withTsc = (change) => {
-      const lock = withPackages((p) => {
-        p["node_modules/@typescript/old"].bin = { tsc: "bin/tsc" };
-        p["node_modules/typescript"] = entry("typescript", { bin: { tsc: "bin/tsc" } });
-        change?.(p);
-      });
-      return paths(checkLockfile(lock, { ...PROJECT, dependencies: { ...PROJECT.dependencies, typescript: "^7", c: "1" } }));
-    };
-    assert.deepEqual(withTsc(), []);
-    const third = "node_modules/@typescript/old, node_modules/c, node_modules/typescript";
-    assert.deepEqual(
-      withTsc((p) => (p["node_modules/c"] = entry("c", { bin: { tsc: "x.js" } }))),
-      [third],
-    );
-    // the exception is for these two packages, not for the command
-    assert.deepEqual(
-      withTsc((p) => {
-        p["node_modules/c"] = entry("c", { bin: { tsc: "x.js" } });
-        delete p["node_modules/@typescript/old"].bin;
-      }),
-      ["node_modules/c, node_modules/typescript"],
-    );
   },
   installed_packages_match_the_lock_file() {
     assert.deepEqual(installed(good(), goodPackages()), []);
@@ -339,10 +293,10 @@ const tests = {
     for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
       const lock = withPackages((p) => {
         p["node_modules/a"][field] = { ...p["node_modules/a"][field], x: "^1.0.0" };
-        p["node_modules/x"] = entry("x", { bin: { eslint: "x.js" } });
+        p["node_modules/x"] = entry("x");
       });
       assert.deepEqual(checkLockfile(lock, PROJECT), [], field); // nothing to see before npm ci
-      const x = { name: "x", version: "1.0.0", bin: { eslint: "x.js" } };
+      const x = { name: "x", version: "1.0.0" };
       const problems = installed(lock, { ...goodPackages(), "node_modules/x": x });
       assert.equal(problems.length, 1, field);
       assert.ok(problems[0].startsWith(`node_modules/a: ${field} `), problems[0]);

@@ -52,15 +52,16 @@ The workflows (in `.github/workflows/`):
   (`# v7.0.1`), not a moving `v7`.
 - `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts:
   every package comes from the npm registry under its own name, `package.json` leads to it (not only
-  through an optional peer dependency), its entry has only the fields npm writes (`hasShrinkwrap`, for
-  example, makes npm install what a file inside the package names, from any address), and it brings no
-  command with the name of a build tool (`node`, `cargo`, `git` ...) or of another package at the top
-  level (npm links only one of the two, so a package could replace `vite`). `tsc`, which both
-  TypeScript versions bring, is the listed exception. With `--installed` it runs again right after `npm
-  ci`, compares version, dependencies and commands of each installed package with the lock file and
-  refuses folders that the lock file does not name; packages for another system are compared in the job
-  on that system. Both are started with `node`, because `npm run` would take a `node` that a package
-  installed. Install scripts of packages do not run (`npm ci --ignore-scripts`); no package needs one.
+  through an optional peer dependency), its entry has only known fields (`hasShrinkwrap`, for example,
+  makes npm install what a file inside the package names, from any address, and is refused), and it
+  brings only the commands listed for it in the script. `npm run` looks for commands in
+  `node_modules/.bin` first, so a package with a command `node` or `vite` could take their place. When
+  an update brings a new command, the check fails until somebody adds it to `COMMANDS` there. With
+  `--installed` it runs again right after `npm ci`, compares version, dependencies and commands of each
+  installed package with the lock file and refuses folders that the lock file does not name; packages
+  for another system are compared in the job on that system. Both are started with `node`, because `npm
+  run` would take a `node` that a package installed. Install scripts of packages do not run (`npm ci
+  --ignore-scripts`); no package needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).

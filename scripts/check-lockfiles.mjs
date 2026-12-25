@@ -15,9 +15,9 @@ const NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
-// What npm writes to the entry of a package from the registry. It reads more than that, for example
-// `hasShrinkwrap`: then it also installs what the npm-shrinkwrap.json inside the package names, from
-// any address and without a hash.
+// The fields an entry may have. npm knows a few more, which are refused on purpose: those for packages
+// inside another package, and `hasShrinkwrap`, with which npm also installs what the
+// npm-shrinkwrap.json inside the package names, from any address and without a hash.
 const FIELDS = new Set(
   [
     "name version resolved integrity license funding engines deprecated workspaces hasInstallScript bin",
@@ -46,24 +46,35 @@ const CI_PLATFORMS = [
 ];
 
 /**
- * Programs that the checks and the release build start. `npm run` looks into node_modules/.bin
- * first, so a command of that name would run in their place. This holds on every platform and
- * before the installation. The commands of npm packages that they start (`vite`, `eslint` ...)
- * are safe in another way: no second package may bring the same one.
+ * The commands each package may bring. `npm run` looks into node_modules/.bin first, also for the
+ * programs that the checks and the release build start there (`node`, `cargo`, `sh`, `seq` ...), and
+ * npm links a command that two packages bring to the one whose path sorts first. So an update of
+ * any package could take the place of `node` or `vite`. When a package really needs a new command,
+ * add it here by hand.
  */
-const TOOLS = new Set(
-  [
-    "node npm npx corepack git gh cargo rustc rustdoc rustfmt rustup cc gcc clang cl link as ld lld ar ranlib make cmake nasm perl",
-    "python python3 pkg-config xcrun codesign hdiutil lipo dpkg-deb bash sh env cmd powershell pwsh curl tar unzip sha256sum shasum",
-    "awk basename cat chmod cp cut dirname find grep head ls mkdir mktemp mv rm sed sleep sort tail tee tr uname wc xargs",
-  ].flatMap((names) => names.split(" ")),
-);
-/** A command as the system finds it: `node.exe` is `node` on Windows, and case does not count there. */
-const asFound = (command) => command.toLowerCase().replace(/\.[^.]*$/, "");
-const isTool = (command) => TOOLS.has(asFound(command)) || /^(cargo|clang)-/.test(asFound(command));
-
-/** Commands that these packages, and no others, may bring together. */
-const SHARED_COMMANDS = new Map([["tsc", "node_modules/@typescript/old, node_modules/typescript"]]);
+const COMMANDS = new Map([
+  ["@babel/parser", ["parser"]],
+  ["@cyclonedx/cyclonedx-npm", ["cyclonedx-npm"]],
+  ["@typescript/typescript6", ["tsc6"]],
+  ["acorn", ["acorn"]],
+  ["baseline-browser-mapping", ["baseline-browser-mapping"]],
+  ["browserslist", ["browserslist"]],
+  ["eslint", ["eslint"]],
+  ["jsesc", ["jsesc"]],
+  ["json5", ["json5"]],
+  ["lz-string", ["lz-string"]],
+  ["nanoid", ["nanoid"]],
+  ["prettier", ["prettier"]],
+  ["rolldown", ["rolldown"]],
+  ["semver", ["semver"]],
+  ["tldts", ["tldts"]],
+  ["typescript", ["tsc", "tsserver"]],
+  ["update-browserslist-db", ["update-browserslist-db"]],
+  ["vite", ["vite"]],
+  ["vitest", ["vitest"]],
+  ["which", ["node-which"]],
+  ["why-is-node-running", ["why-is-node-running"]],
+]);
 
 /** The folder name of an entry, which is the name of the package unless it is an alias. */
 function folderOf(path) {
@@ -122,25 +133,6 @@ function neededEntries(packages, project, isCompared) {
   return needed;
 }
 
-/**
- * Commands that more than one package brings to the project's own node_modules/.bin, where
- * `npm run` looks first. npm links such a command to the package whose path sorts first, so an
- * update of any package could take the place of `vite` or `eslint`.
- */
-function commandsBroughtTwice(packages) {
-  const owners = new Map();
-  for (const [path, entry] of Object.entries(packages)) {
-    if (path !== `node_modules/${folderOf(path)}`) continue; // the project itself or inside another package
-    for (const command of new Set(Object.keys(commandsOf(entry, nameOf(path))).map(asFound))) {
-      owners.set(command, [...(owners.get(command) ?? []), path]);
-    }
-  }
-  return [...owners]
-    .map(([command, paths]) => [command, paths.sort().join(", ")])
-    .filter(([command, paths]) => paths.includes(", ") && SHARED_COMMANDS.get(command) !== paths)
-    .map(([command, paths]) => `${paths}: only one package may bring the command ${JSON.stringify(command)}`);
-}
-
 /** Does CI install this entry on one of its platforms? The rules of npm for `os`, `cpu` and `libc`. */
 function isForCi({ os, cpu, libc }) {
   const allows = (list, value) =>
@@ -189,11 +181,11 @@ export function checkLockfile(lock, project) {
       problems.push(`${path}: commands not as npm writes them: ${JSON.stringify(entry.bin)}`);
       continue;
     }
-    for (const command of Object.keys(commandsOf(entry, name))) {
-      if (!/^[\w.-]+$/.test(command) || isTool(command)) problems.push(`${path}: may not install a command ${JSON.stringify(command)}`);
+    for (const command of Object.keys(entry.bin ?? {})) {
+      if (!COMMANDS.get(name)?.includes(command))
+        problems.push(`${path}: may not bring the command ${JSON.stringify(command)}, see COMMANDS`);
     }
   }
-  problems.push(...commandsBroughtTwice(lock.packages));
   if (checked === 0) problems.push("no packages found");
   return problems;
 }
