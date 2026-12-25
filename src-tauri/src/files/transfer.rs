@@ -1892,6 +1892,27 @@ mod tests {
         assert!(!fs.v().exists("/home/u/big.bin"));
     }
 
+    #[test]
+    fn cancel_works_while_the_disk_is_busy() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let (free, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+            let fs = MemFs::new();
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("a"), "a").unwrap();
+            let ui = Arc::new(TestUi::default());
+            let q = queue(&fs, &ui);
+            let upload = || q.enqueue(Job::Upload { sources: vec![local.path().join("a")], remote_dir: "/home/u".into() });
+            let (first, second) = (upload(), upload());
+            tokio::task::yield_now().await;
+            q.cancel(first);
+            assert!(matches!(ui.wait_end(first).await, TransferEvent::Cancelled { .. }));
+            free.send(()).unwrap();
+            assert_eq!(finished(ui.wait_end(second).await), (1, 0));
+        });
+    }
+
     #[tokio::test]
     async fn cancel_before_start_and_while_asking() {
         let fs = MemFs::new();

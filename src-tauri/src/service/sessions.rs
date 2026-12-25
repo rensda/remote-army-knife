@@ -209,17 +209,13 @@ impl VaultService {
                 username: picked.username.clone().filter(|u| !u.is_empty()),
             };
         }
-        // The recording folder likewise: one this edit set (compared without what an input field
-        // may drop) is allowed on this PC. One it left alone is not, whoever set it; an earlier
-        // no to it is forgotten, so the next recording asks again. Saved over a newer state
-        // (`overwrite`) by a form that does not say what it showed: that asks as well.
+        // The recording folder is never allowed by an edit: the page sends it, and a script in the
+        // page could name one whose files a program runs. The next recording asks in the core's own
+        // dialog about a folder this edit set (compared without what an input field may drop), and
+        // once more about one that got a no before. One it left alone keeps its yes.
         let folder = own_log_dir(&session).map(str::to_string);
         let same_folder = base.as_ref().and_then(own_log_dir).map(clean_name) == folder.as_deref().map(clean_name);
-        let log_dir = folder.and_then(|d| match same_folder {
-            false => (input.shown.is_some() || !input.overwrite).then_some((d, Some(true))),
-            true if self.log_dir_answer(sid, &d) == Some(false) => Some((d, None)),
-            true => None,
-        });
+        let asks_again = folder.filter(|d| !same_folder || self.log_dir_answer(sid, d) == Some(false));
         let before = self.snapshot()?;
         let sessions = &mut self.vault_mut()?.data.sessions;
         match sessions.iter_mut().find(|s| s.id == session.id) {
@@ -239,8 +235,8 @@ impl VaultService {
         // Only if it is in memory like that (saved, or waiting); a merge may have changed
         // its entry's user name meanwhile: then that asks.
         self.confirm_saved(expected);
-        if let Some((dir, allowed)) = log_dir {
-            self.keep_log_dir_answer(sid, &dir, allowed);
+        if let Some(dir) = asks_again {
+            self.keep_log_dir_answer(sid, &dir, None);
         }
         result?;
         Ok(sid.to_string())
