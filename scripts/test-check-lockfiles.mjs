@@ -126,6 +126,12 @@ const tests = {
     assert.equal(checkLockfile(lock, PROJECT).length, 2);
     assert.equal(withA({ resolved: undefined, inBundle: true }).length, 1);
   },
+  lockfile_rejects_packages_with_a_lock_file_of_their_own() {
+    // npm installs what that file names, from any address, and no entry here shows it
+    assert.equal(withA({ hasShrinkwrap: true }).length, 1);
+    assert.match(withA({ hasShrinkwrap: true })[0], /^node_modules\/a: .*npm-shrinkwrap\.json/);
+    assert.deepEqual(withA({ hasShrinkwrap: false }), []);
+  },
   lockfile_rejects_files_that_replace_it() {
     const dir = mkdtempSync(join(tmpdir(), "rak-lock-"));
     try {
@@ -298,6 +304,17 @@ const tests = {
       assert.deepEqual(paths(installed(good(), packages)), ["node_modules/a"], JSON.stringify(change));
     }
     assert.throws(() => installed(good(), { ...goodPackages(), "node_modules/a": null }), /ENOENT/); // no package.json
+  },
+  installed_packages_reject_a_folder_that_the_lock_file_does_not_name() {
+    const extra = (...folders) =>
+      paths(installed(good(), { ...goodPackages(), ...Object.fromEntries(folders.map((f) => [f, { name: "x", version: "1.0.0" }])) }));
+    for (const folder of ["node_modules/x", "node_modules/@s/x", "node_modules/a/node_modules/x", "node_modules/a/node_modules/@s/x"]) {
+      assert.deepEqual(extra(folder), [folder]);
+    }
+    // what npm and Vite put there themselves
+    assert.deepEqual(extra("node_modules/.bin", "node_modules/.vite", "node_modules/a/node_modules/.bin"), []);
+    // deeper inside a package it is one of its own files, which the hash covers
+    assert.deepEqual(extra("node_modules/a/test/node_modules/x"), []);
   },
   installed_packages_may_lack_only_optional_ones() {
     const lock = withPackages((p) => {

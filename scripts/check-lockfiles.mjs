@@ -6,7 +6,7 @@
 // it is there: `--installed` compares them with node_modules. Run that right after `npm ci
 // --ignore-scripts`, before any `npm run` or `npx`, and both with `node` itself.
 // Usage: node scripts/check-lockfiles.mjs [--installed] <package-lock.json...>
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -144,6 +144,9 @@ export function checkLockfile(lock, project) {
     if (typeof entry.integrity !== "string" || !SHA512.test(entry.integrity)) {
       problems.push(`${path}: no sha512 integrity`);
     }
+    if (entry.hasShrinkwrap) {
+      problems.push(`${path}: has an npm-shrinkwrap.json of its own, which may name packages from any address`);
+    }
     if (!needed.has(path))
       problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
     for (const command of Object.keys(commandsOf(entry, name))) {
@@ -152,6 +155,24 @@ export function checkLockfile(lock, project) {
   }
   if (checked === 0) problems.push("no packages found");
   return problems;
+}
+
+/** The package folders in `dir`/node_modules and in those of its packages, as in a lock file. */
+function installedFolders(dir, from = "") {
+  const inside = (path) => {
+    const at = join(dir, path);
+    if (!existsSync(at)) return [];
+    // `.bin`, `.package-lock.json`, `.vite`: no package can have such a name
+    return readdirSync(at, { withFileTypes: true }).filter((item) => !item.name.startsWith(".") && !item.isFile());
+  };
+  const found = [];
+  for (const { name } of inside(`${from}node_modules`)) {
+    const path = `${from}node_modules/${name}`;
+    for (const folder of name.startsWith("@") ? inside(path).map((item) => `${path}/${item.name}`) : [path]) {
+      found.push(folder, ...installedFolders(dir, `${folder}/`));
+    }
+  }
+  return found;
 }
 
 /**
@@ -185,6 +206,9 @@ export function checkInstalled(lock, project, dir) {
     // peerDependenciesMeta says which peers are optional; npm installs the others
     for (const field of [...DEPENDENCIES, "peerDependenciesMeta"]) same(path, field, entry[field], pkg[field]);
     same(path, "bin", commandsOf(entry, name), commandsOf(pkg, name));
+  }
+  for (const path of installedFolders(dir)) {
+    if (!Object.hasOwn(lock.packages, path)) problems.push(`${path}: installed, but not in the lock file`);
   }
   const needed = neededEntries(lock.packages, project, (path) => compared.has(path));
   for (const path of compared) if (!needed.has(path)) problems.push(`${path}: not needed by package.json or by an installed package`);
