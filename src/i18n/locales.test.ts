@@ -70,6 +70,8 @@ test("every core error code has a translation", () => {
     "vault.password_changed",
     "session.changed_elsewhere",
     "credential.changed_elsewhere",
+    "ssh.too_many_prompts",
+    "files.both_kept",
     "unknown",
   ]) {
     expect(lookup(en, `errors.${c}`), c).toBeTruthy();

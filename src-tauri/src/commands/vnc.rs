@@ -153,7 +153,7 @@ pub fn vnc_connect(
             // Declined target (M5): nothing typed there goes into the vault either.
             if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
                 let tunnel = params.tunnel_session_id.as_deref();
-                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, tunnel, pw));
+                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, tunnel, None, pw));
             }
             let creds = match login.password {
                 Some(pw) => TabCreds::new(&params.host, params.port, &route, pw),

@@ -39,14 +39,15 @@ export default function PromptLayer({ tab, locked, sharedEntry, onOpenKnownHosts
   if (next === null || !prompt || !tab) return null;
   switch (prompt.type) {
     case "credentials": {
-      const { target, tunnelTarget } = tab.info ?? {};
+      const { target, tunnelTarget, vm } = tab.info ?? {};
       const through = tunnelTarget ? ` (${t("targetConfirm.tunnel", { name: tunnelTarget })})` : "";
+      const onHost = vm ? ` (${t("targetConfirm.vm", { name: vm })})` : "";
       return (
         <CredentialDialog
           key={prompt.promptId}
           event={prompt}
           title={tab.title}
-          address={prompt.address ? addressText(prompt.address) : target && target + through}
+          address={prompt.address ? addressText(prompt.address) : target && target + through + onHost}
           sharedEntry={sharedEntry}
           onDone={() => {}}
         />

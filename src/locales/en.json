@@ -60,6 +60,7 @@
       "key_too_costly": "The private key was not used: opening it would take far more computing time or memory than usual, or the key is damaged. Save the key again with the usual settings and store it in the session again.",
       "auth_failed": "Login failed.",
       "no_auth_methods": "The server offers no login method this program supports.",
+      "too_many_prompts": "The server asked more than 32 questions at once during the login. RAK does not show that many and ended the login.",
       "cancelled": "Login cancelled.",
       "unreachable": "The server could not be reached.",
       "protocol": "The connection failed because of a protocol error.",
@@ -73,6 +74,7 @@
       "invalid_name": "This name is not allowed (no “/”, not “.” or “..”).",
       "local_io": "Could not read or write the file on this computer.",
       "remote_io": "The server reported an error.",
+      "both_kept": "The new file could not take the place of the old one. Both are still in the folder, perhaps under these names (the old one with “.old.” in it): {{names}}",
       "unsupported": "The server does not support this.",
       "not_connected": "Not connected.",
       "drop_expired": "The dropped files are no longer available. Please drop them again.",
@@ -101,7 +103,7 @@
       "disconnected": "The remote session was disconnected.",
       "account_restricted": "The account is locked, disabled or its password has expired.",
       "credssp_outdated": "The server uses an outdated, insecure version of the sign-in protocol CredSSP (CVE-2018-0886). For security reasons RAK does not sign in to it. The server needs an update (Windows: March 2018 or later).",
-      "hyperv_vm": "The Hyper-V host closed the connection. Check that the VM id is right and the VM is running.\nRun on the host: Get-VM | Select-Object Name, Id",
+      "hyperv_vm": "The Hyper-V host closed the connection, or the session names no valid VM. Check that the VM id is right and the VM is running.\nRun on the host: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Login failed: wrong user name or password. The account must also be a member of the Hyper-V Administrators group on the host."
     },
     "vnc": {
@@ -721,6 +723,7 @@
     "secret_credential": "entry “{{name}}”",
     "secret_credential_unnamed": "central entry",
     "tunnel": "via tunnel “{{name}}”",
+    "vm": "VM “{{name}}”",
     "never_connected": "never connected from this PC"
   },
   "update": {
@@ -885,7 +888,8 @@
     },
     "warning": {
       "password_removed": "The stored password of “{{detail}}” will be removed.",
-      "key_removed": "The stored key of “{{detail}}” will be removed."
+      "key_removed": "The stored key of “{{detail}}” will be removed.",
+      "hyperv_vm": "“{{detail}}” names no valid VM. RAK will not connect until you enter the VM ID in the session."
     }
   },
   "serial": {

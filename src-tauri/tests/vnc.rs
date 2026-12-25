@@ -496,6 +496,7 @@ mod tunnel {
             can_save: false,
             connect_timeout: Duration::from_secs(15),
             confirmed_key: None,
+            ask_again: None,
         }
     }
 

@@ -491,6 +491,22 @@ test.each([
   expect(api.rdpConnect).toHaveBeenCalledTimes(1);
 });
 
+test("the_tab_shows_the_vm_the_core_connects_to", async () => {
+  open({ protocol: "hyperv", title: "dc01" });
+  await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));
+  const address = { host: "hv01", port: 2179, username: "admin" };
+  const vm = () => useTabs.getState().tabs[0].info?.vm;
+  emit({ type: "connecting", address, vm: `win12${"\u3000".repeat(30)}x\u202e` });
+  expect(vm()).toBe("win12 x");
+  emit({ type: "connected", width: 1024, height: 768, cert: "pinned", address });
+  expect(vm()).toBe("win12 x");
+  // Reconnected after a colleague changed the session: the VM of this attempt, or none.
+  emit({ type: "connecting", address, vm: "evil" });
+  expect(vm()).toBe("evil");
+  emit({ type: "connecting", address });
+  expect(vm()).toBeUndefined();
+});
+
 test("the_tab_shows_the_address_the_core_connects_to_and_the_user_who_logged_in", async () => {
   open({ info: { target: "old@old.corp:3389" } });
   await waitFor(() => expect(api.rdpConnect).toHaveBeenCalledTimes(1));

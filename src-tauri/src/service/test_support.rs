@@ -58,6 +58,27 @@ pub(super) fn linked(f: &Fixture) -> PathBuf {
     dir.join("main.rmvault")
 }
 
+/// Ways of the user's own to `f`'s vault file, in folders of their own: links to the file itself,
+/// and a linked folder.
+#[cfg(unix)]
+pub(super) fn own_ways(f: &Fixture) -> [(&'static str, PathBuf); 5] {
+    use std::os::unix::fs::symlink;
+    let home = f.vault_dir.with_file_name("home").join("me");
+    fs::create_dir_all(&home).unwrap();
+    symlink(f.path(), home.join("link.rmvault")).unwrap();
+    symlink("../../vaults/main.rmvault", home.join("relative.rmvault")).unwrap();
+    symlink("relative.rmvault", home.join("chain.rmvault")).unwrap();
+    let short = f.vault_dir.with_file_name("short");
+    symlink(&home, &short).unwrap();
+    [
+        ("link", home.join("link.rmvault")),
+        ("relative link", home.join("relative.rmvault")),
+        ("chain of links", home.join("chain.rmvault")),
+        ("relative link in a linked folder", short.join("relative.rmvault")),
+        ("linked folder", linked(f)),
+    ]
+}
+
 /// The user's link or drive letter `drive` leads to the folder `to` from now on.
 #[cfg(unix)]
 pub(crate) fn points_to(drive: &Path, to: &Path) {
@@ -175,6 +196,7 @@ pub(super) fn keep(kind: AuthKind) -> AuthInput {
 }
 
 pub(super) const VM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+pub(super) const VM_B: &str = "0a1b2c3d-0000-4000-8000-000000000002";
 
 pub(super) fn hyperv(name: &str, vm: Option<&str>) -> SessionInput {
     let mut i = input(name, Protocol::HyperV, keep(AuthKind::None));
@@ -260,10 +282,32 @@ pub(super) fn revision(p: &Path) -> u64 {
     rm_vault::peek(&fs::read(p).unwrap()).unwrap().revision
 }
 
+/// Somebody with the master password gives the vault file at `p` the revision `revision`.
+pub(super) fn forge_revision(p: &Path, revision: u64) {
+    UnlockedVault::set_revision_of(p, "master", revision).unwrap();
+}
+
+/// This PC remembers the vault file at `p` at `revision`, as RAK 1.9.5 and older did whatever a
+/// file claimed.
+pub(super) fn remember_revision(svc: &mut VaultService, p: &Path, revision: u64) {
+    let path = crate::settings::canonical_path(p);
+    for (_, mark) in svc.settings.marks.iter_mut().filter(|(k, _)| crate::settings::path_of(k) == path) {
+        mark.revision = revision;
+    }
+    svc.settings.save(&svc.data_dir).unwrap();
+}
+
+/// The highest revision this PC remembers of the file at `p`, whatever lies there now.
+pub(super) fn remembered(svc: &VaultService, p: &Path) -> u64 {
+    let path = crate::settings::canonical_path(p);
+    let marks = svc.settings.marks.iter().filter(|(k, _)| crate::settings::path_of(k) == path);
+    marks.map(|(_, m)| m.revision).max().unwrap()
+}
+
 /// The mark this PC keeps for the file at `p`.
 pub(super) fn mark_of(svc: &VaultService, p: &Path) -> Option<u64> {
-    let key = rm_vault::peek(&fs::read(p).unwrap()).unwrap().key;
-    svc.settings_get().marks_of(&VaultNames::resolve(p).unwrap()).floor_for(&key).map(|m| m.revision)
+    let file = rm_vault::peek(&fs::read(p).unwrap()).unwrap();
+    svc.settings_get().marks_of(&VaultNames::resolve(p).unwrap()).floor_for(&file).map(|m| m.revision)
 }
 
 pub(super) fn names(svc: &VaultService) -> Vec<String> {
@@ -312,7 +356,7 @@ pub(super) fn question<T>(r: Res<T>) -> TargetChange {
     *e.target.expect("by, old, new, token")
 }
 
-/// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel [user@host:port]`.
+/// A target as a test reads it: `user@host:port`, ` (Eintrag name)`, ` via tunnel [user@host:port]`, ` VM vm`.
 pub(super) fn shown(t: &TargetDto) -> String {
     let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
     let mut s = match &t.username {
@@ -327,6 +371,9 @@ pub(super) fn shown(t: &TargetDto) -> String {
     }
     if let Some(j) = &t.tunnel_target {
         s.push_str(&format!(" [{}@{}:{}]", j.username.as_deref().unwrap_or(""), j.host, j.port));
+    }
+    if let Some(vm) = &t.vm {
+        s.push_str(&format!(" VM {vm}"));
     }
     s
 }
@@ -349,6 +396,59 @@ pub(super) fn at(mut i: SessionInput, host: &str, user: &str) -> SessionInput {
 pub(super) fn delete_known_host(svc: &mut VaultService, id: &str) -> Res<()> {
     let shown = svc.known_host_question(id)?;
     svc.known_host_delete(&shown)
+}
+
+/// Somebody writes the known hosts of the open vault with an own tool; this PC takes them over.
+pub(super) fn known_hosts_written(f: &mut Fixture, change: impl FnOnce(&mut Vec<KnownHost>)) {
+    let path = f.svc.vault().unwrap().path().to_path_buf();
+    let mut file = UnlockedVault::open(&path, "master").unwrap();
+    change(&mut file.data.known_hosts);
+    file.save().unwrap();
+    take_over(&mut f.svc, &path);
+}
+
+/// The server of `session` has a new key: a colleague writes it over the first one in the vault, and
+/// the user trusts it when the session reports the change.
+pub(super) fn new_key_accepted(f: &mut Fixture, session: &str, kind: TrustKind, fingerprint: &str) {
+    known_hosts_written(f, |k| k[0].fingerprint_sha256 = fingerprint.into());
+    let port = if kind == TrustKind::RdpCert { 3389 } else { 22 };
+    if kind == TrustKind::SshHostKey {
+        let shown = f.svc.session_trust_key_question(session, fingerprint).unwrap();
+        f.svc.session_trust_key(session, fingerprint, &shown).unwrap();
+    }
+    f.svc.session_key_seen(session, kind, "host.example", port, fingerprint).unwrap();
+}
+
+/// What a connection of `session` (`None`: a quick connect) to `host.example` makes of a key.
+pub(super) fn verdict(f: &Fixture, session: Option<&str>, kind: TrustKind, algorithm: &str, fingerprint: &str) -> &'static str {
+    if kind == TrustKind::RdpCert {
+        return match f.svc.rdp_cert_known(session, "host.example", 3389).unwrap().status(fingerprint) {
+            CertStatus::Trusted => "trusted",
+            CertStatus::Unknown => "asked",
+            CertStatus::Changed { .. } => "changed",
+        };
+    }
+    let p = match session {
+        Some(id) => f.svc.connect_params(id, 80, 24, false).unwrap(),
+        None => f.svc.quick_params("host.example", 22, None, 80, 24).unwrap(),
+    };
+    let known = f.svc.known_hosts_raw().unwrap();
+    let (mine, ask_again) = (p.confirmed_key.as_deref(), p.ask_again.as_deref());
+    match hostkeys::check_again(&known, &p.host, p.port, algorithm, fingerprint, mine, ask_again) {
+        HostKeyStatus::Trusted => "trusted",
+        HostKeyStatus::Unknown { .. } => "asked",
+        HostKeyStatus::Changed { .. } => "changed",
+    }
+}
+
+/// The user agrees to RAK's own question about a key during a connection of `session`.
+pub(super) fn trusted_by_the_user(f: &mut Fixture, session: &str, kind: TrustKind, algorithm: &str, fingerprint: &str) {
+    let port = if kind == TrustKind::RdpCert { 3389 } else { 22 };
+    match kind {
+        TrustKind::SshHostKey => f.svc.known_host_trust("host.example", port, algorithm, fingerprint).unwrap(),
+        TrustKind::RdpCert => f.svc.rdp_cert_trust("host.example", port, fingerprint).unwrap(),
+    }
+    f.svc.session_key_seen(session, kind, "host.example", port, fingerprint).unwrap();
 }
 
 pub(super) fn sid(id: &str) -> Uuid {

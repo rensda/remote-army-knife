@@ -14,13 +14,27 @@ const BREAKS_LINE = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_C}]/gu;
 /** Longest DNS name: a host is shown whole up to here, because its end tells where a password goes. */
 export const HOST_MAX = 253;
 
+/** A server's reason for the end of a connection: mirror of the core's `REASON_MAX`. */
+export const REASON_MAX = 300;
+
+/**
+ * Longest file name and folder shown whole. Real ones are hardly ever longer, but a server can send 256 KiB,
+ * and with some scripts (Thai) that much text holds up the window for more than a minute.
+ */
+const PATH_MAX = 1000;
+
+/** At most `max` characters of `s`, "…" in place of the rest. */
+function cut(s: string, max: number): string {
+  const chars = Array.from(s);
+  return chars.length <= max ? s : chars.slice(0, Math.max(max - 1, 0)).join("") + "…";
+}
+
 /**
  * Mirror of the core's `dialog_text`: text a colleague wrote (names, hosts) is shown without
  * hidden characters, and cut at `max` characters with "…".
  */
 export function dialogText(s: string, max = 64): string {
-  const clean = Array.from(s.replace(HIDDEN, ""));
-  return clean.length <= max ? clean.join("") : clean.slice(0, Math.max(max - 1, 0)).join("") + "…";
+  return cut(s.replace(HIDDEN, ""), max);
 }
 
 /**
@@ -28,7 +42,13 @@ export function dialogText(s: string, max = 64): string {
  * `a.txt<LF>b` must not look like `a.txt b`. For display only, the file keeps its name.
  */
 export function visibleText(s: string): string {
-  return s.replace(BREAKS_LINE, "\uFFFD");
+  return cut(s.replace(BREAKS_LINE, "\uFFFD"), PATH_MAX);
+}
+
+/** A folder of the server in a sentence, without hidden characters. Cut at the start: the end of a path matters most. */
+export function folderText(s: string): string {
+  const clean = Array.from(s.replace(HIDDEN, ""));
+  return clean.length <= PATH_MAX ? clean.join("") : `…${clean.slice(1 - PATH_MAX).join("")}`;
 }
 
 /** Mirror of the core's `dialog_host`: a host name, never cut shorter than the longest DNS name. */
@@ -55,6 +75,9 @@ const GAP =
 export function nameText(s: string, max?: number): string {
   return closedOff(dialogText(dialogText(s, Infinity).replace(GAP, " ").trim(), max));
 }
+
+/** The VM of a Hyper-V session, its id or name: in full, as the core connects to no longer one. */
+export const vmText = (vm: string) => nameText(vm, 100);
 
 /** The blocks of the right-to-left scripts, with their own digits. */
 const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;

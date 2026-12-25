@@ -60,6 +60,7 @@
       "key_too_costly": "Der private Schlüssel wurde nicht verwendet: Ihn zu öffnen würde weit mehr Rechenzeit oder Speicher kosten als üblich, oder er ist beschädigt. Den Schlüssel mit den üblichen Einstellungen neu speichern und wieder in der Sitzung hinterlegen.",
       "auth_failed": "Anmeldung fehlgeschlagen.",
       "no_auth_methods": "Der Server bietet keine Anmeldeart an, die dieses Programm unterstützt.",
+      "too_many_prompts": "Der Server hat bei der Anmeldung mehr als 32 Fragen auf einmal gestellt. RAK zeigt so viele nicht an und hat die Anmeldung beendet.",
       "cancelled": "Anmeldung abgebrochen.",
       "unreachable": "Der Server ist nicht erreichbar.",
       "protocol": "Die Verbindung ist wegen eines Protokollfehlers fehlgeschlagen.",
@@ -73,6 +74,7 @@
       "invalid_name": "Dieser Name ist nicht erlaubt (kein „/“, nicht „.“ oder „..“).",
       "local_io": "Die Datei konnte auf diesem Computer nicht gelesen oder geschrieben werden.",
       "remote_io": "Der Server hat einen Fehler gemeldet.",
+      "both_kept": "Die neue Datei konnte die alte nicht ersetzen. Beide liegen noch im Ordner, vielleicht unter diesen Namen (die alte mit „.old.“ darin): {{names}}",
       "unsupported": "Der Server unterstützt das nicht.",
       "not_connected": "Nicht verbunden.",
       "drop_expired": "Die abgelegten Dateien sind nicht mehr verfügbar. Bitte erneut ablegen.",
@@ -101,7 +103,7 @@
       "disconnected": "Die entfernte Sitzung wurde getrennt.",
       "account_restricted": "Das Konto ist gesperrt, deaktiviert oder das Passwort ist abgelaufen.",
       "credssp_outdated": "Der Server verwendet eine veraltete, unsichere Version des Anmeldeprotokolls CredSSP (CVE-2018-0886). Aus Sicherheitsgründen meldet sich RAK dort nicht an. Der Server braucht ein Update (Windows: März 2018 oder neuer).",
-      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.\nAuf dem Host ausführen: Get-VM | Select-Object Name, Id",
+      "hyperv_vm": "Der Hyper-V-Host hat die Verbindung geschlossen, oder die Sitzung nennt keine gültige VM. Prüfen Sie, ob die VM-ID stimmt und die VM läuft.\nAuf dem Host ausführen: Get-VM | Select-Object Name, Id",
       "hyperv_auth_failed": "Anmeldung fehlgeschlagen: Benutzername oder Passwort falsch. Das Konto muss außerdem auf dem Host zur Gruppe Hyper-V-Administratoren gehören."
     },
     "vnc": {
@@ -721,6 +723,7 @@
     "secret_credential": "Eintrag „{{name}}“",
     "secret_credential_unnamed": "zentraler Eintrag",
     "tunnel": "über Tunnel „{{name}}“",
+    "vm": "VM „{{name}}“",
     "never_connected": "noch nie von diesem PC verbunden"
   },
   "update": {
@@ -885,7 +888,8 @@
     },
     "warning": {
       "password_removed": "Das gespeicherte Passwort von „{{detail}}“ wird entfernt.",
-      "key_removed": "Der gespeicherte Schlüssel von „{{detail}}“ wird entfernt."
+      "key_removed": "Der gespeicherte Schlüssel von „{{detail}}“ wird entfernt.",
+      "hyperv_vm": "„{{detail}}“ nennt keine gültige VM. RAK verbindet erst, wenn Sie in der Sitzung die VM-ID eintragen."
     }
   },
   "serial": {

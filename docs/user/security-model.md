@@ -5,15 +5,25 @@
 - New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
   A changed SSH key is refused.
 - Known host keys and certificates are shared in the vault, but each PC also remembers the one it
-  last trusted at each host and port, whether the session has a stored password or not. If a
-  colleague puts another one in the vault, RAK asks before it connects and shows both fingerprints
-  and who changed it. This also holds for the SSH session a VNC session tunnels through, but not
-  for a quick connect (see "Known limits").
+  last trusted at each host and port, whether the session has a stored password or not. If you accept
+  a new one in one session, it replaces the old one for every session at that host and port. If this
+  PC remembers different ones there and cannot tell which is newer (for example because the vault had
+  another `vault_id` in between), it asks once more about these. If a colleague puts any other one in
+  the vault, RAK asks before it connects and shows both fingerprints and who changed it. This also
+  holds for the SSH session a VNC session tunnels through, but not for a quick connect (see "Known
+  limits").
   An RDP certificate that a certificate authority of the system confirms needs no question, also
   after a renewal. Once a PC met one at a host and port, it asks there about another certificate
   that only the vault vouches for.
   Deleting a known host key also makes this PC forget it: the next connection asks as for a new
-  host. Another PC that already trusted the key asks only when the host shows a different one.
+  host. This also holds if the vault has another key for that host and port, or gets one later: until
+  you trust one there, this PC asks before it accepts the key the vault holds, for quick connects too.
+  In both cases the question says that you deleted the known key or that this PC knows several, not
+  that this is the first connection.
+  An SSH key that differs from the vault's is still refused as changed: if the list has another entry
+  for that host and port that is out of date, delete it as well. If you delete a key that a colleague
+  put in place of the one this PC trusts, sessions keep to the trusted one, and only quick connects
+  ask. Another PC that already trusted the key asks only when the host shows a different one.
 - Trusting a new SSH host key or RDP/Hyper-V certificate (first contact), trusting a changed RDP
   certificate and deleting a known SSH host key each ask in a native dialog of RAK's core that the
   web page cannot answer on its own. The dialog shows host, port and the whole fingerprint to
@@ -24,7 +34,13 @@
   it was probably typed for something else: RAK shows the question again. The same goes for a yes
   within one and a half seconds after another of these questions, a file dialog or a window of RAK
   has closed, or a window of RAK has changed its size: it may have covered this question, and the
-  second click of a double click would answer it.
+  second click of a double click would answer it. On Linux this includes the small windows of RAK's
+  page, such as a tooltip, a menu or an open list: RAK hides one that lies over a question, and then
+  the time starts anew. And it goes for a yes less than one and a half seconds after RAK's window
+  hung for over half a second, because the question may have come up late or the click may have
+  waited. Of a shorter hang, at most 0.2 seconds count as time to read. The answer right after one
+  refused for a hang counts by the time since RAK asked again, so that a busy PC cannot keep you
+  from answering. See also "Known limits".
 - Serial ports on macOS and Linux are paths, so a path could also be another terminal of yours.
   RAK opens a port from its own list, the one the port picker shows; any other needs a yes in such
   a native dialog, which shows the path and the device behind it. The yes counts for this port on
@@ -49,16 +65,26 @@
 - While a dialog is open, a server cannot take the keyboard: its login prompts wait. A terminal
   whose login finishes meanwhile gets the keyboard after the last dialog is closed, an RDP or VNC
   tab only when you click it.
-- A server cannot keep the window busy with a few bytes (except while you search in its tab, see
-  "Known limits"): the terminal repeats, inserts, deletes and scrolls at most as much as fits on the
-  screen, keeps at most about 32 characters in one cell (a letter with its marks; real text needs
-  far fewer), ignores lists with more colours than the palette has, and takes output in small pieces.
+- A server cannot keep the window busy with a few bytes (except while you search in its tab or while
+  it has a full screen drawn over and over, see "Known limits"): the terminal repeats, inserts,
+  deletes and scrolls at most as much as fits on the screen, keeps at most about 32 characters in one
+  cell (a letter with its marks; real text needs far fewer), of these at most 10 that are no common
+  accents (joiners and marks of other scripts take longer to draw), measures characters that draw
+  nothing once and not again with every redraw, ignores lists with more colours than the palette has,
+  and takes output in small pieces.
   Hyperlinks of the server (OSC 8) are kept up to about 10 MB per tab, then the oldest no longer
   open. A session recording takes about 10 million characters at once and 64 more for each byte of
-  output, more than ordinary output needs. A server that goes beyond that, by having the same rows
-  recorded over and over, gets `[lines left out]` in their place. If the disk is slower than an SSH
-  or Telnet server, the server waits. A serial line cannot be made to wait, so there the lines wait
-  in memory.
+  output, more than ordinary output needs; each line counts as one character more, also a blank one.
+  A server that goes beyond that, by having the same rows recorded over and over or by sending on and
+  on while you still choose the folder, gets `[lines left out]` in their place. If the disk is slower
+  than an SSH or Telnet server, the server waits. A serial line cannot be made to wait, so there the
+  lines wait in memory.
+- The reason that an SSH server gives when it ends the connection is shown on one line, without hidden
+  characters and up to 300 characters. In a file tab, the list and the transfers show up to 1,000
+  characters of a name, without the end of a longer one, and the question before a deletion and the
+  note where dropped files go show up to 1,000 of a folder, without the start of a longer one. The
+  list is sorted by the first 255 characters of the names. RAK still works with the whole name, and
+  the fields where you change a path or a name hold all of it.
 - A private key says itself how much memory and time its passphrase takes, and in a team vault a
   colleague can have put it there. RAK uses keys raised by hand as well, but refuses, with a message,
   one that asks for far more: over 2,048 rounds (`ssh-keygen -a`), 10 million PBKDF2 iterations, or
@@ -66,7 +92,8 @@
   time; further tabs wait.
 - When an SSH server asks its own questions (keyboard-interactive), RAK answers only the first one
   with the stored password, and only if it is a single question whose answer is hidden. You are asked
-  everything else.
+  everything else. If the server asks more than 32 questions at once, RAK ends the login with a message
+  instead of asking you.
 - SSH works in one direction only: RAK opens channels on the server (also the tunnel for VNC), never
   the other way round. It does not use remote port, agent or X11 forwarding and refuses a server
   that tries to open a channel.
@@ -77,11 +104,24 @@
   name only when it is complete. RAK never writes into a file, or through a link, that somebody else put
   there meanwhile. Over SCP a gap remains on some servers when the file gets its real name, see "Known
   limits".
+- An upload that overwrites a file deletes the old version only when the new one is complete and has its
+  name. If an SFTP server cannot replace a file in one step (OpenSSH can), RAK gives the old file a
+  hidden name for a moment. If the new file then does not get the real name, RAK moves the old one back;
+  if that fails too, it deletes neither and shows both names.
 - An upload that overwrites a file keeps the file's permissions (mode), without setuid, setgid and
   sticky bits. Nobody may do more than before, also not while the upload runs; access control lists
   are an exception, see "Known limits". Owner and group stay the same if the server lets RAK's login
   set them. If the group cannot stay, the new file's group and everybody else may only do what both
   could do before: 0640 becomes 0600. A new file gets the default permissions of the server.
+- If you overwrite a link on the server, the new file takes the place of the link, and the file behind
+  the link stays as it is. The new file gets the permissions of the old one, but only for those who
+  could surely enter its folders as well: 0644 in a folder that only you may enter becomes 0600. A
+  folder that holds the link too does not count, because it protects the new file as before. Signed in
+  as root, RAK also gives the new file to the old owner only if that account could surely enter them.
+- A device, pipe or socket that an upload replaces, often through a link to `/dev/null`, passes no
+  permissions on, because they say nothing about the content of a file: everybody may write to
+  `/dev/null`. If everybody may read there, the new file gets the default permissions of the server, as
+  any new file does. Otherwise it is for its owner only.
 - On macOS and Linux a downloaded file or new folder is at least as private as on the server, already
   while it is downloaded: a file with 0600 there has 0600 here. What only its group may do on the
   server, nobody else may do here, because your group has other members: 0640 becomes 0600. Your umask
@@ -92,9 +132,15 @@
   before the first such connection of a session, and again when its host or port has changed, also
   by a colleague. It connects only to the address the warning named. What you confirmed is kept on
   this PC, not taken from the vault file.
+- With a stored password, the VM of a Hyper-V session is part of its target, like host, port and user:
+  if a colleague or an import puts another VM into the session, RAK asks before it connects and shows
+  both. RAK names only the ID or name of the VM to the host. It refuses anything with a semicolon or a
+  hidden character: behind a semicolon stands an option for the host, and with `;EnhancedMode=1` the
+  desktop would come from within the VM, which could then get the login for the host.
 - The status bar and the login prompts show the address RAK really connects to, not only the name of
   the session, which a colleague can choose. This includes reconnected and duplicated tabs, windows
-  of their own, and the SSH session a VNC session tunnels through.
+  of their own, and the SSH session a VNC session tunnels through. For a Hyper-V session they also
+  name the VM.
   In `user@host:port` the host stands behind the last `@`: a user name from the vault can look like
   an address itself. RAK reads the numbers of an IPv4 address as decimal, as you do: `192.168.1.010`
   is `192.168.1.10`.
@@ -120,25 +166,66 @@
 - The web page tells the core whether a link was an OSC 8 link, so a compromised page could
   still open an http(s) address without the question; the protection is aimed at output of a
   malicious server, not at a compromised page.
+- A compromised page could also still get a click of yours to count as a yes to one of RAK's native
+  questions before you have read it. It would have to keep the window from responding twice in a row,
+  because RAK refuses a yes for that reason only once, and you would have to click the middle button
+  both times as soon as the question appears. On Windows and macOS one such click can be enough: the
+  page could cover the question with a window of the web engine, and RAK is not told when that
+  closes. Such windows are its file dialog, its colour chooser, the list of a selection field, and
+  possibly also a tooltip or the image of something you drag. On Linux RAK refuses the file dialog
+  and the print dialog of the web engine, and hides its other windows, normally within a tenth of a
+  second, when they lie over a question. The page can open the next one at once, but then no yes
+  counts; a no always does. On no system does RAK notice when a question comes to the front from
+  behind another window of RAK that stays open, or from behind any window of another program, such as
+  your browser, in which the page can open an address.
 - A server can replace a link in the terminal earlier than a second before your click; RAK then
   opens the new one without a question, as it stands there for you to read. In a wrapped link, a
   further line does not count as a host if it starts with something like a file name without a
   path or port after it (`README.md`, `install.sh`), or with a name in the middle of a query
   (`bank.example&x=1`).
+- A server that has a full screen drawn over and over makes the window slower, also with a few bytes
+  each time. With a colour of its own or many marks in every cell, a click can take some tenths of a
+  second, with the slowest marks several seconds. The larger the window, the longer it takes: more
+  cells are drawn. Only the tab you see is drawn, so it ends when you change to another tab or close
+  this one.
 - The search in a terminal takes longer the longer a line without a break is. A server can send one
   that holds up the window for seconds with each key you type in the search field.
+- A server can fill a folder listing, which may take 16 MB, with long names that are slow to compare.
+  Sorting them can hold up the window for half a minute or more, each time the folder is loaded and
+  each time you click a column heading.
 - The first time a PC sees a vault (a new `vault_id` at a path it does not know), it takes over
   all connection targets as they are, without asking; only later changes to a target ask. It also
   takes over the confirmed Telnet and VNC warnings such a file may hold from before team use. The
   same goes for host keys and certificates: the first one a PC meets at a host and port is the one
   it remembers.
-- A change of the host, port or user of a session without a stored password or key is followed
-  without a question, because RAK has nothing to protect there: what you type at the login goes to
-  the new target. A new host key at that target is still shown to you, unless the vault already
-  holds it. Look at the address in the login prompt before you type a password.
+- A change of the host, port, user or Hyper-V VM of a session without a stored password or key is
+  followed without a question, because RAK has nothing to protect there: what you type at the login
+  goes to the new target. A new host key at that target is still shown to you, unless the vault already
+  holds it. Look at the address, and for Hyper-V at the VM, in the login prompt before you type a
+  password. What you type into the console goes to the VM that the status bar names.
+- An imported Hyper-V session can hold the name of its VM instead of the ID. Whoever manages the VMs on
+  that host can give the name to another VM, and two VMs can have the same name, or names that differ
+  only in capital letters; RAK does not notice. With the ID, which the session editor asks for, the
+  session always means the same VM.
 - A quick connect compares the host key or certificate with the vault's list alone: one that a
-  colleague replaced there is accepted without a question. Save the server as a session if that
+  colleague replaced there is accepted without a question, unless you deleted a known one of that host
+  and port on this PC and have not trusted one there since. Save the server as a session if that
   matters.
+- The vault counts its saves in a revision number. RAK refuses a file as damaged whose number is
+  more than about 4 billion above the last one this PC saw, or above about 1 trillion on a PC that does
+  not know the vault. A colleague with the master password can still raise it in smaller steps, which the
+  PCs that are on take over. A PC that missed one then refuses the vault as damaged, and after a few
+  hundred steps so does every PC that opens it for the first time. Nothing is lost: on a PC that still
+  opens the vault choose File → "Export backup copy…", save it under a new name, and use that file from
+  then on, all of you. Or put a copy from before the step back in the vault's place.
+- If the last state this PC saw is more than about 268 million saves above the file, RAK takes the
+  file without asking: no vault gets that far by saving, so somebody raised the number. After such a step
+  there is therefore no rollback protection against files from before it. What still shows is the warning
+  that the change log was altered or shortened, on a PC that saw later entries. Change the master
+  password if somebody did this on purpose: until then the raised file can be put back as well.
+- Somebody who can write to the vault's folder but does not know the master password can put a link to
+  an up-to-date copy of the vault in its place. The next time you open the vault, RAK follows the link and
+  saves into that copy from then on. Windows follows no link on a share unless it was set to.
 - "Open anyway and adopt this state" (an older vault file) keeps that file's older change log,
   so every PC then shows that the change log was altered or shortened.
 - Locking while an import, upgrade or restore event is waiting keeps the change but loses the
@@ -169,12 +256,16 @@
   RAK reports success. An upload has its hidden name there and overwrites nothing; what you rename keeps
   its old name and replaces a file of that name. On Linux `mv` usually knows `-T`, but not in older
   versions of BusyBox, as on some routers and NAS devices.
+- On SFTP servers that cannot replace a file in one step (OpenSSH can), a file that an upload overwrites
+  is missing under its name for a moment. If the connection breaks or RAK ends just then, look for hidden
+  files in that folder: the old version has `.old.` in its name, and both names end in `.rmpart`.
 - An upload that overwrites a file loses its access control list (ACL), because RAK sees and sets only
   the mode. With an ACL the group's permissions in the mode are the most that the ACL allows anybody.
   Afterwards the file's whole group has them, and accounts named in an ACL that the folder passes on to
   new files can get them too. That may be more than before: check the permissions after you overwrite a
   file where ACLs are used. Over SCP, if the server's `ls` shows the ACL with a `+`, RAK gives the group
-  only what everybody may do.
+  only what everybody may do. If you overwrite a link, RAK does not see either whom an ACL keeps out of
+  the folders of the file behind it.
 - Servers that do not let RAK set a mode, such as the OpenSSH server built into Windows, give an
   overwritten file what new files get in that folder. Over SCP, RAK cannot give the file back to its
   owner or group: there it keeps the group's permissions only if new files in that folder surely get
@@ -182,6 +273,13 @@
   its group (0640), can then lose access to it, for example when you overwrite the file as root. Over
   SFTP this can happen too, if your login may not set the owner or group. Check the permissions after
   such an upload.
+- If you overwrite a link on the server, a service that read the file behind it can lose access to the
+  new file. This happens if a folder on the way to the old file lets in only its owner or a group, and
+  the file belongs to another owner or group. Example: root overwrites a link to its own 0644 file in a
+  0700 folder of the service; the new file is 0600, and only root can read it. It also happens if RAK
+  cannot find out where the link leads: some SFTP servers do not say it, and over SCP the server's
+  `readlink` has to know the option `-f`, as on Linux and current macOS. Then only the owner keeps
+  permissions (0644 becomes 0600).
 - On macOS and Linux, a network share or a FAT/exFAT drive may ignore the permissions of a download, and
   an ACL that the folder passes on to new files can allow more. A file that is overwritten here loses
   its ACL as well, on Linux with the same consequences as on the server. On Windows a downloaded file

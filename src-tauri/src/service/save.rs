@@ -45,7 +45,7 @@ impl VaultService {
     /// waited (the poll takes nothing over then). Told from the header alone. A file that
     /// cannot be read, or whose header cannot, says no: the question is asked as before.
     fn converted_on_disk(v: &UnlockedVault) -> bool {
-        rm_vault::read_vault_file(v.path()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
+        rm_vault::read_vault_file(v.file()).is_ok_and(|b| rm_vault::peek(&b).is_ok() && !rm_vault::is_old_team_file(&b))
     }
 
     /// Before a write that is no save (write-back, restore, password change): a team vault
@@ -180,15 +180,22 @@ impl VaultService {
                 }
             } else {
                 for e in earlier {
+                    self.settings.ask_where_keys_differ(&e, &scope);
                     self.settings.carry_bindings(&e, &scope, false);
                 }
             }
         }
         // A vault that was moved here brings the keys this PC trusted along: they stay known at
         // this path, also should somebody give the file another `vault_id` later ([`Self::pin_scopes`]).
+        // They are the newer ones where the path knows this `vault_id` alone. Else the user may have
+        // trusted a newer one here while the file had another: then this PC asks.
         let mut changed = false;
         for name in names.iter() {
-            changed |= self.settings.carry_key_pins(&scope, &binding_scope(None, name), false);
+            let (here, alone) = (binding_scope(None, name), self.settings.baseline_scopes_at(name).iter().all(|s| *s == scope));
+            if !alone {
+                self.settings.ask_where_keys_differ(&here, &scope);
+            }
+            changed |= self.settings.carry_key_pins(&scope, &here, alone);
         }
         self.bound_scope = Some(scope);
         for key in names.mark_keys(id) {

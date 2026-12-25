@@ -153,6 +153,7 @@ export default function StatusBar({
 
   if (conn?.protocol === "rdp" || conn?.protocol === "hyperv") {
     const parts = [t("status.rdp", { target: conn.info?.target ?? conn.title })];
+    if (conn.info?.vm) parts.push(t("targetConfirm.vm", { name: conn.info.vm }));
     if (conn.state === "connected") {
       if (conn.info?.cert) parts.push(t(conn.info.cert === "ca" ? "status.cert_ca" : "status.cert_pinned"));
       if (conn.info?.size) parts.push(conn.info.size);

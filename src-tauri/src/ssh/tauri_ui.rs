@@ -152,7 +152,7 @@ impl SshUi for TauriSshUi {
     async fn host_key(&self, q: HostKeyQuestion) -> bool {
         // First contact: only the core asks, in a native dialog of its own, so a script in
         // the page cannot trust a key for the whole team.
-        let text = first_key_question(&q.host, q.port, &q.algorithm, &q.fingerprint, q.other_algorithms_known);
+        let text = first_key_question(&q.host, q.port, &q.algorithm, &q.fingerprint, q.other_algorithms_known, q.ask_again);
         ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, text).await
     }
 
@@ -215,7 +215,7 @@ impl SshUi for TauriSshUi {
     fn password_to_save(&self, password: Zeroizing<String>) {
         if let Some(id) = &self.session_id {
             let (host, port) = (&self.address.host, self.address.port);
-            save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, None, &password));
+            save_in_background(&self.app, |svc| svc.session_store_login(id, host, port, None, None, &password));
         }
     }
 

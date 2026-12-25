@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rm_vault::audit::ChainMark;
-use rm_vault::{Floor, Protocol, Session, TrustKind, Uuid, MAX_REVISION};
+use rm_vault::{Floor, Protocol, Session, TrustKind, Uuid};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -174,7 +174,10 @@ pub struct Settings {
     /// host ([`pin_key`]) → fingerprint. Kept by target and not by session, so that changing or
     /// replacing the session in the shared vault does not make this PC forget it; for a team
     /// vault also under the scope of its path, so that another `vault_id` does not either. Next
-    /// to them the certificates a CA last vouched for ([`Settings::ca_cert`]). Owned by the core.
+    /// to them the certificates a CA last vouched for ([`Settings::ca_cert`]). [`ASK_AGAIN`] in
+    /// place of a fingerprint: the user deleted the known key there; followed by fingerprints: one
+    /// of them is the key. The same for quick connects alone: [`Settings::quick_connect_asks`].
+    /// Owned by the core.
     #[serde(deserialize_with = "lenient_pins")]
     pub key_pins: HashMap<String, HashMap<String, String>>,
     /// Ask GitHub for a newer release about 10 s after the start (at most every 12 hours).
@@ -321,11 +324,10 @@ impl From<Floor> for MarkDto {
 }
 
 impl MarkDto {
-    /// `None` if the key is not 64 hex digits (a hand-edited file), or for a revision no vault
-    /// file can have ([`MAX_REVISION`]).
+    /// `None` if the key is not 64 hex digits (a hand-edited file).
     pub fn floor(&self) -> Option<Floor> {
         let hex = self.key.as_bytes();
-        if hex.len() != 64 || self.revision > MAX_REVISION {
+        if hex.len() != 64 {
             return None;
         }
         let mut key = [0u8; 32];
@@ -518,11 +520,12 @@ impl FileMarks {
         self.marks.iter().filter(move |(n, ..)| n == name).map(|(_, id, mark)| (id.as_str(), &mark.key))
     }
 
-    /// The mark that applies to the file with the key `key`: the highest one under the names that
-    /// count for it.
-    pub fn floor_for(&self, key: &[u8; 32]) -> Option<Floor> {
-        let names = self.names_for(key);
-        self.marks.iter().filter(|(n, ..)| names.has(n)).map(|(_, _, mark)| *mark).max_by_key(|m| m.revision)
+    /// The mark that applies to the file at `file`, under the names that count for it: the highest
+    /// one that does as well ([`Floor::counts_for`]), else the highest.
+    pub fn floor_for(&self, file: &Floor) -> Option<Floor> {
+        let names = self.names_for(&file.key);
+        let marks = self.marks.iter().filter(|(n, ..)| names.has(n));
+        marks.map(|(_, _, mark)| *mark).max_by_key(|m| (m.counts_for(file), m.revision))
     }
 }
 
@@ -625,6 +628,10 @@ pub struct Binding {
     /// matches no existing tunnel session: that session asks once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Jump>,
+    /// Hyper-V: the VM on the host ([`crate::service::normalize_vm`]): another one is another
+    /// target. `None` (a binding written before it was recorded) matches no VM: that session asks once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<String>,
     /// The SSH host key or RDP certificate (SHA-256) this PC last trusted at this target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
@@ -635,8 +642,8 @@ impl Binding {
     /// without a protocol (written before it was recorded) is the same as none.
     pub fn same_target(&self, other: &Binding) -> bool {
         self.protocol.is_some()
-            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel, &self.jump)
-                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel, &other.jump)
+            && (&self.host, self.port, self.protocol, &self.username, &self.secret, self.tunnel, &self.jump, &self.vm)
+                == (&other.host, other.port, other.protocol, &other.username, &other.secret, other.tunnel, &other.jump, &other.vm)
     }
 }
 
@@ -653,7 +660,59 @@ fn pin_key(kind: TrustKind, host: &str, port: u16) -> String {
 /// Where [`Settings::key_pins`] keeps the certificate a CA of the system vouched for
 /// ([`Settings::ca_cert`]); as [`pin_key`].
 fn ca_key(host: &str, port: u16) -> String {
-    format!("rdp-ca|{port}|{host}")
+    format!("{CA_KEY}{port}|{host}")
+}
+
+const CA_KEY: &str = "rdp-ca|";
+
+/// Where [`Settings::key_pins`] keeps that quick connects ask about the key of a server
+/// ([`Settings::quick_connect_asks`]); as [`pin_key`].
+fn quick_key(kind: TrustKind, host: &str, port: u16) -> String {
+    format!("quick-{}", pin_key(kind, host, port))
+}
+
+/// In place of a fingerprint in [`Settings::key_pins`]: [`KeptKey::AskAgain`], with the fingerprints
+/// it names after it, each behind a space.
+const ASK_AGAIN: &str = "ask";
+
+/// What this PC keeps for the key of a server ([`Settings::key_pins`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeptKey<'a> {
+    /// The fingerprint it last trusted there.
+    Trusted(&'a str),
+    /// The user deleted the known key and has trusted none there since: no fingerprint. Or this PC
+    /// trusted the keys with these ones, and nobody can tell which came last, or whether before
+    /// such a delete.
+    AskAgain(Vec<&'a str>),
+}
+
+impl<'a> KeptKey<'a> {
+    fn read(kept: &'a str) -> KeptKey<'a> {
+        let mut words = kept.split(' ');
+        match words.next() {
+            Some(ASK_AGAIN) => KeptKey::AskAgain(words.collect()),
+            _ => KeptKey::Trusted(kept),
+        }
+    }
+
+    /// The keys this PC trusted there, as far as it knows them.
+    pub fn fingerprints(self) -> Vec<&'a str> {
+        match self {
+            KeptKey::Trusted(fingerprint) => vec![fingerprint],
+            KeptKey::AskAgain(fingerprints) => fingerprints,
+        }
+    }
+
+    /// Two places keep `a` and `b` for the same server: what is kept where they come together.
+    fn unsure(a: &'a str, b: &'a str) -> String {
+        let mut words = vec![ASK_AGAIN];
+        for fingerprint in [a, b].into_iter().flat_map(|kept| KeptKey::read(kept).fingerprints()) {
+            if !words.contains(&fingerprint) {
+                words.push(fingerprint);
+            }
+        }
+        words.join(" ")
+    }
 }
 
 /// This PC's answer about a session's own recording folder, which comes from the vault: it
@@ -837,9 +896,7 @@ fn raw_pins(file: &serde_json::Map<String, Value>) -> usize {
 /// mark, an audit mark, a baseline entry, a confirmed target or a trusted key that did not
 /// read (`s` holds what did).
 fn protection_lost(file: &serde_json::Map<String, Value>, s: &Settings) -> bool {
-    // A mark above every possible file (RAK 1.9.4 and older remembered any) refused each one: it
-    // is ignored without a word, since the vault can only open again.
-    let marks = s.marks.values().filter(|m| m.floor().is_some() || m.revision > MAX_REVISION).count();
+    let marks = s.marks.values().filter(|m| m.floor().is_some()).count();
     let audit = s.audit_marks.values().filter(|m| m.chain_mark().is_some()).count();
     let bindings = s.personal.values().flat_map(HashMap::values).filter(|p| p.binding.is_some()).count();
     raw_entries(file, "marks") > marks
@@ -1001,12 +1058,13 @@ impl Settings {
     }
 
     /// Raise the mark `key` ([`mark_key`]) to `floor`. A mark only rises: a lower or equal
-    /// revision changes nothing. Marks of the same file under another `vault_id` that are
-    /// not above it any more go (the vault became a team vault, or took over a colleague's
-    /// `vault_id`). Returns whether anything changed.
+    /// revision changes nothing, unless the mark does not count for it ([`Floor::counts_for`]).
+    /// Marks of the same file under another `vault_id` that are not above it any more go (the
+    /// vault became a team vault, or took over a colleague's `vault_id`). Returns whether
+    /// anything changed.
     pub fn raise_mark(&mut self, key: String, floor: Floor) -> bool {
-        let higher = self.marks.get(&key).and_then(MarkDto::floor).is_none_or(|m| floor.revision > m.revision);
-        if !higher {
+        let mark = self.marks.get(&key).and_then(MarkDto::floor).filter(|m| m.counts_for(&floor));
+        if mark.is_some_and(|m| floor.revision <= m.revision) {
             return false;
         }
         let path = path_of(&key).to_string();
@@ -1175,13 +1233,43 @@ impl Settings {
     /// The key this PC last trusted at `host` ([`crate::hostkeys::normalize_host`]) and `port`
     /// for a session under `scope` ([`binding_scope`]).
     pub fn key_pin(&self, scope: &str, kind: TrustKind, host: &str, port: u16) -> Option<&str> {
-        self.key_pins.get(scope)?.get(&pin_key(kind, host, port)).map(String::as_str)
+        match self.kept_key(scope, kind, host, port)? {
+            KeptKey::Trusted(fingerprint) => Some(fingerprint),
+            KeptKey::AskAgain(_) => None,
+        }
+    }
+
+    /// The same, also telling that the user deleted the known key there.
+    pub fn kept_key(&self, scope: &str, kind: TrustKind, host: &str, port: u16) -> Option<KeptKey<'_>> {
+        self.key_pins.get(scope)?.get(&pin_key(kind, host, port)).map(|kept| KeptKey::read(kept))
+    }
+
+    /// The user deleted the known key of that server, and this PC trusts no other one there: it is
+    /// to ask about every key until the user trusts one ([`Self::set_key_pin`]). Returns whether
+    /// anything changed.
+    pub fn ask_key_again(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16) -> bool {
+        self.set_key_pin(scope, kind, host, port, ASK_AGAIN)
     }
 
     /// Remember `fingerprint` as that key. Returns whether anything changed.
     pub fn set_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
         let old = self.key_pins.entry(scope.to_string()).or_default().insert(pin_key(kind, host, port), fingerprint.to_string());
         old.as_deref() != Some(fingerprint)
+    }
+
+    /// Did the user delete a known key of that server while this PC trusts another one there, and
+    /// trust none since? That key stays ([`Self::key_pin`]), but a quick connect does not go by it.
+    pub fn quick_connect_asks(&self, scope: &str, kind: TrustKind, host: &str, port: u16) -> bool {
+        self.key_pins.get(scope).is_some_and(|p| p.contains_key(&quick_key(kind, host, port)))
+    }
+
+    /// Remember that (`asks`), or that the user trusted a key since. Returns whether anything changed.
+    pub fn set_quick_connect_asks(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, asks: bool) -> bool {
+        let key = quick_key(kind, host, port);
+        match asks {
+            true => self.key_pins.entry(scope.to_string()).or_default().insert(key, ASK_AGAIN.to_string()).is_none(),
+            false => self.key_pins.get_mut(scope).is_some_and(|p| p.remove(&key).is_some()),
+        }
     }
 
     /// The certificate at `host` and `port` that a CA of the system last vouched for on this PC,
@@ -1197,13 +1285,10 @@ impl Settings {
         old.as_deref() != Some(fingerprint)
     }
 
-    /// Forget the trusted key if it is `fingerprint`, also as the one kept with a confirmed target
-    /// under `scope` (which stays confirmed). Returns whether anything changed.
+    /// Forget the trusted key if it is `fingerprint` ([`Self::ask_key_again`]), also as the one kept
+    /// with a confirmed target under `scope` (which stays confirmed). Returns whether anything changed.
     pub fn drop_key_pin(&mut self, scope: &str, kind: TrustKind, host: &str, port: u16, fingerprint: &str) -> bool {
-        let mut changed = self.key_pin(scope, kind, host, port) == Some(fingerprint);
-        if let (true, Some(pins)) = (changed, self.key_pins.get_mut(scope)) {
-            pins.remove(&pin_key(kind, host, port));
-        }
+        let mut changed = self.key_pin(scope, kind, host, port) == Some(fingerprint) && self.ask_key_again(scope, kind, host, port);
         let sessions = self.personal.get_mut(scope).into_iter().flat_map(|m| m.values_mut());
         for b in sessions.filter_map(|p| p.binding.as_mut()).filter(|b| b.host == host && b.port == port) {
             let same_kind = b.protocol.is_none_or(|p| crate::hostkeys::trust_kind(p) == Some(kind));
@@ -1257,7 +1342,7 @@ impl Settings {
     }
 
     /// [`Self::carry_bindings`] for the trusted keys alone: copied, and with `wins` over those
-    /// under `to`.
+    /// under `to`. That RAK asks ([`KeptKey::AskAgain`]) counts wherever it stands.
     pub fn carry_key_pins(&mut self, from: &str, to: &str, wins: bool) -> bool {
         if from == to {
             return false;
@@ -1265,13 +1350,31 @@ impl Settings {
         let Some(pins) = self.key_pins.get(from).filter(|p| !p.is_empty()).cloned() else { return false };
         let mut changed = false;
         let target = self.key_pins.entry(to.to_string()).or_default();
-        for (key, fingerprint) in pins {
-            if wins || !target.contains_key(&key) {
-                changed |= target.get(&key) != Some(&fingerprint);
-                target.insert(key, fingerprint);
-            }
+        let asks = |kept: &str| matches!(KeptKey::read(kept), KeptKey::AskAgain(_));
+        for (key, kept) in pins {
+            let new = match target.get(&key) {
+                Some(there) if asks(&kept) || asks(there) => KeptKey::unsure(&kept, there),
+                Some(_) if !wins => continue,
+                _ => kept,
+            };
+            changed |= target.get(&key) != Some(&new);
+            target.insert(key, new);
         }
         changed
+    }
+
+    /// The open vault was known under `from` and is now under `to`, before
+    /// [`Self::carry_key_pins`]: where the two know different keys of a server, nobody can tell which
+    /// this PC trusted last, so none is trusted without a question, and any other is no key it knows
+    /// ([`KeptKey::AskAgain`]).
+    pub fn ask_where_keys_differ(&mut self, from: &str, to: &str) {
+        let Some(known) = self.key_pins.get(from).cloned() else { return };
+        for (key, there) in self.key_pins.get_mut(to).into_iter().flatten() {
+            // What a CA vouched for is no key the user trusted.
+            if let Some(kept) = known.get(key).filter(|kept| !key.starts_with(CA_KEY) && *kept != there) {
+                *there = KeptKey::unsure(kept, there);
+            }
+        }
     }
 
     /// Did this PC take over the sessions of this vault before (M5)? A team vault counts by
@@ -1822,6 +1925,7 @@ mod tests {
             secret: SecretSource::Credential(Uuid::from_u128(7)),
             tunnel: None,
             jump: None,
+            vm: None,
             fingerprint: Some("SHA256:a".into()),
         }
     }
@@ -1951,6 +2055,96 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_key_is_asked_about_until_one_is_trusted_also_after_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ssh, rdp) = (TrustKind::SshHostKey, TrustKind::RdpCert);
+        let mut s = Settings::default();
+        s.set_key_pin("a", ssh, "web01", 22, "SHA256:a");
+        assert!(!s.drop_key_pin("a", ssh, "web01", 22, "SHA256:b"), "another key stays");
+        assert!(s.drop_key_pin("a", ssh, "web01", 22, "SHA256:a"));
+        assert_eq!(s.kept_key("a", ssh, "web01", 22), Some(KeptKey::AskAgain(vec![])));
+        assert_eq!(s.key_pin("a", ssh, "web01", 22), None, "no fingerprint");
+        assert!(!s.ask_key_again("a", ssh, "web01", 22), "unchanged");
+        assert_eq!((s.kept_key("a", rdp, "web01", 22), s.kept_key("a", ssh, "web01", 2222)), (None, None));
+        s.save(dir.path()).unwrap();
+        let loaded = Settings::load(dir.path());
+        assert_eq!((&loaded.key_pins, &loaded.settings_reset), (&s.key_pins, &None));
+        // It counts against any key on either side, whichever of the two wins. That key stays known.
+        for wins in [false, true] {
+            for (from, to) in [(ASK_AGAIN, "SHA256:x"), ("SHA256:x", ASK_AGAIN)] {
+                let mut s = Settings::default();
+                s.set_key_pin("a", ssh, "web01", 22, from);
+                s.set_key_pin("b", ssh, "web01", 22, to);
+                assert!(s.carry_key_pins("a", "b", wins));
+                let asks = Some(KeptKey::AskAgain(vec!["SHA256:x"]));
+                assert_eq!(s.kept_key("b", ssh, "web01", 22), asks, "{from} to {to}, wins: {wins}");
+                assert!(!s.carry_key_pins("a", "b", wins), "unchanged");
+            }
+        }
+        // Until the user trusts one.
+        assert!(s.set_key_pin("a", ssh, "web01", 22, "SHA256:b"));
+        assert_eq!(s.kept_key("a", ssh, "web01", 22), Some(KeptKey::Trusted("SHA256:b")));
+    }
+
+    #[test]
+    fn a_quick_connect_asks_next_to_the_key_this_pc_trusts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ssh, rdp) = (TrustKind::SshHostKey, TrustKind::RdpCert);
+        let mut s = Settings::default();
+        s.set_key_pin("a", ssh, "web01", 22, "SHA256:a");
+        assert!(s.set_quick_connect_asks("a", ssh, "web01", 22, true));
+        assert!(!s.set_quick_connect_asks("a", ssh, "web01", 22, true), "unchanged");
+        assert_eq!(s.kept_key("a", ssh, "web01", 22), Some(KeptKey::Trusted("SHA256:a")), "the key stays");
+        for (scope, kind, port) in [("a", rdp, 22), ("a", ssh, 2222), ("b", ssh, 22)] {
+            assert!(!s.quick_connect_asks(scope, kind, "web01", port), "{scope} {kind:?} {port}");
+        }
+        s.save(dir.path()).unwrap();
+        let mut loaded = Settings::load(dir.path());
+        assert_eq!((&loaded.key_pins, &loaded.settings_reset), (&s.key_pins, &None));
+        // It moves along, and is no reason to ask about the key.
+        loaded.carry_key_pins("a", "b", false);
+        loaded.ask_where_keys_differ("a", "b");
+        assert!(loaded.quick_connect_asks("b", ssh, "web01", 22));
+        assert_eq!(loaded.key_pin("b", ssh, "web01", 22), Some("SHA256:a"));
+        assert!(loaded.set_quick_connect_asks("b", ssh, "web01", 22, false));
+        assert!(!loaded.set_quick_connect_asks("b", ssh, "web01", 22, false), "unchanged");
+        assert!(!loaded.quick_connect_asks("b", ssh, "web01", 22));
+    }
+
+    #[test]
+    fn a_key_two_scopes_disagree_on_is_asked_about() {
+        let (ssh, rdp) = (TrustKind::SshHostKey, TrustKind::RdpCert);
+        let mut s = Settings::default();
+        for (scope, web01) in [("a", "SHA256:a"), ("b", "SHA256:b")] {
+            s.set_key_pin(scope, ssh, "web01", 22, web01);
+            s.set_key_pin(scope, ssh, "same", 22, "SHA256:same");
+            s.set_key_pin(scope, ssh, scope, 22, "SHA256:alone");
+            s.set_ca_cert(scope, "dc", 3389, web01);
+        }
+        s.ask_where_keys_differ("a", "b");
+        s.ask_where_keys_differ("unknown", "b");
+        s.ask_where_keys_differ("a", "unknown");
+        let both = Some(KeptKey::AskAgain(vec!["SHA256:a", "SHA256:b"]));
+        assert_eq!(s.kept_key("b", ssh, "web01", 22), both);
+        assert_eq!(s.key_pin("b", ssh, "web01", 22), None);
+        assert_eq!(s.kept_key("a", ssh, "web01", 22), Some(KeptKey::Trusted("SHA256:a")), "only where the vault is now");
+        assert_eq!(s.kept_key("b", ssh, "same", 22), Some(KeptKey::Trusted("SHA256:same")));
+        assert_eq!(s.kept_key("b", ssh, "b", 22), Some(KeptKey::Trusted("SHA256:alone")));
+        assert_eq!((s.kept_key("b", ssh, "a", 22), s.kept_key("b", rdp, "dc", 3389)), (None, None));
+        assert_eq!(s.ca_cert("b", "dc", 3389), Some("SHA256:b"), "no key the user trusted");
+        assert!(!s.key_pins.contains_key("unknown"));
+        // Read back as written, and no longer with each time.
+        let dir = tempfile::tempdir().unwrap();
+        s.save(dir.path()).unwrap();
+        let mut s = Settings::load(dir.path());
+        for _ in 0..2 {
+            s.ask_where_keys_differ("a", "b");
+            s.carry_key_pins("b", "a", false);
+        }
+        assert_eq!((s.kept_key("a", ssh, "web01", 22), s.kept_key("b", ssh, "web01", 22)), (both.clone(), both));
+    }
+
+    #[test]
     fn broken_keys_and_folder_answers_are_dropped_alone() {
         let dir = tempfile::tempdir().unwrap();
         let (vault, session) = (Uuid::new_v4(), Uuid::new_v4());
@@ -2034,6 +2228,23 @@ mod tests {
         let direct = Binding { tunnel: None, ..old };
         assert!(serde_json::to_value(&direct).unwrap().get("jump").is_none());
         assert_eq!(serde_json::from_value::<Binding>(serde_json::to_value(&now).unwrap()).unwrap(), now);
+    }
+
+    #[test]
+    fn a_hyperv_binding_from_before_the_vm_was_recorded_reads_and_matches_no_vm() {
+        // As RAK 1.9.5 wrote it.
+        let json =
+            |protocol: &str, port: u16| serde_json::json!({ "host": "hv", "port": port, "protocol": protocol, "secret": "own" });
+        let old: Binding = serde_json::from_value(json("hyperv", 2179)).unwrap();
+        assert_eq!(old.vm, None);
+        let now = Binding { vm: Some("win11".into()), ..old.clone() };
+        assert!(!old.same_target(&now) && !now.same_target(&old), "asks once");
+        assert!(now.same_target(&now) && !now.same_target(&Binding { vm: Some("win12".into()), ..now.clone() }));
+        assert_eq!(serde_json::from_value::<Binding>(serde_json::to_value(&now).unwrap()).unwrap(), now);
+        // Another protocol has none: it does not ask again, and RAK writes what 1.9.5 wrote.
+        let rdp: Binding = serde_json::from_value(json("rdp", 3389)).unwrap();
+        assert!(rdp.same_target(&rdp));
+        assert!(serde_json::to_value(&rdp).unwrap().get("vm").is_none());
     }
 
     #[test]
@@ -2176,7 +2387,7 @@ mod tests {
     fn the_highest_mark_under_any_name_counts() {
         let names = VaultNames(vec!["/srv/a".into(), "/mnt/a".into()]);
         let mut s = Settings::default();
-        let applies = |s: &Settings| s.marks_of(&names).floor_for(&[1; 32]);
+        let applies = |s: &Settings| s.marks_of(&names).floor_for(&floor(3, 1));
         assert_eq!(applies(&s), None);
         s.raise_mark(mark_key(None, "/srv/a"), floor(3, 1));
         assert_eq!(applies(&s), Some(floor(3, 1)));
@@ -2201,7 +2412,7 @@ mod tests {
             s.marks_of(&names)
         };
         let two = known((a, 1), Some((b, 2)));
-        assert_eq!((two.floor_for(&[2; 32]), two.names_for(&[2; 32]).iter().collect()), (Some(floor(3, 2)), vec!["/b/team"]));
+        assert_eq!((two.floor_for(&floor(3, 2)), two.names_for(&[2; 32]).iter().collect()), (Some(floor(3, 2)), vec!["/b/team"]));
         for (marks, key, case) in [
             (&two, 1, "the key of the vault seen there"),
             (&two, 3, "a key this PC never saw"),
@@ -2211,7 +2422,7 @@ mod tests {
             (&known((None, 1), Some((b, 2))), 2, "no vault_id: which vault it was is not known"),
             (&known((a, 1), Some((None, 2))), 2, "no vault_id at its own path"),
         ] {
-            assert_eq!(marks.floor_for(&[key; 32]).map(|m| m.revision), Some(12), "{case}");
+            assert_eq!(marks.floor_for(&floor(3, key)).map(|m| m.revision), Some(12), "{case}");
             assert_eq!(marks.names_for(&[key; 32]), names, "{case}");
         }
     }
@@ -2264,19 +2475,41 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_above_every_possible_revision_is_ignored() {
-        // RAK 1.9.4 and older remembered any revision a file claimed; then no file opened again.
+    fn a_mark_no_vault_gets_to_does_not_block_a_file() {
+        // RAK 1.9.5 and older remembered any revision a file claimed; then no good file opened again.
         let dir = tempfile::tempdir().unwrap();
+        let names = VaultNames(vec!["/a".into()]);
+        let key = mark_key(Some(Uuid::from_u128(1)), "/a");
+        for revision in [3 + (1 << 28), 1 << 50, 1 << 62, (1 << 62) + 1, 1 << 63, u64::MAX] {
+            let mut s = Settings::default();
+            s.raise_mark(key.clone(), floor(revision, 1));
+            s.save(dir.path()).unwrap();
+            let mut s = Settings::load(dir.path());
+            assert_eq!(s.settings_reset, None, "no notice: nothing that protected this PC is lost");
+            let applies = |s: &Settings, file: &Floor| Floor::check(s.marks_of(&names).floor_for(file), file);
+            assert!(applies(&s, &floor(3, 1)).is_ok(), "{revision}");
+            assert!(applies(&s, &floor(revision, 1)).is_ok(), "{revision}: the vault as this PC knows it opens");
+            assert!(s.raise_mark(key.clone(), floor(3, 1)), "replaced by the next state seen");
+            assert_eq!(s.mark_for_path("/a"), Some(floor(3, 1)));
+            assert!(applies(&s, &floor(2, 1)).is_err(), "{revision}: which counts again");
+        }
+    }
+
+    #[test]
+    fn a_mark_far_above_the_file_does_not_hide_the_one_that_counts() {
+        let names = VaultNames(vec!["/srv/a".into(), "/mnt/a".into()]);
         let mut s = Settings::default();
-        s.raise_mark(mark_key(Some(Uuid::from_u128(1)), "/a"), floor(u64::MAX, 1));
-        s.raise_mark(mark_key(None, "/b"), floor(MAX_REVISION, 1));
-        s.save(dir.path()).unwrap();
-        let mut s = Settings::load(dir.path());
-        assert_eq!(s.settings_reset, None, "no notice: nothing that protected this PC is lost");
-        assert_eq!(s.mark_for_path("/a"), None);
-        assert_eq!(s.mark_for_path("/b"), Some(floor(MAX_REVISION, 1)));
-        assert!(s.raise_mark(mark_key(Some(Uuid::from_u128(1)), "/a"), floor(3, 1)), "replaced by the next state seen");
-        assert_eq!(s.mark_for_path("/a"), Some(floor(3, 1)));
+        s.raise_mark(mark_key(None, "/srv/a"), floor(7, 1));
+        s.raise_mark(mark_key(None, "/mnt/a"), floor(1 << 62, 1));
+        let applies = |s: &Settings, file: u64| s.marks_of(&names).floor_for(&floor(file, 1));
+        assert_eq!(applies(&s, 5), Some(floor(7, 1)));
+        assert_eq!(applies(&s, (1 << 62) - 5), Some(floor(1 << 62, 1)), "for a file as high it does count");
+        assert!(s.raise_mark(mark_key(None, "/mnt/a"), floor(8, 1)), "replaced by the next state seen");
+        assert_eq!(applies(&s, 5), Some(floor(8, 1)));
+        // Without one that counts it still tells how high this PC knows the vault to be.
+        let mut s = Settings::default();
+        s.raise_mark(mark_key(None, "/srv/a"), floor((1 << 50) + (1 << 32), 1));
+        assert!(Floor::check(applies(&s, 1 << 50), &floor(1 << 50, 1)).is_ok());
     }
 
     #[test]

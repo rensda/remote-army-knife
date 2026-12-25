@@ -15,6 +15,10 @@ use super::key;
 
 pub const MAX_ATTEMPTS: u8 = 3;
 
+/// Questions a server may ask at once. Each becomes an input field, and one message has room for
+/// 52,000, which can hold up the window for minutes. Real servers ask one to three.
+const MAX_PROMPTS: usize = 32;
+
 type H = Handle<ClientHandler>;
 
 fn proto(e: russh::Error) -> SshError {
@@ -141,6 +145,10 @@ async fn keyboard_interactive(h: &mut H, ctx: &mut Ctx<'_>, mut password: Option
                 ctx.failures += 1;
                 ctx.set_methods(remaining_methods);
                 return Ok(false);
+            }
+            // Not cut to fewer: the server expects an answer to each.
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } if prompts.len() > MAX_PROMPTS => {
+                return Err(SshError::TooManyPrompts);
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
                 let answers: Vec<String> = if prompts.is_empty() {

@@ -2,7 +2,7 @@
 //! host name, and the XDG conventions for folders and the keyboard layout.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::{mpsc::Sender, OnceLock};
 use std::time::Duration;
 
 use futures_lite::StreamExt;
@@ -149,6 +149,139 @@ pub async fn watch(conn: &zbus::Connection, tx: &Sender<PlatformEvent>, session_
             else => return Err(zbus::Error::Failure("logind signal streams ended".into())),
         }
     }
+}
+
+/// GTK builds a dialog, and draws it, only when nothing more urgent waits. A flood of small requests
+/// from the page keeps it from that for seconds, but not from running what `run_on_main_thread`
+/// brings. So `f` gets the lowest priority: it runs when GTK has nothing else to do.
+pub fn when_idle(f: impl FnOnce() + Send + 'static) {
+    use gtk::glib::{idle_add_full, ControlFlow, Priority};
+    let mut f = Some(f);
+    idle_add_full(Priority::LOW, move || {
+        if let Some(f) = f.take() {
+            f();
+        }
+        ControlFlow::Break
+    });
+}
+
+/// Refuse the two dialogs of WebKitGTK that [`uncover_questions`] cannot deal with: RAK's page needs
+/// neither. The file dialog looks like one of RAK's own. The print dialog keeps the main thread to
+/// itself, so that nothing RAK asks for runs while it is open. And with a desktop portal
+/// (`GTK_USE_PORTAL`) both belong to another process.
+pub fn refuse_web_dialogs(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use webkit2gtk::{FileChooserRequestExt, WebViewExt};
+    window.with_webview(|webview| {
+        let webview = webview.inner();
+        webview.connect_run_file_chooser(|_, request| {
+            request.cancel();
+            true
+        });
+        webview.connect_print(|_, _| true);
+    })
+}
+
+/// What a toplevel window of GTK is for a native question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A question, or the menu to copy its text.
+    Question,
+    /// A window of RAK or one of its file dialogs. RAK hears by itself when one of them closes.
+    Rak,
+    /// Anything else, so a window of the web engine: a tooltip, a menu, the list of a field, a dialog
+    /// or the image of a drag. The page has a say in when it opens and in what it shows.
+    Other,
+}
+
+/// A toplevel window on the screen.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    kind: Kind,
+    frame: gtk::gdk::Rectangle,
+    /// Whether `frame` tells the place too: on Wayland it is only the size.
+    placed: bool,
+}
+
+impl Shown {
+    fn new(window: &gtk::Window) -> Option<Self> {
+        use gtk::prelude::*;
+        let is_question = |w: &gtk::Window| w.is::<gtk::MessageDialog>();
+        let is_menu = || window.child().is_some_and(|c| c.is::<gtk::Menu>());
+        let kind = if is_question(window) || is_menu() && window.transient_for().is_some_and(|w| is_question(&w)) {
+            Kind::Question
+        } else if window.is::<gtk::ApplicationWindow>() || window.is::<gtk::FileChooserDialog>() {
+            Kind::Rak
+        } else {
+            Kind::Other
+        };
+        let on_screen = window.window()?;
+        Some(Self { kind, frame: on_screen.frame_extents(), placed: on_screen.display().backend().is_x11() })
+    }
+
+    /// Whether this window may hide something of `question`. GTK keeps invisible helpers of one pixel
+    /// on the screen, for drags: they hide nothing, and a drag ends without its helper.
+    fn covers(&self, question: &Self) -> bool {
+        let visible = self.frame.width() > 1 && self.frame.height() > 1;
+        let apart = self.placed && self.frame.intersect(&question.frame).is_none();
+        self.kind == Kind::Other && question.kind == Kind::Question && visible && !apart
+    }
+}
+
+/// Every toplevel window of this process that is on the screen.
+fn shown_windows() -> Vec<(gtk::Window, Shown)> {
+    use gtk::prelude::*;
+    let all = gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok());
+    all.filter(|w| w.is_mapped()).filter_map(|w| Shown::new(&w).map(|shown| (w, shown))).collect()
+}
+
+/// What to call when a question is no longer covered.
+static UNCOVERED: OnceLock<fn()> = OnceLock::new();
+
+/// See [`super::uncover_questions`].
+pub fn uncover_questions(uncovered: fn()) {
+    use gtk::{gdk, prelude::*};
+    if UNCOVERED.set(uncovered).is_ok() {
+        watch_windows();
+    }
+    let windows = shown_windows();
+    for (window, _) in windows.iter().filter(|(_, w)| windows.iter().any(|(_, question)| w.covers(question))) {
+        // The list of a field takes every click, also once it is hidden, until one lands next to it.
+        // This is such a click; no other window listens to it.
+        window.emit_by_name::<bool>("button-press-event", &[&gdk::Event::new(gdk::EventType::ButtonPress)]);
+        if window.is_mapped() {
+            window.hide();
+        }
+    }
+}
+
+/// Call [`UNCOVERED`] whenever a window goes that lay over a question, or a question goes that lay
+/// under one. GTK tells it for each window, so none is there too short, or at a moment when the main
+/// thread is too busy, to be noticed.
+fn watch_windows() {
+    use gtk::glib::{ffi, gobject_ffi, prelude::*, subclass::SignalId, translate::*, Value};
+    use std::ffi::c_uint;
+
+    unsafe extern "C" fn unmapped(
+        _: *mut gobject_ffi::GSignalInvocationHint,
+        _: c_uint,
+        args: *const gobject_ffi::GValue,
+        _: ffi::gpointer,
+    ) -> ffi::gboolean {
+        // SAFETY: the first argument of every signal is the object it is about.
+        let widget = unsafe { Value::from_glib_none(args) };
+        if let Some(gone) = widget.get::<gtk::Window>().ok().and_then(|w| Shown::new(&w)) {
+            if shown_windows().iter().any(|(_, other)| gone.covers(other) || other.covers(&gone)) {
+                if let Some(uncovered) = UNCOVERED.get() {
+                    uncovered();
+                }
+            }
+        }
+        ffi::GTRUE
+    }
+
+    let signal = SignalId::lookup("unmap", gtk::Widget::static_type()).expect("every widget has it");
+    // SAFETY: `unmapped` is a hook of the right type and needs no data. GTK calls it on its own thread.
+    unsafe { gobject_ffi::g_signal_add_emission_hook(signal.into_glib(), 0, Some(unmapped), std::ptr::null_mut(), None) };
 }
 
 /// Local wall-clock time from `localtime_r`, so the user's time zone and DST apply.
@@ -430,6 +563,135 @@ mod tests {
         assert_eq!(event_for_active(None, false), Some(PlatformEvent::SessionLocked));
         assert_eq!(event_for_active(Some(false), false), None);
         assert_eq!(event_for_active(Some(false), true), None);
+    }
+
+    #[test]
+    fn only_a_window_of_the_web_engine_over_a_question_covers_it() {
+        use Kind::{Other, Question, Rak};
+        let shown = |kind, x, y, w, h, placed| Shown { kind, frame: gtk::gdk::Rectangle::new(x, y, w, h), placed };
+        let question = shown(Question, 296, 241, 688, 317, true);
+        assert!(shown(Other, 345, 249, 520, 266, true).covers(&question), "a tooltip");
+        assert!(shown(Other, 190, 100, 900, 600, true).covers(&question), "the image of a drag");
+        assert!(shown(Other, 983, 557, 200, 100, true).covers(&question), "a corner is enough");
+        // RAK's own windows, with a question, another one and a file dialog on top or not.
+        assert!(!shown(Rak, 0, 0, 1280, 800, true).covers(&question));
+        assert!(!shown(Question, 296, 241, 688, 317, true).covers(&question));
+        // Next to it, off the screen, or a helper of GTK that shows nothing.
+        assert!(!shown(Other, 984, 241, 200, 100, true).covers(&question));
+        assert!(!shown(Other, -900, 300, 900, 100, true).covers(&question));
+        assert!(!shown(Other, 400, 300, 1, 1, true).covers(&question));
+        // What covers a window of RAK alone is no matter.
+        assert!(!shown(Other, 0, 0, 200, 100, true).covers(&shown(Rak, 0, 0, 1280, 800, true)));
+        // Wayland does not tell the place: anything that shows something may cover it.
+        assert!(shown(Other, 0, 0, 200, 100, false).covers(&question));
+        assert!(!shown(Other, 0, 0, 1, 1, false).covers(&question));
+        assert!(!shown(Rak, 0, 0, 1280, 800, false).covers(&question));
+    }
+
+    /// With real windows of GTK and the hook on their signal. On a display without a window manager,
+    /// which puts windows where it likes, and alone, because GTK keeps the main loop to one thread:
+    /// `xvfb-run cargo test -p remote-manager --lib covers -- --ignored`.
+    #[test]
+    #[ignore = "needs a display"]
+    fn a_window_that_covers_a_question_goes_and_the_time_starts_anew() {
+        use gtk::prelude::*;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        static UNCOVERED: AtomicUsize = AtomicUsize::new(0);
+        fn settle() {
+            for _ in 0..20 {
+                while gtk::events_pending() {
+                    gtk::main_iteration();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn show(window: &(impl IsA<gtk::Window> + IsA<gtk::Widget>), x: i32, y: i32, w: i32, h: i32) {
+            window.set_default_size(w, h);
+            window.move_(x, y);
+            window.show_all();
+            settle();
+            window.move_(x, y);
+            settle();
+        }
+        // How often the time started anew, after `f` and a look at the windows.
+        let restarts = |f: &dyn Fn()| {
+            let before = UNCOVERED.load(SeqCst);
+            f();
+            uncover_questions(|| _ = UNCOVERED.fetch_add(1, SeqCst));
+            settle();
+            UNCOVERED.load(SeqCst) - before
+        };
+        let popup = || gtk::Window::new(gtk::WindowType::Popup);
+
+        gtk::init().unwrap();
+        let question = || {
+            gtk::MessageDialog::new(
+                gtk::Window::NONE,
+                gtk::DialogFlags::MODAL,
+                gtk::MessageType::Warning,
+                gtk::ButtonsType::Ok,
+                "RAK",
+            )
+        };
+        let asked = question();
+        assert_eq!(restarts(&|| show(&asked, 200, 200, 400, 200)), 0, "nothing covers it");
+
+        // It hides what covers it.
+        let list = popup();
+        assert_eq!(restarts(&|| show(&list, 250, 250, 300, 100)), 1);
+        assert!(!list.is_mapped() && asked.is_mapped());
+        assert_eq!(restarts(&|| ()), 0, "once");
+        let chooser = gtk::ColorChooserDialog::new(None, gtk::Window::NONE);
+        assert_eq!(restarts(&|| show(&chooser, 250, 250, 300, 100)), 1);
+        assert!(!chooser.is_mapped());
+        // One that came and went in between.
+        let short = popup();
+        let come_and_go = || {
+            show(&short, 250, 250, 300, 100);
+            short.hide();
+        };
+        assert_eq!(restarts(&come_and_go), 1);
+
+        // It leaves alone what does not cover it, and RAK's own windows.
+        let (far, helper) = (popup(), popup());
+        assert_eq!(restarts(&|| show(&far, 700, 500, 100, 50)), 0);
+        assert_eq!(restarts(&|| show(&helper, 300, 300, 1, 1)), 0);
+        let rak = gtk::ApplicationWindow::builder().build();
+        let file = gtk::FileChooserDialog::new(None, gtk::Window::NONE, gtk::FileChooserAction::Open);
+        let another = question();
+        for own in [rak.upcast_ref::<gtk::Window>(), file.upcast_ref(), another.upcast_ref()] {
+            assert_eq!(restarts(&|| show(own, 200, 200, 300, 150)), 0, "{}", own.type_());
+            assert!(own.is_mapped(), "{}", own.type_());
+            assert_eq!(restarts(&|| own.hide()), 0, "{}", own.type_());
+        }
+        assert!(far.is_mapped() && helper.is_mapped());
+
+        // A question that is answered while something covers it.
+        show(&list, 250, 250, 300, 100);
+        assert_eq!(restarts(&|| asked.hide()), 1);
+        assert!(list.is_mapped(), "no question is left under it");
+        assert_eq!(restarts(&|| list.hide()), 0);
+    }
+
+    #[test]
+    fn when_idle_waits_until_gtk_has_nothing_to_do() {
+        use gtk::glib::{idle_add_full, ControlFlow, MainContext, Priority};
+        let main = MainContext::default();
+        let _owner = main.acquire().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let beat = tx.clone();
+        crate::platform::when_idle(move || beat.send("beat").unwrap());
+        // GTK builds and draws the question at these priorities, asked for later or not.
+        for (what, priority) in [("built", Priority::DEFAULT_IDLE), ("drawn", Priority::HIGH_IDLE)] {
+            let tx = tx.clone();
+            idle_add_full(priority, move || {
+                tx.send(what).unwrap();
+                ControlFlow::Break
+            });
+        }
+        while main.iteration(false) {}
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["drawn", "built", "beat"]);
     }
 
     #[test]

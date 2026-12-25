@@ -93,6 +93,23 @@ test("shows where the tunnel's SSH session logs in", () => {
   );
 });
 
+test("names the VM of a Hyper-V session in full", () => {
+  const hyperv = (vm: string | null) => dto({ host: "hv01", port: 2179, protocol: "hyperv", secretKind: "own", secretName: null, vm });
+  const long = `win12${"\u3000".repeat(30)}${"x".repeat(80)}1\u202e`;
+  render(
+    <TargetConfirmDialog
+      sessionId="s1"
+      change={change({ old: hyperv("0a1b2c3d-0000-4000-8000-000000000001"), new: hyperv(long) })}
+      onConfirmed={() => {}}
+      onWithout={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  expect(screen.getByRole("dialog").textContent).toContain(
+    `admin@hv01:2179 (HV, own credentials, VM “0a1b2c3d-0000-4000-8000-000000000001”) → admin@hv01:2179 (HV, own credentials, VM “win12 ${"x".repeat(80)}1”)`,
+  );
+});
+
 test("a gap in a name does not push the addresses behind it away", () => {
   const gap = "\u3000".repeat(30);
   const target = dto({

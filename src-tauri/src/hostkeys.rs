@@ -127,6 +127,35 @@ pub fn check_confirmed(
     }
 }
 
+/// [`check_confirmed`] where this PC may have to ask again (`ask_again`): the user deleted the
+/// known key on this PC and has trusted none since, or this PC knows the keys with these
+/// fingerprints there, but not which it trusted last. Then the vault's list vouches for nothing: a
+/// key it trusts is `Unknown`, one that differs from it stays `Changed`, and so is one that is none
+/// of those this PC knows, as if it trusted one of them.
+pub fn check_again(
+    known: &[KnownHost],
+    host: &str,
+    port: u16,
+    algorithm: &str,
+    fingerprint: &str,
+    confirmed: Option<&str>,
+    ask_again: Option<&[String]>,
+) -> HostKeyStatus {
+    let mine = confirmed.or(ask_again.and_then(|kept| nearest(kept, fingerprint)));
+    match (check_confirmed(known, host, port, algorithm, fingerprint, mine), ask_again) {
+        (HostKeyStatus::Trusted, Some(_)) => match check(known, host, port, algorithm, fingerprint) {
+            HostKeyStatus::Trusted => HostKeyStatus::Unknown { other_algorithms_known: false },
+            by_the_list => by_the_list,
+        },
+        (status, _) => status,
+    }
+}
+
+/// Of the keys this PC knows at a server, the one to compare `fingerprint` with: itself, else the first.
+fn nearest<'a>(kept: &'a [String], fingerprint: &str) -> Option<&'a str> {
+    kept.iter().find(|k| *k == fingerprint).or(kept.first()).map(String::as_str)
+}
+
 /// Trust state of an RDP server certificate that the system CAs did not vouch for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -153,6 +182,8 @@ pub struct KnownCert {
     pub confirmed: Option<String>,
     /// The fingerprint of the certificate a CA of the system last vouched for there on this PC.
     pub by_ca: Option<String>,
+    /// As in [`check_again`].
+    pub ask_again: Option<Vec<String>>,
 }
 
 impl KnownCert {
@@ -161,21 +192,25 @@ impl KnownCert {
     /// one this PC trusted is `Changed` with `changed_by` set also when the vault trusts it or
     /// has no entry any more; exactly the one this PC trusted is fine without an entry. Where a CA
     /// vouched for the server before (`by_ca`), this is no first contact: another certificate that
-    /// only the vault trusts is `Changed` too. `by_ca` itself makes none trusted.
+    /// only the vault trusts is `Changed` too. `by_ca` itself makes none trusted. Where this PC asks
+    /// again (`ask_again`), one that would be trusted is `Unknown`, as in [`check_again`].
     pub fn status(&self, fingerprint: &str) -> CertStatus {
-        let drifted = |mine: &String, by: Option<&String>| CertStatus::Changed {
-            old_fingerprint: mine.clone(),
+        let drifted = |mine: &str, by: Option<&String>| CertStatus::Changed {
+            old_fingerprint: mine.to_string(),
             changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
         };
+        let trusted = if self.ask_again.is_some() { CertStatus::Unknown } else { CertStatus::Trusted };
+        let kept = self.ask_again.as_deref().and_then(|kept| nearest(kept, fingerprint));
+        let confirmed = self.confirmed.as_deref().or(kept);
         // What this PC knows besides the vault's entry.
-        let own = self.confirmed.as_ref().or(self.by_ca.as_ref());
-        match (&self.shared, &self.confirmed) {
+        let own = confirmed.or(self.by_ca.as_deref());
+        match (&self.shared, confirmed) {
             (Some(k), _) if k != fingerprint => CertStatus::Changed { old_fingerprint: k.clone(), changed_by: None },
             (Some(_), _) => match own.filter(|own| *own != fingerprint) {
                 Some(own) => drifted(own, self.shared_by.as_ref()),
-                None => CertStatus::Trusted,
+                None => trusted,
             },
-            (None, Some(mine)) if mine == fingerprint => CertStatus::Trusted,
+            (None, Some(mine)) if mine == fingerprint => trusted,
             (None, Some(mine)) => drifted(mine, None),
             (None, None) => CertStatus::Unknown,
         }
@@ -191,6 +226,7 @@ pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<
         shared_by: entry.and_then(|k| k.modified_by.clone()),
         confirmed,
         by_ca: None,
+        ask_again: None,
     }
 }
 
@@ -242,8 +278,16 @@ pub async fn ask_trust(
 }
 
 /// Text of the core's question before this PC trusts an SSH host key it has never seen at
-/// `host:port` (German, English). The answer goes to the vault, for the whole team.
-pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &str, other_algorithms_known: bool) -> String {
+/// `host:port` (German, English), or one there after all (`ask_again`, [`check_again`]). The answer
+/// goes to the vault, for the whole team.
+pub fn first_key_question(
+    host: &str,
+    port: u16,
+    algorithm: &str,
+    fingerprint: &str,
+    other_algorithms_known: bool,
+    ask_again: bool,
+) -> String {
     use crate::commands::{dialog_text, dialog_url_host, DIALOG_NAME_MAX};
     let host = dialog_url_host(host);
     let algorithm = dialog_text(algorithm, DIALOG_NAME_MAX);
@@ -255,11 +299,27 @@ pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &
         ),
         false => ("", ""),
     };
+    let (why_de, why_en) = match ask_again {
+        true => (
+            format!(
+                "Sie haben den bekannten Schlüssel von {host}:{port} gelöscht, oder dieser PC kennt dort mehrere und \
+                 weiß nicht, welcher zuletzt galt. Die Identität des Servers kann nicht bestätigt werden."
+            ),
+            format!(
+                "You deleted the known key of {host}:{port}, or this PC knows several there and cannot tell which one \
+                 was valid last. The server's identity cannot be verified."
+            ),
+        ),
+        false => (
+            format!("Erste Verbindung zu {host}:{port}. Seine Identität kann noch nicht bestätigt werden."),
+            format!("First connection to {host}:{port}. Its identity cannot be verified yet."),
+        ),
+    };
     format!(
-        "Erste Verbindung zu {host}:{port}. Seine Identität kann noch nicht bestätigt werden.\nTyp: {algorithm}\n\
+        "{why_de}\nTyp: {algorithm}\n\
          Fingerabdruck: {fingerprint}{other_de}\n\nVergleichen Sie den Fingerabdruck mit dem des Server-Administrators. \
          Nach „Vertrauen“ merkt sich der Tresor den Schlüssel für das ganze Team.\n\n\
-         First connection to {host}:{port}. Its identity cannot be verified yet.\nType: {algorithm}\n\
+         {why_en}\nType: {algorithm}\n\
          Fingerprint: {fingerprint}{other_en}\n\nCompare the fingerprint with the one from the server's administrator. \
          Once trusted, the vault remembers the key for the whole team."
     )
@@ -267,8 +327,9 @@ pub fn first_key_question(host: &str, port: u16, algorithm: &str, fingerprint: &
 
 /// Text of the core's question before this PC trusts an RDP (or Hyper-V console) certificate
 /// that no trusted authority confirms and that it has never seen at `host:port` (German,
-/// English). `name_mismatch`: the certificate is issued for another name.
-pub fn first_cert_question(host: &str, port: u16, fingerprint: &str, name_mismatch: bool) -> String {
+/// English). `name_mismatch`: the certificate is issued for another name. `ask_again`: as in
+/// [`first_key_question`].
+pub fn first_cert_question(host: &str, port: u16, fingerprint: &str, name_mismatch: bool, ask_again: bool) -> String {
     use crate::commands::{dialog_text, dialog_url_host};
     let host = dialog_url_host(host);
     let fingerprint = dialog_text(fingerprint, DIALOG_FINGERPRINT_MAX);
@@ -276,11 +337,27 @@ pub fn first_cert_question(host: &str, port: u16, fingerprint: &str, name_mismat
         true => ("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.", "\nThe certificate is not issued for this host's name."),
         false => ("", ""),
     };
+    let (why_de, why_en) = match ask_again {
+        true => (
+            format!(
+                "Sie haben das bekannte RDP-Zertifikat von {host}:{port} gelöscht, oder dieser PC kennt dort mehrere und \
+                 weiß nicht, welches zuletzt galt. Keine vertrauenswürdige Stelle bestätigt dieses."
+            ),
+            format!(
+                "You deleted the known RDP certificate of {host}:{port}, or this PC knows several there and cannot tell \
+                 which one was valid last. No trusted authority confirms this one."
+            ),
+        ),
+        false => (
+            format!("Das RDP-Zertifikat von {host}:{port} ist diesem PC neu, und keine vertrauenswürdige Stelle bestätigt es."),
+            format!("The RDP certificate of {host}:{port} is new to this PC, and no trusted authority confirms it."),
+        ),
+    };
     format!(
-        "Das RDP-Zertifikat von {host}:{port} ist diesem PC neu, und keine vertrauenswürdige Stelle bestätigt es.\n\
+        "{why_de}\n\
          Fingerabdruck (SHA-256): {fingerprint}{name_de}\n\nVergleichen Sie den Fingerabdruck mit dem des \
          Server-Administrators. Nach „Vertrauen“ merkt sich der Tresor das Zertifikat für das ganze Team.\n\n\
-         The RDP certificate of {host}:{port} is new to this PC, and no trusted authority confirms it.\n\
+         {why_en}\n\
          Fingerprint (SHA-256): {fingerprint}{name_en}\n\nCompare the fingerprint with the one from the server's \
          administrator. Once trusted, the vault remembers the certificate for the whole team."
     )
@@ -471,6 +548,69 @@ mod tests {
     }
 
     #[test]
+    fn a_key_only_the_vault_trusts_is_asked_about_where_the_known_one_was_deleted() {
+        let vault = [known("h", 22, "ssh-ed25519", "SHA256:a"), rdp("dc", 3389, "SHA256:AA")];
+        let ssh = |alg: &str, fp: &str, ask_again| check_again(&vault, "h", 22, alg, fp, None, ask_again);
+        assert_eq!(ssh("ssh-ed25519", "SHA256:a", None), HostKeyStatus::Trusted);
+        assert_eq!(ssh("ssh-ed25519", "SHA256:a", Some(&[])), HostKeyStatus::Unknown { other_algorithms_known: false });
+        // One that differs from the list stays refused, which names the entry that is still there.
+        for (alg, fp) in [("ssh-ed25519", "SHA256:b"), ("rsa-sha2-512", "SHA256:c")] {
+            let changed = HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into(), changed_by: None };
+            assert_eq!(ssh(alg, fp, Some(&[])), changed);
+        }
+        let cert = |by_ca: Option<&str>| KnownCert {
+            ask_again: Some(Vec::new()),
+            by_ca: by_ca.map(str::to_string),
+            ..known_cert(&vault, "dc", 3389, None)
+        };
+        assert_eq!(cert(None).status("SHA256:AA"), CertStatus::Unknown);
+        assert_eq!(cert(Some("SHA256:AA")).status("SHA256:AA"), CertStatus::Unknown, "a CA vouched for it once");
+        for by_ca in [None, Some("SHA256:CA")] {
+            assert!(matches!(cert(by_ca).status("SHA256:BB"), CertStatus::Changed { .. }));
+        }
+        assert!(matches!(cert(Some("SHA256:CA")).status("SHA256:AA"), CertStatus::Changed { .. }));
+    }
+
+    #[test]
+    fn where_this_pc_knows_several_keys_only_those_are_asked_about() {
+        let kept = ["SHA256:a".to_string(), "SHA256:b".to_string()];
+        let changed = |old: &str, by: Option<&str>| (Some(old.to_string()), by.map(str::to_string));
+        let asked = (None, None);
+        let ssh = |vault: &[KnownHost], alg: &str, fp: &str| match check_again(vault, "h", 22, alg, fp, None, Some(&kept)) {
+            HostKeyStatus::Trusted => panic!("{alg} {fp} is trusted"),
+            HostKeyStatus::Unknown { .. } => (None, None),
+            HostKeyStatus::Changed { old_fingerprint, changed_by } => (Some(old_fingerprint), changed_by),
+        };
+        let cert = |vault: &[KnownHost], fp: &str| {
+            let known = KnownCert { ask_again: Some(kept.to_vec()), ..known_cert(vault, "dc", 3389, None) };
+            match known.status(fp) {
+                CertStatus::Trusted => panic!("{fp} is trusted"),
+                CertStatus::Unknown => (None, None),
+                CertStatus::Changed { old_fingerprint, changed_by } => (Some(old_fingerprint), changed_by),
+            }
+        };
+        for (fp, status) in [("SHA256:a", &asked), ("SHA256:b", &asked), ("SHA256:evil", &changed("SHA256:a", Some("kollege@pc2")))] {
+            let by = Some("kollege@pc2".to_string());
+            assert_eq!(
+                ssh(&[KnownHost { modified_by: by.clone(), ..known("h", 22, "ssh-ed25519", fp) }], "ssh-ed25519", fp),
+                *status
+            );
+            assert_eq!(cert(&[KnownHost { modified_by: by, ..rdp("dc", 3389, fp) }], fp), *status);
+        }
+        // Without an entry in the vault.
+        for (fp, status) in [("SHA256:a", &asked), ("SHA256:b", &asked), ("SHA256:evil", &changed("SHA256:a", Some(UNKNOWN_CHANGER)))]
+        {
+            assert_eq!((ssh(&[], "ssh-ed25519", fp), cert(&[], fp)), (status.clone(), status.clone()), "{fp}");
+        }
+        // One of them that differs from the vault's entry stays refused, of whatever type.
+        let vault = [known("h", 22, "ssh-ed25519", "SHA256:b"), rdp("dc", 3389, "SHA256:b")];
+        for algorithm in ["ssh-ed25519", "ssh-rsa"] {
+            assert_eq!(ssh(&vault, algorithm, "SHA256:a"), changed("SHA256:b", None), "{algorithm}");
+        }
+        assert_eq!(cert(&vault, "SHA256:a"), changed("SHA256:b", None));
+    }
+
+    #[test]
     fn a_cert_the_vault_trusts_but_this_pc_did_not_is_changed() {
         let mut e = rdp("dc", 3389, "SHA256:BB");
         e.modified_by = Some("kollege@pc2".into());
@@ -604,7 +744,7 @@ mod tests {
     async fn first_contact_is_trusted_only_by_the_native_answer() {
         let turn = tokio::sync::Mutex::new(());
         let yes = FakeDialog::new(true);
-        let text = first_key_question("web01.example", 22, "ssh-ed25519", "SHA256:abc", false);
+        let text = first_key_question("web01.example", 22, "ssh-ed25519", "SHA256:abc", false, false);
         assert!(ask_trust(&yes, &turn, text.clone(), never()).await);
         assert_eq!(yes.texts(), std::slice::from_ref(&text), "asked exactly once, with the shown text");
         let no = FakeDialog::new(false);
@@ -660,35 +800,53 @@ mod tests {
     fn first_key_question_shows_host_type_and_whole_fingerprint() {
         let key = russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap();
         let fp = fingerprint(&key);
-        let q = first_key_question("web01.example\u{202E}", 2222, "ssh-ed25519", &fp, false);
+        let q = first_key_question("web01.example\u{202E}", 2222, "ssh-ed25519", &fp, false, false);
         for part in ["web01.example:2222", "ssh-ed25519", fp.as_str(), "Fingerabdruck", "Fingerprint", "ganze Team", "whole team"] {
             assert!(q.contains(part), "{part}: {q}");
         }
         assert!(!q.contains('\u{202E}'), "hidden characters are left out");
         assert!(!q.contains("anderen Typs"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
-        let other = first_key_question("h", 22, "rsa-sha2-512", &fp, true);
+        let other = first_key_question("h", 22, "rsa-sha2-512", &fp, true, false);
         assert!(other.contains("anderen Typs") && other.contains("another type"), "{other}");
         // A look-alike name shows its ASCII form.
-        assert!(first_key_question("bänk.example", 22, "ssh-ed25519", &fp, false).contains("xn--"));
-        let v6 = first_key_question("2001:db8::1", 22, "ssh-ed25519", &fp, false);
+        assert!(first_key_question("bänk.example", 22, "ssh-ed25519", &fp, false, false).contains("xn--"));
+        let v6 = first_key_question("2001:db8::1", 22, "ssh-ed25519", &fp, false, false);
         assert!(v6.contains("zu [2001:db8::1]:22.") && v6.contains("to [2001:db8::1]:22."), "{v6}");
+    }
+
+    #[test]
+    fn where_a_known_key_was_deleted_or_is_unclear_the_question_does_not_speak_of_a_first_contact() {
+        let fp = "SHA256:abc";
+        let key = |ask_again| first_key_question("web01.example", 22, "ssh-ed25519", fp, false, ask_again);
+        let cert = |ask_again| first_cert_question("web01.example", 3389, fp, false, ask_again);
+        for (first, again, port) in [(key(false), key(true), 22), (cert(false), cert(true), 3389)] {
+            for new in ["Erste Verbindung", "First connection", "diesem PC neu", "new to this PC"] {
+                assert!(!again.contains(new), "{new}: {again}");
+            }
+            assert!(!first.contains("gelöscht") && !first.contains("deleted"), "{first}");
+            for part in ["gelöscht", "kennt dort mehrere", "You deleted", "knows several", fp, "ganze Team", "whole team"] {
+                assert!(again.contains(part), "{part}: {again}");
+            }
+            assert_eq!(again.matches(&format!("web01.example:{port}")).count(), 2, "in both languages: {again}");
+            assert!(again.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {again}");
+        }
     }
 
     #[test]
     fn first_cert_question_shows_host_and_whole_fingerprint() {
         let fp = crate::rdp::cert::fingerprint(b"certificate");
         assert_eq!(fp.len(), 102);
-        let q = first_cert_question("hv01.example", 2179, &fp, false);
+        let q = first_cert_question("hv01.example", 2179, &fp, false, false);
         for part in ["hv01.example:2179", fp.as_str(), "ganze Team", "whole team"] {
             assert!(q.contains(part), "{part}: {q}");
         }
         assert!(!q.contains('…'), "not cut short: {q}");
         assert!(!q.contains("Namen dieses Hosts"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
-        let mismatch = first_cert_question("10.0.0.5", 3389, &fp, true);
+        let mismatch = first_cert_question("10.0.0.5", 3389, &fp, true, false);
         assert!(mismatch.contains("Namen dieses Hosts") && mismatch.contains("this host's name"), "{mismatch}");
-        let v6 = first_cert_question("2001:db8::1", 3389, &fp, false);
+        let v6 = first_cert_question("2001:db8::1", 3389, &fp, false, false);
         assert!(v6.contains("von [2001:db8::1]:3389 ist") && v6.contains("of [2001:db8::1]:3389 is"), "{v6}");
     }
 

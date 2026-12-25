@@ -54,7 +54,7 @@ pub fn rdp_connect(
         true => TabCreds::default(),
         false => state.rdp.with(&tab_id, |t| t.creds.snapshot()).unwrap_or_default(),
     };
-    let requested_user = params.username.clone();
+    let login_key = rdp_login_key(&params);
     if let Some((user, pw)) = carried_rdp_login(&carried, &params, without_stored_secret) {
         params.username = user;
         params.password = Some(pw);
@@ -73,7 +73,8 @@ pub fn rdp_connect(
     let lock_app = app.clone();
     place.start_with_hook(
         async move {
-            ui.send(RdpEvent::Connecting { address: AddressDto::new(&params.host, params.port, Some(&params.username)) });
+            let address = AddressDto::new(&params.host, params.port, Some(&params.username));
+            ui.send(RdpEvent::Connecting { address, vm: params.vm_id.clone() });
             let clip = params.clipboard.then(crate::rdp::clipboard::ClipQueue::default);
             let channels = rdp_config::channel_setup(clip.clone());
             let (c, login) = match rdp_connect_raw(&params, size, scale, ui.as_ref(), channels).await {
@@ -85,10 +86,11 @@ pub fn rdp_connect(
             };
             // Declined target (M5): nothing typed there goes into the vault either.
             if let (true, false, Some(id), Some(pw)) = (login.save, without_stored_secret, &params.session_id, &login.password) {
-                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, None, pw));
+                let vm = params.vm_id.as_deref();
+                save_in_background(&app, |svc| svc.session_store_login(id, &params.host, params.port, None, vm, pw));
             }
             let creds = match login.password {
-                Some(pw) => TabCreds::with_user(&params.host, params.port, &requested_user, &login.username, pw),
+                Some(pw) => TabCreds::with_user(&params.host, params.port, &login_key, &login.username, pw),
                 None => TabCreds::default(),
             };
             let d = c.result.desktop_size;

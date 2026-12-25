@@ -104,7 +104,8 @@ impl RdpUi for TauriRdpUi {
     async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
         // New or changed: only the core asks, in a native dialog of its own, so a script in
         // the page cannot trust a certificate for the whole team.
-        ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, trust_question(host, port, ask)).await
+        let text = trust_question(host, port, ask, self.known_cert(host, port).ask_again.is_some());
+        ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, text).await
     }
 
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {

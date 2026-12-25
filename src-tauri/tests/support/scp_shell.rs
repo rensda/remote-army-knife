@@ -1,6 +1,6 @@
 //! The few shell commands the SCP backend sends, served from the in-memory [`Vfs`]:
-//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `id -g`, `mkdir`, `mv`, `rm -f`, `rm -rf`, `rmdir`,
-//! `scp -f P` (source) and `scp -t DIR` (sink), and two short scripts for `sh -c`.
+//! `cd -- P && pwd -P`, `ls -lan|-land|-landL -- P`, `readlink -f -- P`, `id -g`, `mkdir`, `mv`, `rm -f`,
+//! `rm -rf`, `rmdir`, `scp -f P` (source) and `scp -t DIR` (sink), and two short scripts for `sh -c`.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -64,6 +64,9 @@ fn perm_string(mode: u32) -> String {
     let t = match mode & 0o170000 {
         0o040000 => 'd',
         0o120000 => 'l',
+        0o020000 => 'c',
+        0o010000 => 'p',
+        0o140000 => 's',
         _ => '-',
     };
     let mut s = String::from(t);
@@ -172,6 +175,19 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
                     finish(&out, 0).await;
                 }
                 Err(e) => fail(&out, message("cd", p, e), 1).await,
+            }
+        }
+        ["readlink", "-f", "--", _] if vfs.lock().unwrap().hides_targets => {
+            fail(&out, "readlink: illegal option -- f\nusage: readlink [-n] [file ...]\n".into(), 1).await
+        }
+        ["readlink", "-f", "--", p] => {
+            let r = vfs.lock().unwrap().realpath(p);
+            match r {
+                Ok(r) => {
+                    let _ = out.data(format!("{r}\n").as_bytes()).await;
+                    finish(&out, 0).await;
+                }
+                Err(e) => fail(&out, message("readlink", p, e), 1).await,
             }
         }
         ["ls", "-lan", "--", p] if vfs.lock().unwrap().endless_listing => {

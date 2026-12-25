@@ -4,7 +4,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, ApiError } from "../api";
 import { errorKey } from "../i18n";
-import { addressText } from "../lib/dialogText";
+import { addressText, vmText } from "../lib/dialogText";
 import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
@@ -94,7 +94,10 @@ export default function RdpTab({ tab }: { tab: Tab }) {
       switch (e.type) {
         case "connecting":
           resizable.current = false;
-          update(tab.id, { state: "connecting", info: { message: undefined, target: addressText(e.address) } });
+          update(tab.id, {
+            state: "connecting",
+            info: { message: undefined, target: addressText(e.address), vm: e.vm ? vmText(e.vm) : undefined },
+          });
           break;
         case "credentials":
           // Without a user name (quick connect "rdp host", session without user) the

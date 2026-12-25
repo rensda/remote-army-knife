@@ -401,6 +401,9 @@ impl<'a> Planner<'a> {
         if !key_capable && old.is_some_and(|o| o.options.legacy_algorithms) {
             return self.error(xs.line, "options_protocol", xs.name.clone());
         }
+        if xs.protocol == Protocol::HyperV && xs.hyperv_vm.as_deref().and_then(crate::service::connect_vm).is_none() {
+            self.warn(xs.line, "hyperv_vm", xs.name.clone());
+        }
         let port = xs.port.unwrap_or_else(|| xs.protocol.default_port());
         let Some(o) = old else {
             let s = Session {

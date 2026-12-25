@@ -7,7 +7,7 @@ import { api, ApiError } from "../api";
 import { ConfirmDialog, FolderDialog } from "../dialogs/SimpleDialogs";
 import { errorKey } from "../i18n";
 import ContextMenu, { type MenuItem } from "../layout/ContextMenu";
-import { addressText, dialogText } from "../lib/dialogText";
+import { addressText, dialogText, folderText, REASON_MAX } from "../lib/dialogText";
 import { fileDropTarget } from "../lib/fileDrop";
 import { isInputMethodKey } from "../lib/inputMethod";
 import { useSshPrompts } from "../stores/sshPrompts";
@@ -160,7 +160,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
           const message = endedByUser.current
             ? t("tabmenu.ended")
             : e.reason === "network"
-              ? t("terminal.network_lost", { message: e.message ?? "" })
+              ? t("terminal.network_lost", { message: dialogText(e.message ?? "", REASON_MAX) })
               : t("terminal.closed_by_server");
           update(tab.id, { state: "disconnected", info: { message } });
           break;
@@ -247,8 +247,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
   const deleteQuestion = (dir: string, names: string[]) => {
     const shown = names.slice(0, NAMES_SHOWN).map((n) => `"${dialogText(n)}"`);
     if (names.length > NAMES_SHOWN) shown.push("…");
-    // The folder in full: the end of a path matters most.
-    return t("files.delete_confirm", { count: names.length, folder: dialogText(dir, Infinity), names: shown.join(", ") });
+    return t("files.delete_confirm", { count: names.length, folder: folderText(dir), names: shown.join(", ") });
   };
   const copyPaths = (names: string[]) => {
     const paths = names.map(pathOf);
@@ -423,7 +422,7 @@ export default function FileTab({ tab }: { tab: Tab }) {
         onKeyDown={onKeyDown}
       />
       {connected && !loading && path !== null && entries.length === 0 && <p className="muted file-empty">{t("files.empty")}</p>}
-      {dropHover && path !== null && <div className="file-drop-hint">{t("files.drop_here", { folder: path })}</div>}
+      {dropHover && path !== null && <div className="file-drop-hint">{t("files.drop_here", { folder: folderText(path) })}</div>}
       <TransferList tabId={tab.id} />
       {tab.state === "disconnected" && (
         <div className="terminal-overlay">

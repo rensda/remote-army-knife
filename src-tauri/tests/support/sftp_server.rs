@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode, Version,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString, Status, StatusCode, Version,
 };
 
-use super::vfs::{Meta, Modes, VErr, Vfs};
+use super::vfs::{Fault, Meta, Modes, VErr, Vfs};
+
+const POSIX_RENAME: &str = "posix-rename@openssh.com";
 
 pub type SharedVfs = Arc<Mutex<Vfs>>;
 
@@ -56,6 +58,16 @@ impl SftpHandler {
         Ok(())
     }
 
+    /// `change`, a request named `op` for `path`, unless the test wants something to go wrong.
+    fn unless_faulty(&self, op: &str, path: &str, change: impl FnOnce(&mut Vfs) -> Result<(), VErr>) -> Result<(), StatusCode> {
+        let mut v = self.vfs();
+        match v.fault.and_then(|f| f(op, path)) {
+            None => change(&mut v).map_err(code),
+            Some(Fault::Refused) => Err(StatusCode::Failure),
+            Some(Fault::DoneAllTheSame) => change(&mut v).map_err(code).and(Err(StatusCode::Failure)),
+        }
+    }
+
     fn attrs(&self, m: &Meta) -> FileAttributes {
         let silent = self.vfs().modes == Modes::Silent;
         let known = |n| (!silent).then_some(n);
@@ -100,7 +112,28 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn init(&mut self, _version: u32, _ext: HashMap<String, String>) -> Result<Version, Self::Error> {
-        Ok(Version::new())
+        let mut version = Version::new();
+        if self.vfs().posix_rename {
+            version.extensions.insert(POSIX_RENAME.into(), "1".into());
+        }
+        Ok(version)
+    }
+
+    async fn extended(&mut self, id: u32, request: String, data: Vec<u8>) -> Result<Packet, Self::Error> {
+        if request != POSIX_RENAME || !self.vfs().posix_rename {
+            return Err(StatusCode::OpUnsupported);
+        }
+        // Two strings, each after its length.
+        let mut rest = &data[..];
+        let mut string = || {
+            let (len, tail) = rest.split_first_chunk::<4>()?;
+            let (s, tail) = tail.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+            rest = tail;
+            Some(String::from_utf8_lossy(s).into_owned())
+        };
+        let (Some(from), Some(to)) = (string(), string()) else { return Err(StatusCode::BadMessage) };
+        self.unless_faulty("posix-rename", &from, |v| v.mv(&from, &to, true))?;
+        Ok(Packet::Status(ok(id)))
     }
 
     async fn open(&mut self, id: u32, filename: SftpString, pflags: OpenFlags, attrs: FileAttributes) -> Result<Handle, Self::Error> {
@@ -197,7 +230,7 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
-        self.vfs().remove(&filename).map_err(code)?;
+        self.unless_faulty("remove", &filename, |v| v.remove(&filename))?;
         Ok(ok(id))
     }
 
@@ -212,12 +245,13 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
-        let p = self.vfs().realpath(&path).map_err(code)?;
+        let hides_targets = self.vfs().hides_targets && path.starts_with('/');
+        let p = if hides_targets { path } else { self.vfs().realpath(&path).map_err(code)? };
         Ok(Name { id, files: vec![File::dummy(p)] })
     }
 
     async fn rename(&mut self, id: u32, from: SftpString, to: SftpString) -> Result<Status, Self::Error> {
-        self.vfs().rename(&from, &to).map_err(code)?;
+        self.unless_faulty("rename", &from, |v| v.rename(&from, &to))?;
         Ok(ok(id))
     }
 

@@ -148,6 +148,9 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 # single-instance and opener plugins already use. `tokio`: runs on Tauri's runtime.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-lite = { version = "2", default-features = false, features = ["std"] }
+# Same versions as wry and tauri use: GTK's windows and main loop, and the web engine's dialogs.
+webkit2gtk = "3"
+gtk = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Same versions as tao/wry use: observe screen lock, user switch and sleep notifications.

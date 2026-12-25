@@ -20,8 +20,10 @@ use super::auth;
 use super::charset::{self, Decoder};
 use super::config::client_config;
 use super::link::{self, Hold, Link, Released, END_GRACE};
+use crate::commands::dialog_text;
 use crate::flow::Unacked;
 use crate::hostkeys::{self, HostKeyStatus};
+use crate::text::single_spaced;
 
 /// Time allowed for TCP connect + key exchange.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15); // default for ConnectParams::connect_timeout
@@ -47,6 +49,10 @@ pub struct ConnectParams {
     /// The host key this PC trusted for the session at this target last (M5): another key
     /// the shared known-hosts list trusts in its place is refused as changed.
     pub confirmed_key: Option<String>,
+    /// The user deleted the known key of this target on this PC and has trusted none since, or it is
+    /// unknown which one this PC trusted last (these fingerprints): a key that only the shared list
+    /// trusts is asked about ([`hostkeys::check_again`]).
+    pub ask_again: Option<Vec<String>>,
 }
 
 /// Flow control: stop reading from the server while this much output is not yet
@@ -64,6 +70,11 @@ const MAX_QUEUED: usize = 64 * 1024 * 1024;
 const MESSAGE_COST: usize = 1024;
 const NOT_READING: &str = "the server does not read what the terminal sends";
 
+/// Room for the reason a connection ended, in characters. A server can send 256 KiB of it, and
+/// with some scripts (Thai) that much text holds up the window for more than a minute. The longest
+/// messages of the system itself, those of Windows, have about 250.
+const REASON_MAX: usize = 300;
+
 /// Channels a server may try to open before the session ends. RAK asks for none, and during a
 /// key exchange the refusals wait in memory.
 const MAX_REFUSED_CHANNELS: u32 = 100;
@@ -75,6 +86,8 @@ pub struct HostKeyQuestion {
     pub algorithm: String,
     pub fingerprint: String,
     pub other_algorithms_known: bool,
+    /// This is no first contact ([`ConnectParams::ask_again`]).
+    pub ask_again: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +132,8 @@ pub enum SshError {
     KeyTooCostly,
     AuthFailed,
     NoAuthMethods,
+    /// The server asked more questions at once than RAK shows.
+    TooManyPrompts,
     Cancelled,
     Unreachable(String),
     Protocol(String),
@@ -133,6 +148,7 @@ impl SshError {
             SshError::KeyTooCostly => "ssh.key_too_costly",
             SshError::AuthFailed => "ssh.auth_failed",
             SshError::NoAuthMethods => "ssh.no_auth_methods",
+            SshError::TooManyPrompts => "ssh.too_many_prompts",
             SshError::Cancelled => "ssh.cancelled",
             SshError::Unreachable(_) => "ssh.unreachable",
             SshError::Protocol(_) => "ssh.protocol",
@@ -228,10 +244,12 @@ pub struct ClientHandler {
     known: Vec<KnownHost>,
     /// [`ConnectParams::confirmed_key`].
     confirmed: Option<String>,
+    /// [`ConnectParams::ask_again`].
+    ask_again: Option<Vec<String>>,
     ui: Arc<dyn SshUi>,
     /// Why the host key was refused, if it was.
     refusal: Arc<Mutex<Option<SshError>>>,
-    /// Last transport error, for the disconnect reason.
+    /// Last transport error, for the disconnect reason ([`reason_text`]).
     net_error: Arc<Mutex<Option<String>>>,
     /// Set while the user is looking at the host-key question (pauses the timeout).
     asking: Arc<AtomicBool>,
@@ -265,7 +283,8 @@ impl client::Handler for ClientHandler {
         };
         let algorithm = key.algorithm().to_string();
         let fp = hostkeys::fingerprint(key);
-        match hostkeys::check_confirmed(&self.known, &self.host, self.port, &algorithm, &fp, self.confirmed.as_deref()) {
+        let (mine, ask_again) = (self.confirmed.as_deref(), self.ask_again.as_deref());
+        match hostkeys::check_again(&self.known, &self.host, self.port, &algorithm, &fp, mine, ask_again) {
             HostKeyStatus::Trusted => {
                 self.ui.host_key_accepted(&hostkeys::normalize_host(&self.host), self.port, &fp);
                 Ok(true)
@@ -282,6 +301,7 @@ impl client::Handler for ClientHandler {
                     algorithm: algorithm.clone(),
                     fingerprint: fp.clone(),
                     other_algorithms_known,
+                    ask_again: ask_again.is_some(),
                 };
                 self.asking.store(true, Ordering::SeqCst);
                 let trusted = tokio::select! {
@@ -304,11 +324,7 @@ impl client::Handler for ClientHandler {
     }
 
     async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
-        let msg = match reason {
-            client::DisconnectReason::ReceivedDisconnect(info) => info.message,
-            client::DisconnectReason::Error(e) => e.to_string(),
-        };
-        *self.net_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+        *self.net_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason_text(reason));
         Ok(())
     }
 
@@ -388,6 +404,18 @@ impl client::Handler for ClientHandler {
     }
 }
 
+/// The reason for the tab, on one line, without hidden characters and cut at [`REASON_MAX`]. An
+/// error can hold words of the server as well: the names of its algorithms.
+fn reason_text(reason: client::DisconnectReason<russh::Error>) -> String {
+    let text = match reason {
+        client::DisconnectReason::ReceivedDisconnect(info) => info.message,
+        client::DisconnectReason::Error(e) => e.to_string(),
+    };
+    // Spaces first: a line break is a hidden character, and it stands between two words.
+    let spaces: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    dialog_text(&single_spaced(&dialog_text(&spaces, usize::MAX)), REASON_MAX)
+}
+
 fn map_connect_error(e: russh::Error) -> SshError {
     match e {
         russh::Error::IO(io) => SshError::Unreachable(io.kind().to_string()),
@@ -460,6 +488,7 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         port: p.port,
         known,
         confirmed: p.confirmed_key.clone(),
+        ask_again: p.ask_again.clone(),
         ui: ui.clone(),
         refusal: refusal.clone(),
         net_error: net_error.clone(),
@@ -609,4 +638,46 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
     });
 
     Ok(SshConnection { tx, info })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn received(message: &str) -> client::DisconnectReason<russh::Error> {
+        let (message, lang_tag) = (message.to_string(), String::new());
+        client::DisconnectReason::ReceivedDisconnect(client::RemoteDisconnectInfo {
+            reason_code: Disconnect::ByApplication,
+            message,
+            lang_tag,
+        })
+    }
+
+    fn error(message: &'static str) -> client::DisconnectReason<russh::Error> {
+        client::DisconnectReason::Error(std::io::Error::other(message).into())
+    }
+
+    #[test]
+    fn a_reason_with_words_of_the_server_is_cut_and_on_one_line() {
+        // A key exchange during the session: the error names the server's algorithms.
+        let theirs = vec!["\u{E01}".repeat(80_000)];
+        let kind = russh::AlgorithmKind::Kex;
+        let kex = client::DisconnectReason::Error(russh::Error::NoCommonAlgo { kind, ours: vec!["curve25519".into()], theirs });
+        for (reason, start) in [(kex, "No common Kex algorithm - ours: "), (received(&"\u{E01}".repeat(80_000)), "\u{E01}")] {
+            let text = reason_text(reason);
+            assert_eq!(text.chars().count(), REASON_MAX);
+            assert!(text.starts_with(start) && text.ends_with('…'), "{text}");
+        }
+        let hidden = "\u{202E} idle\r\n\u{2028}time\tout,\u{3000}bye\u{200B}\u{0}\n";
+        assert_eq!(reason_text(received(hidden)), "idle time out, bye");
+        assert_eq!(reason_text(received("")), "");
+        // RAK's own reasons come out whole, and those of the system: Windows writes them in its own
+        // language, and the number at the end tells the most.
+        let timed_out = "Ein Verbindungsversuch ist fehlgeschlagen, da die Gegenstelle nach einer bestimmten Zeitspanne \
+                         nicht richtig reagiert hat, oder die hergestellte Verbindung war fehlerhaft, da der verbundene \
+                         Host nicht reagiert hat. (os error 10060)";
+        for own in [NOT_READING, "the server keeps opening channels", timed_out] {
+            assert_eq!(reason_text(error(own)), own);
+        }
+    }
 }

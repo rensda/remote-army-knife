@@ -316,3 +316,7 @@ test("ordinary_output_is_never_left_out", async () => {
   expect(sent).toHaveLength(count);
   expect(sent.every((text, i) => text === line(i))).toBe(true);
 });
+
+test("a_blank_row_counts_as_well", () => {
+  expect(logSize(["", "", "ab", { before: "a", text: "b", after: "c" }])).toBe(9);
+});

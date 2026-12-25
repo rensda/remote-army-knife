@@ -281,15 +281,13 @@ fn prepare(s: &mut VaultService, path: &Path, names: &VaultNames) -> Res<Prepare
     let bytes = rm_vault::read_vault_file(path)?;
     let file = rm_vault::peek(&bytes)?;
     // Rollback protection first, as with the password: told from the header alone.
-    if let Some(mark) = settings.marks_of(names).floor_for(&file.key) {
-        if mark.refuses(&file) {
-            return Err(rolled_back(&mark, &file));
-        }
-        // Another key than this PC saw last, at a higher revision: the password changed since, or
-        // the enrolment is for a retired one and the file was made with it.
-        if mark.key != file.key {
-            return Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.stale" });
-        }
+    let mark = settings.marks_of(names).floor_for(&file);
+    Floor::check(mark, &file)?;
+    // Another key than this PC saw last, at a higher revision (or so far below that the mark does
+    // not count): the password changed since, or the enrolment is for a retired one and the file
+    // was made with it.
+    if mark.is_some_and(|m| m.key != file.key) {
+        return Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.stale" });
     }
     let enrolled_key = unhex::<32>(&record.key);
     if enrolled_key != Some(file.key) {
@@ -303,10 +301,6 @@ fn prepare(s: &mut VaultService, path: &Path, names: &VaultNames) -> Res<Prepare
         // Missing, damaged, or another enrolment's: it cannot work.
         _ => Ok(Prepared::Gone { gone: forget(s, names), code: "biometric.invalid" }),
     }
-}
-
-fn rolled_back(mark: &Floor, file: &Floor) -> CommandError {
-    CommandError::from(VaultError::RolledBack { file: file.revision, mark: mark.revision, other_key: file.key != mark.key })
 }
 
 /// Unlock the vault file at `path` with the user's presence. `before_open` runs right before
@@ -630,6 +624,23 @@ mod tests {
         assert!(t.enrolled(), "a rollback does not touch the enrolment");
     }
 
+    #[test]
+    fn a_revision_no_vault_gets_to_is_refused_before_any_prompt() {
+        for password in ["master", "other"] {
+            let t = T::new();
+            t.enroll();
+            t.lock_vault();
+            // With another key, too: that is no news about the master password.
+            if password == "other" {
+                UnlockedVault::rekey_file(&t.path, "master", password, KdfParams::MIN).unwrap();
+            }
+            UnlockedVault::set_revision_of(&t.path, password, 1 << 40).unwrap();
+            assert_eq!(t.unlock().unwrap_err().code, "vault.corrupt", "{password}");
+            assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted: {password}");
+            assert!(t.enrolled(), "{password}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_in_place_of_the_file_is_refused_like_the_older_file() {
@@ -833,20 +844,26 @@ mod tests {
     #[test]
     fn a_file_with_a_retired_password_is_stale_once_the_new_one_was_typed() {
         // Enrolled before the colleague's change, then unlocked by typing the new password: the
-        // enrolment for the retired key must not open a file someone puts there with it.
-        let t = T::new();
-        t.enroll();
-        t.lock_vault();
-        let planted = planted_with_the_retired_password(&t);
-        lock(&t.svc).vault_open(&t.path, "their new password").unwrap();
-        t.lock_vault();
-        fs::write(&t.path, &planted).unwrap();
-        assert_eq!(lock(&t.svc).vault_open(&t.path, "their new password").unwrap_err().code, "vault.wrong_password");
-        assert_eq!(t.unlock().unwrap_err().code, "biometric.stale");
-        assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted");
-        assert!(!t.enrolled());
-        assert!(t.fake.names().is_empty());
-        assert_eq!(t.blobs(), 0);
+        // enrolment for the retired key must not open a file someone puts there with it. Nor where
+        // the mark does not count for that file, because the vault had a far higher revision.
+        for raised in [false, true] {
+            let t = T::new();
+            t.enroll();
+            t.lock_vault();
+            let planted = planted_with_the_retired_password(&t);
+            if raised {
+                UnlockedVault::set_revision_of(&t.path, "their new password", 1 << 32).unwrap();
+            }
+            lock(&t.svc).vault_open(&t.path, "their new password").unwrap();
+            t.lock_vault();
+            fs::write(&t.path, &planted).unwrap();
+            assert_eq!(lock(&t.svc).vault_open(&t.path, "their new password").unwrap_err().code, "vault.wrong_password");
+            assert_eq!(t.unlock().unwrap_err().code, "biometric.stale", "raised: {raised}");
+            assert_eq!(t.fake.prompts.lock().unwrap().len(), 1, "only the enrolment prompted");
+            assert!(!t.enrolled());
+            assert!(t.fake.names().is_empty());
+            assert_eq!(t.blobs(), 0);
+        }
     }
 
     #[test]

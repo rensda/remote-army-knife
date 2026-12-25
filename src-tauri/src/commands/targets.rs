@@ -6,13 +6,18 @@ use super::*;
 /// would push the host, which tells where a password goes, to the next line, and
 /// [closed off](crate::text::closed_off), so a right-to-left name does not swap places with it.
 fn dialog_name(s: &str) -> String {
+    dialog_name_to(s, DIALOG_NAME_MAX)
+}
+
+/// [`dialog_name`] with room for `max` characters.
+fn dialog_name_to(s: &str, max: usize) -> String {
     let spaced = crate::text::single_spaced(&dialog_text(s, usize::MAX));
-    crate::text::closed_off(dialog_text(&spaced, DIALOG_NAME_MAX))
+    crate::text::closed_off(dialog_text(&spaced, max))
 }
 
 /// A target in the core's own question (M5), German (`de`) or English: `user@host:port
-/// (protocol, source of the secret, tunnel = its user@host:port)`. Every name passes [`dialog_name`], the host
-/// [`dialog_url_host`] (in full).
+/// (protocol, source of the secret, tunnel = its user@host:port, VM)`. Every name passes [`dialog_name`], that of
+/// a VM in full, the host [`dialog_url_host`] (in full).
 fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
     let name = dialog_name;
     let address = |username: &Option<String>, host: &str, port: u16| {
@@ -45,6 +50,9 @@ fn target_text(t: &crate::dto::TargetDto, de: bool) -> String {
     if let Some(tunnel) = &t.tunnel_name {
         let at = t.tunnel_target.as_ref().map(|j| format!(" = {}", address(&j.username, &j.host, j.port))).unwrap_or_default();
         parts.push(format!("{} {}{at}", if de { "über" } else { "via" }, name(tunnel)));
+    }
+    if let Some(vm) = t.vm.as_deref().map(|vm| dialog_name_to(vm, crate::service::VM_NAME_MAX)) {
+        parts.push(if de { format!("VM „{vm}“") } else { format!("VM \"{vm}\"") });
     }
     format!("{} ({})", address(&t.username, &t.host, t.port), parts.join(", "))
 }
@@ -189,8 +197,8 @@ pub async fn session_trust_key(
     Ok(true)
 }
 
-/// What an RDP tab logged in with last, for a reconnect to the same target as the same user
-/// (spec 6). Never after the user declined the target (M5): that tab connects with nothing
+/// What an RDP tab logged in with last, for a reconnect to the same target (Hyper-V: the same VM) as
+/// the same user (spec 6). Never after the user declined the target (M5): that tab connects with nothing
 /// stored, and the password it used before may well be the stored one.
 pub fn carried_rdp_login(
     carried: &TabCreds,
@@ -200,7 +208,17 @@ pub fn carried_rdp_login(
     if without_stored_secret {
         return None;
     }
-    carried.login(&params.host, params.port, &params.username)
+    carried.login(&params.host, params.port, &rdp_login_key(params))
+}
+
+/// An RDP tab keeps its login under host, port and this: the user name the session asks for, and for
+/// Hyper-V the VM, for another VM on the same host is another target (M5).
+pub fn rdp_login_key(params: &crate::rdp::RdpParams) -> String {
+    match &params.vm_id {
+        None => params.username.clone(),
+        // No VM holds a line break ([`crate::service::connect_vm`]).
+        Some(vm) => format!("{}\n{}", crate::service::normalize_vm(vm), params.username),
+    }
 }
 
 /// The way a VNC password travels: directly (empty), or through the tunnel session and the
@@ -276,6 +294,46 @@ mod tests {
             q.contains("Bisher: h:22 (?, ohne gespeichertes Passwort)") && q.contains("Before: h:22 (?, no stored password)"),
             "{q}"
         );
+    }
+
+    #[test]
+    fn confirm_target_question_names_the_vm_in_full() {
+        use crate::dto::{SecretKind, TargetChange};
+        use rm_vault::Protocol;
+        let hyperv = |vm: Option<&str>| {
+            let t = target("hv01", Some("admin"), Protocol::HyperV, SecretKind::Own, None);
+            crate::dto::TargetDto { vm: vm.map(String::from), ..t }
+        };
+        let id = "0a1b2c3d-0000-4000-8000-000000000001";
+        let change = |old, new: &str| TargetChange {
+            by: "kollege@pc2".into(),
+            old: Some(hyperv(old)),
+            new: hyperv(Some(new)),
+            token: "t".into(),
+        };
+        let q = confirm_target_question(&change(Some(id), "win12"));
+        assert!(
+            q.contains(&format!(
+                "Bisher: admin@hv01:2179 (Hyper-V, eigenes Passwort/Schl\u{FC}ssel, VM „{id}“)\n\
+                 Jetzt: admin@hv01:2179 (Hyper-V, eigenes Passwort/Schl\u{FC}ssel, VM „win12“)\n"
+            )),
+            "{q}"
+        );
+        assert!(
+            q.contains(&format!(
+                "Before: admin@hv01:2179 (Hyper-V, own password/key, VM \"{id}\")\n\
+                 Now: admin@hv01:2179 (Hyper-V, own password/key, VM \"win12\")\n"
+            )),
+            "{q}"
+        );
+        // Recorded before the VM was.
+        let q = confirm_target_question(&change(None, id));
+        assert!(q.contains("Before: admin@hv01:2179 (Hyper-V, own password/key)\n"), "{q}");
+        // Two names may differ only at the end; a gap or a line break in one adds no line.
+        let long = format!("{}1", "x".repeat(99));
+        assert!(confirm_target_question(&change(None, &long)).contains(&format!("VM „{long}“)")));
+        let q = confirm_target_question(&change(None, &format!("win12{}\nx\u{202E}", "\u{3000}".repeat(20))));
+        assert!(q.contains("VM „win12 x“)\n") && q.contains("VM \"win12 x\")\n"), "{q}");
     }
 
     #[test]
@@ -536,6 +594,34 @@ mod carried_tests {
         assert!(declined.password.is_none());
         assert!(carried_vnc_password(&tab, &declined, false).is_some(), "the copy fits host, port and route");
         assert!(carried_vnc_password(&tab, &declined, true).is_none());
+    }
+
+    #[test]
+    fn a_carried_hyperv_password_is_bound_to_the_vm() {
+        const VM: &str = "0a1b2c3d-0000-4000-8000-00000000000";
+        let mut t = two();
+        let hyperv = |id: Option<&str>, vm: &str| {
+            let mut i = session(id, "dc01", Protocol::HyperV, "hv.example", auth(AuthKind::None, None, None));
+            i.options.hyperv_vm = Some(format!("{VM}{vm}"));
+            i
+        };
+        let id = t.svc.session_save(hyperv(None, "a")).unwrap();
+        let mut p = t.svc.rdp_params(&id, false).unwrap();
+        // Typed at the prompt, and kept as `rdp_connect` does it.
+        let typed = Zeroizing::new("getippt".to_string());
+        let tab = TabCreds::with_user(&p.host, p.port, &rdp_login_key(&p), "CORP\\admin", typed);
+        p.vm_id = Some(format!("{VM}A"));
+        let (user, pw) = carried_rdp_login(&tab, &p, false).expect("the same VM");
+        assert_eq!((user.as_str(), pw.as_str()), ("CORP\\admin", "getippt"));
+
+        // A colleague puts another VM into it: nothing is stored, so nothing asks about the target.
+        t.colleague_opens();
+        t.b.session_save(hyperv(Some(&id), "b")).unwrap();
+        t.take_over();
+        let p = t.svc.rdp_params(&id, false).unwrap();
+        assert!(carried_rdp_login(&tab, &p, false).is_none(), "another VM");
+        let host = t.svc.quick_rdp_params(&p.host, p.port, Some(p.username.clone())).unwrap();
+        assert!(carried_rdp_login(&tab, &host, false).is_none(), "the host itself");
     }
 
     #[test]

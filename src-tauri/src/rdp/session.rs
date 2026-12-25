@@ -38,9 +38,12 @@ use crate::tcp::END_GRACE;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpEvent {
-    /// The first event of every attempt: `address` is where this one goes.
+    /// The first event of every attempt: `address` is where this one goes, for a Hyper-V session
+    /// with the VM it names to the host.
     Connecting {
         address: AddressDto,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vm: Option<String>,
     },
     Credentials {
         prompt_id: u64,
@@ -677,6 +680,13 @@ mod tests {
         let j = serde_json::to_value(RdpEvent::Connected { width: 1, height: 2, cert: CertState::Pinned, address }).unwrap();
         assert_eq!(j["cert"], "pinned");
         assert_eq!(j["address"], serde_json::json!({ "host": "dc", "port": 3389, "username": "alice" }));
+        let connecting = |vm: Option<&str>| {
+            let address = AddressDto::new("hv", 2179, None);
+            serde_json::to_value(RdpEvent::Connecting { address, vm: vm.map(String::from) }).unwrap()
+        };
+        let address = serde_json::json!({ "host": "hv", "port": 2179 });
+        assert_eq!(connecting(Some("Win11")), serde_json::json!({ "type": "connecting", "address": address, "vm": "Win11" }));
+        assert_eq!(connecting(None), serde_json::json!({ "type": "connecting", "address": address }));
     }
 }
 

@@ -63,11 +63,12 @@ pub struct CertAsk {
     pub changed_by: Option<String>,
 }
 
-/// Text of the core's own native question for `ask` at host:port: the first-contact question,
-/// or the one with both fingerprints when the certificate changed.
-pub fn trust_question(host: &str, port: u16, ask: &CertAsk) -> String {
+/// Text of the core's own native question for `ask` at host:port: the first-contact question
+/// (`ask_again`: it is none, [`crate::hostkeys::KnownCert::ask_again`]), or the one with both
+/// fingerprints when the certificate changed.
+pub fn trust_question(host: &str, port: u16, ask: &CertAsk, ask_again: bool) -> String {
     match &ask.old_fingerprint {
-        None => crate::hostkeys::first_cert_question(host, port, &ask.fingerprint, ask.name_mismatch),
+        None => crate::hostkeys::first_cert_question(host, port, &ask.fingerprint, ask.name_mismatch, ask_again),
         Some(old) => {
             crate::commands::rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref())
         }
@@ -146,14 +147,16 @@ mod tests {
     fn new_and_changed_certificates_get_their_own_native_question() {
         let fp = fingerprint(b"new");
         let mut ask = CertAsk { fingerprint: fp.clone(), old_fingerprint: None, name_mismatch: true, changed_by: None };
-        let first = trust_question("dc01.example", 3389, &ask);
+        let first = trust_question("dc01.example", 3389, &ask, false);
         assert!(first.contains("dc01.example:3389") && first.contains(&fp), "whole fingerprint: {first}");
         assert!(first.contains("neu") && first.contains("is new to this PC"), "{first}");
         assert!(first.contains("Namen dieses Hosts") && first.contains("this host's name"), "{first}");
+        let again = trust_question("dc01.example", 3389, &ask, true);
+        assert!(again.contains(&fp) && again.contains("You deleted") && !again.contains("is new to this PC"), "{again}");
         let old = fingerprint(b"old");
         ask.old_fingerprint = Some(old.clone());
         ask.changed_by = Some("kollege@pc2".into());
-        let changed = trust_question("dc01.example", 3389, &ask);
+        let changed = trust_question("dc01.example", 3389, &ask, false);
         assert!(changed.contains(&old) && changed.contains(&fp), "both fingerprints whole: {changed}");
         assert!(changed.contains("kollege@pc2") && changed.contains("differs from the one this PC last trusted"), "{changed}");
     }

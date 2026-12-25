@@ -195,6 +195,13 @@ test("disconnect shows reconnect overlay", async () => {
   expect(await screen.findByRole("button", { name: "Reconnect" })).toBeInTheDocument();
 });
 
+test("the reason for a lost connection is cut and cleaned", async () => {
+  await connected();
+  const events = vi.mocked(api.filesConnect).mock.calls.at(-1)![0].events as unknown as { onmessage: (e: SshEvent) => void };
+  act(() => events.onmessage({ type: "closed", reason: "network", message: `\u202E${"\u0E01".repeat(5000)}` }));
+  expect(await screen.findByText(`The connection was lost: ${"\u0E01".repeat(299)}…`)).toBeInTheDocument();
+});
+
 // ----- transfers, drop ---------------------------------------------------------------------
 
 function captureTransfers(): () => (e: TransferEvent) => void {
@@ -228,6 +235,17 @@ test("transfer rows show progress and can be cancelled", async () => {
   expect(api.filesCancel).toHaveBeenCalledWith("t1", 9);
   send()({ type: "failed", id: 9, code: "files.remote_io", file: "big.iso" });
   expect(within(row).getByText(/The server reported an error/)).toBeInTheDocument();
+});
+
+// The name beside an error is cut off if there is no room; the user needs these in full.
+test("an upload that left the old and the new file under other names names both", async () => {
+  const send = captureTransfers();
+  await connected();
+  send()({ type: "queued", id: 9, direction: "up", label: "f" });
+  send()({ type: "failed", id: 9, code: "files.both_kept", file: ".f.old.0123456789abcdef.rmpart, .f.rmpart" });
+  const row = screen.getByText("f").closest("li") as HTMLElement;
+  const names = within(row).getByText(/\.f\.old\.0123456789abcdef\.rmpart, \.f\.rmpart/);
+  expect(names).toHaveTextContent(/^Failed: The new file could not take the place of the old one\..* \.f\.rmpart$/);
 });
 
 test("conflict questions go to the prompt store", async () => {
@@ -614,6 +632,34 @@ test("the delete question names the folder and the first names, without hidden c
     "t1",
     names.map((n) => `${dir}/${n}`),
   );
+});
+
+// Names and paths come from the server, and the engine needs minutes to break some very long ones into lines.
+test("very long names and folders of the server are shown shortened", async () => {
+  const send = captureTransfers();
+  const long = "\u0E01".repeat(5000);
+  vi.mocked(api.filesList).mockResolvedValue({ path: `/${long}/logs`, entries: [entry(long)] });
+  render(<Harness />);
+  const start = `${"\u0E01".repeat(999)}…`;
+  const name = await screen.findByText(start);
+  expect(name.closest("[title]")).toHaveAttribute("title", start);
+  // Of a folder the end tells more than the start.
+  const folder = `…${"\u0E01".repeat(994)}/logs`;
+  fireEvent.click(name);
+  fireEvent.keyDown(screen.getByRole("grid"), { key: "Delete" });
+  expect(screen.getByText(/^Delete 1 item/).textContent).toContain(`in “${folder}” on the server`);
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(api.filesDelete).toHaveBeenLastCalledWith("t1", [`/${long}/logs/${long}`]);
+  const root = document.querySelector("[data-file-drop-tab]") as HTMLElement;
+  Object.defineProperty(document, "elementFromPoint", { value: vi.fn(() => root), configurable: true, writable: true });
+  await waitFor(() => expect(listeners["files-drag-over"]).toBeDefined());
+  act(() => listeners["files-drag-over"]({ payload: { x: 5, y: 5 } }));
+  expect(screen.getByText(`Drop files here to upload them to ${folder}`)).toBeInTheDocument();
+  send()({ type: "queued", id: 9, direction: "down", label: long });
+  send()({ type: "failed", id: 9, code: "files.remote_io", file: long });
+  const row = (await screen.findByText(/The server reported an error/)).closest("li") as HTMLElement;
+  expect(row).toHaveAttribute("title", start);
+  expect(within(row).getAllByText(start)).toHaveLength(2);
 });
 
 test("the tab shows the address the core connects to", async () => {

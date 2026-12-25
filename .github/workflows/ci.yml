@@ -107,6 +107,9 @@ jobs:
         run: node scripts/check-lockfiles.mjs --installed package-lock.json
       - run: bash scripts/install-ci-tools.sh cargo-audit cargo-deny
       - run: npm run check
+      # The one test that needs a screen: windows of the web engine over a question of RAK.
+      - name: Test the question windows of GTK
+        run: xvfb-run -a cargo test --locked -p remote-manager --lib a_window_that_covers_a_question -- --ignored
 
   check-windows-arm64:
     runs-on: windows-11-arm

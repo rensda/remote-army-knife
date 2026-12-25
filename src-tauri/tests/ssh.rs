@@ -26,6 +26,8 @@ struct TestUi {
     /// Answers for credential requests, in order; `None` = cancel. Empty queue = hang.
     replies: Mutex<VecDeque<Option<CredentialReply>>>,
     host_key_asked: Mutex<u32>,
+    /// Of the last host key question: it is no first contact.
+    asked_again: Mutex<bool>,
     /// How long the "user" looks at the fingerprint.
     host_key_delay: Duration,
     requests: Mutex<Vec<(String, u8, bool)>>,
@@ -65,8 +67,9 @@ impl TestUi {
 
 #[async_trait::async_trait]
 impl SshUi for TestUi {
-    async fn host_key(&self, _q: HostKeyQuestion) -> bool {
+    async fn host_key(&self, q: HostKeyQuestion) -> bool {
         *self.host_key_asked.lock().unwrap() += 1;
+        *self.asked_again.lock().unwrap() = q.ask_again;
         tokio::time::sleep(self.host_key_delay).await;
         self.trust
     }
@@ -121,6 +124,7 @@ fn params(port: u16, auth: Auth) -> ConnectParams {
         can_save: false,
         connect_timeout: Duration::from_secs(15),
         confirmed_key: None,
+        ask_again: None,
     }
 }
 
@@ -164,6 +168,7 @@ async fn password_login_and_echo() {
     let ui = TestUi::trusting();
     let conn = connect(params(s.port, password(PASSWORD)), vec![], ui.clone()).await.unwrap();
     assert_eq!(*ui.host_key_asked.lock().unwrap(), 1);
+    assert!(!*ui.asked_again.lock().unwrap(), "a first contact");
     assert_eq!(ui.trusted.lock().unwrap().as_slice(), [hostkeys::fingerprint(&s.host_key)]);
     conn.input(b"hallo".to_vec());
     wait_for(&ui, |o| contains(o, b"hallo")).await;
@@ -222,6 +227,33 @@ async fn key_the_vault_trusts_but_this_pc_did_not_is_refused_as_changed() {
     p.confirmed_key = Some(hostkeys::fingerprint(&s.host_key));
     connect(p, known, ui.clone()).await.unwrap();
     assert_eq!(*ui.accepted.lock().unwrap(), vec![hostkeys::fingerprint(&s.host_key)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn key_only_the_vault_trusts_is_asked_about_after_the_known_one_was_deleted() {
+    let s = start(ServerOptions::default()).await;
+    let login = || ConnectParams { ask_again: Some(vec![]), ..params(s.port, password(PASSWORD)) };
+    // No: refused before any login.
+    let ui = Arc::new(TestUi { trust: false, ..Default::default() });
+    assert_eq!(connect(login(), known_for(&s), ui.clone()).await.unwrap_err(), SshError::HostKeyRejected);
+    assert_eq!((*ui.host_key_asked.lock().unwrap(), ui.accepted.lock().unwrap().len()), (1, 0));
+    assert!(*ui.asked_again.lock().unwrap(), "the question does not speak of a first connection");
+    // Yes: told as a key the user trusts, then as accepted.
+    let ui = TestUi::trusting();
+    connect(login(), known_for(&s), ui.clone()).await.unwrap();
+    let key = vec![hostkeys::fingerprint(&s.host_key)];
+    assert_eq!(*ui.host_key_asked.lock().unwrap(), 1);
+    assert_eq!((ui.trusted.lock().unwrap().clone(), ui.accepted.lock().unwrap().clone()), (key.clone(), key));
+    // Where this PC knows several keys there, another one is refused without a question.
+    let ui = TestUi::trusting();
+    let p = ConnectParams { ask_again: Some(vec!["SHA256:a".into(), "SHA256:b".into()]), ..login() };
+    let changed = SshError::HostKeyChanged {
+        old: "SHA256:a".into(),
+        new: hostkeys::fingerprint(&s.host_key),
+        changed_by: Some(hostkeys::UNKNOWN_CHANGER.into()),
+    };
+    assert_eq!(connect(p, known_for(&s), ui.clone()).await.unwrap_err(), changed);
+    assert_eq!((*ui.host_key_asked.lock().unwrap(), ui.accepted.lock().unwrap().len()), (0, 0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -319,6 +351,25 @@ async fn a_server_gets_the_stored_password_into_no_other_prompt() {
         interactive_login(vec![vec![], vec![first], vec![hidden], vec![echoed]], &[&["typed"], &["typed"]]).await;
     assert_eq!(result, Ok(()));
     assert_eq!(answers.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), [PASSWORD, "typed", "typed"]);
+}
+
+/// Each question becomes an input field, and one message has room for 52,000 of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_many_questions_at_once_end_the_login_before_the_user_is_asked() {
+    let codes = |n| vec![("Code: ", false, "1"); n];
+    let (result, asked, _) = interactive_login(vec![codes(32)], &[&["1"; 32]]).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(asked.iter().map(|a| a.1.len()).collect::<Vec<_>>(), [32]);
+
+    let too_many = Err("ssh.too_many_prompts");
+    let (result, asked, _) = interactive_login(vec![codes(33)], &[]).await;
+    assert_eq!((result.map_err(|e| e.code()), asked.len()), (too_many, 0));
+    let password = |right| vec![("Password: ", false, right)];
+    let (result, asked, _) = interactive_login(vec![password(PASSWORD), codes(33)], &[]).await;
+    assert_eq!((result.map_err(|e| e.code()), asked.len()), (too_many, 0), "after the stored password");
+    // After a wrong password it is still no wrong password.
+    let (result, asked, _) = interactive_login(vec![password("other"), codes(33)], &[&["other"]]).await;
+    assert_eq!((result.map_err(|e| e.code()), asked.len()), (too_many, 1), "asked only for the password");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -885,6 +936,33 @@ async fn a_server_that_keeps_opening_channels_ends_the_session() {
     }
     let reason = wait_closed(&ui).await;
     assert!(matches!(&reason, DisconnectReason::Network(m) if m.contains("channels")), "{reason:?}");
+}
+
+/// The reason may be 256 KiB long, and a browser engine can need more than a minute to break that
+/// much Thai into lines. The terminal gets it with the end, the file tab reads `net_error`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reason_a_server_gives_for_the_end_is_cleaned_and_cut() {
+    let long = format!("\u{202E}Too many\r\n\tlogins {}", "\u{E01}".repeat(87_000));
+    let cut = format!("Too many logins {}…", "\u{E01}".repeat(283));
+    for (sent, shown) in [(long.as_str(), cut.as_str()), ("Too many logins", "Too many logins"), ("", "")] {
+        let s = start(ServerOptions::default()).await;
+        let ui = TestUi::trusting();
+        let _conn = connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
+        let est = establish(&params(s.port, password(PASSWORD)), known_for(&s), TestUi::trusting()).await.unwrap();
+        let _channel = est.handle.channel_open_session().await.unwrap();
+        s.disconnect_saying(sent).await;
+        let DisconnectReason::Network(terminal) = wait_closed(&ui).await else { panic!("no reason") };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Not until `is_closed`: russh gives the reason a moment later.
+        while est.net_error.lock().unwrap().is_none() {
+            assert!(tokio::time::Instant::now() < deadline, "file tab: no reason");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let files = est.net_error.lock().unwrap().take().unwrap();
+        // Not `assert_eq!`, which would print it all.
+        assert!(terminal == shown, "terminal: {} characters", terminal.chars().count());
+        assert!(files == shown, "file tab: {} characters", files.chars().count());
+    }
 }
 
 /// A shell that ends at once must not leave a tab that says "connected".

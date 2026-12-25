@@ -14,6 +14,8 @@ interface Internals {
     _oscLinkService: LinkStore;
     /** The lines of the screen and the scrollback. */
     buffer?: { lines: { get(y: number): BufferLine | undefined } };
+    /** There is a renderer only once the terminal is open. */
+    _renderService?: { _renderer?: { value?: { _widthCache?: WidthCache } } };
   };
 }
 
@@ -21,6 +23,12 @@ interface BufferLine {
   /** Adds a mark to what is in the cell. */
   addCodepointToCell(x: number, code: number, width: number): void;
   getString(x: number): string;
+}
+
+/** The widths of the texts on the screen. The page has to lay out each one it does not keep. */
+interface WidthCache {
+  _container?: Element;
+  _measure?(text: string, style: number): number;
 }
 
 /** xterm's own store for the targets of hyperlinks (OSC 8). */
@@ -74,6 +82,21 @@ export function limitWork(term: Terminal): void {
  */
 const CELL_CHARS = 32;
 
+/**
+ * Of those, characters that are no common accent: the letter itself, joiners, marks of other
+ * scripts. They can come from other fonts, and a screen full of them can take the page many times as
+ * long as one of accents. A flag spelled with tags has seven, a rare Tibetan syllable nine.
+ */
+const CELL_OTHERS = 10;
+const OTHERS = /[^\u0300-\u036f]/gu;
+
+/** Whether a cell with this text takes one more character. */
+function fits(text: string, code: number): boolean {
+  if (text.length < CELL_OTHERS) return true;
+  if (text.length >= CELL_CHARS) return false;
+  return (code >= 0x300 && code <= 0x36f) || (text.match(OTHERS)?.length ?? 0) < CELL_OTHERS;
+}
+
 /** The kinds of line that already have the limit. */
 const limitedLines = new WeakSet<object>();
 
@@ -88,7 +111,24 @@ function limitCells(line: BufferLine | undefined): void {
   if (!add || limitedLines.has(kind)) return;
   limitedLines.add(kind);
   kind.addCodepointToCell = function (this: BufferLine, x, code, width) {
-    if (this.getString(x).length < CELL_CHARS) add.call(this, x, code, width);
+    if (fits(this.getString(x), code)) add.call(this, x, code, width);
+  };
+}
+
+/**
+ * Has what draws nothing (a soft hyphen, for example) measured once. xterm.js keeps a width only if
+ * it is above 0, so with a screen full of such cells it measures each one again whenever it draws,
+ * for seconds. The smallest number above 0 is kept, and text is drawn with it as with 0. Call it
+ * after `open`. An xterm.js with another renderer still works, but measures again.
+ */
+export function keepZeroWidths(term: Terminal): void {
+  const widths = (term as unknown as Internals)._core._renderService?._renderer?.value?._widthCache;
+  const measure = widths?._measure;
+  if (!measure) return;
+  widths._measure = function (this: WidthCache, text, style) {
+    const width = measure.call(this, text, style);
+    // While the tab is hidden the page measures 0 for all text: that must not stay.
+    return width || (this._container?.getClientRects().length ? Number.MIN_VALUE : 0);
   };
 }
 

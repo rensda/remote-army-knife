@@ -198,6 +198,17 @@ impl ScpFs {
         }
     }
 
+    /// Run a command that prints an absolute path.
+    async fn absolute(&self, cmd: &str) -> Result<String, FsError> {
+        let out = self.run(cmd).await?;
+        let s = String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']).to_string();
+        if s.starts_with('/') {
+            Ok(s)
+        } else {
+            Err(protocol_error())
+        }
+    }
+
     /// `ls -land[L]` of a single path.
     async fn ls_one(&self, p: &str, follow: bool) -> Result<Entry, FsError> {
         let flags = if follow { "-landL" } else { "-land" };
@@ -267,13 +278,12 @@ impl RemoteFs for ScpFs {
     }
 
     async fn canonicalize(&self, p: &str) -> Result<String, FsError> {
-        let out = self.run(&format!("cd -- {} && pwd -P", quote(p)?)).await?;
-        let s = String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']).to_string();
-        if s.starts_with('/') {
-            Ok(s)
-        } else {
-            Err(protocol_error())
-        }
+        self.absolute(&format!("cd -- {} && pwd -P", quote(p)?)).await
+    }
+
+    /// `readlink -f` is not in POSIX, but nearly everywhere.
+    async fn real_path(&self, link: &str) -> Result<String, FsError> {
+        self.absolute(&format!("readlink -f -- {}", quote(link)?)).await
     }
 
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, FsError> {
