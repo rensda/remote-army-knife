@@ -176,7 +176,8 @@ impl TransferQueue {
     /// Needs a Tokio runtime too.
     pub fn enqueue(&self, job: Job) -> u64 {
         let id = self.inner.next.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.inner.cancels).insert(id, Arc::default());
+        let cancel: Arc<Cancel> = Arc::default();
+        lock(&self.inner.cancels).insert(id, cancel.clone());
         let (direction, names) = match &job {
             Job::Upload { sources, .. } => {
                 ("up", sources.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect())
@@ -186,7 +187,7 @@ impl TransferQueue {
         self.inner.ui.event(TransferEvent::Queued { id, direction, label: label(names) });
         let job = match job {
             Job::Upload { sources, remote_dir } => {
-                let look = move || sources.into_iter().map(|p| Arc::new(Chosen::new(p))).collect();
+                let look = move || sources.into_iter().take_while(|_| !cancel.is_set()).map(|p| Arc::new(Chosen::new(p))).collect();
                 Waiting::Upload { chosen: tokio::task::spawn_blocking(look), remote_dir }
             }
             Job::Download { sources, local_dir } => Waiting::Download { sources, local_dir },
@@ -247,9 +248,13 @@ async fn worker(
             };
             let r = match job {
                 Waiting::Download { sources, local_dir } => run.download(sources, local_dir).await,
-                Waiting::Upload { chosen, remote_dir } => match chosen.await {
-                    Ok(chosen) => run.upload(chosen, remote_dir).await,
-                    Err(_) => Err(io_stop(LOCAL, "")),
+                Waiting::Upload { chosen, remote_dir } => tokio::select! {
+                    biased;
+                    _ = cancel.wait() => Err(Stop::Cancelled),
+                    chosen = chosen => match chosen {
+                        Ok(chosen) => run.upload(chosen, remote_dir).await,
+                        Err(_) => Err(io_stop(LOCAL, "")),
+                    },
                 },
             };
             match r {
@@ -425,7 +430,7 @@ struct Chosen {
     path: PathBuf,
     /// Where that was at the time; `None`: the drive does not say.
     real: Option<PathBuf>,
-    /// It was a link itself. The user named it, so it may lead anywhere.
+    /// It was a link itself. The user named it, so the file it leads to may lie anywhere.
     link: bool,
 }
 
@@ -478,15 +483,15 @@ fn scan_local(chosen: &Chosen, p: &Path, cancel: &Cancel, left: &mut LeftOut, de
     if cancel.is_set() {
         return Err(Stop::Cancelled);
     }
-    let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let md = std::fs::symlink_metadata(p).map_err(|_| io_stop(LOCAL, &shown))?;
     let Some(name) =
         p.file_name().and_then(|n| n.to_str()).filter(|n| valid_remote_name(n) && !cut_by_windows(n)).map(str::to_string)
     else {
         left.skipped += 1;
         return Ok(None);
     };
-    if depth == 0 && chosen.moved() {
+    let md = std::fs::symlink_metadata(p).map_err(|_| io_stop(LOCAL, &name))?;
+    // A chosen link may lead anywhere, but only as the one file it was.
+    if depth == 0 && (chosen.moved() || chosen.link && md.is_dir()) {
         left.links.add(p, p);
         left.skipped += 1;
         return Ok(None);
@@ -509,10 +514,10 @@ fn scan_local(chosen: &Chosen, p: &Path, cancel: &Cancel, left: &mut LeftOut, de
         return Ok(None);
     }
     if depth >= MAX_DEPTH {
-        return Err(io_stop("files.too_deep", &shown));
+        return Err(io_stop("files.too_deep", &name));
     }
     let mut entries: Vec<PathBuf> =
-        std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &shown))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        std::fs::read_dir(p).map_err(|_| io_stop(LOCAL, &name))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     let mut children = Vec::new();
     for e in entries {
@@ -1490,7 +1495,7 @@ mod tests {
             std::fs::create_dir_all(at(file).parent().unwrap()).unwrap();
             std::fs::write(at(file), file).unwrap();
         }
-        if !link(&at("latest"), "first") {
+        if !link(&at("latest"), "first") || !link(&at("way"), "home") {
             return;
         }
         fs.v().put("/home/u/first", b"old", 0o644);
@@ -1500,6 +1505,10 @@ mod tests {
                 std::fs::rename(dir.join(from), dir.join(format!("{from}.old"))).unwrap();
                 assert!(link(&dir.join(from), dir.join(to)));
             }
+            // A link the user chose turns into a folder with a link in it.
+            std::fs::rename(dir.join("way"), dir.join("way.old")).unwrap();
+            std::fs::create_dir(dir.join("way")).unwrap();
+            assert!(link(&dir.join("way/key"), dir.join("home/note")));
         };
         let ui = Arc::new(TestUi::default());
         let q = TransferQueue::new(Arc::new(fs.clone()), Arc::new(Meanwhile(ui.clone(), swap)));
@@ -1507,11 +1516,11 @@ mod tests {
             let sources = sources.iter().map(|s| at(s)).collect();
             q.enqueue(Job::Upload { sources, remote_dir: "/home/u".into() })
         };
-        let (first, second) = (upload(&["first"]), upload(&["note", "proj", "share/docs", "latest"]));
+        let (first, second) = (upload(&["first"]), upload(&["note", "proj", "share/docs", "latest", "way"]));
         assert_eq!(finished(ui.wait_end(first).await), (1, 0));
         let end = ui.wait_end(second).await;
-        assert_eq!(links_out(&end), (3, ["note", "proj", "docs"].map(String::from).to_vec()));
-        assert_eq!(finished(end), (1, 3));
+        assert_eq!(links_out(&end), (4, ["note", "proj", "docs", "way"].map(String::from).to_vec()));
+        assert_eq!(finished(end), (1, 4));
         assert_eq!(remote_names(&fs, "/home/u"), ["first", "latest"]);
         assert_eq!(fs.v().read("/home/u/latest").unwrap(), b"other");
     }
@@ -1531,6 +1540,7 @@ mod tests {
         // Only a path like \\?\C:\… keeps the space.
         let exact = proj.canonicalize().unwrap();
         std::fs::write(exact.join("a "), "hidden").unwrap();
+        std::fs::write(exact.join("without a neighbour."), "hidden").unwrap();
         let made = std::os::windows::fs::symlink_dir(home.canonicalize().unwrap(), exact.join("sub ")).is_ok();
         if made {
             // The trap: without the rule the walk goes this way.
@@ -1540,7 +1550,7 @@ mod tests {
         let ui = Arc::new(TestUi::default());
         let q = queue(&fs, &ui);
         let id = q.enqueue(Job::Upload { sources: vec![proj], remote_dir: "/home/u".into() });
-        assert_eq!(finished(ui.wait_end(id).await), (1, 1 + u32::from(made)));
+        assert_eq!(finished(ui.wait_end(id).await), (1, 2 + u32::from(made)));
         assert_eq!(remote_names(&fs, "/home/u/proj"), ["a", "sub"]);
         assert!(remote_names(&fs, "/home/u/proj/sub").is_empty());
     }
