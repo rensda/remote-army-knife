@@ -79,6 +79,21 @@ pub(super) fn own_ways(f: &Fixture) -> [(&'static str, PathBuf); 5] {
     ]
 }
 
+/// A named pipe at `path`: opening it waits for its other end.
+#[cfg(unix)]
+pub(crate) fn pipe(path: &Path) {
+    let _ = fs::remove_file(path);
+    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// What `f` returns, on another thread, so that a wait fails the test instead of hanging it.
+#[cfg(unix)]
+pub(crate) fn at_once<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(Duration::from_secs(20)).expect("it waits")
+}
+
 /// The user's link or drive letter `drive` leads to the folder `to` from now on.
 #[cfg(unix)]
 pub(crate) fn points_to(drive: &Path, to: &Path) {
@@ -425,7 +440,7 @@ pub(super) fn verdict(f: &Fixture, session: Option<&str>, kind: TrustKind, algor
         return match f.svc.rdp_cert_known(session, "host.example", 3389).unwrap().status(fingerprint) {
             CertStatus::Trusted => "trusted",
             CertStatus::Unknown => "asked",
-            CertStatus::Changed { .. } => "changed",
+            CertStatus::Changed { .. } | CertStatus::NotInVault { .. } => "changed",
         };
     }
     let p = match session {

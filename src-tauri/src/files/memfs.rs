@@ -216,6 +216,12 @@ impl RemoteFile for MemWriter {
     async fn set_modified(&mut self, unix: i64) -> Result<(), FsError> {
         self.fs.v().set_mtime(&self.path, unix).map_err(err)
     }
+    async fn set_access(&mut self, replaces: Access) -> Result<(), FsError> {
+        let mut v = self.fs.v();
+        let m = v.stat(&self.path).map_err(err)?;
+        let mode = if replaces.gid == Some(m.gid) { replaces.mode } else { replaces.mode_for_another_group() };
+        v.set_access(&self.path, mode, (m.uid, m.gid)).map_err(err)
+    }
 }
 
 impl AsyncWrite for MemWriter {

@@ -21,7 +21,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rm-vault = { path = "../crates/rm-vault" }
 unicode-normalization = "0.1.26"
-same-file = "1"
 zeroize = { version = "1.9.2", features = ["serde"] }
 arboard = { version = "3.7.0", default-features = false }
 encoding_rs = "0.8.44"
@@ -119,6 +118,8 @@ windows-sys = { version = "0.101", features = [
   # Icmp6SendEcho2 takes a PIO_APC_ROUTINE and is only declared with this feature.
   "Win32_System_IO",
 ] }
+# Whether an export would go over the vault under another name; Unix compares inodes itself.
+same-file = "1"
 # Same versions as wry uses: ask the WebView2 loader whether a runtime is usable.
 webview2-com = "0.39.1"
 windows-core = "0.62"

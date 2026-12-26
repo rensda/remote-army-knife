@@ -1,5 +1,7 @@
 //! Remote (POSIX) path helpers and turning server-supplied names into safe local names.
 
+use unicode_normalization::UnicodeNormalization;
+
 /// Longest local file name we produce (bytes of UTF-8; the common limit of NTFS, ext4, APFS).
 const MAX_NAME_BYTES: usize = 255;
 
@@ -25,6 +27,13 @@ pub fn parent(path: &str) -> String {
 pub fn file_name(path: &str) -> &str {
     let p = path.trim_end_matches('/');
     p.rsplit('/').next().unwrap_or("")
+}
+
+/// The `i`-th name for a file that will become `name`: `name.rmpart`, `name.1.rmpart`, … Of a long
+/// name only the start, so that the whole is not too long.
+pub fn part_name(name: &str, i: u32) -> String {
+    let end = if i == 0 { PART_SUFFIX.to_string() } else { format!(".{i}{PART_SUFFIX}") };
+    with_end(name, &end)
 }
 
 /// A hidden name for a temp file next to `name`, `.name` + `mark` + `.0123456789abcdef.rmpart`.
@@ -80,6 +89,18 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// `start` + `end`, with less of the start if the whole would be too long for a name.
+fn with_end(start: &str, end: &str) -> String {
+    format!("{}{end}", truncate_bytes(start, MAX_NAME_BYTES.saturating_sub(end.len())))
+}
+
+/// Whether a server may answer with the one name when asked about the other: capitals, the way accents
+/// are written (macOS), and dots and spaces at the end (Windows) make no difference on some.
+pub fn may_be_same_name(a: &str, b: &str) -> bool {
+    let plain = |name: &str| name.trim_end_matches(['.', ' ']).to_lowercase().nfc().collect::<String>();
+    plain(a) == plain(b)
+}
+
 /// Turn a name the server sent into a name that is safe to create inside a local
 /// folder on any desktop OS. `None` = the entry must be skipped (it is, or contains,
 /// a path).
@@ -124,7 +145,12 @@ fn is_invisible_format(c: char) -> bool {
 /// Name for "keep both": `a.txt` → `a (n).txt`.
 pub fn keep_both_name(name: &str, n: u32) -> String {
     let (stem, ext) = split_ext(name);
-    format!("{stem} ({n}){ext}")
+    let end = format!(" ({n}){ext}");
+    // What follows the last dot of a very long name need not be an extension.
+    if stem.len() + end.len() > MAX_NAME_BYTES && ext.len() >= 32 {
+        return with_end(name, &format!(" ({n})"));
+    }
+    with_end(stem, &end)
 }
 
 #[cfg(test)]
@@ -223,6 +249,32 @@ mod tests {
         // Cutting a long name must not make a device name of it
         let long = sanitize_local_name(&format!("NUL{}x.txt", " ".repeat(300))).unwrap();
         assert!(long.len() <= 255 && long.starts_with('_') && long.ends_with(".txt"), "{long:?}");
+    }
+
+    /// A name can have 255 bytes, and what RAK adds to it must not make it longer.
+    #[test]
+    fn names_made_of_long_names_are_not_too_long() {
+        assert_eq!(part_name("a.txt", 0), "a.txt.rmpart");
+        assert_eq!(part_name("a.txt", 12), "a.txt.12.rmpart");
+        for name in ["x".repeat(255), format!("a.{}", "x".repeat(253)), format!("{}.txt", "é".repeat(125)), "€".repeat(85)] {
+            for i in [0, 1, 9_999] {
+                let part = part_name(&name, i);
+                assert!(part.len() <= 255 && part.ends_with(PART_SUFFIX) && part.starts_with(&name[..198]), "{part}");
+            }
+            let both = keep_both_name(&name, 10_000);
+            assert!(both.len() <= 255 && both.contains(" (10000)"), "{both}");
+        }
+        assert!(keep_both_name(&format!("{}.txt", "x".repeat(251)), 1).ends_with("x (1).txt"));
+    }
+
+    #[test]
+    fn only_spellings_of_one_name_may_be_the_same() {
+        for (a, b) in [("a", "a"), ("Proj", "pROJ"), ("\u{dc}ber", "u\u{308}ber"), ("a. .", "a")] {
+            assert!(may_be_same_name(a, b) && may_be_same_name(b, a), "{a:?} {b:?}");
+        }
+        for (a, b) in [("proj", "other"), ("a", "a1"), ("\u{fc}", "u"), (".a", "a"), ("a b", "ab")] {
+            assert!(!may_be_same_name(a, b), "{a:?} {b:?}");
+        }
     }
 
     #[test]

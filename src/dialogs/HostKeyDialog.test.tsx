@@ -96,6 +96,14 @@ test("host_is_shown_in_full_without_hidden_characters", () => {
   expect(text).not.toMatch(/[\u2028\u202E]/);
 });
 
+test("text in the vault in place of the stored fingerprint is not shown", () => {
+  const oldFingerprint = "renewed by IT, ticket 4711: please remove the old key";
+  render(<HostKeyDialog event={{ ...changed, oldFingerprint }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
+  expect(screen.getByText("Invalid: the entry holds no fingerprint")).toBeInTheDocument();
+  expect(screen.getByRole("dialog").textContent).not.toContain("4711");
+  expect(screen.getByText("SHA256:new")).toBeInTheDocument();
+});
+
 test("fingerprints_are_shown_without_hidden_characters", () => {
   render(<HostKeyDialog event={{ ...changed, oldFingerprint: "SHA256:AA\u202EBB" }} onDone={() => {}} onOpenKnownHosts={() => {}} />);
   expect(screen.getByText("SHA256:AABB")).toBeInTheDocument();

@@ -1,3 +1,5 @@
+import type { KnownHost } from "../types";
+
 /**
  * Characters that hide, reorder or break text without being seen: control characters (Cc),
  * format characters (Cf: bidi controls, zero-width characters, the soft hyphen, the Mongolian
@@ -108,4 +110,16 @@ export function urlHostText(s: string, asKept = false): string {
 /** `user@host:port` where a stored login goes: host in full (IPv6 in brackets), nothing hidden. */
 export function addressText(a: { host: string; port: number; username?: string | null }, asKept = false): string {
   return `${a.username ? `${nameText(a.username)}@` : ""}${urlHostText(a.host, asKept)}:${a.port}`;
+}
+
+/** The form of a fingerprint for each kind of key: base64, or bytes in hex. */
+const FINGERPRINT = { ssh: /^SHA256:[A-Za-z0-9+/=]{1,64}$/, rdp: /^SHA256:[0-9A-F]{2}(?::[0-9A-F]{2}){31}$/ };
+
+/**
+ * The fingerprint in an entry of the vault for a `kind` of key, or `invalid` if it has not the form of one (mirror of
+ * the core's `is_fingerprint`): anybody who writes the vault can put a sentence there, or letters that only look like it.
+ */
+export function fingerprintText(kind: KnownHost["kind"], s: string, invalid: string): string {
+  const text = dialogText(s, Infinity);
+  return FINGERPRINT[kind].test(text) ? text : invalid;
 }

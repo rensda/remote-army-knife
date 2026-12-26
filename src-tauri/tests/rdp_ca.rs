@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use remote_manager_lib::dto::{AuthInput, AuthKind, SessionInput, SessionOptionsDto};
-use remote_manager_lib::rdp::cert::{fingerprint, CertAsk};
+use remote_manager_lib::rdp::cert::{fingerprint, CertAsk, CertStatus};
 use remote_manager_lib::rdp::connect::{connect, KnownCert, LoginAnswer, RdpError, RdpUi};
 use remote_manager_lib::service::VaultService;
 use remote_manager_lib::vault_watch::tick;
@@ -19,20 +19,21 @@ use support::rdp_server::{self_signed, start, Select, TestCert};
 struct Ui {
     svc: Mutex<VaultService>,
     session: String,
-    asked: Mutex<Vec<CertAsk>>,
+    asked: Mutex<Vec<(String, CertStatus)>>,
 }
 
 #[async_trait]
 impl RdpUi for Ui {
-    async fn confirm_cert(&self, _host: &str, _port: u16, ask: &CertAsk) -> bool {
-        self.asked.lock().unwrap().push(ask.clone());
+    async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
+        let status = self.known_cert(host, port).status(&ask.fingerprint);
+        self.asked.lock().unwrap().push((ask.fingerprint.clone(), status));
         true
     }
     async fn ask_login(&self, _username: &str, _failed: u32) -> Option<LoginAnswer> {
         None
     }
-    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
-        self.svc.lock().unwrap().rdp_cert_trust(host, port, fingerprint).unwrap();
+    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) -> bool {
+        self.svc.lock().unwrap().rdp_cert_trust(host, port, fingerprint).is_ok()
     }
     fn known_cert(&self, host: &str, port: u16) -> KnownCert {
         self.svc.lock().unwrap().rdp_cert_known(Some(&self.session), host, port).unwrap()
@@ -47,7 +48,7 @@ impl RdpUi for Ui {
 
 impl Ui {
     /// Connects up to the login prompt; the questions about the certificate on the way.
-    async fn questions(&self) -> Vec<CertAsk> {
+    async fn questions(&self) -> Vec<(String, CertStatus)> {
         let params = self.svc.lock().unwrap().rdp_params(&self.session, false).unwrap();
         let r = connect(&params, (800, 600), 100, self, Arc::new(|c| c)).await;
         assert_eq!(r.err(), Some(RdpError::NoPassword), "the certificate was accepted");
@@ -120,8 +121,7 @@ async fn a_certificate_only_the_vault_vouches_for_is_asked_about_where_a_ca_did_
     });
     file.save().unwrap();
     assert!(tick(&ui.svc, &mut None).is_some(), "this PC takes it over");
-    let asked =
-        CertAsk { fingerprint: new, old_fingerprint: Some(old), name_mismatch: false, changed_by: Some("kollege@pc2".into()) };
-    assert_eq!(ui.questions().await, [asked]);
+    let changed = CertStatus::Changed { old_fingerprint: old, changed_by: Some("kollege@pc2".into()) };
+    assert_eq!(ui.questions().await, [(new, changed)]);
     assert_eq!(ui.questions().await, [], "asked once");
 }

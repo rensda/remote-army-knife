@@ -494,6 +494,9 @@ impl RemoteFile for ScpWriter {
     async fn set_modified(&mut self, _unix: i64) -> Result<(), FsError> {
         Err(FsError::Unsupported)
     }
+    async fn set_access(&mut self, _replaces: Access) -> Result<(), FsError> {
+        Err(FsError::Unsupported)
+    }
 }
 
 impl AsyncWrite for ScpWriter {

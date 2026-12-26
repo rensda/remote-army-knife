@@ -2,21 +2,47 @@
 
 use super::*;
 
-/// `k` as the question before it is deleted names it.
-fn named(k: &KnownHost) -> KnownHostQuestion {
-    KnownHostQuestion {
-        id: k.id,
-        kind: k.kind,
-        host: k.host.clone(),
-        port: k.port,
-        algorithm: k.algorithm.clone(),
-        fingerprint: k.fingerprint_sha256.clone(),
-    }
+/// A known host deleted here that a save found in conflict ([`VaultService::known_host_delete`]).
+pub(super) struct DeleteInConflict {
+    shown: KnownHostQuestion,
+    /// The [`merge_key`]s of the entries that were deleted.
+    deleted: Vec<String>,
+    /// The fingerprints of the entries that the delete left under these.
+    left: Vec<String>,
+}
+
+/// Which record `k` is for a merge (`MergeConflict::key`).
+fn merge_key(k: &KnownHost) -> String {
+    format!("{}:{}:{:?}", k.host.to_lowercase(), k.port, k.kind)
 }
 
 impl VaultService {
     pub fn rdp_cert_check(&self, host: &str, port: u16, fingerprint: &str) -> Res<CertStatus> {
         Ok(hostkeys::check_cert(&self.vault()?.data.known_hosts, host, port, fingerprint))
+    }
+
+    /// After the user's yes for session `session_id` (`None`: a quick connect) to the question that went
+    /// by `shown`. What the vault and this PC know may have changed until the connection got here: if
+    /// the question would be another one by now, `input.invalid` and nothing is remembered. A connection
+    /// comes here for the same yes again at every try to log in, and this PC trusts the certificate since
+    /// the first, also where the vault could not be saved. So then only the vault's entry counts.
+    pub fn rdp_cert_answered(
+        &mut self,
+        session_id: Option<&str>,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+        shown: &hostkeys::KnownCert,
+    ) -> Res<()> {
+        let now = self.rdp_cert_known(session_id, host, port)?;
+        let status = now.status(fingerprint);
+        let trusted_since = now.confirmed.as_deref() == Some(fingerprint) && now.shared == shown.shared;
+        // Without the session this PC trusts nothing for it, but the first yes put it into the vault.
+        let saved_since = now.session_gone && now.shared.as_deref() == Some(fingerprint);
+        if status != CertStatus::Trusted && status != shown.status(fingerprint) && !trusted_since && !saved_since {
+            return Err(CommandError::invalid());
+        }
+        self.rdp_cert_trust(host, port, fingerprint)
     }
 
     /// Remember a certificate the user confirmed. Replaces the previous one for host:port,
@@ -30,7 +56,7 @@ impl VaultService {
         let host = hostkeys::normalize_host(host);
         let before = self.snapshot()?;
         let known = &mut self.vault_mut()?.data.known_hosts;
-        known.retain(|k| !(k.kind == TrustKind::RdpCert && k.port == port && k.host == host));
+        known.retain(|k| !hostkeys::is_entry_of(k, TrustKind::RdpCert, &host, port));
         known.push(KnownHost {
             id: Uuid::new_v4(),
             host,
@@ -77,6 +103,24 @@ impl VaultService {
         self.commit(before)
     }
 
+    /// After the user's yes for session `session_id` (`None`: a quick connect): remembers the key,
+    /// unless it differs by now from the one the vault or this PC knows. Returns what they made of it;
+    /// `Changed` ends the connection. An error does not: the key is just not remembered.
+    pub fn known_host_answered(
+        &mut self,
+        session_id: Option<&str>,
+        host: &str,
+        port: u16,
+        algorithm: &str,
+        fingerprint: &str,
+    ) -> Res<HostKeyStatus> {
+        let (status, _) = self.host_key_known(session_id, host, port, algorithm, fingerprint)?;
+        if !matches!(status, HostKeyStatus::Changed { .. }) {
+            self.known_host_trust(host, port, algorithm, fingerprint)?;
+        }
+        Ok(status)
+    }
+
     pub fn known_hosts_list(&self) -> Res<Vec<KnownHostDto>> {
         let mut v: Vec<KnownHostDto> = self
             .vault()?
@@ -85,14 +129,14 @@ impl VaultService {
             .iter()
             .map(|k| KnownHostDto {
                 id: k.id.to_string(),
-                host: k.host.clone(),
+                host: hostkeys::normalize_host(&k.host),
                 port: k.port,
                 kind: match k.kind {
                     TrustKind::SshHostKey => "ssh".into(),
                     TrustKind::RdpCert => "rdp".into(),
                 },
                 algorithm: k.algorithm.clone(),
-                fingerprint: k.fingerprint_sha256.clone(),
+                fingerprint: hostkeys::fingerprint_of(k),
                 added_ms: k.added_ms,
             })
             .collect();
@@ -103,7 +147,21 @@ impl VaultService {
     /// What the core's own question before [`Self::known_host_delete`] names of entry `id`.
     pub fn known_host_question(&self, id: &str) -> Res<KnownHostQuestion> {
         let id = parse_id(id)?;
-        self.vault()?.data.known_hosts.iter().find(|k| k.id == id).map(named).ok_or_else(CommandError::invalid)
+        let entry = self.vault()?.data.known_hosts.iter().find(|k| k.id == id);
+        entry.map(|k| self.named(k)).ok_or_else(CommandError::invalid)
+    }
+
+    /// `k` as the question before it is deleted names it: host and fingerprint as RAK compares them,
+    /// so what the question shows is what goes, however the entry spells it. The key that stays may be of
+    /// the other kind: nothing in the question shows that somebody changed the kind of the entry.
+    fn named(&self, k: &KnownHost) -> KnownHostQuestion {
+        let (host, fingerprint) = (hostkeys::normalize_host(&k.host), hostkeys::fingerprint_of(k));
+        let other = if k.kind == TrustKind::RdpCert { TrustKind::SshHostKey } else { TrustKind::RdpCert };
+        let stays = match self.trusted_at(k.kind, &host, k.port) {
+            Some(mine) => Some(mine).filter(|mine| *mine != fingerprint),
+            None => self.trusted_at(other, &host, k.port),
+        };
+        KnownHostQuestion { id: k.id, kind: k.kind, host, port: k.port, algorithm: k.algorithm.clone(), fingerprint, stays }
     }
 
     /// Deletes the known host the core's own question named (`shown`). The user takes back their
@@ -118,33 +176,38 @@ impl VaultService {
     /// saved after all, so that their key is still asked about if the user takes theirs. The same
     /// goes for a delete that waits for a changed master password: the reopen may end in one.
     pub fn known_host_delete(&mut self, shown: &KnownHostQuestion) -> Res<()> {
-        // The same key in another entry goes as well: it would still be trusted.
-        let same = |k: &KnownHost| KnownHostQuestion { id: shown.id, ..named(k) } == *shown;
-        if !self.vault()?.data.known_hosts.iter().any(|k| k.id == shown.id && same(k)) {
+        let known = &self.vault()?.data.known_hosts;
+        if !known.iter().any(|k| k.id == shown.id && self.named(k) == *shown) {
             return Err(CommandError::invalid());
         }
+        // The same key in another entry goes as well, in whatever spelling: it would still be trusted.
+        // A fingerprint is one of a type of key, too, so it does not matter what the entry calls it.
+        let same = |k: &KnownHost| {
+            hostkeys::is_entry_of(k, shown.kind, &shown.host, shown.port) && hostkeys::fingerprint_of(k) == shown.fingerprint
+        };
+        let deleted: Vec<String> = known.iter().filter(|k| same(k)).map(merge_key).collect();
         let before = self.snapshot()?;
         self.vault_mut()?.data.known_hosts.retain(|k| !same(k));
         let result = self.commit(before);
-        if self.vault()?.data.known_hosts.iter().any(same) {
+        if result.is_err() && self.vault()?.data.known_hosts.iter().any(same) {
             return result; // not saved and undone
         }
-        // Gone in memory: saved, or waiting.
-        if result.as_ref().is_err_and(|e| self.in_conflict(e, shown)) {
-            let left = self.known_at(shown);
-            self.deletes_in_conflict.push((shown.clone(), left));
+        // Deleted: saved, or waiting. The save may have brought in the same key in a colleague's entry
+        // that this PC had not seen yet: it is asked about like that of any other entry.
+        if result.as_ref().is_err_and(|e| self.in_conflict(e, &deleted)) {
+            let left = self.known_as(&deleted);
+            self.deletes_in_conflict.push(DeleteInConflict { shown: shown.clone(), deleted, left });
         } else if self.forget_key(shown) {
             let _ = self.settings.save(&self.data_dir);
         }
         result
     }
 
-    /// Does the save that failed with `e` leave the user to decide about the entry `k`, or may
-    /// it come to that?
-    fn in_conflict(&self, e: &CommandError, k: &KnownHostQuestion) -> bool {
-        let key = format!("{}:{}:{:?}", k.host.to_lowercase(), k.port, k.kind); // `MergeConflict::key`
+    /// Does the save that failed with `e` leave the user to decide about one of the entries with the
+    /// `keys` of a merge, or may it come to that?
+    fn in_conflict(&self, e: &CommandError, keys: &[String]) -> bool {
         match e.code.as_str() {
-            "vault.merge_conflict" => self.conflicts.iter().any(|c| c.kind == RecordKind::KnownHost && c.key == key),
+            "vault.merge_conflict" => self.conflicts.iter().any(|c| c.kind == RecordKind::KnownHost && keys.contains(&c.key)),
             // Of a vault without `vault_id`: about the whole file.
             "vault.conflict" => true,
             // What a colleague changed shows only with the new password ([`Self::vault_reopen`]).
@@ -153,20 +216,20 @@ impl VaultService {
         }
     }
 
-    /// The fingerprints the vault holds for the server of `k`.
-    fn known_at(&self, k: &KnownHostQuestion) -> Vec<String> {
-        let there = |x: &&KnownHost| (x.kind, &x.host, x.port) == (k.kind, &k.host, k.port);
+    /// The fingerprints of the vault's entries with these [`merge_key`]s.
+    fn known_as(&self, keys: &[String]) -> Vec<String> {
         let known = self.vault().map(|v| v.data.known_hosts.iter()).unwrap_or_default();
-        known.filter(there).map(|x| x.fingerprint_sha256.clone()).collect()
+        known.filter(|k| keys.contains(&merge_key(k))).map(hostkeys::fingerprint_of).collect()
     }
 
     /// The vault was saved: this PC forgets the keys whose delete was in conflict until now,
-    /// unless the user took the colleague's entry. That is one the delete had not left there.
+    /// unless the user took the colleague's entry. That is one the delete had not left there. An
+    /// entry of the same server that is another one for the merge was no part of the user's choice.
     pub(super) fn forget_deleted_keys(&mut self) {
         let mut changed = false;
-        for (k, left) in std::mem::take(&mut self.deletes_in_conflict) {
-            if self.known_at(&k).iter().all(|fingerprint| left.contains(fingerprint)) {
-                changed |= self.forget_key(&k);
+        for d in std::mem::take(&mut self.deletes_in_conflict) {
+            if self.known_as(&d.deleted).iter().all(|fingerprint| d.left.contains(fingerprint)) {
+                changed |= self.forget_key(&d.shown);
             }
         }
         if changed {
@@ -280,6 +343,7 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:a".into(),
+            stays: None,
         };
         assert_eq!(f.svc.known_host_question(&id).unwrap(), expected);
         assert_eq!(f.svc.known_host_question(&Uuid::new_v4().to_string()).unwrap_err().code, "input.invalid");
@@ -355,6 +419,279 @@ mod tests {
         delete_known_host(&mut f.svc, &entry).unwrap();
         assert_eq!(f.svc.known_hosts_raw().unwrap().iter().map(|k| k.host.as_str()).collect::<Vec<_>>(), ["b.example"]);
         assert_eq!((mine(&f, &a), mine(&f, &b).as_deref()), (None, Some("SHA256:b")));
+    }
+
+    /// Like [`known_of_both_kinds`], with fingerprints as a server shows them.
+    fn known_with_real_fingerprints(auth: impl Fn() -> AuthInput) -> [(Fixture, String, TrustKind, &'static str, String); 2] {
+        const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/9QOeGVFhSWwJZ4o+0bA/hsRrUDw33xjJpl/XKkEfm";
+        let ssh = hostkeys::fingerprint(&russh::keys::PublicKey::from_openssh(PUBLIC).unwrap());
+        let cert = crate::rdp::cert::fingerprint(b"certificate");
+        let of = |protocol, kind, algorithm, fingerprint: String| {
+            let mut f = team();
+            let id = f.svc.session_save(input("a", protocol, auth())).unwrap();
+            trusted_by_the_user(&mut f, &id, kind, algorithm, &fingerprint);
+            (f, id, kind, algorithm, fingerprint)
+        };
+        [of(Protocol::Ssh, TrustKind::SshHostKey, "ssh-ed25519", ssh), of(Protocol::Rdp, TrustKind::RdpCert, "x509", cert)]
+    }
+
+    type Respell = fn(&mut Vec<KnownHost>);
+    /// A colleague spells the entry of a host in another way, or adds it once more like that.
+    const SPELLINGS: [(&str, Respell); 7] = [
+        ("hidden character in the host", |k| k[0].host = "host.\u{200B}example".into()),
+        ("capitals", |k| k[0].host = "HOST.example".into()),
+        ("blanks around the host", |k| k[0].host = "\u{3000}host.example ".into()),
+        ("hidden character in the fingerprint", |k| k[0].fingerprint_sha256.push('\u{200B}')),
+        ("blank before the fingerprint", |k| k[0].fingerprint_sha256.insert(0, ' ')),
+        ("hidden character in the algorithm", |k| k[0].algorithm.push('\u{FEFF}')),
+        ("twins", |k| {
+            let twin = |host: &str| KnownHost { id: Uuid::new_v4(), host: host.into(), ..k[0].clone() };
+            let twins = [twin("host.example\u{200B}"), KnownHost { algorithm: "rsa".into(), ..twin("Host.example") }];
+            k.extend(twins);
+        }),
+    ];
+
+    #[test]
+    fn a_deleted_key_is_forgotten_however_its_entry_is_spelled() {
+        for (how, respell) in SPELLINGS {
+            for stored in [false, true] {
+                let auth = || if stored { pw("pw1") } else { keep(AuthKind::None) };
+                for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(auth) {
+                    let case = format!("{how}, {kind:?}, stored password: {stored}");
+                    let genuine = f.svc.known_host_question(&f.svc.known_hosts_list().unwrap()[0].id).unwrap();
+                    known_hosts_written(&mut f, respell);
+                    // It is the entry of this host all the same, for quick connects too.
+                    for session in [Some(id.as_str()), None] {
+                        assert_eq!(verdict(&f, session, kind, algorithm, &key), "trusted", "{case}, {session:?}");
+                        assert_eq!(verdict(&f, session, kind, algorithm, "SHA256:evil"), "changed", "{case}, {session:?}");
+                    }
+                    // The question names what is deleted, and so does the page.
+                    let entry = f.svc.known_hosts_list().unwrap().pop().unwrap();
+                    assert_eq!((entry.host.as_str(), &entry.fingerprint), ("host.example", &key), "{case}");
+                    let shown = f.svc.known_host_question(&entry.id).unwrap();
+                    let algorithm_shown = shown.algorithm.clone();
+                    assert_eq!(shown, KnownHostQuestion { id: shown.id, algorithm: algorithm_shown, ..genuine }, "{case}");
+                    f.svc.known_host_delete(&shown).unwrap();
+                    assert!(f.svc.known_hosts_raw().unwrap().is_empty(), "{case}");
+                    for again in [false, true] {
+                        if again {
+                            reopened(&mut f);
+                        }
+                        for session in [Some(id.as_str()), None] {
+                            assert_eq!(verdict(&f, session, kind, algorithm, &key), "asked", "{case}, {session:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_respelled_entry_is_trusted_and_replaced_like_any_other() {
+        for (how, respell) in SPELLINGS {
+            for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(|| keep(AuthKind::None)) {
+                known_hosts_written(&mut f, respell);
+                let entries = f.svc.known_hosts_raw().unwrap();
+                trusted_by_the_user(&mut f, &id, kind, algorithm, &key);
+                assert_eq!(f.svc.known_hosts_raw().unwrap(), entries, "{how}: known already");
+                if kind == TrustKind::SshHostKey {
+                    let another = f.svc.known_host_trust("host.example", 22, algorithm, "SHA256:new");
+                    assert_eq!(another.unwrap_err().code, "input.invalid", "{how}");
+                    continue;
+                }
+                f.svc.rdp_cert_trust("host.example", 3389, "SHA256:NEW").unwrap();
+                let left: Vec<_> = f.svc.known_hosts_raw().unwrap().into_iter().map(|k| k.fingerprint_sha256).collect();
+                assert_eq!(left, ["SHA256:NEW"], "{how}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_respelled_entry_deleted_in_conflict_is_forgotten_only_if_the_user_insists() {
+        for (side, left) in [(rm_vault::Side::Theirs, "changed"), (rm_vault::Side::Mine, "asked")] {
+            for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(|| keep(AuthKind::None)) {
+                known_hosts_written(&mut f, |k| k[0].host = "HOST.example\u{200B}".into());
+                swapped_on_disk(&f);
+                let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+                assert_eq!(delete_known_host(&mut f.svc, &entry).unwrap_err().code, "vault.merge_conflict");
+                assert_eq!(pinned(&f, &id), Some(key.clone()), "{kind:?}: not decided yet");
+                let c = f.svc.vault_conflicts();
+                f.svc.vault_resolve(vec![PickDto { kind: c[0].kind, key: c[0].key.clone(), side }]).unwrap();
+                assert_eq!(verdict(&f, Some(&id), kind, algorithm, &key), left, "{kind:?} {side:?}");
+            }
+        }
+    }
+
+    /// A colleague writes the known hosts in the file; this PC does not know yet.
+    fn written_on_disk(f: &Fixture, change: impl FnOnce(&mut Vec<KnownHost>)) {
+        let mut file = UnlockedVault::open(&f.path(), "master").unwrap();
+        change(&mut file.data.known_hosts);
+        file.save().unwrap();
+    }
+
+    #[test]
+    fn a_deleted_key_is_forgotten_although_the_save_brings_in_a_twin_of_its_entry() {
+        type Write = fn(&mut Vec<KnownHost>);
+        // The twin alone, or the entry itself was changed as well, so that the user has to decide.
+        let twin: Write = |k| k.push(KnownHost { id: Uuid::new_v4(), host: "host.example\u{200B}".into(), ..k[0].clone() });
+        let conflict: Write = |k| {
+            let twin = |fingerprint_sha256: String, host: &str| KnownHost {
+                id: Uuid::new_v4(),
+                host: host.into(),
+                fingerprint_sha256,
+                ..k[0].clone()
+            };
+            let twins = [twin(k[0].fingerprint_sha256.clone(), "\u{200B}host.example"), twin("SHA256:evil".into(), "host.example ")];
+            k.extend(twins);
+            k[0].fingerprint_sha256 = "SHA256:evil".into();
+        };
+        for (write, twins) in [(twin, 1), (conflict, 2)] {
+            for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(|| keep(AuthKind::None)) {
+                written_on_disk(&f, write);
+                let entry = f.svc.known_hosts_list().unwrap()[0].id.clone();
+                let deleted = delete_known_host(&mut f.svc, &entry);
+                if let [c] = &f.svc.vault_conflicts()[..] {
+                    assert_eq!(deleted.unwrap_err().code, "vault.merge_conflict");
+                    let pick = PickDto { kind: c.kind, key: c.key.clone(), side: rm_vault::Side::Mine };
+                    f.svc.vault_resolve(vec![pick]).unwrap();
+                } else {
+                    deleted.unwrap();
+                }
+                assert_eq!(f.svc.known_hosts_raw().unwrap().len(), twins, "{kind:?}");
+                for session in [Some(id.as_str()), None] {
+                    let status = verdict(&f, session, kind, algorithm, &key);
+                    assert_eq!(status, "asked", "{kind:?}, {twins} twins, {session:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_question_before_a_delete_names_a_key_of_the_other_kind_that_stays_trusted() {
+        for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(|| keep(AuthKind::None)) {
+            known_hosts_written(&mut f, |k| {
+                k[0].kind = if kind == TrustKind::RdpCert { TrustKind::SshHostKey } else { TrustKind::RdpCert };
+            });
+            let shown = f.svc.known_host_question(&f.svc.known_hosts_list().unwrap()[0].id).unwrap();
+            assert_eq!(shown.stays.as_ref(), Some(&key), "{kind:?}");
+            f.svc.known_host_delete(&shown).unwrap();
+            assert_eq!(verdict(&f, Some(&id), kind, algorithm, &key), "trusted", "{kind:?}, as the question said");
+            assert_eq!(verdict(&f, None, kind, algorithm, &key), "asked", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_question_before_a_delete_names_another_key_that_stays_trusted() {
+        for (mut f, id, kind, algorithm, key) in known_with_real_fingerprints(|| keep(AuthKind::None)) {
+            // Text that only reads like the fingerprint, or one that is another by one letter.
+            let other_end = if key.ends_with('0') { "1" } else { "0" };
+            for text in [key.replacen('A', "\u{410}", 1), format!("{}{other_end}", &key[..key.len() - 1])] {
+                known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = text.clone());
+                let shown = f.svc.known_host_question(&f.svc.known_hosts_list().unwrap()[0].id).unwrap();
+                assert_eq!((&shown.fingerprint, shown.stays.as_ref()), (&text, Some(&key)), "{kind:?}");
+                // It is what the user agrees to: this PC must not have trusted another one meanwhile.
+                f.svc.pin_key(kind, "host.example", if kind == TrustKind::RdpCert { 3389 } else { 22 }, &text);
+                assert_eq!(f.svc.known_host_delete(&shown).unwrap_err().code, "input.invalid");
+                f.svc.pin_key(kind, "host.example", if kind == TrustKind::RdpCert { 3389 } else { 22 }, &key);
+                f.svc.known_host_delete(&shown).unwrap();
+                assert_eq!(verdict(&f, Some(&id), kind, algorithm, &key), "trusted", "{kind:?}, as the question said");
+                planted(&mut f, false, algorithm, &key);
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_only_while_the_question_would_be_the_same() {
+        let mut f = team();
+        let mut save = |name: &str, protocol| f.svc.session_save(input(name, protocol, keep(AuthKind::None))).unwrap();
+        let (ssh, rdp) = (save("ssh", Protocol::Ssh), save("rdp", Protocol::Rdp));
+        let changed = |old: &str| HostKeyStatus::Changed { old_fingerprint: old.into(), changed_by: None };
+        // While the question is open, another tab trusts the real key: for a session and a quick connect.
+        f.svc.known_host_trust("host.example", 22, "ssh-ed25519", "SHA256:real").unwrap();
+        for session in [Some(ssh.as_str()), None] {
+            let mut yes = |fp: &str| f.svc.known_host_answered(session, "Host.example", 22, "ssh-ed25519", fp).unwrap();
+            assert_eq!(yes("SHA256:evil"), changed("SHA256:real"), "{session:?}");
+            assert_eq!(yes("SHA256:real"), HostKeyStatus::Trusted, "{session:?}");
+        }
+        assert_eq!(f.svc.known_hosts_raw().unwrap().len(), 1);
+        // The session is gone, or another vault was opened: its list trusts nothing for it, but still refuses.
+        let gone = Uuid::new_v4().to_string();
+        let known = |f: &Fixture, fp: &str| f.svc.host_key_known(Some(&gone), "host.example", 22, "ssh-ed25519", fp).unwrap();
+        assert_eq!(known(&f, "SHA256:real"), (HostKeyStatus::Unknown { other_algorithms_known: false }, false));
+        assert_eq!(known(&f, "SHA256:evil").0, changed("SHA256:real"));
+
+        // RDP: a yes to the first contact does not replace the certificate trusted meanwhile, one to the
+        // question about that does.
+        let first = f.svc.rdp_cert_known(Some(&rdp), "host.example", 3389).unwrap();
+        let yes = |f: &mut Fixture, id: &str, fp: &str, shown| {
+            f.svc.rdp_cert_answered(Some(id), "host.example", 3389, fp, shown).map_err(|e| e.code)
+        };
+        yes(&mut f, &rdp, "SHA256:REAL", &first).unwrap();
+        // Nor if the session is gone by then: the question names the vault's certificate all the same.
+        for id in [&rdp, &gone] {
+            assert_eq!(yes(&mut f, id, "SHA256:EVIL", &first).unwrap_err(), "input.invalid");
+            let known = f.svc.rdp_cert_known(Some(id), "host.example", 3389).unwrap();
+            let not_in_vault = CertStatus::NotInVault { in_vault: "SHA256:REAL".into(), changed_by: None };
+            assert_eq!(known.status("SHA256:EVIL"), not_in_vault);
+        }
+        yes(&mut f, &rdp, "SHA256:REAL", &first).unwrap();
+        let second = f.svc.rdp_cert_known(Some(&rdp), "host.example", 3389).unwrap();
+        yes(&mut f, &rdp, "SHA256:RENEWED", &second).unwrap();
+        assert_eq!(certificates(&f), ["SHA256:RENEWED"]);
+        // The session was deleted during the question: the same yes counts at the second login too.
+        let third = f.svc.rdp_cert_known(Some(&gone), "host.example", 3389).unwrap();
+        for _ in 0..2 {
+            yes(&mut f, &gone, "SHA256:NEWER", &third).unwrap();
+        }
+        assert_eq!(certificates(&f), ["SHA256:NEWER"]);
+        // Not for a session that is still there: this PC trusts another one for it.
+        let first = f.svc.rdp_cert_known(None, "other.example", 3389).unwrap();
+        trusted_by_the_user(&mut f, &rdp, TrustKind::RdpCert, "x509", "SHA256:MINE");
+        known_hosts_written(&mut f, |k| {
+            k.iter_mut().filter(|k| k.kind == TrustKind::RdpCert).for_each(|k| k.fingerprint_sha256 = "SHA256:THEIRS".into())
+        });
+        assert_eq!(yes(&mut f, &rdp, "SHA256:THEIRS", &first).unwrap_err(), "input.invalid");
+
+        // A locked vault says nothing about the key: only saving it fails.
+        f.svc.vault_lock();
+        let late = f.svc.known_host_answered(Some(&ssh), "host.example", 22, "ssh-ed25519", "SHA256:x").unwrap_err();
+        assert_eq!(late.code, "vault.locked");
+        assert_eq!(yes(&mut f, &rdp, "SHA256:X", &first).unwrap_err(), "vault.locked");
+    }
+
+    /// The fingerprints of the certificates in the vault.
+    fn certificates(f: &Fixture) -> Vec<String> {
+        let known = f.svc.known_hosts_raw().unwrap().into_iter();
+        known.filter(|k| k.kind == TrustKind::RdpCert).map(|k| k.fingerprint_sha256).collect()
+    }
+
+    #[test]
+    fn a_yes_counts_for_every_login_of_its_connection_unless_the_vault_changes() {
+        // The server renewed its certificate, and the save after the user's yes fails and is undone.
+        let mut f = team();
+        let rdp = f.svc.session_save(input("rdp", Protocol::Rdp, keep(AuthKind::None))).unwrap();
+        trusted_by_the_user(&mut f, &rdp, TrustKind::RdpCert, "x509", "SHA256:OLD");
+        let shown = f.svc.rdp_cert_known(Some(&rdp), "host.example", 3389).unwrap();
+        assert!(matches!(shown.status("SHA256:NEW"), CertStatus::Changed { .. }));
+        let bak = rm_vault::store::bak_path(&f.path());
+        let _ = std::fs::remove_file(&bak);
+        std::fs::create_dir_all(bak.join("in the way")).unwrap();
+        let answered =
+            |f: &mut Fixture| f.svc.rdp_cert_answered(Some(&rdp), "host.example", 3389, "SHA256:NEW", &shown).map_err(|e| e.code);
+        assert_eq!(answered(&mut f), Err("vault.io".into()));
+        assert_eq!(certificates(&f), ["SHA256:OLD"]);
+        // The connection goes on, so this PC trusts it, and comes back with the password.
+        f.svc.session_key_seen(&rdp, TrustKind::RdpCert, "host.example", 3389, "SHA256:NEW").unwrap();
+        assert_eq!(answered(&mut f), Err("vault.io".into()), "the same yes, still not saved");
+        std::fs::remove_dir_all(&bak).unwrap();
+        // One that a colleague put there since was not in the question.
+        known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:THEIRS".into());
+        assert_eq!(answered(&mut f), Err("input.invalid".into()));
+        assert_eq!(certificates(&f), ["SHA256:THEIRS"]);
+        known_hosts_written(&mut f, |k| k[0].fingerprint_sha256 = "SHA256:OLD".into());
+        answered(&mut f).unwrap();
+        assert_eq!(certificates(&f), ["SHA256:NEW"]);
+        answered(&mut f).unwrap();
     }
 
     #[test]

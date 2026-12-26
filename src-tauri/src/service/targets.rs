@@ -290,14 +290,9 @@ impl VaultService {
             return Err(CommandError::invalid());
         }
         let binding = binding.map(|b| Binding { fingerprint: Some(fingerprint.to_string()), ..b.clone() });
-        let entries: Vec<&KnownHost> = self
-            .vault()?
-            .data
-            .known_hosts
-            .iter()
-            .filter(|k| k.kind == TrustKind::SshHostKey && k.host == host && k.port == port)
-            .collect();
-        let entry = entries.iter().find(|k| k.fingerprint_sha256 == fingerprint);
+        let entries: Vec<&KnownHost> =
+            self.vault()?.data.known_hosts.iter().filter(|k| hostkeys::is_entry_of(k, TrustKind::SshHostKey, &host, port)).collect();
+        let entry = entries.iter().find(|k| hostkeys::fingerprint_of(k) == fingerprint);
         if entry.is_none() && !entries.is_empty() {
             return Err(CommandError::invalid());
         }
@@ -512,12 +507,13 @@ impl VaultService {
     pub fn rdp_cert_known(&self, session_id: Option<&str>, host: &str, port: u16) -> Res<hostkeys::KnownCert> {
         let confirmed = match session_id {
             Some(id) => {
-                let session = parse_id(id)?;
                 let mine = self.trusted_at(TrustKind::RdpCert, &hostkeys::normalize_host(host), port);
-                if mine.is_none() || self.confirmed(session).is_none() {
+                let confirmed_here = parse_id(id).is_ok_and(|id| self.confirmed(id).is_some());
+                if (mine.is_none() || !confirmed_here) && self.session(id).is_err() {
                     // Not in this vault (any more, or another one was opened meanwhile): neither its
                     // list nor what this PC trusted for its sessions vouches for the server.
-                    self.session(id)?;
+                    let known = hostkeys::known_cert(&self.vault()?.data.known_hosts, host, port, None);
+                    return Ok(hostkeys::KnownCert { session_gone: true, ..known });
                 }
                 mine
             }
@@ -531,6 +527,33 @@ impl VaultService {
             None => self.quick_connect_asks(TrustKind::RdpCert, host, port).then(Vec::new),
         };
         Ok(hostkeys::KnownCert { by_ca, ask_again, ..hostkeys::known_cert(&self.vault()?.data.known_hosts, host, port, confirmed) })
+    }
+
+    /// What the vault and this PC make of the SSH host key `fingerprint` that a connection to
+    /// `host:port` was shown for session `session_id` (`None`: a quick connect), as of now: the
+    /// connection itself goes by what they knew when it began. With whether this PC asks although
+    /// this is no first contact ([`hostkeys::check_again`]).
+    pub fn host_key_known(
+        &self,
+        session_id: Option<&str>,
+        host: &str,
+        port: u16,
+        algorithm: &str,
+        fingerprint: &str,
+    ) -> Res<(HostKeyStatus, bool)> {
+        let (kind, host) = (TrustKind::SshHostKey, hostkeys::normalize_host(host));
+        let known = &self.vault()?.data.known_hosts;
+        let gone = |id: &str| parse_id(id).and_then(|id| self.is_of_this_vault(id)).is_err();
+        let (mine, ask_again, again) = match session_id {
+            // Neither the list of this vault nor what this PC trusted for its sessions vouches for the
+            // server ([`Self::is_of_this_vault`]).
+            Some(id) if gone(id) => (None, Some(Vec::new()), false),
+            Some(_) => (self.trusted_at(kind, &host, port), self.asks_again(kind, &host, port), true),
+            None => (None, self.quick_connect_asks(kind, &host, port).then(Vec::new), true),
+        };
+        let (mine, ask_again) = (mine.as_deref(), ask_again.as_deref());
+        let status = hostkeys::check_again(known, &host, port, algorithm, fingerprint, mine, ask_again);
+        Ok((status, again && ask_again.is_some()))
     }
 
     /// Auth without anything stored ("Ohne gespeichertes Passwort verbinden"): the connection
@@ -1446,6 +1469,13 @@ mod tests {
             changed_by: Some("kollege@pc2".into()),
         };
         assert_eq!(serde_json::to_value(event).unwrap()["changedBy"], "kollege@pc2");
+        // However the entry is spelled, it is the vault's key.
+        let before = b.snapshot().unwrap();
+        let entry = &mut b.vault_mut().unwrap().data.known_hosts[0];
+        (entry.host, entry.fingerprint_sha256) = ("Host.example\u{200B}".into(), "SHA256:falsch\u{200B}".into());
+        b.commit(before).unwrap();
+        f.take_over();
+        let known = f.svc.known_hosts_raw().unwrap();
         // "Vertrauen" there takes only the key the vault trusts; then no more alarm.
         assert_eq!(f.svc.session_trust_key_question(&web, "SHA256:anderer").unwrap_err().code, "input.invalid");
         // The core's own question names the target and who changed the entry.
@@ -2383,7 +2413,9 @@ mod tests {
         f.svc.vault_open(&other.path(), "master").unwrap();
         f.svc.session_key_seen(&there, RdpCert, "host.example", 3389, "SHA256:BB").unwrap();
         assert_eq!(f.svc.rdp_cert_known(Some(&there), "host.example", 3389).unwrap().status("SHA256:BB"), CertStatus::Trusted);
-        assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap_err().code, "session.not_found");
+        let status = |fp: &str| f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap().status(fp);
+        assert_eq!(status("SHA256:BB"), CertStatus::Unknown);
+        assert_eq!(status("SHA256:CC"), CertStatus::NotInVault { in_vault: "SHA256:BB".into(), changed_by: None });
     }
 
     #[test]
@@ -2433,7 +2465,11 @@ mod tests {
         let dc = f.svc.session_save(input("dc", Protocol::Rdp, keep(AuthKind::None))).unwrap();
         f.svc.rdp_cert_trust("host.example", 3389, "SHA256:AA").unwrap();
         f.svc.session_delete(&dc).unwrap();
-        assert_eq!(f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap_err().code, "session.not_found");
+        let known = f.svc.rdp_cert_known(Some(&dc), "host.example", 3389).unwrap();
+        assert_eq!(known.status("SHA256:AA"), CertStatus::Unknown, "asked as at a first contact");
+        assert_eq!(known.ask_again, None, "the user deleted no certificate");
+        // Another one is still not the vault's, and the question says so.
+        assert_eq!(known.status("SHA256:BB"), CertStatus::NotInVault { in_vault: "SHA256:AA".into(), changed_by: None });
     }
 
     #[test]

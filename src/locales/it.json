@@ -20,6 +20,8 @@
       "conflict": "Il file della cassaforte è stato modificato altrove da quando è stato aperto.",
       "missing": "Il file della cassaforte non è stato trovato. L’unità è stata rimossa?",
       "backup_not_rotated": "La password principale è stata cambiata, ma il vecchio file di backup (.bak) è in uso e non è stato possibile sostituirlo. Si apre ancora con la vecchia password; eliminalo appena è libero.",
+      "copy_not_rotated": "La password principale è stata cambiata, ma almeno una copia di ripristino potrebbe aprirsi ancora con una precedente (un file con «-recovery-» nel nome, accanto alla cassaforte o nella cartella dati di RAK). Se contiene qualcosa che serve ancora, aprila con la password di allora e inseriscilo nella cassaforte. Poi elimina la copia.",
+      "backup_and_copy_not_rotated": "La password principale è stata cambiata, ma vecchi file potrebbero aprirsi ancora con una precedente. Il vecchio file di backup (.bak) è in uso e non è stato possibile sostituirlo; eliminalo appena è libero. È interessata anche almeno una copia di ripristino (un file con «-recovery-» nel nome, accanto alla cassaforte o nella cartella dati di RAK). Se contiene qualcosa che serve ancora, aprila con la password di allora e inseriscilo nella cassaforte. Poi elimina la copia.",
       "io": "Impossibile leggere o scrivere il file. Verifica che non sia di sola lettura o in uso.",
       "serialization": "Impossibile leggere il contenuto della cassaforte.",
       "locked": "La cassaforte è bloccata.",
@@ -75,6 +77,8 @@
       "local_io": "Impossibile leggere o scrivere il file su questo computer.",
       "remote_io": "Il server ha segnalato un errore.",
       "both_kept": "Il nuovo file non ha potuto sostituire quello vecchio. Entrambi sono ancora nella cartella, forse con questi nomi (quello del vecchio contiene «.old.»): {{names}}",
+      "folder_replaced": "Questa cartella sul server, o una superiore, nel frattempo è stata spostata o sostituita da un collegamento. RAK si è fermato, perché il resto sarebbe avvenuto in un’altra cartella. Aggiorna la cartella e controlla dove porta prima di riprovare.",
+      "access_changed": "I permessi di questo file sul server sono cambiati durante il caricamento e il nuovo file non può più ricevere gli stessi. Il vecchio file è rimasto. Carica di nuovo il file.",
       "unsupported": "Il server non lo supporta.",
       "not_connected": "Non connesso.",
       "drop_expired": "I file rilasciati non sono più disponibili. Rilasciali di nuovo.",
@@ -121,7 +125,9 @@
     },
     "credentials": {
       "not_found": "Questa credenziale non esiste più.",
-      "merge_mismatch": "Le sessioni non hanno più lo stesso nome utente e la stessa password. Cercare di nuovo."
+      "merge_mismatch": "Le sessioni non hanno più lo stesso nome utente e la stessa password. Cercare di nuovo.",
+      "password_control": "Non è stato inviato nulla: la password salvata contiene un’interruzione di riga o un altro carattere di controllo, quindi il dispositivo potrebbe eseguirne una parte come comando. Inserisci di nuovo la password nella sessione o nelle sue credenziali e controlla chi l’ha modificata per ultimo.",
+      "user_control": "Non è stato inviato nulla: il nome utente di questa sessione contiene un’interruzione di riga o un altro carattere di controllo, quindi il dispositivo potrebbe eseguirne una parte come comando. Inserisci di nuovo il nome utente nella sessione, riconnettiti e controlla chi l’ha modificato per ultimo."
     },
     "log": {
       "write_failed": "Impossibile scrivere la registrazione, che è stata interrotta (disco pieno o cartella non scrivibile?).",
@@ -185,7 +191,7 @@
     "in_use_by": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}). Modifiche contemporanee in due punti possono entrare in conflitto.",
     "in_use_since": "Questa cassaforte è aperta anche su {{host}} (processo {{pid}}) dal {{time}}. Modifiche contemporanee in due punti possono entrare in conflitto.",
     "last_opened": "Ultima apertura su {{host}} il {{time}}.",
-    "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia che si apre con la stessa password: {{path}}",
+    "recovery": "Le modifiche che non è stato possibile salvare prima dell'ultimo blocco sono state conservate in una copia: {{path}}. Si apre con la password principale. Se nel frattempo è stata cambiata, la copia potrebbe avere ancora quella precedente.",
     "recovery_dismiss": "Nascondi",
     "settings_reset_damaged": "Le impostazioni di RAK su questo PC (settings.json) erano danneggiate e sono state reimpostate.",
     "settings_reset_entries": "Alcune voci delle impostazioni di RAK su questo PC (settings.json) non erano leggibili e sono state rimosse.",
@@ -538,6 +544,7 @@
     "type": "Tipo",
     "algorithm": "Tipo di chiave",
     "fingerprint": "Impronta",
+    "invalid_fingerprint": "Non valida: la voce non contiene alcuna impronta",
     "added": "Aggiunto",
     "remove": "Rimuovi",
     "confirm_remove": "Rimuovere la chiave salvata di {{host}}:{{port}}? Alla prossima connessione dovrai confermare di nuovo la chiave.",

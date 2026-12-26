@@ -308,7 +308,7 @@ export interface VaultStatus {
   unlocked: boolean;
   path: string | null;
   name: string | null;
-  /** Copy holding changes a lock could not save (same password), or null. */
+  /** Copy holding changes a lock could not save (opens with the master password, or with an earlier one), or null. */
   recovery: string | null;
   /** A change waits in memory for a save (its dialog was closed); missing = false. */
   unsaved?: boolean;

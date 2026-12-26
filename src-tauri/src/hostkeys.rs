@@ -55,6 +55,39 @@ pub fn normalize_host(host: &str) -> String {
     connect_host(host).split('\u{212A}').map(lower).collect::<Vec<_>>().join("\u{212A}")
 }
 
+/// One spelling per fingerprint, as [`normalize_host`] for hosts: without what nobody sees, that of an
+/// SSH key without the padding of base64, that of a certificate in capitals. What is none after that
+/// ([`is_fingerprint`]) equals no fingerprint of a server.
+pub fn normalize_fingerprint(kind: TrustKind, fingerprint: &str) -> String {
+    let clean = crate::text::clean_name(fingerprint);
+    match kind {
+        TrustKind::SshHostKey => clean.trim_end_matches('=').to_string(),
+        TrustKind::RdpCert => Some(clean.to_ascii_uppercase()).filter(|f| is_fingerprint(kind, f)).unwrap_or(clean),
+    }
+}
+
+/// Is `s` ([normalized](normalize_fingerprint)) shaped like the fingerprint of a `kind` of key?
+/// Anything else in the vault is text that somebody wrote there: no dialog shows it.
+pub fn is_fingerprint(kind: TrustKind, s: &str) -> bool {
+    let byte = |b: &str| b.len() == 2 && b.bytes().all(|c| matches!(c, b'0'..=b'9' | b'A'..=b'F'));
+    match kind {
+        TrustKind::SshHostKey => is_ssh_fingerprint(s),
+        TrustKind::RdpCert => s.strip_prefix("SHA256:").is_some_and(|hex| hex.split(':').count() == 32 && hex.split(':').all(byte)),
+    }
+}
+
+/// Is `k` an entry for the server `host` ([`normalize_host`]) at `port`? Whoever writes the vault can
+/// spell the host of an entry in any way, so entries are found by this alone, and their fingerprints
+/// compared by [`fingerprint_of`].
+pub fn is_entry_of(k: &KnownHost, kind: TrustKind, host: &str, port: u16) -> bool {
+    k.kind == kind && k.port == port && normalize_host(&k.host) == host
+}
+
+/// The fingerprint in the entry `k`, [normalized](normalize_fingerprint).
+pub fn fingerprint_of(k: &KnownHost) -> String {
+    normalize_fingerprint(k.kind, &k.fingerprint_sha256)
+}
+
 /// What a server of `protocol` proves its identity with; `None`: nothing RAK could check.
 pub fn trust_kind(protocol: Protocol) -> Option<TrustKind> {
     match protocol {
@@ -105,15 +138,14 @@ pub fn check_confirmed(
     confirmed: Option<&str>,
 ) -> HostKeyStatus {
     let host = normalize_host(host);
-    let entries: Vec<&KnownHost> =
-        known.iter().filter(|k| k.kind == TrustKind::SshHostKey && k.port == port && k.host == host).collect();
+    let entries: Vec<&KnownHost> = known.iter().filter(|k| is_entry_of(k, TrustKind::SshHostKey, &host, port)).collect();
     let drifted = |mine: &str, by: Option<&String>| HostKeyStatus::Changed {
         old_fingerprint: mine.to_string(),
         changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
     };
-    match (entries.iter().find(|k| k.algorithm == algorithm), confirmed) {
-        (Some(k), _) if k.fingerprint_sha256 != fingerprint => {
-            HostKeyStatus::Changed { old_fingerprint: k.fingerprint_sha256.clone(), changed_by: None }
+    match (entries.iter().find(|k| crate::text::clean_name(&k.algorithm) == algorithm), confirmed) {
+        (Some(k), _) if fingerprint_of(k) != fingerprint => {
+            HostKeyStatus::Changed { old_fingerprint: fingerprint_of(k), changed_by: None }
         }
         (Some(k), Some(mine)) if mine != fingerprint => drifted(mine, k.modified_by.as_ref()),
         (Some(_), _) => HostKeyStatus::Trusted,
@@ -121,7 +153,7 @@ pub fn check_confirmed(
         (None, Some(mine)) if mine == fingerprint => HostKeyStatus::Trusted,
         (None, Some(mine)) => drifted(mine, None),
         (None, None) => match entries.first() {
-            Some(other) => HostKeyStatus::Changed { old_fingerprint: other.fingerprint_sha256.clone(), changed_by: None },
+            Some(other) => HostKeyStatus::Changed { old_fingerprint: fingerprint_of(other), changed_by: None },
             None => HostKeyStatus::Unknown { other_algorithms_known: false },
         },
     }
@@ -162,10 +194,18 @@ fn nearest<'a>(kept: &'a [String], fingerprint: &str) -> Option<&'a str> {
 pub enum CertStatus {
     Trusted,
     Unknown,
-    /// `changed_by`: as in [`HostKeyStatus::Changed`].
+    /// Not the one this PC trusted last (`old_fingerprint`). `changed_by`: as in
+    /// [`HostKeyStatus::Changed`]; `None`: the vault agrees with this PC, so the server changed.
     #[serde(rename_all = "camelCase")]
     Changed {
         old_fingerprint: String,
+        changed_by: Option<String>,
+    },
+    /// Not the one in the vault, and this PC trusted no other one there. `changed_by`: it is exactly
+    /// the one this PC trusts, and this colleague put another one into the vault.
+    #[serde(rename_all = "camelCase")]
+    NotInVault {
+        in_vault: String,
         changed_by: Option<String>,
     },
 }
@@ -174,7 +214,7 @@ pub enum CertStatus {
 /// PC's own record for the session (M5).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KnownCert {
-    /// The fingerprint the vault remembers.
+    /// The fingerprint the vault remembers ([`fingerprint_of`]).
     pub shared: Option<String>,
     /// Who added or changed that entry last.
     pub shared_by: Option<String>,
@@ -184,13 +224,17 @@ pub struct KnownCert {
     pub by_ca: Option<String>,
     /// As in [`check_again`].
     pub ask_again: Option<Vec<String>>,
+    /// The session is not in the open vault (any more), so nothing vouches for its server: one that the
+    /// vault's list would trust is `Unknown`, and another one still differs from it.
+    pub session_gone: bool,
 }
 
 impl KnownCert {
     /// Compare a presented certificate fingerprint. Unlike SSH, a change is not blocked; the
-    /// caller asks the user (spec 7). As in [`check_confirmed`]: a certificate that is not the
-    /// one this PC trusted is `Changed` with `changed_by` set also when the vault trusts it or
-    /// has no entry any more; exactly the one this PC trusted is fine without an entry. Where a CA
+    /// caller asks the user (spec 7), so the status says whose record it differs from. A certificate
+    /// that is not the one this PC trusted is `Changed`, whatever the vault says, with `changed_by`
+    /// set unless the vault's entry is that same old one; exactly the one this PC trusted is fine
+    /// without an entry, and `NotInVault` if the entry is another one. Where a CA
     /// vouched for the server before (`by_ca`), this is no first contact: another certificate that
     /// only the vault trusts is `Changed` too. `by_ca` itself makes none trusted. Where this PC asks
     /// again (`ask_again`), one that would be trusted is `Unknown`, as in [`check_again`].
@@ -199,20 +243,31 @@ impl KnownCert {
             old_fingerprint: mine.to_string(),
             changed_by: Some(by.cloned().unwrap_or_else(|| UNKNOWN_CHANGER.to_string())),
         };
-        let trusted = if self.ask_again.is_some() { CertStatus::Unknown } else { CertStatus::Trusted };
+        let asks = self.ask_again.is_some() || self.session_gone;
+        let trusted = if asks { CertStatus::Unknown } else { CertStatus::Trusted };
         let kept = self.ask_again.as_deref().and_then(|kept| nearest(kept, fingerprint));
         let confirmed = self.confirmed.as_deref().or(kept);
-        // What this PC knows besides the vault's entry.
-        let own = confirmed.or(self.by_ca.as_deref());
-        match (&self.shared, confirmed) {
-            (Some(k), _) if k != fingerprint => CertStatus::Changed { old_fingerprint: k.clone(), changed_by: None },
-            (Some(_), _) => match own.filter(|own| *own != fingerprint) {
-                Some(own) => drifted(own, self.shared_by.as_ref()),
-                None => trusted,
-            },
-            (None, Some(mine)) if mine == fingerprint => trusted,
-            (None, Some(mine)) => drifted(mine, None),
-            (None, None) => CertStatus::Unknown,
+        let Some(shared) = &self.shared else {
+            return match confirmed {
+                Some(mine) if mine == fingerprint => trusted,
+                Some(mine) => drifted(mine, None),
+                None => CertStatus::Unknown,
+            };
+        };
+        // Another one that this PC knows besides the vault's entry.
+        let other = confirmed.or(self.by_ca.as_deref()).filter(|own| *own != fingerprint);
+        let known_here = other == Some(shared.as_str()) || self.ask_again.iter().flatten().any(|kept| kept == shared);
+        match other {
+            Some(_) if known_here && shared != fingerprint => {
+                CertStatus::Changed { old_fingerprint: shared.clone(), changed_by: None }
+            }
+            Some(own) => drifted(own, self.shared_by.as_ref()),
+            None if shared == fingerprint => trusted,
+            None => {
+                let by = || self.shared_by.clone().unwrap_or_else(|| UNKNOWN_CHANGER.to_string());
+                let trusted_here = self.confirmed.as_deref() == Some(fingerprint);
+                CertStatus::NotInVault { in_vault: shared.clone(), changed_by: trusted_here.then(by) }
+            }
         }
     }
 }
@@ -220,13 +275,12 @@ impl KnownCert {
 /// The vault's entry for the certificate of host:port, with `confirmed` (this PC's own).
 pub fn known_cert(known: &[KnownHost], host: &str, port: u16, confirmed: Option<String>) -> KnownCert {
     let host = normalize_host(host);
-    let entry = known.iter().find(|k| k.kind == TrustKind::RdpCert && k.port == port && k.host == host);
+    let entry = known.iter().find(|k| is_entry_of(k, TrustKind::RdpCert, &host, port));
     KnownCert {
-        shared: entry.map(|k| k.fingerprint_sha256.clone()),
+        shared: entry.map(fingerprint_of),
         shared_by: entry.and_then(|k| k.modified_by.clone()),
         confirmed,
-        by_ca: None,
-        ask_again: None,
+        ..Default::default()
     }
 }
 
@@ -256,19 +310,46 @@ pub trait TrustDialog: Send + Sync {
 /// dialogs; the next one opens when the previous one is answered.
 pub static TRUST_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Ask `dialog` whether to trust a host key or certificate (`text` names host, port and
-/// fingerprint). `false` without a dialog while RAK is locked or once `cancelled` resolves
-/// (the tab was closed), and `false` when RAK was locked while the dialog was open. `turn`:
-/// [`TRUST_TURN`].
+/// What there is to ask about a host key or certificate, by what the vault and this PC know now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustCheck {
+    /// Nothing: it is trusted.
+    Trusted,
+    /// Nothing: it is refused.
+    Refused,
+    /// This text, which names host, port and fingerprint.
+    Ask(String),
+}
+
+/// Ask `dialog` whether to trust a host key or certificate. The question may wait for its turn and
+/// stay open for long, and the user may trust a key of the same server in another tab meanwhile, or
+/// a colleague's change arrive. So `check` says only then what there is to ask, and once more after
+/// a yes, which counts for the question that was shown and no other. `false` without a dialog while
+/// RAK is locked or once `cancelled` resolves (the tab was closed), and `false` when RAK was locked
+/// while the dialog was open. `turn`: [`TRUST_TURN`].
 pub async fn ask_trust(
     dialog: &dyn TrustDialog,
     turn: &tokio::sync::Mutex<()>,
-    text: String,
+    check: impl Fn() -> TrustCheck,
     cancelled: impl std::future::Future<Output = ()>,
 ) -> bool {
     let asked = async {
         let _turn = turn.lock().await;
-        dialog.unlocked() && dialog.confirm(text).await && dialog.unlocked()
+        let mut yes_to = None;
+        while dialog.unlocked() {
+            match check() {
+                TrustCheck::Trusted => return true,
+                TrustCheck::Refused => return false,
+                TrustCheck::Ask(text) if yes_to.as_ref() == Some(&text) => return true,
+                TrustCheck::Ask(text) => {
+                    if !dialog.confirm(text.clone()).await {
+                        return false;
+                    }
+                    yes_to = Some(text);
+                }
+            }
+        }
+        false
     };
     tokio::select! {
         biased;
@@ -394,11 +475,11 @@ pub async fn ask_trust_in_core(
     window: &str,
     prompts: &crate::prompts::Prompts,
     tab: &str,
-    text: String,
+    check: impl Fn() -> TrustCheck,
 ) -> bool {
     let (id, rx) = prompts.ask(tab);
     let dialog = CoreTrustDialog { app, window };
-    let trusted = ask_trust(&dialog, &TRUST_TURN, text, async {
+    let trusted = ask_trust(&dialog, &TRUST_TURN, check, async {
         let _ = rx.await;
     })
     .await;
@@ -440,7 +521,7 @@ mod tests {
     fn cert_changed_reports_old_fingerprint() {
         assert_eq!(
             check_cert(&[rdp("dc", 3389, "SHA256:AA")], "dc", 3389, "SHA256:BB"),
-            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: None }
+            CertStatus::NotInVault { in_vault: "SHA256:AA".into(), changed_by: None }
         );
         assert_eq!(check_cert(&[rdp("dc", 3390, "SHA256:AA")], "dc", 3389, "SHA256:BB"), CertStatus::Unknown);
     }
@@ -466,6 +547,83 @@ mod tests {
         ] {
             assert!(!is_ssh_fingerprint(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_fingerprint_has_one_spelling_and_the_form_of_its_kind() {
+        use TrustKind::{RdpCert, SshHostKey};
+        let ssh = fingerprint(&russh::keys::PublicKey::from_openssh(TEST_PUB).unwrap());
+        let cert = crate::rdp::cert::fingerprint(b"certificate");
+        for (kind, fp) in [(SshHostKey, &ssh), (RdpCert, &cert)] {
+            assert!(is_fingerprint(kind, fp), "{fp}");
+            assert_eq!(normalize_fingerprint(kind, fp), *fp, "what a server shows stays");
+            for spelled in [format!("{fp}\u{200B}"), format!("\u{3000}{fp} "), fp.replace(':', "\u{AD}:\u{202E}")] {
+                assert_eq!(normalize_fingerprint(kind, &spelled), *fp, "{spelled:?}");
+            }
+            for text in [format!("{fp}!"), fp.replacen('A', "\u{410}", 1), format!("{fp}\u{2800}"), format!("{fp} {fp}")] {
+                assert!(!is_fingerprint(kind, &normalize_fingerprint(kind, &text)), "{text:?}");
+            }
+        }
+        assert_eq!(normalize_fingerprint(SshHostKey, &format!("{ssh}=")), ssh, "base64 padding");
+        assert_ne!(normalize_fingerprint(SshHostKey, &ssh.to_lowercase()), ssh, "base64 knows capitals");
+        assert_eq!(normalize_fingerprint(RdpCert, &cert.to_lowercase()), cert);
+        assert!(!is_fingerprint(RdpCert, &ssh) && !is_fingerprint(SshHostKey, &cert));
+        for bad in ["", "SHA256:", "SHA256:AA:BB", &cert[..99], &format!("{cert}:00"), &cert.replacen(':', "", 2)] {
+            assert!(!is_fingerprint(RdpCert, bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_counts_in_whatever_spelling() {
+        for host in ["web01.corp\u{200B}", "WEB01.corp", " web01.corp", "[web01.corp]"] {
+            for (algorithm, padding) in [("ssh-ed25519", "\u{FEFF}"), ("ssh-ed25519\u{200B}", "=")] {
+                let ssh = [known(host, 22, algorithm, &format!("SHA256:a{padding}"))];
+                let check = |fp: &str, mine| check_confirmed(&ssh, "web01.corp", 22, "ssh-ed25519", fp, mine);
+                assert_eq!(check("SHA256:a", None), HostKeyStatus::Trusted, "{host:?}");
+                let changed = HostKeyStatus::Changed { old_fingerprint: "SHA256:a".into(), changed_by: None };
+                for mine in [None, Some("SHA256:b")] {
+                    assert_eq!(check("SHA256:b", mine), changed, "{host:?}: no first contact");
+                }
+            }
+            let fp = crate::rdp::cert::fingerprint(b"certificate");
+            let cert = [rdp(host, 3389, &format!("{}\u{200B}", fp.to_lowercase()))];
+            assert_eq!(check_cert(&cert, "web01.corp", 3389, &fp), CertStatus::Trusted, "{host:?}");
+            let not_in_vault = CertStatus::NotInVault { in_vault: fp, changed_by: None };
+            assert_eq!(check_cert(&cert, "web01.corp", 3389, "SHA256:BB"), not_in_vault, "{host:?}");
+        }
+    }
+
+    #[test]
+    fn a_cert_status_says_whose_record_differs() {
+        let status = |vault: &str, mine: Option<&str>, by_ca: Option<&str>, kept: Option<&[&str]>, shown: &str| {
+            KnownCert {
+                shared: Some(vault.into()),
+                shared_by: Some("kollege@pc2".into()),
+                confirmed: mine.map(String::from),
+                by_ca: by_ca.map(String::from),
+                ask_again: kept.map(|kept| kept.iter().map(|k| k.to_string()).collect()),
+                session_gone: false,
+            }
+            .status(shown)
+        };
+        let changed =
+            |old: &str, by: Option<&str>| CertStatus::Changed { old_fingerprint: old.into(), changed_by: by.map(String::from) };
+        let not_in_vault = |by: Option<&str>| CertStatus::NotInVault { in_vault: "V".into(), changed_by: by.map(String::from) };
+        let colleague = Some("kollege@pc2");
+        // The server changed; a colleague changed the vault as well; only the vault.
+        assert_eq!(status("V", Some("V"), None, None, "new"), changed("V", None));
+        assert_eq!(status("V", Some("mine"), None, None, "new"), changed("mine", colleague));
+        assert_eq!(status("V", Some("mine"), None, None, "mine"), not_in_vault(colleague));
+        // This PC trusts none: a quick connect, or one a CA vouched for, which is not trusted by that.
+        assert_eq!(status("V", None, None, None, "new"), not_in_vault(None));
+        assert_eq!(status("V", None, Some("CA"), None, "new"), changed("CA", colleague));
+        assert_eq!(status("V", None, Some("CA"), None, "CA"), not_in_vault(None));
+        // It knows several, or the user deleted the known one.
+        assert_eq!(status("V", None, None, Some(&["a", "V"]), "new"), changed("V", None));
+        assert_eq!(status("V", None, None, Some(&["a", "b"]), "new"), changed("a", colleague));
+        assert_eq!(status("V", None, None, Some(&["a", "b"]), "a"), not_in_vault(None));
+        assert_eq!(status("V", None, None, Some(&[]), "new"), not_in_vault(None));
+        assert_eq!(status("V", None, None, Some(&[]), "V"), CertStatus::Unknown);
     }
 
     #[test]
@@ -566,7 +724,7 @@ mod tests {
         assert_eq!(cert(None).status("SHA256:AA"), CertStatus::Unknown);
         assert_eq!(cert(Some("SHA256:AA")).status("SHA256:AA"), CertStatus::Unknown, "a CA vouched for it once");
         for by_ca in [None, Some("SHA256:CA")] {
-            assert!(matches!(cert(by_ca).status("SHA256:BB"), CertStatus::Changed { .. }));
+            assert!(!matches!(cert(by_ca).status("SHA256:BB"), CertStatus::Trusted | CertStatus::Unknown));
         }
         assert!(matches!(cert(Some("SHA256:CA")).status("SHA256:AA"), CertStatus::Changed { .. }));
     }
@@ -586,7 +744,9 @@ mod tests {
             match known.status(fp) {
                 CertStatus::Trusted => panic!("{fp} is trusted"),
                 CertStatus::Unknown => (None, None),
-                CertStatus::Changed { old_fingerprint, changed_by } => (Some(old_fingerprint), changed_by),
+                CertStatus::Changed { old_fingerprint: old, changed_by } | CertStatus::NotInVault { in_vault: old, changed_by } => {
+                    (Some(old), changed_by)
+                }
             }
         };
         for (fp, status) in [("SHA256:a", &asked), ("SHA256:b", &asked), ("SHA256:evil", &changed("SHA256:a", Some("kollege@pc2")))] {
@@ -619,7 +779,11 @@ mod tests {
             mine.status("SHA256:BB"),
             CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) }
         );
-        assert_eq!(mine.status("SHA256:CC"), CertStatus::Changed { old_fingerprint: "SHA256:BB".into(), changed_by: None });
+        assert_eq!(
+            mine.status("SHA256:CC"),
+            CertStatus::Changed { old_fingerprint: "SHA256:AA".into(), changed_by: Some("kollege@pc2".into()) },
+            "neither: this PC's own record, and who changed the vault's"
+        );
         assert_eq!(known_cert(&[e.clone()], "dc", 3389, Some("SHA256:BB".into())).status("SHA256:BB"), CertStatus::Trusted);
         assert_eq!(known_cert(&[e], "dc", 3389, None).status("SHA256:BB"), CertStatus::Trusted, "first contact");
     }
@@ -740,15 +904,20 @@ mod tests {
         std::future::pending()
     }
 
+    /// The question `text`, whatever happens meanwhile.
+    fn asking(text: &str) -> impl Fn() -> TrustCheck + '_ {
+        move || TrustCheck::Ask(text.to_string())
+    }
+
     #[tokio::test]
     async fn first_contact_is_trusted_only_by_the_native_answer() {
         let turn = tokio::sync::Mutex::new(());
         let yes = FakeDialog::new(true);
         let text = first_key_question("web01.example", 22, "ssh-ed25519", "SHA256:abc", false, false);
-        assert!(ask_trust(&yes, &turn, text.clone(), never()).await);
+        assert!(ask_trust(&yes, &turn, asking(&text), never()).await);
         assert_eq!(yes.texts(), std::slice::from_ref(&text), "asked exactly once, with the shown text");
         let no = FakeDialog::new(false);
-        assert!(!ask_trust(&no, &turn, text, never()).await, "Abbrechen trusts nothing");
+        assert!(!ask_trust(&no, &turn, asking(&text), never()).await, "Abbrechen trusts nothing");
     }
 
     #[tokio::test]
@@ -756,12 +925,12 @@ mod tests {
         let turn = tokio::sync::Mutex::new(());
         let locked = FakeDialog::new(true);
         locked.unlocked.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(!ask_trust(&locked, &turn, "q".into(), never()).await);
+        assert!(!ask_trust(&locked, &turn, asking("q"), never()).await);
         assert!(locked.texts().is_empty(), "no dialog over the lock screen");
         // Locked while the dialog was open: "Vertrauen" counts for nothing.
         let mut late = FakeDialog::new(true);
         late.lock_on_answer = true;
-        assert!(!ask_trust(&late, &turn, "q".into(), never()).await);
+        assert!(!ask_trust(&late, &turn, asking("q"), never()).await);
         assert_eq!(late.texts().len(), 1);
     }
 
@@ -773,7 +942,7 @@ mod tests {
         let held = turn.lock().await;
         let prompts = crate::prompts::Prompts::default();
         let (_, rx) = prompts.ask("t1");
-        let asked = ask_trust(&yes, &turn, "q".into(), async {
+        let asked = ask_trust(&yes, &turn, asking("q"), async {
             let _ = rx.await;
         });
         let close = async {
@@ -787,10 +956,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_that_waited_is_checked_again() {
+        // While it waits for its turn, the user trusts the key, or another one, in another tab.
+        for (by_then, trusted, asked) in [
+            (TrustCheck::Trusted, true, vec![]),
+            (TrustCheck::Refused, false, vec![]),
+            (TrustCheck::Ask("changed".into()), true, vec!["changed"]),
+        ] {
+            let turn = tokio::sync::Mutex::new(());
+            let dialog = FakeDialog::new(true);
+            let now = std::sync::Mutex::new(TrustCheck::Ask("first contact".into()));
+            let held = turn.lock().await;
+            let answer = async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                *now.lock().unwrap() = by_then;
+                drop(held);
+            };
+            let check = || now.lock().unwrap().clone();
+            assert_eq!(tokio::join!(ask_trust(&dialog, &turn, check, never()), answer).0, trusted);
+            assert_eq!(dialog.texts(), asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yes_counts_only_for_the_question_that_was_shown() {
+        // What there is to ask at first, and each time the user has answered.
+        let ask = |text: &str| TrustCheck::Ask(text.into());
+        for (checks, trusted) in [
+            (vec![ask("a"), TrustCheck::Trusted], true),
+            (vec![ask("a"), TrustCheck::Refused], false),
+            (vec![ask("a"), ask("changed"), ask("changed")], true),
+            (vec![ask("a"), ask("changed"), ask("a"), ask("a")], true),
+            (vec![ask("a"), ask("changed"), TrustCheck::Refused], false),
+        ] {
+            let left = std::sync::Mutex::new(checks.iter());
+            let check = || left.lock().unwrap().next().unwrap().clone();
+            let dialog = FakeDialog::new(true);
+            assert_eq!(ask_trust(&dialog, &tokio::sync::Mutex::new(()), check, never()).await, trusted, "{checks:?}");
+            assert_eq!(left.lock().unwrap().next(), None, "{checks:?}");
+            let mut asked: Vec<_> = dialog.texts().into_iter().map(TrustCheck::Ask).collect();
+            asked.push(checks.last().unwrap().clone());
+            assert_eq!(asked, checks);
+        }
+    }
+
+    #[tokio::test]
     async fn one_trust_question_at_a_time() {
         let turn = tokio::sync::Mutex::new(());
         let dialog = FakeDialog::new(true);
-        let (a, b) = tokio::join!(ask_trust(&dialog, &turn, "a".into(), never()), ask_trust(&dialog, &turn, "b".into(), never()));
+        let (a, b) = tokio::join!(ask_trust(&dialog, &turn, asking("a"), never()), ask_trust(&dialog, &turn, asking("b"), never()));
         assert!(a && b);
         assert_eq!(dialog.texts().len(), 2);
         assert_eq!(dialog.most_open.load(std::sync::atomic::Ordering::SeqCst), 1, "dialogs do not stack");

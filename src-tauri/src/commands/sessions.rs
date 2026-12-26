@@ -33,10 +33,12 @@ const KEY_FILE_MAX: u64 = 1 << 20;
 /// The text of a private key file, without a byte order mark. UTF-8, or what that mark says:
 /// Windows PowerShell writes UTF-16 with `>`.
 fn read_key_file(path: &Path) -> Res<String> {
+    use rm_vault::plain_file::{open, Link};
     use std::io::Read;
-    let io = |_| CommandError::new("files.local_io");
+    let io = || CommandError::new("files.local_io");
     let mut bytes = Zeroizing::new(Vec::new());
-    std::fs::File::open(path).map_err(io)?.take(KEY_FILE_MAX + 1).read_to_end(&mut bytes).map_err(io)?;
+    let file = open(path, Link::Follow).ok().flatten().ok_or_else(io)?;
+    file.take(KEY_FILE_MAX + 1).read_to_end(&mut bytes).map_err(|_| io())?;
     if bytes.len() as u64 > KEY_FILE_MAX {
         return Err(CommandError::invalid());
     }
@@ -124,7 +126,10 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, spec: T
         .title(title)
         .inner_size(1100.0, 750.0)
         .min_inner_size(500.0, 350.0)
-        .theme(crate::settings::window_theme(state.svc().settings_get().appearance));
+        .theme(crate::settings::window_theme(state.svc().settings_get().appearance))
+        // Like in the main window.
+        .on_download(|_, _| false)
+        .on_navigation(crate::platform::own_page);
     if let Some(dir) = state.webview_dir.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         builder = builder.data_directory(dir);
     }
@@ -177,5 +182,15 @@ mod tests {
         assert_eq!(read_key_file(&file).unwrap().len() as u64, KEY_FILE_MAX);
         std::fs::write(&file, vec![b'a'; KEY_FILE_MAX as usize + 1]).unwrap();
         assert_eq!(code(read_key_file(&file)), "input.invalid");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_a_key_file_is_refused_at_once() {
+        use crate::service::test_support::{at_once, pipe};
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("id_ed25519");
+        pipe(&file);
+        assert_eq!(at_once(move || read_key_file(&file)).unwrap_err().code, "files.local_io");
     }
 }

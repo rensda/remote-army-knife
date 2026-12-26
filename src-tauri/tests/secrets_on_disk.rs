@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime};
 
 use remote_manager_lib::dto::{AuthInput, AuthKind, CredentialInput, CredentialSaveResult, SessionInput, SessionOptionsDto};
 use remote_manager_lib::service::VaultService;
-use remote_manager_lib::ssh::client::{connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshUi};
+use remote_manager_lib::ssh::client::{
+    connect, CredentialReply, CredentialRequest, DisconnectReason, HostKeyQuestion, SshError, SshUi,
+};
 use remote_manager_lib::terminal_log::{LocalTime, LogLine, LogTarget, TerminalLogs};
 use rm_vault::{KdfParams, Protocol};
 use support::*;
@@ -30,8 +32,8 @@ struct Ui {
 
 #[async_trait::async_trait]
 impl SshUi for Ui {
-    async fn host_key(&self, _q: HostKeyQuestion) -> bool {
-        true
+    async fn host_key(&self, _q: HostKeyQuestion) -> Result<(), SshError> {
+        Ok(())
     }
     async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
         None
@@ -40,7 +42,9 @@ impl SshUi for Ui {
         self.output.lock().unwrap().extend_from_slice(&utf8);
     }
     fn closed(&self, _reason: DisconnectReason) {}
-    fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, _fingerprint: &str) {}
+    fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, _fingerprint: &str) -> Result<(), SshError> {
+        Ok(())
+    }
     fn password_to_save(&self, _password: zeroize::Zeroizing<String>) {}
 }
 

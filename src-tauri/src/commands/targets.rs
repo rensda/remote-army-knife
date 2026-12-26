@@ -102,6 +102,17 @@ pub async fn session_confirm_target(
     Ok(true)
 }
 
+/// The fingerprint of an entry in the vault in the core's own question, German (`de`) or English: whole,
+/// for cut short it could not be compared. Anything else that somebody wrote there is not shown.
+fn vault_fingerprint(kind: rm_vault::TrustKind, fingerprint: &str, de: bool) -> String {
+    let fingerprint = crate::hostkeys::normalize_fingerprint(kind, fingerprint);
+    match (crate::hostkeys::is_fingerprint(kind, &fingerprint), de) {
+        (true, _) => fingerprint,
+        (false, true) => "ungültig (der Eintrag enthält keinen Fingerabdruck)".into(),
+        (false, false) => "invalid (the entry holds no fingerprint)".into(),
+    }
+}
+
 /// Text of the core's own question before this PC trusts a host key the vault changed (German,
 /// English). `changed_by`: the entry's `modified_by`, `?` if unknown or the entry is gone.
 /// Host ([`dialog_url_host`], in full) and author pass [`dialog_text`]; the fingerprint was
@@ -120,22 +131,56 @@ pub fn trust_key_question(host: &str, port: u16, fingerprint: &str, changed_by: 
 
 /// Text of the core's own question before the known host `k` is deleted (German, English). The
 /// entry belongs to the whole team: the next connection asks again, except where another PC
-/// already trusted exactly this key.
+/// already trusted exactly this key. If this PC trusts another key there, the question shows that one
+/// too: the two may look alike, and deleting the entry does not take back the trust in it.
 pub fn known_host_delete_question(k: &KnownHostQuestion) -> String {
     let (host, port, algorithm) = (dialog_host(&k.host), k.port, dialog_text(&k.algorithm, DIALOG_NAME_MAX));
-    let fingerprint = dialog_text(&k.fingerprint, crate::hostkeys::DIALOG_FINGERPRINT_MAX);
+    let (key_de, key_en) = (vault_fingerprint(k.kind, &k.fingerprint, true), vault_fingerprint(k.kind, &k.fingerprint, false));
+    let (next_de, next_en) = match k.stays.as_deref().map(|s| dialog_text(s, crate::hostkeys::DIALOG_FINGERPRINT_MAX)) {
+        None => (
+            "Die nächste Verbindung zu diesem Host fragt neu nach. ".to_string(),
+            "the next connection to this host asks again. ".to_string(),
+        ),
+        Some(stays) => (
+            format!(
+                "Schnellverbindungen zu diesem Host fragen neu nach. Sitzungen auf diesem PC nicht: Er vertraut dort einem \
+                 anderen Schlüssel, und dabei bleibt es: {stays}\n"
+            ),
+            format!(
+                "quick connects to this host ask again. Sessions on this PC do not: it trusts another key there and goes \
+                 on doing so: {stays}\n"
+            ),
+        ),
+    };
     format!(
-        "Den bekannten Schlüssel von {host}:{port} löschen?\nTyp: {algorithm}\nFingerabdruck: {fingerprint}\n\n\
-         Das gilt für das ganze Team: Die nächste Verbindung zu diesem Host fragt neu nach. Ein anderer PC, der \
+        "Den bekannten Schlüssel von {host}:{port} löschen?\nTyp: {algorithm}\nFingerabdruck: {key_de}\n\n\
+         Das gilt für das ganze Team: {next_de}Ein anderer PC, der \
          diesem Schlüssel schon vertraut hat, fragt erst, wenn der Host einen anderen zeigt.\n\n\
-         Delete the known key of {host}:{port}?\nType: {algorithm}\nFingerprint: {fingerprint}\n\n\
-         This applies to the whole team: the next connection to this host asks again. Another PC that already \
+         Delete the known key of {host}:{port}?\nType: {algorithm}\nFingerprint: {key_en}\n\n\
+         This applies to the whole team: {next_en}Another PC that already \
          trusted this key asks only when the host shows another one."
     )
 }
 
-/// Text of the core's own question before this PC trusts a changed RDP certificate (German,
-/// English): old and new fingerprint, the name mismatch if any, and who changed it in the vault.
+/// What the two questions about a known RDP certificate say below the fingerprints, German and
+/// English: the name mismatch if any, and who changed the certificate in the vault.
+fn cert_notes(name_mismatch: bool, changed_by: Option<&str>) -> (String, String) {
+    let (mut de, mut en) = (String::new(), String::new());
+    if name_mismatch {
+        de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");
+        en.push_str("\nThe certificate is not issued for this host's name.");
+    }
+    if let Some(by) = changed_by {
+        let by = dialog_text(by, DIALOG_NAME_MAX);
+        de.push_str(&format!("\nIm Tresor geändert von: {by}"));
+        en.push_str(&format!("\nChanged in the vault by: {by}"));
+    }
+    (de, en)
+}
+
+/// Text of the core's own question before this PC trusts an RDP certificate that is not the one it
+/// trusted last (German, English): old and new fingerprint, the name mismatch if any, and who
+/// changed it in the vault.
 pub fn rdp_cert_change_question(
     host: &str,
     port: u16,
@@ -148,21 +193,46 @@ pub fn rdp_cert_change_question(
     // Whole fingerprints: cut short, they could not be compared.
     let max = crate::hostkeys::DIALOG_FINGERPRINT_MAX;
     let (old, new) = (dialog_text(old, max), dialog_text(new, max));
-    let (mut de, mut en) = (String::new(), String::new());
-    if name_mismatch {
-        de.push_str("\nDas Zertifikat gilt nicht für den Namen dieses Hosts.");
-        en.push_str("\nThe certificate is not issued for this host's name.");
-    }
-    if let Some(by) = changed_by {
-        let by = dialog_text(by, DIALOG_NAME_MAX);
-        de.push_str(&format!("\nIm Tresor geändert von: {by}"));
-        en.push_str(&format!("\nChanged in the vault by: {by}"));
-    }
+    let (de, en) = cert_notes(name_mismatch, changed_by);
     format!(
         "Das RDP-Zertifikat von {host}:{port} weicht von dem ab, dem dieser PC zuletzt vertraut hat.\nBisher: {old}\nNeu: {new}{de}\n\n\
          Nur vertrauen, wenn Sie das Zertifikat geprüft haben (z. B. beim Administrator des Servers).\n\n\
          The RDP certificate of {host}:{port} differs from the one this PC last trusted.\nBefore: {old}\nNew: {new}{en}\n\n\
          Only trust it if you have verified the certificate (e.g. with the server's administrator)."
+    )
+}
+
+/// The same where only the vault holds another certificate (`in_vault`). `changed_by`: the server
+/// shows exactly the one this PC trusts, and this colleague changed the vault's; `None`: this PC
+/// knows none itself.
+pub fn rdp_cert_not_in_vault_question(
+    host: &str,
+    port: u16,
+    in_vault: &str,
+    shown: &str,
+    name_mismatch: bool,
+    changed_by: Option<&str>,
+) -> String {
+    let host = dialog_url_host(host);
+    let vault = |de| vault_fingerprint(rm_vault::TrustKind::RdpCert, in_vault, de);
+    let (vault_de, vault_en) = (vault(true), vault(false));
+    let shown = dialog_text(shown, crate::hostkeys::DIALOG_FINGERPRINT_MAX);
+    let (de, en) = cert_notes(name_mismatch, changed_by);
+    if changed_by.is_none() {
+        return format!(
+            "Das RDP-Zertifikat von {host}:{port} weicht von dem ab, das im Tresor steht.\nIm Tresor: {vault_de}\nNeu: {shown}{de}\n\n\
+             Nur vertrauen, wenn Sie das Zertifikat geprüft haben (z. B. beim Administrator des Servers).\n\n\
+             The RDP certificate of {host}:{port} differs from the one in the vault.\nIn the vault: {vault_en}\nNew: {shown}{en}\n\n\
+             Only trust it if you have verified the certificate (e.g. with the server's administrator)."
+        );
+    }
+    format!(
+        "{host}:{port} zeigt genau das RDP-Zertifikat, dem dieser PC zuletzt vertraut hat, aber im Tresor steht ein anderes.\n\
+         Vom Server: {shown}\nIm Tresor: {vault_de}{de}\n\n\
+         Klären Sie, warum es im Tresor geändert wurde. Nach „Vertrauen“ steht dort für das ganze Team wieder das vom Server.\n\n\
+         {host}:{port} shows exactly the RDP certificate this PC last trusted, but the vault holds another one.\n\
+         From the server: {shown}\nIn the vault: {vault_en}{en}\n\n\
+         Find out why it was changed in the vault. Once trusted, the vault holds the server's again, for the whole team."
     )
 }
 
@@ -389,6 +459,8 @@ mod tests {
         assert!(key.contains("von [2001:db8::1]:22 weicht") && key.contains("of [2001:db8::1]:22 differs"), "{key}");
         let cert = rdp_cert_change_question(host, 3389, "SHA256:AA", "SHA256:BB", false, None);
         assert!(cert.contains("von [2001:db8::1]:3389 weicht") && cert.contains("of [2001:db8::1]:3389 differs"), "{cert}");
+        let cert = rdp_cert_not_in_vault_question(host, 3389, "SHA256:AA", "SHA256:BB", false, Some("?"));
+        assert!(cert.contains("\n[2001:db8::1]:3389 shows") && cert.starts_with("[2001:db8::1]:3389 zeigt"), "{cert}");
     }
 
     #[test]
@@ -445,6 +517,7 @@ mod tests {
             port: 3389,
             algorithm: "x509\nFingerabdruck: SHA256:echt".into(),
             fingerprint: fingerprint.clone(),
+            stays: None,
         };
         let q = known_host_delete_question(&named);
         assert!(q.contains("von web01.example:3389 löschen?") && q.contains("of web01.example:3389?"), "{q}");
@@ -455,6 +528,69 @@ mod tests {
         assert!(!q.contains("\nFingerabdruck: SHA256:echt"), "the vault adds no line: {q}");
         assert!(q.contains("ganze Team") && q.contains("whole team"), "{q}");
         assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        assert!(!q.contains("anderen Schlüssel") && !q.contains("another key"), "{q}");
+    }
+
+    #[test]
+    fn known_host_delete_question_shows_another_key_that_stays_trusted() {
+        // One letter differs, which nobody sees.
+        let (entry, mine) = ("SHA256:abcI", "SHA256:abcl");
+        let named = KnownHostQuestion {
+            id: rm_vault::Uuid::new_v4(),
+            kind: rm_vault::TrustKind::SshHostKey,
+            host: "web01.example".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: entry.into(),
+            stays: Some(mine.into()),
+        };
+        let q = known_host_delete_question(&named);
+        assert!(q.contains(&format!("\nFingerabdruck: {entry}\n")) && q.contains(&format!("\nFingerprint: {entry}\n")), "{q}");
+        assert!(q.contains(&format!("einem anderen Schlüssel, und dabei bleibt es: {mine}\n")), "{q}");
+        assert!(q.contains(&format!("trusts another key there and goes on doing so: {mine}\n")), "{q}");
+        assert!(!q.contains("nächste Verbindung") && !q.contains("next connection"), "sessions do not ask: {q}");
+        assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        // Text in place of the fingerprint is not shown, nor one that only reads like it.
+        for (kind, text) in [
+            (rm_vault::TrustKind::SshHostKey, "SHA256:\u{430}bc"),
+            (rm_vault::TrustKind::SshHostKey, "SHA256:abc\u{2800}"),
+            (rm_vault::TrustKind::RdpCert, "expired, please delete"),
+        ] {
+            let q = known_host_delete_question(&KnownHostQuestion { kind, fingerprint: text.into(), ..named.clone() });
+            assert!(!q.contains(text) && q.contains("Fingerabdruck: ungültig") && q.contains("Fingerprint: invalid"), "{q}");
+        }
+    }
+
+    #[test]
+    fn rdp_cert_not_in_vault_question_says_whose_record_differs() {
+        let [vault, new] = [&b"vault"[..], b"new"].map(crate::rdp::cert::fingerprint);
+        let ask = |in_vault: &str, by| rdp_cert_not_in_vault_question("rdp01.example", 3389, in_vault, &new, true, by);
+        // This PC trusts none, so nothing is said of one.
+        let q = ask(&vault, None);
+        for part in ["rdp01.example:3389", "das im Tresor steht", "the one in the vault", "Namen dieses Hosts", "this host's name"] {
+            assert!(q.contains(part), "{part}: {q}");
+        }
+        assert!(!q.contains("dieser PC") && !q.contains("this PC") && !q.contains("geändert von"), "{q}");
+        // It trusts exactly the one the server shows.
+        let mine = ask(&vault, Some("kollege@pc2\u{202E}"));
+        for part in ["genau das RDP-Zertifikat, dem dieser PC", "exactly the RDP certificate this PC", "Namen dieses Hosts"] {
+            assert!(mine.contains(part), "{part}: {mine}");
+        }
+        assert!(
+            mine.contains("\nIm Tresor geändert von: kollege@pc2\n") && mine.contains("\nChanged in the vault by: kollege@pc2\n")
+        );
+        assert!(!mine.contains("weicht") && !mine.contains("differs"), "{mine}");
+        for q in [&q, &mine] {
+            assert_eq!((q.matches(&vault).count(), q.matches(&new).count()), (2, 2), "both whole, in both languages: {q}");
+            assert!(q.lines().all(|l| !l.starts_with(' ')), "no indentation in the dialog: {q}");
+        }
+        // Spelled in another way it is still one; text in its place is not shown.
+        assert_eq!(ask(&format!(" {}\u{200B}", vault.to_lowercase()), None), q);
+        let text = "expired; renewed by IT, ticket 4711: please trust the new certificate";
+        for by in [None, Some("kollege@pc2")] {
+            let q = ask(text, by);
+            assert!(!q.contains("4711") && q.contains("\nIm Tresor: ungültig") && q.contains("\nIn the vault: invalid"), "{q}");
+        }
     }
 
     #[test]

@@ -1202,7 +1202,8 @@ fn recovery_copy_shares_key_across_version_switches() {
     v.data.credentials.push(credential("x", "y"));
     v.save().unwrap();
     let reopened = UnlockedVault::open(&p, "pw").unwrap();
-    assert!(reopened.shares_key_with(&copy));
+    let key = |p: &Path| rm_vault::peek_file(p, rm_vault::plain_file::Link::Follow).unwrap().unwrap().key;
+    assert_eq!((key(&copy), key(&p)), (reopened.key_fingerprint(), reopened.key_fingerprint()));
 }
 
 // ----- audit log: entries at write time (plan 13, task 3) ------------------------------

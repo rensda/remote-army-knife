@@ -278,11 +278,10 @@ impl VaultService {
         self.unlocked.store(false, Ordering::SeqCst);
         if let Some(v) = self.vault.take() {
             if std::mem::take(&mut self.unsaved) {
-                let stem = v.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 // The data folder first; if that fails, next to the vault itself.
                 let dirs = [self.recovery_dir(), v.path().parent().map(Path::to_path_buf).unwrap_or_default()];
                 let saved = dirs.iter().find_map(|dir| {
-                    let dest = Self::recovery_name(dir, &format!("{stem}-recovery"));
+                    let dest = Self::recovery_name(dir, &copy_name(v.path()));
                     (std::fs::create_dir_all(dir).is_ok() && v.save_as_copy(&dest).is_ok()).then_some(dest)
                 });
                 if let Some(dest) = saved {
@@ -290,7 +289,10 @@ impl VaultService {
                     let _ = self.settings.save(&self.data_dir);
                 }
             }
-            lockfile::remove(v.file(), lock_host());
+            let file = v.file().to_path_buf();
+            // Before the share is asked again: a slow one must not keep the vault in memory.
+            drop(v);
+            lockfile::remove(&file, lock_host());
         }
     }
 
@@ -301,45 +303,34 @@ impl VaultService {
 
     /// [`Self::vault_change_password`] with the service behind `svc`: checking the old
     /// password, calibrating and deriving the new key, and re-encrypting the recovery copies
-    /// run without its lock (see [`unlock_outside`]).
+    /// run without its lock (see [`unlock_outside`]). `vault.backup_not_rotated`,
+    /// `vault.copy_not_rotated` and `vault.backup_and_copy_not_rotated`: the vault has the new
+    /// password, but the `.bak`, a recovery copy or both may still open with the old one.
     pub fn change_password_outside<G: DerefMut<Target = VaultService>>(svc: impl Fn() -> G, old: &str, new: &str) -> Res<()> {
         let rekey = unlock_outside(
             svc,
             |s| s.change_password_begin(),
-            |(plan, kdf, _)| -> Result<(NewKey, KdfParams), VaultError> {
+            |(plan, kdf)| -> Result<(NewKey, KdfParams), VaultError> {
                 // The old password is checked against the file; one below the mark is not even tried.
                 UnlockedVault::open_above(&plan.path, old, Some(plan.floor), None)?;
                 let kdf = kdf.unwrap_or_else(|| KdfParams::calibrate(Duration::from_millis(1000)));
                 Ok((NewKey::derive(new, kdf)?, kdf))
             },
-            |s, (plan, _, copies), derived| s.change_password_finish(plan, copies, derived),
+            |s, (plan, _), derived| s.change_password_finish(plan, derived),
         )?;
-        for c in rekey.copies {
-            if UnlockedVault::rekey_file(&c, old, new, rekey.kdf).is_err() {
-                // Better lose the copy than keep the old password working.
-                let _ = std::fs::remove_file(&c);
-            }
+        match (rekey.copies(old, new), rekey.changed) {
+            (true, changed) => changed.map_err(Into::into),
+            (false, Ok(())) => Err(CommandError::new("vault.copy_not_rotated")),
+            (false, Err(_)) => Err(CommandError::new("vault.backup_and_copy_not_rotated")),
         }
-        Ok(())
     }
 
-    fn change_password_begin(&mut self) -> Res<(KeyPlan, Option<KdfParams>, Vec<PathBuf>)> {
+    fn change_password_begin(&mut self) -> Res<(KeyPlan, Option<KdfParams>)> {
         self.format4_first()?;
-        let plan = self.key_plan()?;
-        // Recovery copies of this vault use its current key: after the change the old
-        // password must open none of them either.
-        let copies: Vec<PathBuf> = std::fs::read_dir(self.recovery_dir())
-            .map(|d| d.flatten().map(|e| e.path()).filter(|p| self.vault().is_ok_and(|v| v.shares_key_with(p))).collect())
-            .unwrap_or_default();
-        Ok((plan, self.kdf_override, copies))
+        Ok((self.key_plan()?, self.kdf_override))
     }
 
-    fn change_password_finish(
-        &mut self,
-        plan: KeyPlan,
-        copies: Vec<PathBuf>,
-        derived: Result<(NewKey, KdfParams), VaultError>,
-    ) -> Unlocked<Rekey> {
+    fn change_password_finish(&mut self, plan: KeyPlan, derived: Result<(NewKey, KdfParams), VaultError>) -> Unlocked<Rekey> {
         if let Some(e) = self.key_plan_gone(&plan) {
             return Unlocked::Done(Err(e));
         }
@@ -351,20 +342,27 @@ impl VaultService {
             Ok(k) => k,
             Err(e) => return Unlocked::Done(Err(self.vault_error(e))),
         };
+        let own = self.recovery_dir();
         let Some(v) = self.vault.as_mut() else { return Unlocked::Done(Err(CommandError::locked())) };
+        // Where [`Self::vault_lock`] keeps a copy if it cannot write to the data folder.
+        let beside = [Some(v.path()), Some(v.file()), self.settings.pending_recovery.as_deref()];
+        let beside = beside.into_iter().flatten().filter_map(Path::parent).filter(|dir| *dir != own);
+        let beside = beside.map(Path::to_path_buf).collect();
+        let names = [v.path(), v.file()].map(copy_name).to_vec();
         let version_before = v.file_version();
         let changed = v.change_password_to(key);
+        let new_key = v.key_fingerprint();
         // Rewriting the file makes it format 4 (also with `vault.backup_not_rotated`).
         self.format_raised |= format_was_raised(version_before, v.file_version());
         // Also after `vault.backup_not_rotated`: the file uses the new key already.
         self.raise_mark();
-        if let Err(e) = changed {
-            return Unlocked::Done(Err(self.vault_error(e)));
+        match changed {
+            Ok(()) => self.check_audit(),
+            // The copies are seen to all the same: a later change does not find them again.
+            Err(VaultError::BackupNotRotated) => {}
+            Err(e) => return Unlocked::Done(Err(self.vault_error(e))),
         }
-        self.check_audit();
-        // The open vault may be a recovery copy itself: its file and `.bak` have the new key already.
-        let copies = copies.into_iter().filter(|c| !self.vault().is_ok_and(|v| v.shares_key_with(c))).collect();
-        Unlocked::Done(Ok(Rekey { copies, kdf }))
+        Unlocked::Done(Ok(Rekey { old_key: plan.key, new_key, kdf, own, beside, names, changed }))
     }
 
     pub fn vault_export(&self, dest: &Path) -> Res<()> {
@@ -700,6 +698,239 @@ mod tests {
         assert!(UnlockedVault::open(&copy, "master").is_err(), "old password opens nothing any more");
         assert_eq!(UnlockedVault::open(&copy, "neu").unwrap().data.sessions[0].name, "mine");
         assert!(UnlockedVault::open(&f.data_dir.join("recovery").join("other-1.rmvault"), "fremd").is_ok());
+    }
+
+    /// The recovery copies beside `f`'s vault, or beside the path `opened` it was opened by.
+    fn copies_beside(opened: &Path) -> Vec<PathBuf> {
+        let files = fs::read_dir(opened.parent().unwrap()).unwrap().map(|e| e.unwrap().path());
+        files.filter(|p| is_recovery_copy(p)).collect()
+    }
+
+    /// Lock `f`'s vault, which has an unsaved change, while the data folder takes no copy. Returns the
+    /// copy, which lies beside the vault then.
+    fn locked_with_a_copy_beside(f: &mut Fixture, opened: &Path) -> PathBuf {
+        let own = f.data_dir.join("recovery");
+        fs::write(&own, b"in the way").unwrap();
+        f.svc.vault_lock();
+        fs::remove_file(&own).unwrap();
+        let mut copies = copies_beside(opened);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        copies.remove(0)
+    }
+
+    fn opens(p: &Path, password: &str) -> bool {
+        UnlockedVault::open(p, password).is_ok()
+    }
+
+    #[test]
+    fn only_recovery_copies_are_named_like_one() {
+        for name in ["team-recovery-1766700000", "a-recovery-b-recovery-1-2", "-recovery-1"] {
+            assert!(is_recovery_copy(Path::new(&format!("dir/{name}.rmvault"))), "{name}");
+            assert!(is_recovery_copy(Path::new(&format!("dir/{name}.rmvault.bak"))), "{name}");
+        }
+        let others = ["team.rmvault", "team-recovery.rmvault", "team-recovery-.rmvault", "team-recovery-plan.rmvault"];
+        for name in others.into_iter().chain(["team-recovery-1.rmvault.lock", "team-recovery-1.txt", "-1.rmvault", ".."]) {
+            assert!(!is_recovery_copy(&Path::new("dir").join(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_recovery_copy_beside_the_vault_that_keeps_the_old_password_is_told() {
+        // Whether the notice of the copy is still there or not; one that was opened and saved has a .bak.
+        for (dismissed, bak_only) in [(false, false), (true, false), (true, true)] {
+            let mut f = conflicted();
+            let path = f.path();
+            let mut copy = locked_with_a_copy_beside(&mut f, &path);
+            if dismissed {
+                f.svc.recovery_dismiss();
+            }
+            if bak_only {
+                let bak = rm_vault::store::bak_path(&copy);
+                fs::rename(&copy, &bak).unwrap();
+                copy = bak;
+            }
+            let before = fs::read(&copy).unwrap();
+            f.svc.vault_open(&path, "master").unwrap();
+            assert_eq!(f.svc.vault_change_password("master", "neu").unwrap_err().code, "vault.copy_not_rotated");
+            assert!(opens(&path, "neu") && !opens(&path, "master"), "the vault itself has the new one");
+            assert_eq!(fs::read(&copy).unwrap(), before);
+            // As long as it lies there, every later change says so.
+            assert_eq!(f.svc.vault_change_password("neu", "drei").unwrap_err().code, "vault.copy_not_rotated");
+            fs::remove_file(&copy).unwrap();
+            f.svc.vault_change_password("drei", "vier").unwrap();
+        }
+    }
+
+    /// Somebody left, so a colleague changed the password. This PC did not know the new one yet when it
+    /// kept its last changes: whoever left can open the copy.
+    #[test]
+    fn a_copy_with_a_password_that_a_colleague_took_back_is_told() {
+        let mut f = team();
+        let path = f.path();
+        f.svc.session_save(ssh("web")).unwrap();
+        let mut colleague = colleague(&f);
+        colleague.vault_change_password("master", "zwei").unwrap();
+        next_file_time();
+        assert_eq!(f.svc.session_save(ssh("late")).unwrap_err().code, "vault.password_changed");
+        let copy = locked_with_a_copy_beside(&mut f, &path);
+        assert!(opens(&copy, "master"));
+        f.svc.vault_open(&path, "zwei").unwrap();
+        assert_eq!(f.svc.vault_change_password("zwei", "drei").unwrap_err().code, "vault.copy_not_rotated");
+        colleague.vault_reopen("drei").unwrap();
+        assert_eq!(colleague.vault_change_password("drei", "vier").unwrap_err().code, "vault.copy_not_rotated");
+    }
+
+    #[test]
+    fn only_a_copy_of_the_vault_is_told() {
+        let mut f = team();
+        // Another vault's copy, and one of this vault that the user made and named.
+        UnlockedVault::create(&f.vault_dir.join("other-recovery-1.rmvault"), "fremd", KdfParams::MIN).unwrap();
+        fs::copy(f.path(), f.vault_dir.join("my copy.rmvault")).unwrap();
+        let named = |n: usize| f.vault_dir.join(format!("x-recovery-{n}.rmvault"));
+        // As many as are looked at: that alone is nothing to tell.
+        (2..=MAX_COPIES_BESIDE).for_each(|n| fs::write(named(n), "").unwrap());
+        f.svc.vault_change_password("master", "neu").unwrap();
+        fs::write(named(1), "").unwrap();
+        assert_eq!(f.svc.vault_change_password("neu", "drei").unwrap_err().code, "vault.copy_not_rotated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn change_password_finds_the_copies_beside_a_link_to_the_vault() {
+        let mut f = unlocked();
+        let [(_, link), ..] = own_ways(&f);
+        f.svc.vault_lock();
+        // Where the copy lies, by which path the vault is open then, and whether that finds the copy: by
+        // the vault's own path only the notice still names the folder of the link. A later change goes by
+        // the name of the copy, too.
+        for (beside, opened, dismissed, told, later) in [
+            (&link, &link, true, true, true),
+            (&f.path(), &link, true, true, true),
+            (&link, &f.path(), false, true, false),
+            (&link, &f.path(), true, false, false),
+        ] {
+            f.svc.vault_open(beside, "master").unwrap();
+            f.svc.upgrade_declined = true;
+            f.svc.unsaved = true;
+            let copy = locked_with_a_copy_beside(&mut f, beside);
+            if dismissed {
+                f.svc.recovery_dismiss();
+            }
+            f.svc.vault_open(opened, "master").unwrap();
+            f.svc.upgrade_declined = true;
+            for (old, new, told) in [("master", "neu", told), ("neu", "drei", later)] {
+                let changed = f.svc.vault_change_password(old, new).map_err(|e| e.code);
+                let expected = if told { Err("vault.copy_not_rotated".into()) } else { Ok(()) };
+                assert_eq!(changed, expected, "{beside:?}, {opened:?}, {new}");
+            }
+            fs::remove_file(copy).unwrap();
+            f.svc.vault_change_password("drei", "master").unwrap();
+        }
+    }
+
+    /// Whoever can write in the folder of the vault puts something there under the name of a copy.
+    #[cfg(unix)]
+    #[test]
+    fn what_lies_beside_the_vault_does_not_hold_up_a_password_change() {
+        let mut f = team();
+        let at = |n: u32| f.vault_dir.join(format!("main-recovery-{n}.rmvault"));
+        pipe(&at(1));
+        fs::create_dir(at(2)).unwrap();
+        // The header is that of the vault, but nothing reads 300 MB to find out.
+        fs::copy(f.path(), at(3)).unwrap();
+        fs::File::options().write(true).open(at(3)).unwrap().set_len(300 << 20).unwrap();
+        // A link to a copy of the user's own elsewhere, which keeps its password.
+        let private = f.data_dir.join("private.rmvault");
+        fs::copy(f.path(), &private).unwrap();
+        std::os::unix::fs::symlink(&private, at(4)).unwrap();
+        let before = fs::read(&private).unwrap();
+        let (f, changed) = at_once(move || {
+            let changed = f.svc.vault_change_password("master", "neu");
+            (f, changed)
+        });
+        changed.unwrap();
+        assert!(opens(&f.path(), "neu"));
+        assert_eq!(fs::read(&private).unwrap(), before);
+    }
+
+    /// Another program holds `p` for as long as the result is kept: it does not open without waiting.
+    #[cfg(target_os = "linux")]
+    fn held(p: &Path) -> fs::File {
+        use std::os::fd::AsRawFd;
+        let file = fs::File::options().read(true).write(true).open(p).unwrap();
+        // The signal that asks for the file back is one that a process ignores by itself. libc lacks this.
+        const F_SETSIG: libc::c_int = 10;
+        let set = |cmd, arg: libc::c_int| unsafe { libc::fcntl(file.as_raw_fd(), cmd, arg) };
+        assert_eq!((set(F_SETSIG, libc::SIGURG), set(libc::F_SETLEASE, libc::F_WRLCK as libc::c_int)), (0, 0));
+        file
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_that_cannot_be_read_now_is_told_and_kept() {
+        let mut f = conflicted();
+        f.svc.vault_lock();
+        let own = recovery_files(&f).remove(0);
+        let beside = f.vault_dir.join("main-recovery-1.rmvault");
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        let holder = held(&own);
+        assert_eq!(f.svc.vault_change_password("master", "second").unwrap_err().code, "vault.copy_not_rotated");
+        drop(holder);
+        assert!(opens(&own, "master") && opens(&f.path(), "second"));
+        // Of what lies there nothing is known.
+        fs::write(&beside, "something").unwrap();
+        let holder = held(&beside);
+        assert_eq!(f.svc.vault_change_password("second", "third").unwrap_err().code, "vault.copy_not_rotated");
+        drop(holder);
+        f.svc.vault_change_password("third", "fourth").unwrap();
+    }
+
+    /// A former colleague may have put it there before the change. With the new password it could take
+    /// the place of the vault, above all if they also raised the vault: an older state does not count as
+    /// older then, or not after a few more saves ([`Floor::counts_for`]).
+    #[test]
+    fn nothing_that_lies_beside_the_vault_gets_the_new_password() {
+        for step in [0, (1 << 28) - 1, 1 << 32] {
+            let mut f = team();
+            f.svc.session_save(ssh("web")).unwrap();
+            let mut b = colleague(&f);
+            let path = f.path();
+            let copy = f.vault_dir.join("main-recovery-1.rmvault");
+            fs::copy(&path, &copy).unwrap();
+            forge_revision(&path, revision(&path) + step);
+            for svc in [&mut f.svc, &mut b] {
+                svc.vault_lock();
+                svc.vault_open(&path, "master").unwrap();
+            }
+            let before = fs::read(&copy).unwrap();
+            assert_eq!(f.svc.vault_change_password("master", "neu").unwrap_err().code, "vault.copy_not_rotated", "{step}");
+            assert_eq!(fs::read(&copy).unwrap(), before, "{step}");
+            for n in 0..3 {
+                f.svc.session_save(ssh(&format!("s{n}"))).unwrap();
+            }
+            fs::copy(&copy, &path).unwrap();
+            for svc in [&mut f.svc, &mut b] {
+                svc.vault_lock();
+                assert!(svc.vault_open(&path, "neu").is_err(), "{step}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_copies_get_the_new_password_also_if_the_bak_does_not() {
+        let mut f = conflicted();
+        f.svc.vault_lock();
+        let copy = recovery_files(&f).remove(0);
+        f.svc.vault_open(&f.path(), "master").unwrap();
+        // Can be neither replaced nor deleted.
+        let bak = rm_vault::store::bak_path(&f.path());
+        fs::remove_file(&bak).unwrap();
+        fs::create_dir(&bak).unwrap();
+        assert_eq!(f.svc.vault_change_password("master", "neu").unwrap_err().code, "vault.backup_not_rotated");
+        assert!(!opens(&copy, "master") && opens(&copy, "neu"));
+        // Both are told: whoever sees only to the .bak leaves the copy.
+        fs::copy(f.path(), f.vault_dir.join("main-recovery-1.rmvault")).unwrap();
+        assert_eq!(f.svc.vault_change_password("neu", "drei").unwrap_err().code, "vault.backup_and_copy_not_rotated");
     }
 
     /// Revisions no vault gets to by its saves, up to those above which nothing is written.

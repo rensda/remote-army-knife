@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::lockfile::MAX_LOCK_BYTES;
 use crate::model::now_ms;
+use crate::plain_file::{self, Link};
 use crate::VaultError;
 
 /// How long a writer waits for the lock before reporting [`VaultError::Busy`].
@@ -133,24 +134,8 @@ fn take(mut f: File, path: PathBuf, who: &str) -> Result<WriteLock, VaultError> 
 /// any other. It must neither block nor fill the memory: while a save runs, the app cannot even
 /// lock the vault.
 fn read_lock(path: &Path) -> io::Result<Vec<u8>> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Ok(Vec::new());
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // For a pipe or link put there since: opening does not wait for a writer, nor follow.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Ok(Vec::new());
-    }
-    let mut content = Vec::new();
-    file.take(MAX_LOCK_BYTES + 1).read_to_end(&mut content)?;
-    if content.len() as u64 > MAX_LOCK_BYTES {
-        content.clear();
-    }
-    Ok(content)
+    let content = plain_file::read_start(path, Link::Refuse, MAX_LOCK_BYTES + 1)?;
+    Ok(content.filter(|c| c.len() as u64 <= MAX_LOCK_BYTES).unwrap_or_default())
 }
 
 /// How long this process has seen `content` in the lock file `path`: zero at first

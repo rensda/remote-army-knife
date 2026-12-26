@@ -7,7 +7,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::cert::{trust_question, CertAsk};
+use super::cert::{trust_check, CertAsk};
 use super::connect::{KnownCert, LoginAnswer, RdpError, RdpUi};
 use super::creds::TabCreds;
 use super::session::{RdpConn, RdpEvent};
@@ -78,6 +78,8 @@ pub struct TauriRdpUi {
     pub session_id: Option<String>,
     pub prompts: Prompts,
     pub events: Channel<RdpEvent>,
+    /// What the last question about a certificate went by.
+    pub asked: std::sync::Mutex<KnownCert>,
 }
 
 impl TauriRdpUi {
@@ -104,8 +106,12 @@ impl RdpUi for TauriRdpUi {
     async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
         // New or changed: only the core asks, in a native dialog of its own, so a script in
         // the page cannot trust a certificate for the whole team.
-        let text = trust_question(host, port, ask, self.known_cert(host, port).ask_again.is_some());
-        ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, text).await
+        let check = || {
+            let known = self.known_cert(host, port);
+            *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = known.clone();
+            trust_check(host, port, ask, &known)
+        };
+        ask_trust_in_core(&self.app, &self.window, &self.prompts, &self.tab, check).await
     }
 
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
@@ -116,8 +122,15 @@ impl RdpUi for TauriRdpUi {
         }
     }
 
-    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
-        save_in_background(&self.app, |svc| svc.rdp_cert_trust(host, port, fingerprint));
+    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) -> bool {
+        let shown = self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut refused = false;
+        save_in_background(&self.app, |svc| {
+            let saved = svc.rdp_cert_answered(self.session_id.as_deref(), host, port, fingerprint, &shown);
+            refused = saved.as_ref().is_err_and(|e| e.code == "input.invalid");
+            saved
+        });
+        !refused
     }
 
     fn known_cert(&self, host: &str, port: u16) -> KnownCert {

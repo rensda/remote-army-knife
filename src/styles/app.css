@@ -1066,6 +1066,11 @@ body.dragging * {
   flex: 1;
 }
 
+/* A long message leaves room for the warning. */
+.insecure-banner > .error-text {
+  max-width: 45%;
+}
+
 .insecure-banner button {
   padding: 2px 10px;
 }

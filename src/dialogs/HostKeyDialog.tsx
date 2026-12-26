@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
-import { dialogText, urlHostText } from "../lib/dialogText";
+import { dialogText, fingerprintText, urlHostText } from "../lib/dialogText";
 import type { HostKeyChangedEvent } from "../stores/sshPrompts";
 
 interface Props {
@@ -55,7 +55,7 @@ export default function HostKeyDialog({ event, onDone, onOpenKnownHosts, trustSe
       )}
       <dl className="fingerprints">
         <dt>{t("hostkey.old")}</dt>
-        <dd className="mono">{dialogText(event.oldFingerprint, 200)}</dd>
+        <dd className="mono">{fingerprintText("ssh", event.oldFingerprint, t("knownhosts.invalid_fingerprint"))}</dd>
         <dt>{t("hostkey.new")}</dt>
         <dd className="mono">{dialogText(event.newFingerprint, 200)}</dd>
       </dl>

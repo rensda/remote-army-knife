@@ -499,7 +499,7 @@ pub struct VaultStatus {
     pub path: Option<String>,
     pub name: Option<String>,
     /// A locked vault held changes that could not be saved (conflict, file gone): they
-    /// were written to this copy, which opens with the same password.
+    /// were written to this copy, which opens with the master password, or with an earlier one.
     pub recovery: Option<String>,
     /// A change waits in memory for a save (team-upgrade question, merge conflict, write
     /// lock busy, …); the status bar offers to save it again.

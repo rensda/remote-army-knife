@@ -12,7 +12,12 @@
   another `vault_id` in between), it asks once more about these. If a colleague puts any other one in
   the vault, RAK asks before it connects and shows both fingerprints and who changed it. This also
   holds for the SSH session a VNC session tunnels through, but not for a quick connect (see "Known
-  limits").
+  limits"). If an RDP server shows the certificate this PC trusts and only the vault holds another
+  one, RAK asks as well and says exactly that; an SSH key is refused then. An entry counts for its
+  host and key even if somebody spelled it another way in the vault: capitals, blanks around it and
+  hidden characters make no other host. Blanks around it and hidden characters make no other
+  fingerprint either, nor do capitals in that of a certificate (in that of an SSH key they do). Text
+  that is no fingerprint is not shown as one: RAK says that the entry is invalid.
   An RDP certificate that a certificate authority of the system confirms needs no question, also
   after a renewal. Once a PC met one at a host and port, it asks there about another certificate
   that only the vault vouches for.
@@ -24,15 +29,21 @@
   An SSH key that differs from the vault's is still refused as changed: if the list has another entry
   for that host and port that is out of date, delete it as well. If you delete a key that a colleague
   put in place of the one this PC trusts, sessions keep to the trusted one, and only quick connects
-  ask. Another PC that already trusted the key asks only when the host shows a different one.
+  ask. The question before you delete says so then, and shows the key that this PC goes on trusting:
+  compare the two, for they may differ by a single letter. Another PC that already trusted the key
+  asks only when the host shows a different one.
 - Trusting a new SSH host key or RDP/Hyper-V certificate (first contact), trusting a changed RDP
   certificate and deleting a known SSH host key each ask in a native dialog of RAK's core that the
   web page cannot answer on its own. The dialog shows host, port and the whole fingerprint to
-  compare. Like RAK's other own confirmations, it is in German and English, and Enter, Space,
-  Escape and closing the window never mean yes: click the button, or move to it with Tab (macOS:
-  with "Keyboard navigation" turned on in the system settings). On macOS, Escape may do nothing;
-  the question then stays open. A yes in the first one and a half seconds does not count, because
-  it was probably typed for something else: RAK shows the question again. The same goes for a yes
+  compare. A question about a key or certificate may have to wait for another one, and you may leave
+  it open. RAK therefore looks again at what the vault and this PC know when it shows the question,
+  and once more after your yes. If the key is trusted by then, RAK does not ask. If another one is, an
+  SSH key is refused, and for a certificate RAK asks again and shows both. Like RAK's other own
+  confirmations, the dialog is in German and English, and Enter, Space, Escape and closing the window
+  never mean yes: click the button, or move to it with Tab (macOS: with "Keyboard navigation" turned
+  on in the system settings). On macOS, Escape may do nothing; the question then stays open. A yes in
+  the first one and a half seconds does not count, because it was probably typed for something else:
+  RAK shows the question again. The same goes for a yes
   within one and a half seconds after another of these questions, a file dialog or a window of RAK
   has closed, or a window of RAK has changed its size: it may have covered this question, and the
   second click of a double click would answer it. On Linux this includes the small windows of RAK's
@@ -63,6 +74,9 @@
   name and the line before it ends like a whole one (`https://bank.com`, then `munity/login`), its
   lines changed on screen less than a second before the click or during it, the server holds the
   screen back, or the server has changed the terminal's colours. Then RAK asks first as well.
+- The web engine downloads no files, so a script in the page cannot put one into your download folder
+  without a question. Nor can the script load another page in RAK's window and send data along in its
+  address, except for some specially made addresses (see "Known limits").
 - While a dialog is open, a server cannot take the keyboard: its login prompts wait. A terminal
   whose login finishes meanwhile gets the keyboard after the last dialog is closed, an RDP or VNC
   tab only when you click it.
@@ -106,27 +120,44 @@
   something else confirms nothing.
 - Uploading a folder sends only what lies in it. RAK leaves out links that lead to a file outside the
   folder, also over further links. The list of transfers names the first ones and counts the rest.
-  Otherwise a folder that somebody prepared could send along your private SSH key. RAK checks this
-  again right before it sends a file, also whether what you chose is still in its place. Links to
-  files in the same folder are uploaded as files, links to folders never. RAK also leaves out a link
-  if it cannot find out where it leads, for example on some virtual drives, and on Windows whatever
-  has a name that ends in a space or a dot, because Windows takes it for its neighbour without them. A
-  link to a file that you choose yourself is uploaded. This also goes for a selection: if you open a
-  folder, select everything in it and upload that, RAK follows the links among the selected files. If
-  you did not fill a folder yourself, upload the folder and not its content.
+  Otherwise a folder that somebody prepared could send along your private SSH key. RAK checks this again
+  right before it sends a file, also whether what you chose is still in its place. Links to files in the
+  same folder are uploaded as files, links to folders never. RAK reads where a link leads before it
+  follows it, one link after the other. RAK does not even look where a link leads to another drive or a
+  network share on Windows, or below `/net` or `/Network` on macOS and Linux, where the system would
+  connect to another computer by itself: it leaves these links out, because on Windows a look alone would
+  sign in at the other computer with your account. Drives, shares and computers on the way to the folder
+  you chose are an exception. On macOS and Linux RAK also leaves out links to other drives and shares that
+  are mounted, but there it looks at what they lead to. RAK also leaves out a link if it cannot find out
+  where it leads, for example on some virtual drives, and on Windows whatever has a name that ends in a
+  space or a dot, because Windows takes it for its neighbour without them. A link to a file that you
+  choose yourself is uploaded. This also goes for a selection: if you open a folder, select everything in
+  it and upload that, RAK follows the links among the selected files, also to another computer. If you did
+  not fill a folder yourself, upload the folder and not its content.
 - An upload goes to a new hidden file next to the target (its name ends in `.rmpart`) and gets the real
-  name only when it is complete. RAK never writes into a file, or through a link, that somebody else put
-  there meanwhile. Over SCP a gap remains on some servers when the file gets its real name, see "Known
-  limits".
+  name only when it is complete. RAK never writes into a file that somebody else put there meanwhile, nor
+  through a link in its place. Before it creates a file or folder, and again before a file gets its real
+  name, RAK asks the server whether the folder is still where it was when the file tab showed it, or when
+  the upload made or opened it. If somebody has put a link in its place, or in place of a folder above it,
+  the upload stops with a message; otherwise the rest would land in a folder that somebody else chose.
+  Gaps remain: the moment between the answer and the next step, another folder in its place instead of a
+  link, servers that give no useful answer, and over SCP on some servers the step in which the file gets
+  its real name. See "Known limits".
 - An upload that overwrites a file deletes the old version only when the new one is complete and has its
   name. If an SFTP server cannot replace a file in one step (OpenSSH can), RAK gives the old file a
   hidden name for a moment. If the new file then does not get the real name, RAK moves the old one back;
   if that fails too, it deletes neither and shows both names.
-- An upload that overwrites a file keeps the file's permissions (mode), without setuid, setgid and
-  sticky bits. Nobody may do more than before, also not while the upload runs; access control lists
-  are an exception, see "Known limits". Owner and group stay the same if the server lets RAK's login
-  set them. If the group cannot stay, the new file's group and everybody else may only do what both
-  could do before: 0640 becomes 0600. A new file gets the default permissions of the server.
+- An upload that overwrites a file keeps the file's permissions (mode), without setuid, setgid and sticky
+  bits. Nobody may do more than before, also not while the upload runs; access control lists and a short
+  moment at the end are exceptions, see "Known limits". RAK reads the permissions before it asks you
+  whether to overwrite the file, again after your answer, and once more when the new file is complete. The
+  new file only gets what was allowed each time: it follows if somebody has restricted the permissions
+  meanwhile, but not if they are more open by then, for example because somebody has put a file of their
+  own there. Over SCP RAK cannot restrict the new file any more once it is sent, so it keeps the old one
+  and shows a message. Owner and group stay the same if the server lets RAK's login set them; if the owner
+  has changed meanwhile, the new file belongs to RAK's login. If the group cannot stay, the new file's
+  group and everybody else may only do what both could do before: 0640 becomes 0600. A new file gets the
+  default permissions of the server.
 - If you overwrite a link on the server, the new file takes the place of the link, and the file behind
   the link stays as it is. The new file gets the permissions of the old one, but only for those who
   could surely enter its folders as well: 0644 in a folder that only you may enter becomes 0600. A
@@ -142,10 +173,31 @@
   still applies. You can always read and write the file yourself, and a server cannot make it
   executable. A file that a download overwrites does not become more open either. A folder that is
   already there keeps its permissions.
+- Whoever can write in the vault's folder, or in one you export to, can put something else in the place
+  of a file. RAK reads and overwrites only plain files there and waits for nothing else, so a named pipe
+  (macOS and Linux) in place of a lock file, a backup or last week's export keeps neither RAK busy nor
+  the vault from locking. The same goes for a private key or a session list that you load from a file.
+- Changing the master password also changes it for the `.bak` file and for the recovery copies in
+  RAK's data folder on this PC that have the vault's password. RAK keeps such a copy when it could not
+  save a change before the vault locked; one that it cannot re-encrypt it deletes. One that RAK made
+  after a colleague had already changed the password keeps the earlier one until you delete it, and
+  RAK does not tell you about it. If RAK could not write to its data folder, the copy lies next to the
+  vault (or next to the link that you opened the vault by) and keeps the old password: anybody who can
+  write there may have put it there, and with the new password it could take the vault's place. RAK
+  tells you after the change if a copy there may still open with an old password, and after every
+  later change as long as you open the vault by the same path. Open it with that password, enter what
+  is missing in the vault and delete the copy; do not give it the new password. RAK also says so if it
+  cannot read a copy, or if more than 50 files next to the vault are named like one. A backup or copy
+  that you saved yourself keeps its password.
 - Unencrypted protocols (Telnet, VNC without tunnel) are always marked in the status bar. RAK warns
   before the first such connection of a session, and again when its host or port has changed, also
   by a colleague. It connects only to the address the warning named. What you confirmed is kept on
   this PC, not taken from the vault file.
+- "Send password" (Telnet, serial) and "Send user name" (Telnet) type a single line. If the stored
+  value contains a line break or another control character (a tab is allowed), RAK sends nothing and
+  says so: somebody who can write the vault could have put commands behind it, which the device would
+  run in your session. Click only when the device asks for the password or the name. At a command
+  prompt it takes any text as a command.
 - With a stored password, the VM of a Hyper-V session is part of its target, like host, port and user:
   if a colleague or an import puts another VM into the session, RAK asks before it connects and shows
   both. RAK names only the ID or name of the VM to the host. It refuses anything with a semicolon or a
@@ -180,6 +232,9 @@
 - The web page tells the core whether a link was an OSC 8 link, so a compromised page could
   still open an http(s) address without the question; the protection is aimed at output of a
   malicious server, not at a compromised page.
+- A compromised page could also still load another page in RAK's window, if its address is made for
+  it: Tauri does not ask RAK about an address it cannot read itself, and the web engine loads some of
+  those.
 - A compromised page could also still get a click of yours to count as a yes to one of RAK's native
   questions before you have read it. It would have to keep the window from responding twice in a row,
   because RAK refuses a yes for that reason only once, and you would have to click the middle button
@@ -225,6 +280,9 @@
   colleague replaced there is accepted without a question, unless you deleted a known one of that host
   and port on this PC and have not trusted one there since. Save the server as a session if that
   matters.
+- Deleting a known host takes back this PC's trust at the host that the question names, and at no
+  other. If a colleague gave the entry another name, the question shows it, but a dot at the end
+  (`web01.example.`) is enough and easy to miss. This PC then goes on trusting the key at the old name.
 - The vault counts its saves in a revision number. RAK refuses a file as damaged whose number is
   more than about 4 billion above the last one this PC saw, or above about 1 trillion on a PC that does
   not know the vault. A colleague with the master password can still raise it in smaller steps, which the
@@ -259,7 +317,26 @@
   for your account only (0600); a network share or a FAT/exFAT drive may ignore them.
 - Somebody who can change a folder on your PC while you upload it can still get a file from outside sent
   along, by putting a link to it in place of a file just for the moment in which RAK opens and checks that
-  file. A hard link looks like any other file, so RAK cannot leave it out.
+  file. In the same way they can make RAK ask for a file on another computer, also while it reads the
+  folder before the upload. A hard link looks like any other file, so RAK cannot leave it out.
+- An upload asks the server whether its folder is still in its place and then takes the next step; neither
+  SFTP nor SCP can do both in one. Somebody else who may write in the folder above can put a link there in
+  the moment between the two. Usually that leaves at most an empty folder or a hidden file (`.rmpart`)
+  where the link leads, and the next check stops the upload. By changing the link back and forth at just
+  the right moments they could still have files of the upload replace files of the same name there. If they
+  move another folder there instead of a link, for example one that lies next to it, RAK does not notice.
+  Some servers do not follow links in their answer, among them the OpenSSH server built into Windows: there
+  RAK notices a link in place of a folder only when it begins to fill a folder of the upload, a link in
+  place of the folder in the file tab not at all, and a junction (`mklink /J`) never. If an upload stops
+  after such a change, its hidden unfinished file can stay behind in the folder that was moved away, and
+  over SFTP a file of that name (`.name.rmpart`) where the link leads can be deleted instead. Take care
+  when you upload into a folder that others may move or replace meanwhile, above all when you are signed in
+  as root or as an administrator.
+- If somebody restricts the permissions of a file that you overwrite in the short moment between RAK's
+  last look at them and the moment in which the new file takes its place, the new file still has the
+  permissions from before. RAK also cannot know what was there before the upload: a file that somebody has
+  put in place of yours earlier passes on its own permissions. If a file must be private, check its
+  permissions after the upload.
 - Deleting a folder over SFTP takes many steps. RAK checks before each one that the folder is still
   in its place and stops if not, but SFTP cannot do both in one step. Some servers do not follow
   links in their answer, among them the OpenSSH server built into Windows: there the check has no

@@ -1,4 +1,4 @@
-import { addressText, hostText, nameText } from "./dialogText";
+import { addressText, fingerprintText, hostText, nameText } from "./dialogText";
 
 /** Ideographic and no-break spaces, characters that are blank, and some without a width in between. */
 const BLANK = ["\u3000", "\u00A0", "\u3164", "\u2800", "\u{1D159}", "\uFFFC", "\u{13441}", "\u{13442}"];
@@ -82,5 +82,21 @@ test("a name keeps the accents and variants of its letters", () => {
   // Decomposed umlaut, emoji and ideograph with a variation selector, Hindi vowel signs.
   for (const name of ["Bu\u0308ro 2", "\u2764\uFE0F Lab", "\u845B\u{E0100}\u57CE", "\u0939\u093F\u0928\u094D\u0926\u0940"]) {
     expect(nameText(name)).toBe(name);
+  }
+});
+
+test("only a fingerprint is shown as one", () => {
+  const ssh = "SHA256:2LQ3wyx5tQhhfXPR42zw2LCeV8OrlZpVdwhGIjojtnI";
+  const rdp = `SHA256:${Array(32).fill("BA").join(":")}`;
+  for (const [kind, fingerprint, other] of [
+    ["ssh", ssh, rdp],
+    ["rdp", rdp, ssh],
+  ] as const) {
+    expect(fingerprintText(kind, `${fingerprint}\u200B`, "invalid")).toBe(fingerprint);
+    // A Cyrillic letter, a blank, more text behind it, that of another kind of key, a sentence.
+    const lookalikes = [fingerprint.replace("A", "\u0410"), `${fingerprint}\u2800`, `${fingerprint} is fine`];
+    for (const text of [...lookalikes, other, "renewed by IT"]) {
+      expect(fingerprintText(kind, text, "invalid")).toBe("invalid");
+    }
   }
 });

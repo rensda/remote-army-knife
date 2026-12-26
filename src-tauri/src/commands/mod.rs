@@ -796,22 +796,39 @@ fn resolved(path: &Path) -> String {
     crate::settings::canonical_text(&full.to_string_lossy(), cfg!(windows))
 }
 
+/// Write an export to `dest`, but never over one of `files` ([`VaultService::vault_files`]), and
+/// over nothing but a plain file. Not while the service lock is held: the folders of both may be on a
+/// slow share, and somebody else may have put anything there.
+fn write_export(files: &[PathBuf], dest: &Path, bytes: &[u8]) -> Res<()> {
+    refuse_vault_file(files, dest)?;
+    rm_vault::plain_file::write(dest, bytes).map_err(|_| CommandError::new("vault.io"))
+}
+
 /// `input.vault_file` when `dest` is the open vault file, its `.bak` or one of its lock
-/// files ([`VaultService::vault_files`]): the save dialog asked to overwrite, but an export
-/// must never replace the team's vault.
-fn refuse_vault_file(svc: &VaultService, dest: &Path) -> Res<()> {
+/// files (`files`): the save dialog asked to overwrite, but an export must never replace the
+/// team's vault.
+fn refuse_vault_file(files: &[PathBuf], dest: &Path) -> Res<()> {
     let target = resolved(dest);
-    let files = svc.vault_files();
-    if files.iter().any(|f| resolved(f) == target) {
-        return Err(CommandError::new("input.vault_file"));
-    }
     // A hard link to the vault under another name has another path but is the same file. A
     // new file cannot be one; a file that cannot be compared (a vault file that is gone) is
-    // not the same, the path check above has decided on it.
-    if dest.exists() && files.iter().any(|f| same_file::is_same_file(dest, f).unwrap_or(false)) {
+    // not the same, the path has decided on it.
+    if files.iter().any(|f| resolved(f) == target || is_same_file(dest, f)) {
         return Err(CommandError::new("input.vault_file"));
     }
     Ok(())
+}
+
+/// Whether both paths lead to the same file. Nothing is opened: a named pipe would wait for its
+/// other end.
+#[cfg(unix)]
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|a| id(b) == Some(a))
+}
+#[cfg(not(unix))]
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    a.is_file() && b.is_file() && same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -1185,17 +1202,21 @@ mod tests {
 
     /// The file dialog and the print dialog of the web engine are refused on Linux, because nothing
     /// else keeps them off a question (`platform::refuse_web_dialogs`). The UI does without them.
+    /// Nor may a page have the web engine download a file, or leave RAK's own page.
     #[test]
     fn no_window_opens_the_dialogs_of_the_web_engine() {
         for (p, text) in sources("src", ".tsx") {
-            for opens in ["type=\"file\"", ".print("] {
+            for opens in ["type=\"file\"", ".print(", "download=", "createObjectURL"] {
                 assert!(!text.contains(opens), "{opens} in {}", p.display());
             }
         }
         let mut found = 0;
         for (p, text) in sources("src-tauri/src", ".rs") {
             for after in text.split(&format!("{}::new(", "WebviewWindowBuilder")).skip(1) {
-                let built = after.split("builder.build()").nth(1).unwrap_or_default();
+                let (chain, built) = after.split_once("builder.build()").unwrap_or_default();
+                for refuses in [".on_download(|_, _| false)", ".on_navigation(platform::own_page)"] {
+                    assert!(chain.replace("crate::", "").contains(refuses), "{refuses} in {}", p.display());
+                }
                 let call = built.strip_prefix(".and_then(|w| ").map(|b| b.trim_start_matches("crate::"));
                 assert!(call.is_some_and(|c| c.starts_with("platform::refuse_web_dialogs(&w))")), "{}", p.display());
                 found += 1;

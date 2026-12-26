@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { errorKey } from "../i18n";
+import { fingerprintText } from "../lib/dialogText";
 import { keepsChange, useVault } from "../stores/vault";
 import type { KnownHost } from "../types";
 
@@ -60,7 +61,7 @@ export default function KnownHostsDialog({ onClose }: { onClose: () => void }) {
                   <td>{h.port}</td>
                   <td>{h.kind.toUpperCase()}</td>
                   <td className="mono">{h.algorithm}</td>
-                  <td className="mono small">{h.fingerprint}</td>
+                  <td className="mono small">{fingerprintText(h.kind, h.fingerprint, t("knownhosts.invalid_fingerprint"))}</td>
                   <td>{h.addedMs ? new Date(h.addedMs).toLocaleDateString(i18n.language) : ""}</td>
                   <td>
                     <button className="danger" onClick={() => setConfirm(h)}>

@@ -109,10 +109,7 @@ impl VaultService {
         if hostkeys::connect_host(&s.host) != host || s.port != port {
             return Err(CommandError::new("telnet.session_changed"));
         }
-        match self.resolve(s).1 {
-            Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
-            _ => Err(CommandError::new("telnet.no_password")),
-        }
+        typed_password(self.resolve(s).1, "telnet.no_password")
     }
 
     #[cfg(test)]
@@ -212,10 +209,7 @@ impl VaultService {
     /// [`Self::telnet_password`] without the target check: the line has no network target.
     pub fn serial_password(&self, session_id: &str) -> Res<Zeroizing<String>> {
         let s = self.serial_session(session_id)?;
-        match self.resolve(s).1 {
-            Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
-            _ => Err(CommandError::new("serial.no_password")),
-        }
+        typed_password(self.resolve(s).1, "serial.no_password")
     }
 
     /// Host and port a ping tab probes for session `session_id`. Nothing stored leaves, so
@@ -412,6 +406,20 @@ impl VaultService {
             _ => {}
         }
         Ok(out)
+    }
+}
+
+/// The password in `auth` for "send password", which types it like the keyboard (`none`: the error
+/// without one). With a line break or another control character in it, it would be more than one
+/// line, and a colleague could put commands for the device behind the password. A tab ends no line.
+/// RAK's password fields take no line break, so nobody stores one by pasting.
+fn typed_password(auth: Auth, none: &str) -> Res<Zeroizing<String>> {
+    match auth {
+        Auth::Password { password } if password.expose().chars().any(|c| c.is_control() && c != '\t') => {
+            Err(CommandError::new("credentials.password_control"))
+        }
+        Auth::Password { password } if !password.is_empty() => Ok(Zeroizing::new(password.expose().to_string())),
+        _ => Err(CommandError::new(none)),
     }
 }
 
@@ -854,6 +862,49 @@ mod tests {
         assert_eq!(f.svc.telnet_password(&without, "host.example", 23).unwrap_err().code, "telnet.no_password");
         let ssh = f.svc.session_save(input("c", Protocol::Ssh, pw("x"))).unwrap();
         assert_eq!(f.svc.telnet_password(&ssh, "host.example", 22).unwrap_err().code, "input.invalid");
+    }
+
+    #[test]
+    fn a_password_that_is_more_than_one_line_is_not_typed() {
+        let mut f = unlocked();
+        let typed = |svc: &VaultService, tel: &str, ser: &str| {
+            let telnet = svc.telnet_password(tel, "host.example", 23).map(|p| p.to_string()).map_err(|e| e.code);
+            let serial = svc.serial_password(ser).map(|p| p.to_string()).map_err(|e| e.code);
+            assert_eq!(telnet, serial);
+            telnet
+        };
+        let refused = Err("credentials.password_control".to_string());
+        // Each of these can end the line, stop a program or start a sequence of the terminal.
+        let bad = [
+            "pw\rreload\ry",
+            "pw\nreload",
+            "pw\r",
+            "pw\n",
+            "\x03pw",
+            "pw\x04",
+            "pw\x0freload",
+            "\x1b[A",
+            "pw\0",
+            "pw\x7f",
+            "pw\u{85}",
+            "\u{9b}A",
+        ];
+        // Everything else goes out as it is, also a tab, which ends no line.
+        let good = ["pw\t", " p\\w \"$(x)\" ~", "Grüße €", "пароль", "密碼🔑", "a\u{200d}b\u{2028}"];
+        for (i, p) in bad.into_iter().chain(good).enumerate() {
+            let expected = if bad.contains(&p) { refused.clone() } else { Ok(p.to_string()) };
+            let tel = f.svc.session_save(input(&format!("t{i}"), Protocol::Telnet, pw(p))).unwrap();
+            let ser = f.svc.session_save(serial_input(&format!("s{i}"), pw(p))).unwrap();
+            assert_eq!(typed(&f.svc, &tel, &ser), expected, "own password {p:?}");
+            let c = saved(f.svc.credential_save(cred_input(&format!("c{i}"), "admin", Some(p))).unwrap());
+            let tel = f.svc.session_save(input(&format!("ct{i}"), Protocol::Telnet, via(&c))).unwrap();
+            let ser = f.svc.session_save(serial_input(&format!("cs{i}"), via(&c))).unwrap();
+            assert_eq!(typed(&f.svc, &tel, &ser), expected, "password of an entry {p:?}");
+        }
+        // SSH hands the password over as one value, whatever is in it.
+        let ssh = f.svc.session_save(input("ssh", Protocol::Ssh, pw("pw\n"))).unwrap();
+        let p = f.svc.connect_params(&ssh, 80, 24, false).unwrap();
+        assert!(matches!(&p.auth, Auth::Password { password } if password.expose() == "pw\n"));
     }
 
     #[test]

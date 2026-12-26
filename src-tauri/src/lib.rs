@@ -377,7 +377,10 @@ pub fn run() {
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 500.0)
                 // Keeps the WebView2 cache next to the exe in portable mode.
-                .data_directory(paths.webview_dir.clone());
+                .data_directory(paths.webview_dir.clone())
+                // The page needs neither: files are saved by the core, links open through it.
+                .on_download(|_, _| false)
+                .on_navigation(platform::own_page);
             #[cfg(windows)]
             let builder = match e2e::browser_args() {
                 Some(args) => builder.additional_browser_args(&args),

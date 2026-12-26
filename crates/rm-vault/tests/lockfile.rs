@@ -231,3 +231,40 @@ fn modified_ms_is_the_lock_files_time() {
     drop(f);
     assert_eq!(lockfile::modified_ms(&p), Some(1_700_000_000_000));
 }
+
+/// Somebody swaps the lock for a named pipe and back all the time, also right after a look at it.
+/// Opening a pipe waits for its other end, and RAK reads the lock while it locks the vault.
+#[cfg(unix)]
+#[test]
+fn a_pipe_swapped_in_for_the_lock_is_not_waited_for() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (d, p) = vault();
+    let (plain, pipe, next) = (d.path().join("plain"), d.path().join("pipe"), d.path().join("next"));
+    fs::write(&plain, "X\n1\n").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    put(&p, "X\n1\n");
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (stopped, lock) = (stop.clone(), lockfile::lock_path(&p));
+    let swapping = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Relaxed) {
+            for from in [&pipe, &plain] {
+                fs::hard_link(from, &next).unwrap();
+                fs::rename(&next, &lock).unwrap();
+            }
+        }
+    });
+    // On another thread, so a wait fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(1);
+        let mut read = 0;
+        while std::time::Instant::now() < end {
+            read += usize::from(lockfile::read(&p).is_some());
+        }
+        tx.send(read)
+    });
+    let read = rx.recv_timeout(Duration::from_secs(20));
+    stop.store(true, Ordering::Relaxed);
+    swapping.join().unwrap();
+    assert!(read.expect("it waits") > 0);
+}
