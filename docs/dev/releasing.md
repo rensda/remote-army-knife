@@ -54,7 +54,8 @@ The workflows (in `.github/workflows/`):
   every package comes from the npm registry under its own name, `package.json` leads to it (not only
   through an optional peer dependency), its entry has only known fields (`hasShrinkwrap`, for example,
   makes npm install what a file inside the package names, from any address, and is refused), and it
-  brings only the commands listed for it in the script. `npm run` looks for commands in
+  brings only the commands listed for it in the script. An `.npmrc` beside a lock file is refused,
+  because many of its keys can make npm fetch from somewhere else. `npm run` looks for commands in
   `node_modules/.bin` first, so a package with a command `node` or `vite` could take their place. When
   an update brings a new command, the check fails until somebody adds it to `COMMANDS` there. With
   `--installed` it runs again right after `npm ci`, compares version, dependencies and commands of each

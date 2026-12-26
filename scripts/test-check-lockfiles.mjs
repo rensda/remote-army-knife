@@ -142,9 +142,17 @@ const tests = {
   lockfile_rejects_files_that_replace_it() {
     const dir = mkdtempSync(join(tmpdir(), "rak-lock-"));
     try {
-      writeFileSync(join(dir, ".npmrc"), "fund=false\n");
       assert.deepEqual(checkFolder(dir), []);
-      writeFileSync(join(dir, ".npmrc"), "registry=https://evil.example/\n");
+      const npmrcs = [
+        "registry=https://evil.example/",
+        '"\\u0072egistry"=https://evil.example/', // npm decodes a quoted key
+        "https-proxy=http://evil.example:8080/\nstrict-ssl=false",
+        "fund=false",
+      ];
+      for (const text of npmrcs) {
+        writeFileSync(join(dir, ".npmrc"), `${text}\n`);
+        assert.equal(checkFolder(dir).length, 1, text);
+      }
       writeFileSync(join(dir, "npm-shrinkwrap.json"), "{}");
       assert.equal(checkFolder(dir).length, 2);
     } finally {
