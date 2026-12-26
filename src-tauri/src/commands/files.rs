@@ -25,15 +25,14 @@ fn file_queue(state: &AppState, tab: &str) -> Res<TransferQueue> {
 /// Every second: has the SSH connection gone away? Then tell the tab.
 fn watch_connection(
     handle: Arc<russh::client::Handle<ClientHandler>>,
-    net_error: Arc<std::sync::Mutex<Option<String>>>,
+    ended: Ended,
     ui: Arc<TauriSshUi>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             if handle.is_closed() {
-                let msg = net_error.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
-                ui.closed(DisconnectReason::Network(msg));
+                ui.closed(ended.take().unwrap_or(DisconnectReason::Network(String::new())));
                 return;
             }
         }
@@ -86,12 +85,14 @@ pub fn files_connect(
         async move {
             ui.send(SshEvent::Connecting { address: ui.address.clone() });
             let conn = establish(&params, known, ui.clone()).await?;
-            let fs = open_remote_fs(&conn).await.map_err(|e| SshError::Protocol(e.code().to_string()))?;
+            let fs = open_remote_fs(&conn)
+                .await
+                .map_err(|e| conn.ended.changed_key().unwrap_or_else(|| SshError::Protocol(e.code().to_string())))?;
             let tui = Arc::new(TauriTransferUi { tab: tab_id, prompts, channel: transfers });
             let queue = TransferQueue::new(fs.clone(), tui);
             // Before the watcher, which reports the end.
             ui.send(SshEvent::Connected { legacy: params.legacy, mode: Some(fs.mode().as_str()) });
-            let watcher = watch_connection(conn.handle.clone(), conn.net_error.clone(), ui.clone());
+            let watcher = watch_connection(conn.handle.clone(), conn.ended.clone(), ui.clone());
             Ok(FileSession { fs, queue, conn, watcher })
         },
         move |e| {

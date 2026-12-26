@@ -193,7 +193,12 @@ pub async fn run(cmd: String, ch: Channel<Msg>, vfs: SharedVfs) {
         ["ls", "-lan", "--", p] if vfs.lock().unwrap().endless_listing => {
             let m = vfs.lock().unwrap().stat(p).expect("listed folder exists");
             let chunk: String = (0..1000).map(|i| ls_line(&format!("f{i}"), &m, None)).collect();
-            while out.data(chunk.as_bytes()).await.is_ok() {}
+            // Reads as well: the notes that RAK takes more data fill the queue of the channel, and then
+            // the session would wait for room for the news that RAK has closed it.
+            tokio::select! {
+                _ = async { while out.data(chunk.as_bytes()).await.is_ok() {} } => {}
+                _ = async { while input.read.wait().await.is_some() {} } => {}
+            }
             finish(&out, 0).await;
         }
         ["ls", flags, "--", p] => {

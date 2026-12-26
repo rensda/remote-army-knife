@@ -88,13 +88,12 @@ pub fn preferred(legacy: bool, known_types: &[String]) -> Preferred {
 }
 
 pub fn client_config(legacy: bool, known_types: &[String]) -> Arc<russh::client::Config> {
-    Arc::new(russh::client::Config {
-        preferred: preferred(legacy, known_types),
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        inactivity_timeout: None,
-        ..Default::default()
-    })
+    let mut c = russh::client::Config::default();
+    c.preferred = preferred(legacy, known_types);
+    c.keepalive_interval = Some(Duration::from_secs(30));
+    c.keepalive_max = 3;
+    c.inactivity_timeout = None;
+    Arc::new(c)
 }
 
 #[cfg(test)]

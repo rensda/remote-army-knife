@@ -26,9 +26,9 @@ zeroize = { version = "1.9.2", features = ["serde"] }
 arboard = { version = "3.7.0", default-features = false }
 encoding_rs = "0.8.44"
 async-trait = "0.1.92"
-# russh 0.66 puts each algorithm family behind its own feature; with default-features off,
+# russh has each algorithm family behind a feature of its own; with default-features off,
 # list every one src/ssh/config.rs offers, plus ECDSA host keys and passphrase-protected keys.
-russh = { version = "0.66.1", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
   "ring", "rsa", "flate2", "des",
   "kex-dh", "kex-ecdh", "kex-mlkem",
   "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1",

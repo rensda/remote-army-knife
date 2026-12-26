@@ -32,7 +32,7 @@ use super::ard::{ard_response, parse_params as parse_ard_params, SysRng};
 use super::auth::vnc_response;
 use super::decode::{copy_rect, Decoder, Framebuffer};
 use super::proto::*;
-use super::VncParams;
+use super::{tunnel, VncParams};
 use crate::desktop::clipboard::{ClipboardThread, LocalClipboard};
 use crate::desktop::frames::{FrameSink, Rect, Turn};
 use crate::dto::AddressDto;
@@ -68,7 +68,7 @@ pub enum VncError {
     TunnelSessionMissing,
     /// Tunnel setup failed; carries the error code (`vnc.tunnel_failed`).
     Tunnel(&'static str),
-    /// The tunnel's SSH login failed, its host key check included.
+    /// The tunnel's SSH login failed, its host key check included, or such a check later on.
     TunnelLogin(SshError),
     NotConnected,
 }
@@ -237,7 +237,7 @@ enum Attempt<S> {
 
 async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     stream: S,
-    keep: KeepAlive,
+    keep: &mut KeepAlive,
     username: Option<&str>,
     password: Option<&str>,
     pf: PixelFormat,
@@ -320,7 +320,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Send>(
     }
     w.write_all(&[1]).await?; // shared session: do not disconnect other viewers
     let init = rd.parse(parse_server_init).await?;
-    Ok(Attempt::Done(Handshaked { reader: rd, writer: w, init, pf, keep }))
+    Ok(Attempt::Done(Handshaked { reader: rd, writer: w, init, pf, keep: keep.take() }))
 }
 
 /// Handshake with up to [`MAX_AUTH_FAILURES`] password attempts, each on a new stream from
@@ -339,11 +339,13 @@ where
     let mut save = false;
     let mut failed = 0;
     loop {
-        let (stream, keep) = factory().await?;
+        let (stream, mut keep) = factory().await?;
         let pw = password.as_ref().map(|z| z.as_str());
-        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, keep, username.as_deref(), pw, pf))
+        let attempt = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, &mut keep, username.as_deref(), pw, pf))
             .await
-            .map_err(|_| VncError::Timeout)??;
+            .unwrap_or(Err(VncError::Timeout))
+            .map_err(|e| tunnel::changed_key(&keep, false).unwrap_or(e))?;
+        drop(keep);
         let ard = match attempt {
             Attempt::Done(h) => return Ok((h, Login { password, save })),
             Attempt::NeedPassword { ard } => ard,
@@ -976,6 +978,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             e = &mut reader => (Some(e.unwrap_or(VncError::Disconnected)), false),
             e = &mut sending => (e, false),
         };
+        let error = error.map(|e| tunnel::changed_key(&keep, true).unwrap_or(e));
         // The connection stays usable for END_GRACE and is cut then: the same second as below.
         drop(keep);
         // The clipboard and the picture on the screen are out of reach for a closed session: the
@@ -1224,7 +1227,7 @@ mod tests {
     async fn v38_failure_without_reason_is_a_wrong_password() {
         let (client, server) = tokio::io::duplex(1024);
         tokio::spawn(server_failing_without_reason(server));
-        let r = handshake(client, None, None, Some("wrong"), PixelFormat::high()).await;
+        let r = handshake(client, &mut None, None, Some("wrong"), PixelFormat::high()).await;
         assert!(matches!(r, Ok(Attempt::AuthFailed { .. })), "{:?}", r.err());
     }
 
@@ -1247,7 +1250,7 @@ mod tests {
             let mut t = [0u8; 1];
             server.read_exact(&mut t).await.ok().map(|_| t[0])
         });
-        let r = handshake(client, None, user, password, PixelFormat::high()).await;
+        let r = handshake(client, &mut None, user, password, PixelFormat::high()).await;
         (srv.await.unwrap(), r)
     }
 
@@ -1342,7 +1345,7 @@ mod tests {
     async fn type_30_exchange_delivers_user_and_password_to_the_server() {
         let (client, server) = tokio::io::duplex(4096);
         let srv = tokio::spawn(ard_server(server, vec![2, 30]));
-        let r = handshake(client, None, Some("rene"), Some("Geheim-ä1"), PixelFormat::high()).await;
+        let r = handshake(client, &mut None, Some("rene"), Some("Geheim-ä1"), PixelFormat::high()).await;
         assert!(matches!(r, Ok(Attempt::AuthFailed { ard: true })), "server answers 'failed' here");
         assert_eq!(srv.await.unwrap(), Some(("rene".to_string(), "Geheim-ä1".to_string())));
     }

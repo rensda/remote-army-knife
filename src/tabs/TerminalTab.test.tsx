@@ -7,6 +7,7 @@ import { api, ApiError } from "../api";
 import Modal from "../components/Modal";
 import { drawScreen } from "../test/terminalScreen";
 import { useTabs, type Tab } from "../stores/tabs";
+import { useSshPrompts } from "../stores/sshPrompts";
 import { useVault } from "../stores/vault";
 import { DEFAULT_OPTIONS, type SessionDetail, type SshEvent } from "../types";
 import { MAX_WAITING } from "./terminal/lineRecorder";
@@ -462,6 +463,20 @@ test("disconnect_command_closes_the_connection_and_keeps_the_tab", async () => {
   expect(api.sshClose).toHaveBeenCalledWith("t1");
   expect(useTabs.getState().tabs[0].state).toBe("disconnected");
   expect(await screen.findByText("Session ended.")).toBeInTheDocument();
+});
+
+test("another_host_key_in_a_later_key_exchange_is_named", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ protocol: "ssh", port: 22 }));
+  connectsAndReportsConnected(api.sshConnect);
+  open({ protocol: "ssh" });
+  await waitFor(() => expect(useTabs.getState().tabs[0].state).toBe("connected"));
+  const events = vi.mocked(api.sshConnect).mock.calls.at(-1)![0].events as unknown as { onmessage: (e: SshEvent) => void };
+  const changed = { type: "hostKeyChanged", host: "h", port: 22, oldFingerprint: "SHA256:a", newFingerprint: "SHA256:b" } as const;
+  act(() => events.onmessage(changed));
+  expect(await screen.findByText("The server key has changed. Connection blocked.")).toBeInTheDocument();
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(useSshPrompts.getState().forTab("t1")).toEqual([changed]);
+  useSshPrompts.getState().clearTab("t1");
 });
 
 test("reconnect_command_reconnects", async () => {

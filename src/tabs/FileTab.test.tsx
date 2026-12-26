@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import FileTab from "./FileTab";
 import { api, ApiError } from "../api";
+import { useSshPrompts } from "../stores/sshPrompts";
 import { useTabs, type Tab } from "../stores/tabs";
 import { useVault } from "../stores/vault";
 import type { Entry, Listing, SshEvent, TransferEvent } from "../types";
@@ -202,6 +203,21 @@ test("the reason for a lost connection is cut and cleaned", async () => {
   expect(await screen.findByText(`The connection was lost: ${"\u0E01".repeat(299)}…`)).toBeInTheDocument();
 });
 
+test("another host key in a later key exchange is named, in place of an open question", async () => {
+  await connected();
+  const { events, transfers } = vi.mocked(api.filesConnect).mock.calls.at(-1)![0] as unknown as {
+    events: { onmessage: (e: SshEvent) => void };
+    transfers: { onmessage: (e: TransferEvent) => void };
+  };
+  const changed = { type: "hostKeyChanged", host: "h", port: 22, oldFingerprint: "SHA256:a", newFingerprint: "SHA256:b" } as const;
+  act(() => transfers.onmessage({ type: "conflict", promptId: 3, id: 1, name: "a.txt", isDir: false }));
+  act(() => events.onmessage(changed));
+  expect(await screen.findByText("The server key has changed. Connection blocked.")).toBeInTheDocument();
+  expect(useTabs.getState().tabs[0].state).toBe("disconnected");
+  expect(useSshPrompts.getState().forTab("t1")).toEqual([changed]);
+  useSshPrompts.getState().clearTab("t1");
+});
+
 // ----- transfers, drop ---------------------------------------------------------------------
 
 function captureTransfers(): () => (e: TransferEvent) => void {
@@ -267,7 +283,6 @@ test("an upload names the links it left out because they lead out of the folder"
 test("conflict questions go to the prompt store", async () => {
   const send = captureTransfers();
   await connected();
-  const { useSshPrompts } = await import("../stores/sshPrompts");
   send()({ type: "conflict", promptId: 3, id: 1, name: "a.txt", isDir: false });
   expect(useSshPrompts.getState().byTab.t1).toEqual([{ type: "transferConflict", promptId: 3, id: 1, name: "a.txt", isDir: false }]);
 });

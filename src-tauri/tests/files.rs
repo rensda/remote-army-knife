@@ -138,6 +138,22 @@ async fn sftp_write_then_read_roundtrip_large() {
     assert!(v.setstat_paths.is_empty(), "through the open file, never by its path");
 }
 
+/// Far more than one receive window each way, with new keys every now and then.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_files_arrive_complete_across_key_exchanges() {
+    let data = random(32 << 20);
+    for sftp in [true, false] {
+        let vfs = fixture();
+        let opts = ServerOptions { vfs: Some(vfs.clone()), sftp, rekey_after: Duration::from_millis(100), ..Default::default() };
+        let s = start(opts).await;
+        let est = establish(&params(s.port), vec![], Arc::new(TrustAll)).await.unwrap();
+        let fs = open_remote_fs(&est).await.unwrap();
+        write_file(&*fs, "/home/u/big.bin", &data).await;
+        assert!(vfs.lock().unwrap().read("/home/u/big.bin").unwrap() == data, "sftp {sftp}: the upload differs");
+        assert!(read_file(&*fs, "/home/u/big.bin").await == data, "sftp {sftp}: the download differs");
+    }
+}
+
 /// A new file never writes to one that is there, nor to what a link there points to.
 #[tokio::test(flavor = "multi_thread")]
 async fn sftp_creates_a_file_only_under_a_free_name() {

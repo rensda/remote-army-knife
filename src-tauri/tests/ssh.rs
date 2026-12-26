@@ -14,7 +14,7 @@ use remote_manager_lib::ssh::client::{
 };
 use remote_manager_lib::ssh::manager::SshManager;
 use rm_vault::{Auth, Charset, KnownHost, Secret, TrustKind, Uuid};
-use russh::keys::{Algorithm, HashAlg};
+use russh::keys::{Algorithm, HashAlg, PublicKey};
 use support::*;
 use zeroize::Zeroizing;
 
@@ -139,16 +139,20 @@ fn known_for(server: &TestServer) -> Vec<KnownHost> {
 
 /// The server's key at another port ([`relay::Relay`]).
 fn known_for_port(server: &TestServer, port: u16) -> Vec<KnownHost> {
-    vec![KnownHost {
+    vec![known_key(&server.host_key, port)]
+}
+
+fn known_key(key: &PublicKey, port: u16) -> KnownHost {
+    KnownHost {
         id: Uuid::new_v4(),
         host: "127.0.0.1".into(),
         port,
         kind: TrustKind::SshHostKey,
-        algorithm: server.host_key.algorithm().to_string(),
-        fingerprint_sha256: hostkeys::fingerprint(&server.host_key),
+        algorithm: key.algorithm().to_string(),
+        fingerprint_sha256: hostkeys::fingerprint(key),
         added_ms: 0,
         modified_by: None,
-    }]
+    }
 }
 
 async fn wait_for(ui: &TestUi, pred: impl Fn(&[u8]) -> bool) {
@@ -966,7 +970,7 @@ async fn a_server_that_keeps_opening_channels_ends_the_session() {
 }
 
 /// The reason may be 256 KiB long, and a browser engine can need more than a minute to break that
-/// much Thai into lines. The terminal gets it with the end, the file tab reads `net_error`.
+/// much Thai into lines. The terminal gets it with the end, the file tab reads `ended`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reason_a_server_gives_for_the_end_is_cleaned_and_cut() {
     let long = format!("\u{202E}Too many\r\n\tlogins {}", "\u{E01}".repeat(87_000));
@@ -981,11 +985,13 @@ async fn the_reason_a_server_gives_for_the_end_is_cleaned_and_cut() {
         let DisconnectReason::Network(terminal) = wait_closed(&ui).await else { panic!("no reason") };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         // Not until `is_closed`: russh gives the reason a moment later.
-        while est.net_error.lock().unwrap().is_none() {
+        let files = loop {
+            if let Some(DisconnectReason::Network(m)) = est.ended.take() {
+                break m;
+            }
             assert!(tokio::time::Instant::now() < deadline, "file tab: no reason");
             tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let files = est.net_error.lock().unwrap().take().unwrap();
+        };
         // Not `assert_eq!`, which would print it all.
         assert!(terminal == shown, "terminal: {} characters", terminal.chars().count());
         assert!(files == shown, "file tab: {} characters", files.chars().count());
@@ -1008,4 +1014,64 @@ async fn connected_comes_before_closed() {
         assert_eq!(*ui.closed.lock().unwrap(), Some(DisconnectReason::ServerClosed { exit_status: Some(3) }));
         assert_eq!(ui.events.lock().unwrap().as_slice(), ["connected", "closed"]);
     }
+}
+
+// ----- the host key in a later key exchange -----------------------------------------------
+
+use raw_ssh::{host_key, RawSsh};
+
+/// The vault knows both keys: that does not count once the session runs.
+fn known_both(s: &RawSsh) -> Vec<KnownHost> {
+    [1, 2].map(|number| known_key(&host_key(number), s.port)).into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_host_key_in_later_key_exchanges_keeps_the_session() {
+    let mut s = RawSsh::start(vec![]).await;
+    s.rekey(1); // during the login
+    let ui = TestUi::trusting();
+    let conn = connect(params(s.port, password(PASSWORD)), known_both(&s), ui.clone()).await.unwrap();
+    for n in 3..6 {
+        conn.input(format!("before {n}").into_bytes());
+        s.rekey(1);
+        s.exchanged(n).await;
+        conn.input(format!("after {n}").into_bytes());
+        wait_for(&ui, |o| contains(o, format!("before {n}").as_bytes()) && contains(o, format!("after {n}").as_bytes())).await;
+    }
+    assert_eq!(*ui.closed.lock().unwrap(), None);
+    assert_eq!((*ui.host_key_asked.lock().unwrap(), ui.accepted.lock().unwrap().len()), (0, 1), "checked once, at the start");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_host_key_in_a_later_key_exchange_ends_the_session_and_is_named() {
+    let [old, new] = [1, 2].map(|number| hostkeys::fingerprint(&host_key(number)));
+    let changed = DisconnectReason::HostKeyChanged { old: old.clone(), new: new.clone() };
+    // A terminal.
+    let s = RawSsh::start(vec![]).await;
+    let ui = TestUi::trusting();
+    let conn = connect(params(s.port, password(PASSWORD)), known_both(&s), ui.clone()).await.unwrap();
+    conn.input(b"exit".to_vec()); // an exit status does not take the place of the warning
+    conn.input(b"before".to_vec());
+    wait_for(&ui, |o| contains(o, b"before")).await;
+    s.rekey(2);
+    assert_eq!(wait_closed(&ui).await, changed);
+    assert_eq!(*ui.host_key_asked.lock().unwrap(), 0);
+    assert_eq!(*ui.accepted.lock().unwrap(), std::slice::from_ref(&old));
+
+    // A file tab: it looks once the connection is closed.
+    let s = RawSsh::start(vec![]).await;
+    let est = establish(&params(s.port, password(PASSWORD)), known_both(&s), TestUi::trusting()).await.unwrap();
+    s.rekey(2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !est.handle.is_closed() {
+        assert!(tokio::time::Instant::now() < deadline, "still open");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(est.ended.take(), Some(changed));
+
+    // During the login, as soon as the first key exchange is over.
+    let s = RawSsh::start(vec![]).await;
+    s.rekey(2);
+    let err = connect(params(s.port, password(PASSWORD)), known_both(&s), TestUi::trusting()).await.unwrap_err();
+    assert_eq!(err, SshError::HostKeyChanged { old, new, changed_by: None });
 }

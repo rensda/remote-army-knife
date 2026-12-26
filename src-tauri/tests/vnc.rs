@@ -574,6 +574,92 @@ mod tunnel {
         assert_eq!((old.as_str(), new, changed_by.as_deref()), ("SHA256:mine", theirs, Some("kollege@pc2")));
     }
 
+    /// Trusts the first key and remembers the end that is reported to it.
+    #[derive(Default)]
+    struct EndUi(Mutex<Vec<DisconnectReason>>);
+
+    #[async_trait]
+    impl SshUi for EndUi {
+        async fn host_key(&self, _q: HostKeyQuestion) -> bool {
+            true
+        }
+        async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
+            None
+        }
+        fn output(&self, _utf8: Vec<u8>) {}
+        fn closed(&self, reason: DisconnectReason) {
+            self.0.lock().unwrap().push(reason);
+        }
+        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+        fn password_to_save(&self, _p: Zeroizing<String>) {}
+    }
+
+    /// The tab says so as well when the SSH server comes with another key later on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_key_of_the_tunnel_server_in_a_later_key_exchange_is_named() {
+        use support::raw_ssh::{host_key, RawSsh};
+        let [old, new] = [1, 2].map(|n| remote_manager_lib::hostkeys::fingerprint(&host_key(n)));
+        let init = [&[0, 8, 0, 8][..], &[0; 16], &4u32.to_be_bytes(), b"test"].concat();
+        let hello = b"RFB 003.008\n".to_vec();
+        let whole = [&hello[..], &[1, 1, 0, 0, 0, 0], &init].concat();
+        let tunnel = |port: u16, ui: &Arc<EndUi>| {
+            let (known, wait) = (Arc::new(Vec::new), Duration::from_secs(15));
+            tunnel_factory(ssh(port, support::PASSWORD), known, ui.clone(), "127.0.0.1".into(), 5900, wait)
+        };
+
+        // While the session runs: the SSH UI hears of both keys.
+        let sshd = RawSsh::start(whole).await;
+        let ui = Arc::new(EndUi::default());
+        let (h, _) = connect(tunnel(sshd.port, &ui), &params(5900, None), &Ui::default()).await.expect("connect");
+        let mut s = session(h, Run::default(), unbounded_channel());
+        sshd.rekey(2);
+        let end = s.event(|e| matches!(e, VncEvent::Closed | VncEvent::Error { .. })).await;
+        assert_eq!(end, error("ssh.host_key_changed"));
+        assert_eq!(*ui.0.lock().unwrap(), [DisconnectReason::HostKeyChanged { old: old.clone(), new: new.clone() }]);
+
+        // During the VNC handshake: the caller gets the error, as with the login.
+        let mut sshd = RawSsh::start(hello).await;
+        let ui = Arc::new(EndUi::default());
+        let mut open = tunnel(sshd.port, &ui);
+        let first = open().await.expect("tunnel");
+        sshd.rekey(2);
+        sshd.exchanged(2).await;
+        let mut first = Some(first);
+        let again = move || match first.take() {
+            Some(stream) => Box::pin(async { Ok(stream) }),
+            None => open(),
+        };
+        let e = connect(again, &params(5900, None), &Ui::default()).await.err().unwrap();
+        assert_eq!(e, VncError::TunnelLogin(SshError::HostKeyChanged { old, new, changed_by: None }));
+        assert!(ui.0.lock().unwrap().is_empty());
+    }
+
+    /// Far more than one receive window each way at the same time, with new keys every now and then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn large_data_passes_the_tunnel_both_ways_across_key_exchanges() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const LEN: usize = 32 << 20;
+        // Not a power of two, so that a lost or doubled piece shows.
+        let data = |seed: usize| -> Vec<u8> { (0..LEN).map(|i| ((i + seed) % 251) as u8).collect() };
+        async fn swap<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(stream: S, send: Vec<u8>) -> Vec<u8> {
+            let (mut read, mut write) = tokio::io::split(stream);
+            let mut got = vec![0; LEN];
+            let (sent, received) = tokio::join!(write.write_all(&send), read.read_exact(&mut got));
+            sent.expect("send");
+            received.expect("receive");
+            got
+        }
+        let opts = support::ServerOptions { rekey_after: Duration::from_millis(100), ..Default::default() };
+        let sshd = support::start(opts).await;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut open = factory(sshd.port, support::PASSWORD, target.local_addr().unwrap().port());
+        let far = tokio::spawn(async move { swap(target.accept().await.unwrap().0, data(7)).await });
+        let (stream, _keep) = open().await.expect("tunnel");
+        let near = tokio::time::timeout(Duration::from_secs(60), swap(stream, data(0))).await.expect("stalled");
+        assert!(near == data(7), "what came through the tunnel differs");
+        assert!(far.await.unwrap() == data(0), "what went through the tunnel differs");
+    }
+
     #[tokio::test]
     async fn wrong_vnc_password_reuses_one_ssh_login() {
         let sshd = support::start(support::ServerOptions::default()).await;
