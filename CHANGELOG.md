@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.7 – 2026-12-26
 
 ### Security
 
