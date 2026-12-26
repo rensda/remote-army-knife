@@ -150,6 +150,8 @@ export function checkLockfile(lock, project) {
   }
   const problems = [];
   const needed = neededEntries(lock.packages, project, (path) => isForCi(lock.packages[path]));
+  // `npm audit --omit=dev` believes the mark `dev`, so a wrong one would hide a package RAK ships
+  const shipped = neededEntries(lock.packages, { ...project, devDependencies: {} }, () => true);
   let checked = 0;
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (path === "") continue; // the project itself
@@ -175,6 +177,7 @@ export function checkLockfile(lock, project) {
       problems.push(`${path}: no sha512 integrity`);
     }
     for (const field of Object.keys(entry)) if (!FIELDS.has(field)) problems.push(`${path}: unknown field ${JSON.stringify(field)}`);
+    if (entry.dev && shipped.has(path)) problems.push(`${path}: marked as dev, but the app needs it`);
     if (!needed.has(path))
       problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
     if (entry.bin !== undefined && !isWrittenByNpm(entry.bin)) {

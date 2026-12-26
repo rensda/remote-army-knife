@@ -136,8 +136,30 @@ const tests = {
     for (const field of ["bundleDependencies", "inBundle", "link", "scripts", "directories", "x"]) {
       assert.deepEqual(withA({ [field]: { x: "1" } }), [`node_modules/a: unknown field "${field}"`]);
     }
-    const harmless = { dev: true, license: "MIT", engines: { node: ">=22" }, funding: "https://example.com", deprecated: "old" };
+    const harmless = { license: "MIT", engines: { node: ">=22" }, funding: "https://example.com", deprecated: "old" };
     assert.deepEqual(withA(harmless), []);
+  },
+  lockfile_rejects_a_shipped_package_marked_as_dev() {
+    // `npm audit --omit=dev` would leave it out
+    assert.deepEqual(withA({ dev: true }), ["node_modules/a: marked as dev, but the app needs it"]);
+    const marked = (path) =>
+      checkLockfile(
+        withPackages((p) => (p[path].dev = true)),
+        PROJECT,
+      );
+    assert.deepEqual(paths(marked("node_modules/a/node_modules/@s/b")), ["node_modules/a/node_modules/@s/b"]);
+    assert.deepEqual(marked("node_modules/@typescript/old"), []);
+    // a package that both the app and a build tool need ships with the app
+    const both = { ...PROJECT, devDependencies: { ...PROJECT.devDependencies, a: "^1.0.0" } };
+    assert.deepEqual(
+      paths(
+        checkLockfile(
+          withPackages((p) => (p["node_modules/a"].dev = true)),
+          both,
+        ),
+      ),
+      ["node_modules/a"],
+    );
   },
   lockfile_rejects_files_that_replace_it() {
     const dir = mkdtempSync(join(tmpdir(), "rak-lock-"));
