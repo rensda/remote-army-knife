@@ -178,13 +178,16 @@ impl std::error::Error for SshError {}
 /// The UI side of a connection: questions to the user and where output goes.
 #[async_trait]
 pub trait SshUi: Send + Sync + 'static {
-    async fn host_key(&self, q: HostKeyQuestion) -> bool;
+    /// `Err`: refused, by the user or because the key differs from the known one by now.
+    async fn host_key(&self, q: HostKeyQuestion) -> Result<(), SshError>;
     async fn credentials(&self, r: CredentialRequest) -> Option<CredentialReply>;
     /// The shell is open (always reported before `closed`).
     fn connected(&self, _info: ConnectionInfo) {}
     fn output(&self, utf8: Vec<u8>);
     fn closed(&self, reason: DisconnectReason);
-    fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str);
+    /// Remember the key the user trusts. `Err`: another one is known by now, so the connection ends.
+    /// One that cannot be saved (the vault is locked or busy) connects.
+    fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) -> Result<(), SshError>;
     fn password_to_save(&self, password: Zeroizing<String>);
     /// The host key passed the check (known, or just trusted by the user), before the login.
     fn host_key_accepted(&self, _host: &str, _port: u16, _fingerprint: &str) {}
@@ -342,20 +345,22 @@ impl client::Handler for ClientHandler {
                     ask_again: ask_again.is_some(),
                 };
                 self.asking.store(true, Ordering::SeqCst);
-                let trusted = tokio::select! {
+                let answer = tokio::select! {
                     biased;
-                    _ = self.released.wait() => false,
-                    trusted = self.ui.host_key(q) => trusted,
+                    _ = self.released.wait() => Err(SshError::HostKeyRejected),
+                    answer = self.ui.host_key(q) => answer,
                 };
                 self.asking.store(false, Ordering::SeqCst);
-                if trusted {
-                    let host = hostkeys::normalize_host(&self.host);
-                    self.ui.host_key_trusted(&host, self.port, &algorithm, &fp);
-                    self.ui.host_key_accepted(&host, self.port, &fp);
-                    Ok(true)
-                } else {
-                    *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(SshError::HostKeyRejected);
-                    Ok(false)
+                let host = hostkeys::normalize_host(&self.host);
+                match answer.and_then(|()| self.ui.host_key_trusted(&host, self.port, &algorithm, &fp)) {
+                    Ok(()) => {
+                        self.ui.host_key_accepted(&host, self.port, &fp);
+                        Ok(true)
+                    }
+                    Err(refused) => {
+                        *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(refused);
+                        Ok(false)
+                    }
                 }
             }
         }
@@ -538,8 +543,8 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
     let host = hostkeys::normalize_host(&p.host);
     let known_types: Vec<String> = known
         .iter()
-        .filter(|k| k.kind == rm_vault::TrustKind::SshHostKey && k.host == host && k.port == p.port)
-        .map(|k| k.algorithm.clone())
+        .filter(|k| hostkeys::is_entry_of(k, rm_vault::TrustKind::SshHostKey, &host, p.port))
+        .map(|k| crate::text::clean_name(&k.algorithm))
         .collect();
     // Released on every way out but success, also when the caller drops this future: the
     // session, once russh has started it, goes on without us.

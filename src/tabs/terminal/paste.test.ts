@@ -1,4 +1,4 @@
-import { needsPasteConfirm, normalizePaste, pastePreview } from "./paste";
+import { hasControlKey, needsPasteConfirm, normalizePaste, pastePreview } from "./paste";
 
 test("needsPasteConfirm", () => {
   expect(needsPasteConfirm("ls")).toBe(false);
@@ -7,6 +7,11 @@ test("needsPasteConfirm", () => {
   expect(needsPasteConfirm("a\rb")).toBe(true);
   expect(needsPasteConfirm("cmd\n")).toBe(false); // one command plus newline
   expect(needsPasteConfirm("cmd\r\n")).toBe(false);
+});
+
+test("hasControlKey: line breaks and other control characters, but not a tab", () => {
+  for (const text of ["a\rb", "a\n", "\x00", "\x04", "\x0f", "\x1b[A", "\x7f", "\x85", "\x9b"]) expect(hasControlKey(text)).toBe(true);
+  for (const text of ["", "admin", "CORP\\admin", "a\tb", "Grüße €", "用户🔑", "a\u200db\u2028"]) expect(hasControlKey(text)).toBe(false);
 });
 
 test("normalizePaste", () => {

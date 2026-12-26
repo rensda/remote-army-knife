@@ -11,11 +11,11 @@ use remote_manager_lib::files::manager::FileSession;
 use remote_manager_lib::files::open_remote_fs;
 use remote_manager_lib::files::sftp::SftpFs;
 use remote_manager_lib::ssh::client::{
-    establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion, SshUi,
+    establish, ConnectParams, CredentialReply, CredentialRequest, DisconnectReason, Established, HostKeyQuestion, SshError, SshUi,
 };
 use remote_manager_lib::ssh::manager::Closeable;
 use rm_vault::{Auth, Charset, Secret};
-use support::vfs::{Fault, Modes};
+use support::vfs::{Change, Fault, Modes};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
@@ -24,15 +24,17 @@ struct TrustAll;
 
 #[async_trait]
 impl SshUi for TrustAll {
-    async fn host_key(&self, _q: HostKeyQuestion) -> bool {
-        true
+    async fn host_key(&self, _q: HostKeyQuestion) -> Result<(), SshError> {
+        Ok(())
     }
     async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
         None
     }
     fn output(&self, _utf8: Vec<u8>) {}
     fn closed(&self, _reason: DisconnectReason) {}
-    fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+    fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) -> Result<(), SshError> {
+        Ok(())
+    }
     fn password_to_save(&self, _p: Zeroizing<String>) {}
 }
 
@@ -577,10 +579,13 @@ mod queue {
         };
         let (_s, est) = server(&vfs, sftp_on).await;
         let ui = Arc::new(Ui::default());
-        let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+        let fs = open_remote_fs(&est).await.unwrap();
+        let q = TransferQueue::new(fs.clone(), ui.clone());
         let local = tempfile::tempdir().unwrap();
         std::fs::write(local.path().join("f"), b"new").unwrap();
-        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("f")], remote_dir: "/home/u/sub".into() });
+        // A file tab has the path of its folder as the server resolves it.
+        let remote_dir = fs.canonicalize("/home/u/sub").await.unwrap();
+        let id = q.enqueue(Job::Upload { sources: vec![local.path().join("f")], remote_dir });
         assert_eq!(wait_finished(&ui, id).await, (1, 0));
         {
             let v = vfs.lock().unwrap();
@@ -777,8 +782,8 @@ mod queue {
         }
     }
 
-    /// The path in the file tab may lead through a link too: a folder that only seems to hold the
-    /// new file protects nothing.
+    /// The user may get to the folder over a link too: a folder that only seems to hold the new file
+    /// protects nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_in_place_of_a_link_lies_where_its_folder_really_is() {
         for sftp_on in [true, false] {
@@ -1032,6 +1037,323 @@ mod queue {
         .await;
         assert_eq!((code.as_str(), named.as_str(), names(&vfs)), ("files.remote_io", "f", vec!["f".to_string()]));
         assert_eq!(vfs.lock().unwrap().read("/home/u/sub/f").unwrap(), b"old");
+    }
+
+    /// Every answer is "overwrite" for a folder and `files` for a file, for all; right before the one to
+    /// question `at` happens `then`.
+    struct Meanwhile {
+        ui: Ui,
+        files: ConflictChoice,
+        asked: Mutex<Vec<String>>,
+        at: usize,
+        vfs: SharedVfs,
+        then: Change,
+    }
+
+    #[async_trait]
+    impl TransferUi for Meanwhile {
+        fn event(&self, e: TransferEvent) {
+            self.ui.event(e);
+        }
+        async fn conflict(&self, _t: u64, name: &str, is_dir: bool) -> ConflictAnswer {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(name.into());
+            if asked.len() == self.at {
+                (self.then)(&mut self.vfs.lock().unwrap());
+            }
+            ConflictAnswer { choice: if is_dir { ConflictChoice::Overwrite } else { self.files }, all: true }
+        }
+    }
+
+    /// Upload the folder `proj` with the files `a`, `config` and `new`, or these files themselves, into
+    /// `dir`. `then` happens before the answer to question `at`.
+    async fn upload_proj(
+        sftp_on: bool,
+        vfs: &SharedVfs,
+        whole: bool,
+        dir: &str,
+        at: usize,
+        then: Change,
+    ) -> Result<(u32, u32), String> {
+        let (_s, est) = server(vfs, sftp_on).await;
+        let local = tempfile::tempdir().unwrap();
+        let proj = local.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let files = ["a", "config", "new"].map(|n| proj.join(n));
+        for f in &files {
+            std::fs::write(f, "mine").unwrap();
+        }
+        let files_too = ConflictChoice::Overwrite;
+        let ui = Arc::new(Meanwhile { ui: Ui::default(), files: files_too, asked: Mutex::default(), at, vfs: vfs.clone(), then });
+        let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+        let sources = if whole { vec![proj] } else { files.to_vec() };
+        let id = q.enqueue(Job::Upload { sources, remote_dir: dir.into() });
+        wait_end(&ui.ui, id).await
+    }
+
+    /// Everything below `dir` with its content; folders end with a slash, and a link shows its target.
+    fn tree(v: &Vfs, dir: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, m) in v.list(dir).unwrap() {
+            let path = format!("{dir}/{name}");
+            match m.kind {
+                vfs::VKind::File => out.push(format!("{path}={}", String::from_utf8(v.read(&path).unwrap()).unwrap())),
+                vfs::VKind::Link => out.push(format!("{path}->{}", v.read_link(&path).unwrap())),
+                vfs::VKind::Dir => {
+                    out.push(format!("{path}/"));
+                    out.extend(tree(v, &path));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whoever may write in `/srv` puts a link in place of a folder there.
+    fn swap(v: &mut Vfs) {
+        v.rename("/srv/proj", "/srv/aside").unwrap();
+        v.symlink("/srv/proj", "/victim").unwrap();
+    }
+
+    /// That happens while RAK fills the folder. RAK stops, and nothing changes behind the link.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_swapped_for_a_link_during_the_upload_is_not_filled() {
+        fn to_a_neighbour(v: &mut Vfs) {
+            v.rename("/srv/proj", "/srv/aside").unwrap();
+            v.symlink("/srv/proj", "other").unwrap();
+        }
+        fn above(v: &mut Vfs) {
+            v.rename("/srv", "/aside").unwrap();
+            v.symlink("/srv", "/victim").unwrap();
+        }
+        fn nothing(_: &mut Vfs) {}
+        // whether the folder `proj` or its files, into which folder, at which question
+        let cases: [(&str, bool, &str, usize, Change); 9] = [
+            ("while it asks whether to merge", true, "/srv", 1, swap),
+            ("the same on a server that does not follow links in its answer", true, "/srv", 1, swap),
+            ("the same, with a link to the next folder", true, "/srv", 1, to_a_neighbour),
+            ("the same, but only while the server says where the folder is", true, "/srv", 9, nothing),
+            ("while it asks about a file", true, "/srv", 2, swap),
+            ("the folder above", true, "/srv", 2, above),
+            ("the folder in the file tab", false, "/srv/proj", 1, swap),
+            ("right after the check", true, "/srv", 9, nothing),
+            ("before the upload", false, "/srv/proj", 9, nothing),
+        ];
+        for (case, whole, dir, at, then) in cases {
+            for sftp_on in [true, false] {
+                let vfs = fixture();
+                let behind = |v: &Vfs| (tree(v, "/victim"), v.list("/srv/other").or(v.list("/aside/other")).unwrap());
+                let before = {
+                    let mut v = vfs.lock().unwrap();
+                    v.put("/srv/proj/a", b"old", 0o644);
+                    v.put("/victim/config", b"theirs", 0o600);
+                    v.put("/victim/proj/config", b"theirs", 0o600);
+                    v.mkdir("/srv/other").unwrap();
+                    match case {
+                        "before the upload" => swap(&mut v),
+                        "the same, but only while the server says where the folder is" => {
+                            v.flips = Some(("/srv/proj".into(), "/srv/other".into()))
+                        }
+                        "the same on a server that does not follow links in its answer" => v.hides_targets = true,
+                        "right after the check" => v.meanwhile = Some(("create", swap)),
+                        _ => {}
+                    }
+                    behind(&v)
+                };
+                let end = upload_proj(sftp_on, &vfs, whole, dir, at, then).await;
+                assert_eq!(end, Err("files.folder_replaced".into()), "sftp={sftp_on}: {case}");
+                assert_eq!(behind(&vfs.lock().unwrap()), before, "sftp={sftp_on}: {case}");
+            }
+        }
+    }
+
+    /// RAK skips the file about which it asks meanwhile, and a folder comes next.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_folder_is_made_behind_a_link() {
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            vfs.lock().unwrap().put("/srv/proj/a", b"old", 0o644);
+            vfs.lock().unwrap().mkdir("/victim").unwrap();
+            let (_s, est) = server(&vfs, sftp_on).await;
+            let local = tempfile::tempdir().unwrap();
+            let proj = local.path().join("proj");
+            std::fs::create_dir_all(proj.join("sub")).unwrap();
+            std::fs::write(proj.join("a"), "mine").unwrap();
+            let files = ConflictChoice::Skip;
+            let ui = Arc::new(Meanwhile { ui: Ui::default(), files, asked: Mutex::default(), at: 2, vfs: vfs.clone(), then: swap });
+            let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+            let id = q.enqueue(Job::Upload { sources: vec![proj], remote_dir: "/srv".into() });
+            assert_eq!(wait_end(&ui.ui, id).await, Err("files.folder_replaced".into()), "sftp={sftp_on}");
+            assert_eq!(*ui.asked.lock().unwrap(), ["proj", "a"]);
+            assert_eq!(tree(&vfs.lock().unwrap(), "/victim"), [""; 0], "sftp={sftp_on}");
+        }
+    }
+
+    /// The same without a link: also into `/`, on a server that does not follow links in its answer, and
+    /// on one that does not say what is a folder.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_is_filled_on_all_kinds_of_servers() {
+        let setups: [Change; 3] = [|_| {}, |v| v.hides_targets = true, |v| v.modes = Modes::Silent];
+        for setup in setups {
+            for (sftp_on, dir) in [(true, "/srv"), (true, "/"), (false, "/srv"), (false, "/")] {
+                let vfs = fixture();
+                vfs.lock().unwrap().mkdir("/srv").unwrap();
+                setup(&mut vfs.lock().unwrap());
+                assert_eq!(upload_proj(sftp_on, &vfs, true, dir, 9, |_| {}).await, Ok((3, 0)), "sftp={sftp_on} {dir}");
+                let proj = format!("{}/proj", dir.trim_end_matches('/'));
+                assert_eq!(tree(&vfs.lock().unwrap(), &proj), ["a", "config", "new"].map(|n| format!("{proj}/{n}=mine")));
+            }
+        }
+    }
+
+    /// Somebody makes the file private while RAK asks whether to overwrite it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_made_private_during_the_question_stays_private() {
+        for sftp_on in [true, false] {
+            for linked in [false, true] {
+                let vfs = fixture();
+                {
+                    let mut v = vfs.lock().unwrap();
+                    v.put("/srv/a", b"old", 0o644);
+                    v.put("/srv/secret", b"old", 0o644);
+                    if linked {
+                        v.remove("/srv/a").unwrap();
+                        v.symlink("/srv/a", "secret").unwrap();
+                    }
+                }
+                let restrict: Change = |v| v.set_access("/srv/a", 0o600, (1000, 1000)).unwrap();
+                assert_eq!(upload_proj(sftp_on, &vfs, false, "/srv", 1, restrict).await, Ok((3, 0)));
+                let v = vfs.lock().unwrap();
+                assert_eq!(v.read("/srv/a").unwrap(), b"mine");
+                assert_eq!(v.lstat("/srv/a").unwrap().mode, 0o100600, "sftp={sftp_on} linked={linked}");
+            }
+        }
+    }
+
+    /// The same while RAK sends the new file. Over SCP its mode cannot be changed any more, so the old
+    /// file stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_made_private_while_the_new_one_is_sent_stays_private() {
+        fn restrict(v: &mut Vfs) {
+            v.set_access("/srv/a", 0o600, (1000, 1000)).unwrap();
+        }
+        fn other_group(v: &mut Vfs) {
+            v.set_access("/srv/a", 0o640, (1000, 33)).unwrap();
+        }
+        fn open_up(v: &mut Vfs) {
+            v.set_access("/srv/a", 0o666, (1000, 1000)).unwrap();
+        }
+        let cases: [(Change, u32, u32, bool); 3] =
+            [(restrict, 0o644, 0o600, false), (other_group, 0o640, 0o600, false), (open_up, 0o644, 0o644, true)];
+        for (then, mode, want, scp_too) in cases {
+            for sftp_on in [true, false] {
+                let vfs = fixture();
+                {
+                    let mut v = vfs.lock().unwrap();
+                    v.put("/srv/a", b"old", mode);
+                    v.meanwhile = Some(("write", then));
+                }
+                let end = upload_proj(sftp_on, &vfs, false, "/srv", 9, |_| {}).await;
+                let v = vfs.lock().unwrap();
+                let content = v.read("/srv/a").unwrap();
+                if sftp_on || scp_too {
+                    assert_eq!((end, content), (Ok((3, 0)), b"mine".to_vec()), "sftp={sftp_on}");
+                    assert_eq!(v.lstat("/srv/a").unwrap().mode & 0o777, want, "sftp={sftp_on}");
+                } else {
+                    assert_eq!((end, content), (Err("files.access_changed".into()), b"old".to_vec()));
+                    assert_eq!(tree(&v, "/srv"), ["/srv/a=old"], "no temp file left");
+                }
+                assert!(v.setstat_paths.is_empty());
+            }
+        }
+    }
+
+    /// Whoever may write in the folder can also put something else in place of the file, while RAK asks or
+    /// while it sends. That must not let anybody read the new one who could not read the old one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_put_in_place_of_a_private_file_opens_the_new_one() {
+        type Whose = (u32, u32);
+        const ME: Whose = (1000, 1000);
+        const ROOT: Whose = (0, 0);
+        fn private(v: &mut Vfs) {
+            v.put("/srv/a", b"old", 0o600);
+        }
+        fn linked(v: &mut Vfs) {
+            v.put("/srv/secret", b"old", 0o600);
+            v.symlink("/srv/a", "secret").unwrap();
+        }
+        fn device(v: &mut Vfs) {
+            v.put("/srv/a", b"", 0o600);
+            v.set_access("/srv/a", 0o020666, ROOT).unwrap();
+        }
+        fn somebodys(v: &mut Vfs) {
+            v.put("/srv/a", b"old", 0o644);
+            v.set_access("/srv/a", 0o644, (33, 0)).unwrap();
+        }
+        fn their_own(v: &mut Vfs) {
+            v.remove("/srv/a").unwrap();
+            v.put("/srv/a", b"theirs", 0o666);
+            v.set_access("/srv/a", 0o666, (1234, 1234)).unwrap();
+        }
+        fn dangling(v: &mut Vfs) {
+            v.remove("/srv/a").unwrap();
+            v.symlink("/srv/a", "nowhere").unwrap();
+        }
+        fn taken_away(v: &mut Vfs) {
+            v.set_access("/srv/a", 0o600, ROOT).unwrap();
+        }
+        // the login, what is there, what they do, then the mode of the new file
+        let cases: [(&str, Whose, Change, Change, u32); 8] = [
+            ("a file of their own", ME, private, their_own, 0o600),
+            ("the same for root", ROOT, private, their_own, 0o600),
+            ("the same in place of a link", ME, linked, their_own, 0o600),
+            // Everybody could read there, but not write to any new file.
+            ("the same in place of a device", ROOT, device, their_own, 0o644),
+            ("a link that leads nowhere", ME, private, dangling, 0o600),
+            ("the same for root", ROOT, private, dangling, 0o600),
+            ("the same in place of a link", ME, linked, dangling, 0o600),
+            // Root would give the new file to the owner of the old one.
+            ("root has taken the file from its owner", ROOT, somebodys, taken_away, 0o600),
+        ];
+        for (case, login, before, then, want) in cases {
+            for (sftp_on, sending) in [(true, false), (true, true), (false, false), (false, true)] {
+                let vfs = fixture();
+                {
+                    let mut v = vfs.lock().unwrap();
+                    v.login = login;
+                    before(&mut v);
+                    v.meanwhile = sending.then_some(("write", then));
+                }
+                let end = upload_proj(sftp_on, &vfs, false, "/srv", if sending { 9 } else { 1 }, then).await;
+                let (v, case) = (vfs.lock().unwrap(), format!("sftp={sftp_on} sending={sending}: {case}"));
+                if case.ends_with("its owner") && sending && !sftp_on {
+                    assert_eq!((end, v.read("/srv/a").unwrap()), (Err("files.access_changed".into()), b"old".to_vec()), "{case}");
+                    continue;
+                }
+                assert_eq!((end, v.read("/srv/a").unwrap()), (Ok((3, 0)), b"mine".to_vec()), "{case}");
+                let m = v.lstat("/srv/a").unwrap();
+                assert_eq!((m.mode & 0o777, (m.uid, m.gid)), (want, login), "{case}");
+            }
+        }
+    }
+
+    /// A name can have 255 bytes; the name of the part file must not be longer.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_with_very_long_names_are_uploaded() {
+        for sftp_on in [true, false] {
+            let vfs = fixture();
+            let (_s, est) = server(&vfs, sftp_on).await;
+            let ui = Arc::new(Ui::default());
+            let q = TransferQueue::new(open_remote_fs(&est).await.unwrap(), ui.clone());
+            let local = tempfile::tempdir().unwrap();
+            let sources: Vec<_> = [247, 248, 255].map(|len| local.path().join("x".repeat(len))).to_vec();
+            for f in &sources {
+                std::fs::write(f, "x").unwrap();
+            }
+            let id = q.enqueue(Job::Upload { sources, remote_dir: "/home/u/sub".into() });
+            assert_eq!(wait_end(&ui, id).await, Ok((3, 0)), "sftp={sftp_on}");
+            assert_eq!(names(&vfs), [247, 248, 255].map(|len| "x".repeat(len)), "sftp={sftp_on}");
+        }
     }
 
     #[cfg(unix)]

@@ -39,6 +39,8 @@ struct TestUi {
     chunks: Mutex<usize>,
     closed: Mutex<Option<DisconnectReason>>,
     trusted: Mutex<Vec<String>>,
+    /// Why the key cannot be trusted any more when the user has said yes.
+    known_by_then: Mutex<Option<SshError>>,
     saved_password: Mutex<Option<String>>,
     /// Fingerprints reported as accepted (M5).
     accepted: Mutex<Vec<String>>,
@@ -68,11 +70,11 @@ impl TestUi {
 
 #[async_trait::async_trait]
 impl SshUi for TestUi {
-    async fn host_key(&self, q: HostKeyQuestion) -> bool {
+    async fn host_key(&self, q: HostKeyQuestion) -> Result<(), SshError> {
         *self.host_key_asked.lock().unwrap() += 1;
         *self.asked_again.lock().unwrap() = q.ask_again;
         tokio::time::sleep(self.host_key_delay).await;
-        self.trust
+        self.trust.then_some(()).ok_or(SshError::HostKeyRejected)
     }
     async fn credentials(&self, r: CredentialRequest) -> Option<CredentialReply> {
         let kind = match &r.kind {
@@ -101,8 +103,9 @@ impl SshUi for TestUi {
         self.events.lock().unwrap().push("closed");
         *self.closed.lock().unwrap() = Some(reason);
     }
-    fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, fingerprint: &str) {
+    fn host_key_trusted(&self, _host: &str, _port: u16, _algorithm: &str, fingerprint: &str) -> Result<(), SshError> {
         self.trusted.lock().unwrap().push(fingerprint.to_string());
+        self.known_by_then.lock().unwrap().take().map_or(Ok(()), Err)
     }
     fn password_to_save(&self, password: Zeroizing<String>) {
         *self.saved_password.lock().unwrap() = Some(password.to_string());
@@ -186,6 +189,18 @@ async fn known_host_skips_question() {
     let ui = TestUi::trusting();
     connect(params(s.port, password(PASSWORD)), known_for(&s), ui.clone()).await.unwrap();
     assert_eq!(*ui.host_key_asked.lock().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_cannot_be_trusted_any_more_after_the_yes_ends_the_connection() {
+    // Another tab trusted another key while the question was open.
+    let s = start(ServerOptions::default()).await;
+    let ui = TestUi::trusting();
+    let new = hostkeys::fingerprint(&s.host_key);
+    let changed = SshError::HostKeyChanged { old: "SHA256:real".into(), new, changed_by: None };
+    *ui.known_by_then.lock().unwrap() = Some(changed.clone());
+    assert_eq!(connect(params(s.port, password(PASSWORD)), vec![], ui.clone()).await.unwrap_err(), changed);
+    assert_eq!((*ui.host_key_asked.lock().unwrap(), ui.accepted.lock().unwrap().len()), (1, 0), "before any login");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -704,16 +719,18 @@ async fn real_openssh_host_key_interop() {
     struct Capture(Mutex<Option<HostKeyQuestion>>);
     #[async_trait::async_trait]
     impl SshUi for Capture {
-        async fn host_key(&self, q: HostKeyQuestion) -> bool {
+        async fn host_key(&self, q: HostKeyQuestion) -> Result<(), SshError> {
             *self.0.lock().unwrap() = Some(q);
-            false
+            Err(SshError::HostKeyRejected)
         }
         async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
             None
         }
         fn output(&self, _: Vec<u8>) {}
         fn closed(&self, _: DisconnectReason) {}
-        fn host_key_trusted(&self, _: &str, _: u16, _: &str, _: &str) {}
+        fn host_key_trusted(&self, _: &str, _: u16, _: &str, _: &str) -> Result<(), SshError> {
+            Ok(())
+        }
         fn password_to_save(&self, _: Zeroizing<String>) {}
     }
     let port: u16 = std::env::var("REAL_SSH_PORT").unwrap_or("22".into()).parse().unwrap();

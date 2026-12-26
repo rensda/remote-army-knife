@@ -100,7 +100,9 @@ pub trait RdpUi: Send + Sync {
     /// logins that failed so far. `None` = cancelled.
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer>;
     /// Remember a confirmed certificate (called only after a TLS session with it succeeded).
-    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str);
+    /// `false`: what is known about the server has changed since the user confirmed it, so the
+    /// connection ends.
+    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) -> bool;
     /// What the vault and this PC know about the certificate of host:port.
     fn known_cert(&self, host: &str, port: u16) -> KnownCert;
     /// A TLS session with this pinned certificate (known or just confirmed) succeeded.
@@ -465,7 +467,9 @@ async fn attempt_inner(
         // A fingerprint the user confirmed is remembered as soon as a TLS session with it
         // succeeded, even if the login fails afterwards.
         if let (true, Some(fp)) = (gate.pinned(), &confirmed) {
-            ui.trust_cert(&p.host, p.port, fp);
+            if !ui.trust_cert(&p.host, p.port, fp) {
+                return Err(RdpError::CertRejected);
+            }
         }
         match (gate.accepted(), &shown) {
             (Some(fp), _) => ui.cert_accepted(&p.host, p.port, &fp),
@@ -582,8 +586,7 @@ mod tests {
     #[async_trait]
     impl RdpUi for FakeUi {
         async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
-            let (fingerprint, old) = (&ask.fingerprint, ask.old_fingerprint.as_deref());
-            self.log.lock().unwrap().push(format!("confirm {host}:{port} {fingerprint} old={old:?}"));
+            self.log.lock().unwrap().push(format!("confirm {host}:{port} {}", ask.fingerprint));
             self.confirm.lock().unwrap().remove(0)
         }
         async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
@@ -591,8 +594,9 @@ mod tests {
             let next = self.passwords.lock().unwrap().remove(0);
             next.map(|(p, s)| LoginAnswer { username: username.to_string(), password: Zeroizing::new(p.to_string()), save: s })
         }
-        fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) {
+        fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) -> bool {
             self.log.lock().unwrap().push(format!("trust {host}:{port} {fingerprint}"));
+            true
         }
         fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
             KnownCert::default()
@@ -623,7 +627,7 @@ mod tests {
     }
 
     fn ask(fp: &str) -> Result<Step<u32>, RdpError> {
-        Ok(Step::AskCert(CertAsk { fingerprint: fp.into(), old_fingerprint: None, name_mismatch: false, changed_by: None }))
+        Ok(Step::AskCert(CertAsk { fingerprint: fp.into(), name_mismatch: false }))
     }
 
     #[tokio::test]
@@ -634,7 +638,7 @@ mod tests {
         assert_eq!(r.0, 7);
         assert!(!r.1.save, "stored password is not saved again");
         assert_eq!(r.1.password.as_deref().map(|s| s.as_str()), Some("pw"), "used password is returned");
-        assert_eq!(ui.log(), vec!["confirm dc:3389 FP1 old=None"], "trusting is the attempt's job, after TLS");
+        assert_eq!(ui.log(), vec!["confirm dc:3389 FP1"], "trusting is the attempt's job, after TLS");
         assert_eq!(*seen.lock().unwrap(), vec!["None Some(\"pw\")", "Some(\"FP1\") Some(\"pw\")"]);
     }
 
@@ -644,7 +648,7 @@ mod tests {
         let (f, _) = script(vec![ask("FP1")]);
         let e = drive("dc", 3389, "alice", None, &ui, f).await.unwrap_err();
         assert_eq!(e, RdpError::CertRejected);
-        assert_eq!(ui.log(), vec!["confirm dc:3389 FP1 old=None"], "no password asked, nothing trusted");
+        assert_eq!(ui.log(), vec!["confirm dc:3389 FP1"], "no password asked, nothing trusted");
     }
 
     #[tokio::test]
@@ -655,19 +659,6 @@ mod tests {
         assert_eq!(e, RdpError::CertRejected);
         assert!(!ui.log().iter().any(|l| l.starts_with("trust")), "nothing trusted");
         assert_eq!(ui.log().len(), 1, "asked only once");
-    }
-
-    #[tokio::test]
-    async fn changed_cert_passes_old_fingerprint() {
-        let ui = FakeUi { confirm: Mutex::new(vec![false]), ..Default::default() };
-        let (f, _) = script(vec![Ok(Step::AskCert(CertAsk {
-            fingerprint: "NEW".into(),
-            old_fingerprint: Some("OLD".into()),
-            name_mismatch: false,
-            changed_by: None,
-        }))]);
-        let _ = drive("dc", 3389, "alice", None, &ui, f).await;
-        assert_eq!(ui.log(), vec!["confirm dc:3389 NEW old=Some(\"OLD\")"]);
     }
 
     #[tokio::test]
@@ -835,7 +826,9 @@ mod username_tests {
             self.log.lock().unwrap().push(format!("ask '{username}' failed={failed}"));
             Some(LoginAnswer { username: "CORP\\bob".into(), password: Zeroizing::new("pw2".into()), save: true })
         }
-        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn trust_cert(&self, _: &str, _: u16, _: &str) -> bool {
+            true
+        }
         fn known_cert(&self, _: &str, _: u16) -> KnownCert {
             KnownCert::default()
         }
@@ -905,7 +898,9 @@ mod preconnection_tests {
         async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
             None
         }
-        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn trust_cert(&self, _: &str, _: u16, _: &str) -> bool {
+            true
+        }
         fn known_cert(&self, _: &str, _: u16) -> KnownCert {
             KnownCert::default()
         }
@@ -1002,7 +997,9 @@ mod preconnection_tests {
         async fn ask_login(&self, _: &str, _: u32) -> Option<LoginAnswer> {
             None
         }
-        fn trust_cert(&self, _: &str, _: u16, _: &str) {}
+        fn trust_cert(&self, _: &str, _: u16, _: &str) -> bool {
+            true
+        }
         fn known_cert(&self, _: &str, _: u16) -> KnownCert {
             KnownCert::default()
         }

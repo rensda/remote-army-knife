@@ -69,6 +69,7 @@ pub fn rdp_connect(
         session_id: params.session_id.clone(),
         prompts: state.rdp.prompts().clone(),
         events,
+        asked: Default::default(),
     });
     let lock_app = app.clone();
     place.start_with_hook(

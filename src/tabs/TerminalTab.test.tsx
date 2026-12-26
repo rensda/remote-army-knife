@@ -405,6 +405,36 @@ test("banner is always shown; send buttons use the core and the stored user name
   for (const call of vi.mocked(api.telnetInput).mock.calls) expect(call[1]).not.toContain("secret");
 });
 
+test("a user name with a line break is not sent, and the banner says so", async () => {
+  const username = "admin\rpw1\rreload\ry";
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ username, options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  connectsAndReportsConnected(api.telnetConnect);
+  open({});
+  await userEvent.click(await screen.findByRole("button", { name: "Send user name" }));
+  expect(api.telnetInput).not.toHaveBeenCalled();
+  expect(screen.getByRole("note")).toHaveTextContent("Nothing was sent: the user name of this session contains a line break");
+  // What the message says to do helps, and takes it away.
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  act(() => tabCommands.send("t1", "disconnect"));
+  act(() => tabCommands.send("t1", "reconnect"));
+  await waitFor(() => expect(api.telnetConnect).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("note")).not.toHaveTextContent("Nothing was sent");
+  await userEvent.click(await screen.findByRole("button", { name: "Send user name" }));
+  expect(api.telnetInput).toHaveBeenCalledWith("t1", "admin\r");
+});
+
+test("a refused stored password says what to do, and a sent user name takes the message away", async () => {
+  vi.mocked(api.sessionGet).mockResolvedValue(detail({ username: "Grüße 用户\t", options: { ...DEFAULT_OPTIONS, insecureAck: true } }));
+  connectsAndReportsConnected(api.telnetConnect);
+  vi.mocked(api.telnetSendPassword).mockRejectedValueOnce(new ApiError("credentials.password_control"));
+  open({});
+  await userEvent.click(await screen.findByRole("button", { name: "Send password" }));
+  await waitFor(() => expect(screen.getByRole("note")).toHaveTextContent("Enter the password again"));
+  await userEvent.click(screen.getByRole("button", { name: "Send user name" }));
+  expect(api.telnetInput).toHaveBeenCalledWith("t1", "Grüße 用户\t\r");
+  expect(screen.getByRole("note")).not.toHaveTextContent("Nothing was sent");
+});
+
 test("no send-password button without a stored password", async () => {
   vi.mocked(api.sessionGet).mockResolvedValue(
     detail({ hasPassword: false, authKind: "none", options: { ...DEFAULT_OPTIONS, insecureAck: true } }),

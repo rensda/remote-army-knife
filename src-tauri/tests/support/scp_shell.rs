@@ -97,6 +97,7 @@ fn message(cmd: &str, path: &str, e: VErr) -> String {
         VErr::NotDir => "Not a directory",
         VErr::IsDir => "Is a directory",
         VErr::NotEmpty => "Directory not empty",
+        VErr::TooLong => "File name too long",
     };
     format!("{cmd}: cannot access '{path}': {what}\n")
 }

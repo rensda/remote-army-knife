@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use rm_vault::audit::{self, AuditAction, AuditEntry, AuditKind, AuditPolicy, ChainMark, ChainStatus, PendingEntry};
 use rm_vault::lockfile;
+use rm_vault::plain_file::Link;
 use rm_vault::{
     now_ms, Auth, Credential, FileStamp, Floor, Folder, KdfParams, MergeConflict, NewKey, Picks, Protocol, RecordKind, Refreshed,
     SaveOutcome, Secret, Session, UnlockedVault, Uuid, VaultData, VaultError,
@@ -161,10 +162,97 @@ struct KeyPlan {
 }
 
 /// What a password change still does after the vault file uses the new key, without the
-/// service lock: re-encrypt the recovery copies that used the old one.
+/// service lock: see to the recovery copies ([`VaultService::vault_lock`]) that use the old one.
 struct Rekey {
-    copies: Vec<PathBuf>,
+    /// The vault's key before the change, and the one it has now.
+    old_key: [u8; 32],
+    new_key: [u8; 32],
     kdf: KdfParams,
+    /// This PC's own folder for the copies.
+    own: PathBuf,
+    /// Folders where others may write too: a copy lies there if the own folder could not be written.
+    beside: HashSet<PathBuf>,
+    /// How the names of the vault's own copies begin.
+    names: Vec<String>,
+    /// The change itself: done, or [`VaultError::BackupNotRotated`].
+    changed: Result<(), VaultError>,
+}
+
+/// So many files named like a recovery copy are looked at in a folder beside a vault. More are not
+/// RAK's own.
+const MAX_COPIES_BESIDE: usize = 50;
+
+impl Rekey {
+    /// Re-encrypt every copy in the own folder that uses the old key. `false`: a copy may still open
+    /// with the old password.
+    ///
+    /// One beside the vault stays as it is, and the user is told. Anybody may have put it there, with
+    /// content of their own if they know the old password: given the new one, it could take the vault's
+    /// place.
+    fn copies(&self, old: &str, new: &str) -> bool {
+        // What cannot be read may have the old key.
+        let key = |c: &Path, link| rm_vault::peek_file(c, link).map(|f| f.map(|f| f.key));
+        let has_old_key = |c: &Path, link| key(c, link).map(|k| k == Some(self.old_key));
+        let mut all = true;
+        for c in files_in(&self.own, &mut all) {
+            all &= match has_old_key(&c, Link::Follow) {
+                // Better lose the copy than keep the old password working.
+                Ok(true) => UnlockedVault::rekey_file(&c, old, new, self.kdf).is_ok() || std::fs::remove_file(&c).is_ok(),
+                other => other.is_ok(),
+            };
+        }
+        for dir in &self.beside {
+            let files = files_in(dir, &mut all);
+            let mut copies = files.iter().filter(|c| is_recovery_copy(c)).enumerate();
+            // One of this vault may have an even older key: an earlier change left it there, or RAK made it
+            // when it did not know yet that somebody else had changed the password.
+            let fine = |c: &Path| match key(c, Link::Refuse) {
+                Ok(Some(k)) => k != self.old_key && (k == self.new_key || !self.is_named(c)),
+                other => other.is_ok(),
+            };
+            all = all && copies.all(|(n, c)| n < MAX_COPIES_BESIDE && fine(c));
+        }
+        all
+    }
+
+    fn is_named(&self, copy: &Path) -> bool {
+        let name = copy.file_name().unwrap_or_default().to_string_lossy();
+        self.names.iter().any(|n| name.starts_with(n.as_str()))
+    }
+}
+
+/// How the name of a recovery copy of the vault at `path` begins.
+fn copy_name(path: &Path) -> String {
+    format!("{}-recovery", path.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+/// What lies in the folder `dir`. `all` becomes `false` if there may be more.
+fn files_in(dir: &Path, all: &mut bool) -> Vec<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let mut files = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    *all = false;
+                    break;
+                };
+                files.push(entry.path());
+            }
+        }
+        Err(e) => *all &= matches!(e.kind(), NotFound | NotADirectory),
+    }
+    files
+}
+
+/// Whether the file at `path` is named like a recovery copy of a vault
+/// (`team-recovery-1766700000.rmvault`, with `-1` and so on if there are several), or like the `.bak`
+/// of one that was opened and saved.
+fn is_recovery_copy(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let copy = name.strip_suffix(".bak").unwrap_or(&name).strip_suffix(".rmvault");
+    let time = copy.and_then(|c| c.rsplit_once("-recovery-")).map_or("", |(_, time)| time);
+    time.starts_with(|c: char| c.is_ascii_digit()) && time.chars().all(|c| c.is_ascii_digit() || c == '-')
 }
 
 /// [`UnlockedVault::open_above`] for a reopen: a file that is gone is `vault.missing`.
@@ -198,16 +286,21 @@ pub struct TrustKeyQuestion {
 }
 
 /// What the core's own question before a known host is deleted names
-/// ([`VaultService::known_host_question`]). Only an entry that is exactly this is deleted.
+/// ([`VaultService::known_host_question`]). Only an entry that is exactly this is deleted, while this
+/// PC trusts what the question says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownHostQuestion {
     /// The entry (not shown): another vault may hold the same key.
     pub id: Uuid,
     pub kind: TrustKind,
+    /// [`hostkeys::normalize_host`], whatever the entry says.
     pub host: String,
     pub port: u16,
     pub algorithm: String,
+    /// [`hostkeys::fingerprint_of`] the entry; it may be none.
     pub fingerprint: String,
+    /// Another key that this PC trusts there: deleting this one does not take that back.
+    pub stays: Option<String>,
 }
 
 /// What the core's own question about a session's recording folder names
@@ -291,9 +384,8 @@ pub struct VaultService {
     /// Records the last save could not merge (`vault.merge_conflict`), until saved.
     conflicts: Vec<MergeConflict>,
     /// Known hosts deleted here while a colleague changed them (or the master password): this PC
-    /// forgets their keys once the delete is saved ([`Self::known_host_delete`]). With the
-    /// fingerprints the delete left for the server.
-    deletes_in_conflict: Vec<(KnownHostQuestion, Vec<String>)>,
+    /// forgets their keys once the delete is saved ([`Self::known_host_delete`]).
+    deletes_in_conflict: Vec<known_hosts::DeleteInConflict>,
     /// Deleted records that saves brought back because something still uses them (names),
     /// until [`Self::take_restored`].
     restored: Vec<String>,
@@ -497,6 +589,12 @@ fn local_log_dir(d: &str) -> Option<PathBuf> {
 /// macOS ignores it by default. A volume the user mounted (`/Volumes/..`, `/mnt/..`) is
 /// not refused: they chose to connect it. `p` has no `..` (refused before).
 pub(crate) fn on_automount(p: &Path) -> bool {
+    automounted(p).is_some()
+}
+
+/// The folder of the automounter and the host that such a path names, in lower case: `net/<host>` or
+/// `network/servers/<host>`.
+pub(crate) fn automounted(p: &Path) -> Option<String> {
     let names: Vec<String> = p
         .components()
         .filter_map(|c| match c {
@@ -508,7 +606,12 @@ pub(crate) fn on_automount(p: &Path) -> bool {
         [a, b, c, rest @ ..] if (a.as_str(), b.as_str(), c.as_str()) == ("system", "volumes", "data") => rest,
         all => all,
     };
-    rest.first().is_some_and(|first| first == "net" || first == "network")
+    let len = match rest.first()?.as_str() {
+        "net" => 2,
+        "network" => 3,
+        _ => return None,
+    };
+    Some(rest[..rest.len().min(len)].join("/"))
 }
 
 /// The recording folder the vault names for `s`, if one could go there ([`local_log_dir`]).

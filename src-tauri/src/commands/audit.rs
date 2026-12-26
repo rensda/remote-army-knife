@@ -76,11 +76,11 @@ pub fn audit_who(state: State<'_, AppState>) -> Res<Vec<String>> {
 /// as `"csv"` or `"json"`.
 pub fn audit_export_to(state: &AppState, filter: &AuditFilter, format: &str, dest: &Path) -> Res<()> {
     state.check_path("audit-export", dest)?;
-    let svc = state.svc();
-    refuse_vault_file(&svc, dest)?;
-    let bytes = crate::audit_cmd::export_bytes(&svc, filter, format)?;
-    drop(svc);
-    std::fs::write(dest, bytes).map_err(|_| CommandError::new("vault.io"))
+    let (files, bytes) = {
+        let svc = state.svc();
+        (svc.vault_files(), crate::audit_cmd::export_bytes(&svc, filter, format)?)
+    };
+    write_export(&files, dest, &bytes)
 }
 
 #[tauri::command(async)]
@@ -283,6 +283,38 @@ mod audit_command_tests {
         state.remember_pick("audit-export", link.clone());
         assert_eq!(audit_export_to(&state, &AuditFilter::default(), "csv", &link).unwrap_err().code, "input.vault_file");
         assert_eq!(std::fs::read(&path).unwrap(), before, "the vault is untouched");
+    }
+
+    /// Somebody else can write in the folder of the vault, or in the one exported to: a pipe there
+    /// must hold up neither the export for good nor the lock of the vault.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_beside_the_vault_or_at_the_target_does_not_hold_up_an_export() {
+        use crate::service::test_support::{at_once, pipe};
+        type Export = fn(&AppState, &Path) -> Res<()>;
+        let exports: [(&str, Export); 2] = [
+            ("audit-export", |state, dest| audit_export_to(state, &AuditFilter::default(), "csv", dest)),
+            ("sessions-export", |state, dest| sessions_export_to(state, None, dest)),
+        ];
+        for (purpose, export) in exports {
+            for at in ["v.rmvault", "v.rmvault.bak", "v.rmvault.lock", "v.rmvault.writing", "last week"] {
+                let (dir, state, _) = open();
+                let dest = dir.path().join("last week");
+                std::fs::write(&dest, b"last week's").unwrap();
+                pipe(&dir.path().join(at));
+                state.remember_pick(purpose, dest.clone());
+                let state = std::sync::Arc::new(state);
+                let (s, d) = (state.clone(), dest.clone());
+                let exported = at_once(move || export(&s, &d)).map_err(|e| e.code);
+                if at == "last week" {
+                    assert_eq!(exported, Err("vault.io".into()), "{purpose}");
+                } else {
+                    assert_eq!(exported, Ok(()), "{purpose}, pipe at {at}");
+                    assert!(std::fs::read(&dest).unwrap().len() > 11, "{purpose}, pipe at {at}");
+                }
+                at_once(move || state.lock_vault());
+            }
+        }
     }
 
     #[test]

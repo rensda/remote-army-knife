@@ -47,6 +47,7 @@ pub enum VErr {
     NotDir,
     IsDir,
     NotEmpty,
+    TooLong,
 }
 
 fn file_type(mode: u32) -> u32 {
@@ -89,6 +90,9 @@ pub enum Fault {
     DoneAllTheSame,
 }
 
+/// What somebody else does on the server.
+pub type Change = fn(&mut Vfs);
+
 pub struct Vfs {
     root: Node,
     /// Paths (and everything below them) that answer "permission denied".
@@ -106,6 +110,12 @@ pub struct Vfs {
     /// Somebody else on the server: right before something is created with the path `.0` or
     /// moved there, a symlink to `.1` appears there, or a folder if `.1` is empty.
     pub plant: Option<(String, String)>,
+    /// Somebody else on the server: what they do right before the next `create`, or right after the
+    /// next `write`.
+    pub meanwhile: Option<(&'static str, Change)>,
+    /// Somebody else on the server: the folder `.0` is a link to `.1` whenever the server is asked where
+    /// it leads, and only then.
+    pub flips: Option<(String, String)>,
     /// The `mv` of the server does not know the option `-T`.
     pub plain_mv: bool,
     /// The server does not say where a link leads: SFTP does not follow it in the answer to REALPATH,
@@ -142,6 +152,8 @@ impl Default for Vfs {
             forged_name: None,
             swap: None,
             plant: None,
+            meanwhile: None,
+            flips: None,
             plain_mv: false,
             hides_targets: false,
             posix_rename: false,
@@ -279,6 +291,9 @@ impl Vfs {
     fn split(&self, path: &str) -> Result<(Vec<String>, String), VErr> {
         let comps = components(path);
         let Some((name, parent)) = comps.split_last() else { return Err(VErr::Exists) };
+        if name.len() > 255 {
+            return Err(VErr::TooLong);
+        }
         let parent = self.resolve(&join_components(parent), true)?;
         if self.denied(&parent) {
             return Err(VErr::Denied);
@@ -289,7 +304,8 @@ impl Vfs {
     // ----- queries ---------------------------------------------------------------------
 
     pub fn realpath(&self, path: &str) -> Result<String, VErr> {
-        let c = self.resolve(path, true)?;
+        let flipped = self.flips.as_ref().and_then(|(dir, to)| Some(format!("{to}{}", path.strip_prefix(dir.as_str())?)));
+        let c = self.resolve(flipped.as_deref().unwrap_or(path), true)?;
         self.node(&c)?;
         Ok(join_components(&c))
     }
@@ -345,6 +361,7 @@ impl Vfs {
     /// Create an empty file; with `exclusive` nothing may have that name, also no link.
     /// Otherwise an existing one is truncated and keeps its mode.
     pub fn create(&mut self, path: &str, exclusive: bool, mode: u32) -> Result<(), VErr> {
+        self.happens("create");
         self.plant_at(path)?;
         if exclusive && self.exists(path) {
             return Err(VErr::Exists);
@@ -370,6 +387,12 @@ impl Vfs {
                 self.mode_log.push((mode, owner.1));
                 Ok(())
             }
+        }
+    }
+
+    fn happens(&mut self, op: &str) {
+        if let Some((_, then)) = self.meanwhile.take_if(|(at, _)| *at == op) {
+            then(self);
         }
     }
 
@@ -445,10 +468,11 @@ impl Vfs {
                 }
                 data[off..off + bytes.len()].copy_from_slice(bytes);
                 *mtime = now;
-                Ok(())
             }
-            _ => Err(VErr::IsDir),
+            _ => return Err(VErr::IsDir),
         }
+        self.happens("write");
+        Ok(())
     }
 
     /// Test setup helper: create or replace a file with `data`, creating parents.

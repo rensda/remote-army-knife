@@ -26,7 +26,7 @@ import { isMac, primaryMod } from "../lib/platform";
 import { keepZeroWidths, limitWork, onTerminalData, writeOutput } from "./terminal/limits";
 import { activateLink, plainLinksAddon } from "./terminal/links";
 import { serialErrorAction } from "./terminal/serialPort";
-import { needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
+import { hasControlKey, needsPasteConfirm, pastePreview, sanitizePaste } from "./terminal/paste";
 import { xtermTheme } from "./terminal/themes";
 import { useTabCommand } from "../stores/tabCommands";
 
@@ -228,6 +228,7 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
     if (!tm) return;
     endedByUser.current = false;
     setFailure(null);
+    setBannerError(null);
     // Still running if the end of the old connection is on its way.
     stopRecordingRef.current("disconnected");
     const data = new Channel<ArrayBuffer>();
@@ -382,7 +383,11 @@ export default function TerminalTab({ tab }: { tab: Tab }) {
 
   const userName = detail?.username ?? tab.target?.user ?? null;
   const sendUser = () => {
-    if (userName) backend.input(tab.id, `${userName}\r`).catch(() => {});
+    if (!userName) return;
+    // From the vault: a colleague could have put commands behind the name, each line break an Enter.
+    const refused = hasControlKey(userName);
+    setBannerError(refused ? "credentials.user_control" : null);
+    if (!refused) backend.input(tab.id, `${userName}\r`).catch(() => {});
     term.current?.focus();
   };
   const sendPassword = (): void => {

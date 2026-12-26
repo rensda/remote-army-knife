@@ -13,10 +13,11 @@ use zeroize::Zeroizing;
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::format::{
     decode, decode_with_dek, decode_with_kek, encode, new_header, next_revision, Header, MAX_FIRST_REVISION, MAX_REVISION_STEP,
-    TEAM_VERSION,
+    PAYLOAD_OFFSET, TAG_LEN, TEAM_VERSION,
 };
 use crate::merge::{self, merge, MergeConflict, Picks, RecordKind};
 use crate::model::{now_ms, Uuid, Writer};
+use crate::plain_file::{self, Link};
 use crate::transient::{self, injected, Op, Patience};
 use crate::unlock_key::{KeyCheck, UnlockKey};
 use crate::writelock::{self, WriteLock};
@@ -141,6 +142,29 @@ pub fn key_fingerprint(salt: &[u8; 32], kdf: &KdfParams) -> [u8; 32] {
 /// key derivation.
 pub fn peek(bytes: &[u8]) -> Result<Floor, VaultError> {
     Header::parse(bytes).map(|h| Floor::of(&h))
+}
+
+/// [`peek`] of the file at `path`, of which only the header is read (as patiently as
+/// [`read_patiently`]). `None`: no vault RAK would open lies there. An error: it could not be read, or a
+/// newer RAK wrote it, so it may be any vault.
+pub fn peek_file(path: &Path, link: Link) -> Result<Option<Floor>, VaultError> {
+    let header = || {
+        let Some(file) = plain_file::open_once(path, link)? else { return Ok(None) };
+        if file.metadata()?.len() > MAX_VAULT_BYTES {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        file.take((PAYLOAD_OFFSET + TAG_LEN) as u64).read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    };
+    let bytes = match transient::retry(Op::Read, header) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        other => other?,
+    };
+    match bytes.map(|b| peek(&b)) {
+        Some(Err(e @ VaultError::UnsupportedVersion(_))) => Err(e),
+        header => Ok(header.and_then(Result::ok)),
+    }
 }
 
 /// Whether the file `bytes` is a team vault still below format 4 (written by RAK 1.4): its
@@ -286,18 +310,13 @@ fn write_atomic_with<E: From<io::Error>>(path: &Path, bytes: &[u8], mut ready: i
 /// The whole file at `path`; `None` if it holds more than `max` bytes (then at most one more
 /// is read, also of a file that grows meanwhile) or is no plain file. A link is followed.
 fn read_at_most(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // Opening a pipe would wait for a writer, forever.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > max {
+    let Some(file) = plain_file::open_once(path, Link::Follow)? else { return Ok(None) };
+    let len = file.metadata()?.len();
+    if len > max {
         return Ok(None);
     }
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(meta.len() as usize)?;
+    bytes.try_reserve_exact(len as usize)?;
     file.take(max + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
@@ -1000,13 +1019,6 @@ impl UnlockedVault {
         Ok(())
     }
 
-    /// Whether the vault file at `path` uses this vault's key, e.g. a copy made with
-    /// [`Self::save_as_copy`] (the wrapped key itself differs between format versions).
-    /// Unreadable files: `false`.
-    pub fn shares_key_with(&self, path: &Path) -> bool {
-        read_patiently(path).ok().and_then(|b| Header::parse(&b).ok()).is_some_and(|h| self.same_key(&h))
-    }
-
     /// Re-encrypt a standalone copy under a new password (new salt, new data key), in
     /// place and without a `.bak`. At any revision: RAK 1.9.5 and older gave a copy that of the
     /// vault, also a raised one, and the caller deletes a copy that keeps the old password. The
@@ -1484,10 +1496,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = team(dir.path());
         let v = opened_by(&p, "a@pc1");
-        assert!(v.shares_key_with(&p));
+        assert_eq!(peek_file(&p, Link::Follow).unwrap(), Some(v.floor()));
         // Its header is still intact, so only the size can tell.
         grow(&p, MAX_VAULT_BYTES + 1);
-        assert!(!v.shares_key_with(&p));
+        assert_eq!(peek_file(&p, Link::Follow).unwrap(), None);
         assert!(matches!(UnlockedVault::open(&p, "pw"), Err(VaultError::Corrupt)));
         assert!(matches!(v.export_backup(&dir.path().join("copy.rmvault")), Err(VaultError::Corrupt)));
     }
@@ -1606,9 +1618,9 @@ mod tests {
         assert!(!writelock::writing_path(&p).exists());
     }
 
-    /// The caller deletes a copy that seems to have another key (a password change).
+    /// A password change leaves a copy alone that seems to have another key.
     #[test]
-    fn a_copy_blocked_for_a_moment_still_shares_the_key() {
+    fn a_copy_blocked_for_a_moment_still_shows_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let v = opened_by(&team(dir.path()), "a@pc1");
         let waited = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1617,9 +1629,26 @@ mod tests {
             w.set(true);
             busy()
         });
-        assert!(v.shares_key_with(v.file()));
+        assert_eq!(peek_file(v.file(), Link::Refuse).unwrap(), Some(v.floor()));
         transient::clear_faults();
         assert!(waited.get());
+    }
+
+    #[test]
+    fn a_header_that_cannot_be_read_is_no_other_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = team(dir.path());
+        assert_eq!(peek_file(&dir.path().join("gone"), Link::Refuse).unwrap(), None);
+        assert_eq!(peek_file(dir.path(), Link::Follow).unwrap(), None);
+        transient::fail_next(Op::Read, broken);
+        assert!(matches!(peek_file(&p, Link::Refuse), Err(VaultError::Io(_))));
+        // A newer RAK's, with whatever key.
+        let mut bytes = fs::read(&p).unwrap();
+        bytes[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
+        fs::write(&p, &bytes).unwrap();
+        assert!(matches!(peek_file(&p, Link::Refuse), Err(VaultError::UnsupportedVersion(_))));
+        fs::write(&p, "something else").unwrap();
+        assert_eq!(peek_file(&p, Link::Refuse).unwrap(), None);
     }
 
     #[test]

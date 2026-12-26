@@ -11,15 +11,17 @@
 //! against lost updates is the conflict check in [`crate::UnlockedVault::save`].
 //!
 //! Anybody who can write to the shared folder can put anything at the lock's place, without
-//! the master password. So only a plain file counts as a lock (a symbolic link never does),
-//! only its first [`MAX_LOCK_BYTES`] are read, a time from [`LATEST_MS`] on counts as none,
+//! the master password. So only a plain file counts as a lock ([`plain_file`]; a symbolic link never
+//! does), only its first [`MAX_LOCK_BYTES`] are read, a time from [`LATEST_MS`] on counts as none,
 //! and writing replaces whatever is there through a rename instead of writing into it.
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+use crate::plain_file::{self, Link};
 
 /// A lock whose time is at most this far from now (either way, for clocks that differ)
 /// counts as held: three missed renewals of five minutes.
@@ -62,16 +64,8 @@ fn plausible(t: i64) -> bool {
     t > 0 && t < LATEST_MS
 }
 
-/// The lock file of `vault` if it is a plain file. A symbolic link is never a lock: one in the
-/// shared folder can point anywhere on the reader's PC.
-fn plain_lock(vault: &Path) -> Option<PathBuf> {
-    let path = lock_path(vault);
-    fs::symlink_metadata(&path).ok()?.file_type().is_file().then_some(path)
-}
-
 pub fn read(vault: &Path) -> Option<LockHolder> {
-    let mut bytes = Vec::new();
-    fs::File::open(plain_lock(vault)?).ok()?.take(MAX_LOCK_BYTES).read_to_end(&mut bytes).ok()?;
+    let bytes = plain_file::read_start(&lock_path(vault), Link::Refuse, MAX_LOCK_BYTES).ok()??;
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map(str::trim);
     let host = lines.next()?.to_string();
@@ -116,7 +110,7 @@ pub fn freshness(holder: &LockHolder, now_ms: i64) -> Freshness {
 /// The lock file's modification time (Unix ms), if it is a plain file with a time after 1970
 /// and before [`LATEST_MS`].
 pub fn modified_ms(vault: &Path) -> Option<i64> {
-    let modified = fs::symlink_metadata(plain_lock(vault)?).ok()?.modified().ok()?;
+    let modified = fs::symlink_metadata(lock_path(vault)).ok().filter(|m| m.is_file())?.modified().ok()?;
     let ms = i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
     plausible(ms).then_some(ms)
 }

@@ -20,6 +20,8 @@
       "conflict": "The vault file was changed elsewhere since you opened it.",
       "missing": "The vault file could not be found. Was the drive removed?",
       "backup_not_rotated": "The master password was changed, but the old backup file (.bak) is in use and could not be replaced. It still opens with the old password; delete it once it is free.",
+      "copy_not_rotated": "The master password was changed, but at least one recovery copy may still open with an earlier one (a file with \"-recovery-\" in its name, next to the vault or in RAK's data folder). If it holds anything that is still needed, open it with the password it had then and enter that in the vault. Then delete the copy.",
+      "backup_and_copy_not_rotated": "The master password was changed, but old files may still open with an earlier one. The old backup file (.bak) is in use and could not be replaced; delete it once it is free. At least one recovery copy is affected too (a file with \"-recovery-\" in its name, next to the vault or in RAK's data folder). If it holds anything that is still needed, open it with the password it had then and enter that in the vault. Then delete the copy.",
       "io": "The file could not be read or written. Check that it is not read-only or in use.",
       "serialization": "The vault contents could not be read.",
       "locked": "The vault is locked.",
@@ -75,6 +77,8 @@
       "local_io": "Could not read or write the file on this computer.",
       "remote_io": "The server reported an error.",
       "both_kept": "The new file could not take the place of the old one. Both are still in the folder, perhaps under these names (the old one with “.old.” in it): {{names}}",
+      "folder_replaced": "This folder on the server, or one above it, was moved or replaced by a link in the meantime. RAK has stopped, because the rest would have happened in another folder. Refresh the folder and check where it leads before you try again.",
+      "access_changed": "The permissions of this file on the server were changed during the upload, and the new file cannot get the same ones any more. The old file has stayed. Upload the file again.",
       "unsupported": "The server does not support this.",
       "not_connected": "Not connected.",
       "drop_expired": "The dropped files are no longer available. Please drop them again.",
@@ -121,7 +125,9 @@
     },
     "credentials": {
       "not_found": "This credential no longer exists.",
-      "merge_mismatch": "The sessions no longer have the same user name and password. Search again."
+      "merge_mismatch": "The sessions no longer have the same user name and password. Search again.",
+      "password_control": "Nothing was sent: the stored password contains a line break or another control character, so the device could run part of it as a command. Enter the password again in the session or in its credentials, and check who changed it last.",
+      "user_control": "Nothing was sent: the user name of this session contains a line break or another control character, so the device could run part of it as a command. Enter the user name again in the session, reconnect, and check who changed it last."
     },
     "log": {
       "write_failed": "The recording could not be written and was stopped (disk full or folder not writable?).",
@@ -185,7 +191,7 @@
     "in_use_by": "This vault is also open on {{host}} (process {{pid}}). Changes made in two places at once can conflict.",
     "in_use_since": "This vault is also open on {{host}} (process {{pid}}) since {{time}}. Changes made in two places at once can conflict.",
     "last_opened": "Last opened on {{host}} at {{time}}.",
-    "recovery": "Changes that could not be saved before the last lock were kept in a copy that opens with the same password: {{path}}",
+    "recovery": "Changes that could not be saved before the last lock were kept in a copy: {{path}}. It opens with the master password. If that has been changed since, the copy may still have the earlier one.",
     "recovery_dismiss": "Dismiss",
     "settings_reset_damaged": "The RAK settings on this PC (settings.json) were damaged and have been reset.",
     "settings_reset_entries": "Some entries in the RAK settings on this PC (settings.json) could not be read and were removed.",
@@ -538,6 +544,7 @@
     "type": "Type",
     "algorithm": "Key type",
     "fingerprint": "Fingerprint",
+    "invalid_fingerprint": "Invalid: the entry holds no fingerprint",
     "added": "Added",
     "remove": "Remove",
     "confirm_remove": "Remove the stored key of {{host}}:{{port}}? You will be asked to confirm the key again on the next connection.",

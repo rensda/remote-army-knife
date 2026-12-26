@@ -471,15 +471,17 @@ mod tunnel {
 
     #[async_trait]
     impl SshUi for TrustingUi {
-        async fn host_key(&self, _q: HostKeyQuestion) -> bool {
-            true
+        async fn host_key(&self, _q: HostKeyQuestion) -> Result<(), SshError> {
+            Ok(())
         }
         async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
             None
         }
         fn output(&self, _utf8: Vec<u8>) {}
         fn closed(&self, _reason: DisconnectReason) {}
-        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) -> Result<(), SshError> {
+            Ok(())
+        }
         fn password_to_save(&self, _p: Zeroizing<String>) {}
     }
 
@@ -580,8 +582,8 @@ mod tunnel {
 
     #[async_trait]
     impl SshUi for EndUi {
-        async fn host_key(&self, _q: HostKeyQuestion) -> bool {
-            true
+        async fn host_key(&self, _q: HostKeyQuestion) -> Result<(), SshError> {
+            Ok(())
         }
         async fn credentials(&self, _r: CredentialRequest) -> Option<CredentialReply> {
             None
@@ -590,7 +592,9 @@ mod tunnel {
         fn closed(&self, reason: DisconnectReason) {
             self.0.lock().unwrap().push(reason);
         }
-        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) {}
+        fn host_key_trusted(&self, _h: &str, _p: u16, _a: &str, _f: &str) -> Result<(), SshError> {
+            Ok(())
+        }
         fn password_to_save(&self, _p: Zeroizing<String>) {}
     }
 

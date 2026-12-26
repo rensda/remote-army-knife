@@ -4,6 +4,15 @@ export function needsPasteConfirm(text: string): boolean {
   return /\r|\n/.test(trimmed);
 }
 
+/**
+ * Whether typing `text` presses Enter or another control key. A tab is fine, it ends no line. The
+ * core has the same rule for the stored passwords it types (`typed_password` in connect.rs).
+ */
+export function hasControlKey(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[\x00-\x08\x0a-\x1f\x7f-\x9f]/.test(text);
+}
+
 /** Terminals expect CR as line end. */
 export function normalizePaste(text: string): string {
   return text.replace(/\r\n|\n/g, "\r");

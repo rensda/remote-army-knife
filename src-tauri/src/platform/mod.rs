@@ -205,6 +205,24 @@ pub fn refuse_web_dialogs(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     }
 }
 
+/// Whether a window of RAK may load `url`: only RAK's own page. That one never leads anywhere else,
+/// but a script in it could, and take along what it knows in the address, past the CSP. Tauri does not
+/// ask about an address that its own parser refuses, and the web engines load some of those.
+pub fn own_page(url: &tauri::Url) -> bool {
+    is_own_page(url, Os::current(), tauri::is_dev())
+}
+
+/// `dev`: the page comes from the dev server (`devUrl` in tauri.conf.json), not from the program.
+fn is_own_page(url: &tauri::Url, os: Os, dev: bool) -> bool {
+    let own = match os {
+        _ if dev => ("http", Some("localhost"), Some(1420)),
+        // WebView2 knows no schemes of an app.
+        Os::Windows => ("http", Some("tauri.localhost"), None),
+        _ => ("tauri", Some("localhost"), None),
+    };
+    (url.scheme(), url.host_str(), url.port()) == own
+}
+
 /// Called on the main thread again and again while a native question is open: hide every window that
 /// lies over one and is not RAK's own. The web engine has many, and a script in the page can open most
 /// of them, some with any text it likes. From the first call on, `uncovered` runs each time such a
@@ -407,6 +425,41 @@ mod layout_tests {
     #[test]
     fn keyboard_layout_is_known_on_windows() {
         assert_ne!(keyboard_layout(), 0);
+    }
+}
+
+#[cfg(test)]
+mod own_page_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_loads_only_the_page_of_rak() {
+        let own = |url: &str| {
+            let url = url.parse().unwrap();
+            [(Os::Windows, false), (Os::MacOs, false), (Os::Linux, false), (Os::Linux, true)]
+                .map(|(os, dev)| is_own_page(&url, os, dev))
+        };
+        assert_eq!(own("http://tauri.localhost/"), [true, false, false, false]);
+        assert_eq!(own("http://tauri.localhost/index.html?a#b"), [true, false, false, false]);
+        assert_eq!(own("tauri://localhost"), [false, true, true, false]);
+        assert_eq!(own("tauri://localhost/index.html?a#b"), [false, true, true, false]);
+        let config: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(own(config["build"]["devUrl"].as_str().unwrap()), [false, false, false, true]);
+        for other in [
+            "https://evil.example/?secret",
+            "http://tauri.localhost.evil.example/",
+            "http://tauri.localhost@evil.example/",
+            "http://tauri.localhost:8080/",
+            "http://localhost/",
+            "http://127.0.0.1:1420/",
+            "tauri://evil.example/",
+            "blob:tauri://localhost/0b5ee7b6-6b0b-4b0e-9b0a-1c9e0f7b7d3c",
+            "data:text/html,x",
+            "about:blank",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(own(other), [false; 4], "{other}");
+        }
     }
 }
 

@@ -96,8 +96,8 @@ async fn read_entries(raw: &RawSftpSession, handle: &SftpHandle) -> Result<Vec<(
     }
 }
 
-/// Give the new, still empty file `f` the owner, group and mode of the one it replaces. Through
-/// the open file: its path could lead to another one by now.
+/// Give the new file `f` the owner, group and mode of the one it replaces; it is still empty, or allows
+/// no more than that. Through the open file: its path could lead to another one by now.
 async fn take_access(f: &File, old: Access) -> Result<(), SftpError> {
     let mut new = f.metadata().await?;
     if let (Some(gid), Some(own)) = (old.gid, new.uid) {
@@ -298,5 +298,16 @@ impl RemoteFile for File {
         let cur = self.metadata().await.map_err(map_err)?;
         let attrs = FileAttributes { atime: Some(cur.atime.unwrap_or(t)), mtime: Some(t), ..FileAttributes::empty() };
         self.set_metadata(attrs).await.map_err(map_err)
+    }
+
+    async fn set_access(&mut self, replaces: Access) -> Result<(), FsError> {
+        // First only less than before: the file has its content already when it changes its group.
+        let now = self.metadata().await.map_err(map_err)?.permissions.unwrap_or(0);
+        let least = now & replaces.mode_for_another_group();
+        let attrs = FileAttributes { permissions: Some(least), ..FileAttributes::empty() };
+        self.set_metadata(attrs).await.map_err(map_err)?;
+        // Back to RAK's login, if it has given the file away: only root can do that.
+        let uid = replaces.uid.or(Some(0));
+        take_access(self, Access { uid, ..replaces }).await.map_err(map_err)
     }
 }

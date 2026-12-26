@@ -12,6 +12,7 @@ pub mod kdf;
 pub mod lockfile;
 pub mod merge;
 pub mod model;
+pub mod plain_file;
 pub mod secret;
 pub mod store;
 pub(crate) mod transient;
@@ -25,7 +26,7 @@ pub use merge::{merge, ChangeKind, MergeConflict, Merged, Picks, RecordKind, Sid
 pub use model::*;
 pub use secret::Secret;
 pub use store::{
-    file_stamp, is_old_team_file, key_fingerprint, peek, read_patiently, read_vault_file, FileStamp, Floor, NewKey, Refreshed,
-    SaveOutcome, UnlockedVault, MAX_VAULT_BYTES,
+    file_stamp, is_old_team_file, key_fingerprint, peek, peek_file, read_patiently, read_vault_file, FileStamp, Floor, NewKey,
+    Refreshed, SaveOutcome, UnlockedVault, MAX_VAULT_BYTES,
 };
 pub use unlock_key::{KeyCheck, UnlockKey};

@@ -6,12 +6,11 @@ use super::*;
 /// from the core's own "sessions-export" dialog. No secrets are in the file.
 pub fn sessions_export_to(state: &AppState, folder_id: Option<&str>, dest: &Path) -> Res<()> {
     state.check_path("sessions-export", dest)?;
-    let xml = {
+    let (files, xml) = {
         let svc = state.svc();
-        refuse_vault_file(&svc, dest)?;
-        svc.sessions_export_xml(folder_id)?
+        (svc.vault_files(), svc.sessions_export_xml(folder_id)?)
     };
-    std::fs::write(dest, xml).map_err(|_| CommandError::new("vault.io"))
+    write_export(&files, dest, xml.as_bytes())
 }
 
 #[tauri::command(async)]
@@ -22,13 +21,10 @@ pub fn sessions_export(state: State<'_, AppState>, dest: PathBuf, folder_id: Opt
 /// The session list at `path` (a file from the core's own "sessions-import" dialog), at most
 /// one byte more than the parser accepts (it reports the size).
 pub fn read_import_file(state: &AppState, path: &Path) -> Res<Vec<u8>> {
-    use std::io::Read;
+    use rm_vault::plain_file::{read_start, Link};
     state.check_path("sessions-import", path)?;
-    let io = |_| CommandError::new("vault.io");
-    let file = std::fs::File::open(path).map_err(io)?;
-    let mut bytes = Vec::new();
-    file.take(crate::sessions_xml::MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(io)?;
-    Ok(bytes)
+    let bytes = read_start(path, Link::Follow, crate::sessions_xml::MAX_BYTES as u64 + 1);
+    bytes.ok().flatten().ok_or_else(|| CommandError::new("vault.io"))
 }
 
 pub fn sessions_import_preview_from(
@@ -129,4 +125,18 @@ pub async fn sessions_import_apply(app: AppHandle, window: tauri::Window, token:
     })
     .await
     .map_err(|_| CommandError::new("vault.io"))?
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_an_import_file_is_refused_at_once() {
+        use crate::service::test_support::{at_once, pipe};
+        let (dir, state) = crate::commands::test_support::state();
+        let file = dir.path().join("sessions.xml");
+        pipe(&file);
+        state.remember_pick("sessions-import", file.clone());
+        assert_eq!(at_once(move || super::read_import_file(&state, &file)).unwrap_err().code, "vault.io");
+    }
 }

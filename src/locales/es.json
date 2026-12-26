@@ -20,6 +20,8 @@
       "conflict": "El archivo de la bóveda se modificó en otro lugar desde que lo abrió.",
       "missing": "No se encuentra el archivo de la bóveda. ¿Se ha retirado la unidad?",
       "backup_not_rotated": "Se cambió la contraseña maestra, pero el archivo de copia antiguo (.bak) está en uso y no se pudo reemplazar. Todavía se abre con la contraseña anterior; elimínelo cuando quede libre.",
+      "copy_not_rotated": "Se cambió la contraseña maestra, pero es posible que al menos una copia de recuperación todavía se abra con una anterior (un archivo con «-recovery-» en el nombre, junto a la bóveda o en la carpeta de datos de RAK). Si contiene algo que aún se necesite, ábrala con la contraseña que tenía entonces e introdúzcalo en la bóveda. Después, elimine la copia.",
+      "backup_and_copy_not_rotated": "Se cambió la contraseña maestra, pero es posible que archivos antiguos todavía se abran con una anterior. El archivo de copia antiguo (.bak) está en uso y no se pudo reemplazar; elimínelo cuando quede libre. También está afectada al menos una copia de recuperación (un archivo con «-recovery-» en el nombre, junto a la bóveda o en la carpeta de datos de RAK). Si contiene algo que aún se necesite, ábrala con la contraseña que tenía entonces e introdúzcalo en la bóveda. Después, elimine la copia.",
       "io": "No se pudo leer ni escribir el archivo. Compruebe que no sea de solo lectura ni esté en uso.",
       "serialization": "No se pudo leer el contenido de la bóveda.",
       "locked": "La bóveda está bloqueada.",
@@ -75,6 +77,8 @@
       "local_io": "No se pudo leer ni escribir el archivo en este equipo.",
       "remote_io": "El servidor informó de un error.",
       "both_kept": "El archivo nuevo no pudo sustituir al antiguo. Ambos siguen en la carpeta, quizá con estos nombres (el del antiguo contiene «.old.»): {{names}}",
+      "folder_replaced": "Esta carpeta del servidor, o una superior, se movió o se sustituyó por un enlace mientras tanto. RAK se ha detenido, porque el resto habría ocurrido en otra carpeta. Actualice la carpeta y compruebe adónde lleva antes de intentarlo de nuevo.",
+      "access_changed": "Los permisos de este archivo en el servidor cambiaron durante la subida, y el archivo nuevo ya no puede recibir los mismos. El archivo antiguo se ha conservado. Suba el archivo de nuevo.",
       "unsupported": "El servidor no lo admite.",
       "not_connected": "No conectado.",
       "drop_expired": "Los archivos soltados ya no están disponibles. Suéltelos de nuevo.",
@@ -121,7 +125,9 @@
     },
     "credentials": {
       "not_found": "Esta credencial ya no existe.",
-      "merge_mismatch": "Las sesiones ya no tienen el mismo usuario y contraseña. Vuelva a buscar."
+      "merge_mismatch": "Las sesiones ya no tienen el mismo usuario y contraseña. Vuelva a buscar.",
+      "password_control": "No se ha enviado nada: la contraseña guardada contiene un salto de línea u otro carácter de control, por lo que el dispositivo podría ejecutar una parte como comando. Vuelva a introducir la contraseña en la sesión o en sus credenciales y compruebe quién la cambió por última vez.",
+      "user_control": "No se ha enviado nada: el nombre de usuario de esta sesión contiene un salto de línea u otro carácter de control, por lo que el dispositivo podría ejecutar una parte como comando. Vuelva a introducir el nombre de usuario en la sesión, conéctese de nuevo y compruebe quién lo cambió por última vez."
     },
     "log": {
       "write_failed": "No se pudo escribir la grabación y se detuvo (¿disco lleno o carpeta sin permiso de escritura?).",
@@ -185,7 +191,7 @@
     "in_use_by": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}). Los cambios simultáneos en dos lugares pueden entrar en conflicto.",
     "in_use_since": "Esta bóveda también está abierta en {{host}} (proceso {{pid}}) desde el {{time}}. Los cambios simultáneos en dos lugares pueden entrar en conflicto.",
     "last_opened": "Abierta por última vez en {{host}} el {{time}}.",
-    "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia que se abre con la misma contraseña: {{path}}",
+    "recovery": "Los cambios que no se pudieron guardar antes del último bloqueo se conservaron en una copia: {{path}}. Se abre con la contraseña maestra. Si se ha cambiado desde entonces, es posible que la copia todavía tenga la anterior.",
     "recovery_dismiss": "Ocultar",
     "settings_reset_damaged": "La configuración de RAK en este PC (settings.json) estaba dañada y se ha restablecido.",
     "settings_reset_entries": "Algunas entradas de la configuración de RAK en este PC (settings.json) no se pudieron leer y se eliminaron.",
@@ -538,6 +544,7 @@
     "type": "Tipo",
     "algorithm": "Tipo de clave",
     "fingerprint": "Huella",
+    "invalid_fingerprint": "No válida: la entrada no contiene ninguna huella",
     "added": "Añadido",
     "remove": "Eliminar",
     "confirm_remove": "¿Eliminar la clave guardada de {{host}}:{{port}}? En la próxima conexión tendrá que confirmar la clave de nuevo.",

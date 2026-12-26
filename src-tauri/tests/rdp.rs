@@ -6,13 +6,15 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use remote_manager_lib::rdp::cert::{fingerprint, CertAsk};
+use remote_manager_lib::dto::{AuthInput, AuthKind, SessionInput, SessionOptionsDto};
+use remote_manager_lib::rdp::cert::{fingerprint, CertAsk, CertStatus};
 use remote_manager_lib::rdp::connect::{connect, ChannelSetup, KnownCert, LoginAnswer, RdpError, RdpUi};
 use remote_manager_lib::rdp::input::RdpInput;
 use remote_manager_lib::rdp::session::RdpEvent;
 use remote_manager_lib::rdp::RdpParams;
+use remote_manager_lib::service::VaultService;
 use remote_manager_lib::ssh::manager::Closeable;
-use rm_vault::RdpResolution;
+use rm_vault::{KdfParams, Protocol, RdpResolution, TrustKind};
 use support::rdp_server::{self, self_signed, start, FakeRdp, Select};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
@@ -25,6 +27,8 @@ struct TestUi {
     confirmed: Option<String>,
     ask_again: Option<Vec<String>>,
     confirm: bool,
+    /// The user's yes does not count any more when the connection gets to it.
+    changed_since: bool,
     password: Option<&'static str>,
     log: Mutex<Vec<String>>,
     /// `changed_by` of each question; fingerprints reported as accepted.
@@ -42,22 +46,29 @@ impl TestUi {
 
 #[async_trait]
 impl RdpUi for TestUi {
-    async fn confirm_cert(&self, _host: &str, _port: u16, ask: &CertAsk) -> bool {
-        let (fingerprint, old) = (&ask.fingerprint, ask.old_fingerprint.as_deref());
-        self.log.lock().unwrap().push(format!("confirm {fingerprint} old={old:?}"));
-        self.asked_by.lock().unwrap().push(ask.changed_by.clone());
+    async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
+        // As the question goes by it.
+        let (old, by) = match self.known_cert(host, port).status(&ask.fingerprint) {
+            CertStatus::Changed { old_fingerprint: old, changed_by } | CertStatus::NotInVault { in_vault: old, changed_by } => {
+                (Some(old), changed_by)
+            }
+            _ => (None, None),
+        };
+        self.log.lock().unwrap().push(format!("confirm {} old={old:?}", ask.fingerprint));
+        self.asked_by.lock().unwrap().push(by);
         self.confirm
     }
     async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
         self.log.lock().unwrap().push(format!("password failed={failed}"));
         self.password.map(|p| LoginAnswer { username: username.to_string(), password: Zeroizing::new(p.to_string()), save: false })
     }
-    fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) {
+    fn trust_cert(&self, _host: &str, _port: u16, fingerprint: &str) -> bool {
         self.log.lock().unwrap().push(format!("trust {fingerprint}"));
+        !self.changed_since
     }
     fn known_cert(&self, _host: &str, _port: u16) -> KnownCert {
         let (shared, shared_by, confirmed) = (self.known.clone(), self.known_by.clone(), self.confirmed.clone());
-        KnownCert { shared, shared_by, confirmed, by_ca: None, ask_again: self.ask_again.clone() }
+        KnownCert { shared, shared_by, confirmed, ask_again: self.ask_again.clone(), ..Default::default() }
     }
     fn cert_accepted(&self, _host: &str, _port: u16, fingerprint: &str) {
         self.accepted.lock().unwrap().push(fingerprint.to_string());
@@ -114,6 +125,97 @@ async fn declined_cert_is_not_stored_and_fails_cert_rejected() {
     assert_eq!(r.err(), Some(RdpError::CertRejected));
     assert_eq!(ui.log().len(), 1, "only the question: {:?}", ui.log());
     assert_eq!(server.tls_ok(), 0);
+}
+
+#[tokio::test]
+async fn a_cert_that_cannot_be_trusted_any_more_after_the_yes_ends_the_connection() {
+    // Another tab trusted another certificate since.
+    let cert = self_signed();
+    let fp = fingerprint(&cert.der);
+    let server = start(Select::Hybrid, vec![cert]).await;
+    let ui = TestUi { confirm: true, changed_since: true, ..Default::default() };
+    let r = connect(&params(server.port, Some("pw")), (1024, 768), 100, &ui, no_channels()).await;
+    assert_eq!(r.err(), Some(RdpError::CertRejected));
+    assert_eq!(ui.log(), vec![format!("confirm {fp} old=None"), format!("trust {fp}")]);
+    assert!(ui.accepted.lock().unwrap().is_empty());
+    assert_eq!(server.bytes_after_tls(), 0, "no password went out");
+}
+
+/// [`TestUi`] that knows and remembers certificates in a vault, as the app does.
+struct VaultUi {
+    svc: Mutex<VaultService>,
+    session: String,
+    asked: Mutex<KnownCert>,
+    ui: TestUi,
+}
+
+#[async_trait]
+impl RdpUi for VaultUi {
+    async fn confirm_cert(&self, host: &str, port: u16, ask: &CertAsk) -> bool {
+        *self.asked.lock().unwrap() = self.known_cert(host, port);
+        self.ui.confirm_cert(host, port, ask).await
+    }
+    async fn ask_login(&self, username: &str, failed: u32) -> Option<LoginAnswer> {
+        self.ui.ask_login(username, failed).await
+    }
+    fn trust_cert(&self, host: &str, port: u16, fingerprint: &str) -> bool {
+        let shown = self.asked.lock().unwrap().clone();
+        let saved = self.svc.lock().unwrap().rdp_cert_answered(Some(&self.session), host, port, fingerprint, &shown);
+        let code = saved.err().map(|e| e.code);
+        self.ui.log.lock().unwrap().push(format!("trust {code:?}"));
+        code.as_deref() != Some("input.invalid")
+    }
+    fn known_cert(&self, host: &str, port: u16) -> KnownCert {
+        self.svc.lock().unwrap().rdp_cert_known(Some(&self.session), host, port).unwrap()
+    }
+    fn cert_accepted(&self, host: &str, port: u16, fingerprint: &str) {
+        self.svc.lock().unwrap().session_key_seen(&self.session, TrustKind::RdpCert, host, port, fingerprint).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_renewed_cert_that_cannot_be_saved_still_connects_after_the_password_was_typed() {
+    let (old, renewed) = (self_signed(), self_signed());
+    let old = fingerprint(&old.der);
+    let server = start(Select::Hybrid, vec![renewed]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.rmvault");
+    let mut svc = VaultService::new(dir.path().join("data"), Some(KdfParams::MIN));
+    svc.vault_create(&path, "master").unwrap();
+    let session = SessionInput {
+        id: None,
+        folder_id: None,
+        name: "dc".into(),
+        protocol: Protocol::Rdp,
+        host: "127.0.0.1".into(),
+        port: server.port,
+        username: Some("alice".into()),
+        favorite: false,
+        notes: String::new(),
+        auth: AuthInput { kind: AuthKind::None, password: None, private_key: None, passphrase: None, credential_id: None },
+        options: SessionOptionsDto::default(),
+        base_modified_ms: None,
+        overwrite: false,
+        shown: None,
+        picked_jump: None,
+    };
+    let session = svc.session_save(session).unwrap();
+    svc.rdp_cert_trust("127.0.0.1", server.port, &old).unwrap();
+    svc.session_key_seen(&session, TrustKind::RdpCert, "127.0.0.1", server.port, &old).unwrap();
+    // The backup cannot be written, so every save fails and is undone.
+    let bak = rm_vault::store::bak_path(&path);
+    let _ = std::fs::remove_file(&bak);
+    std::fs::create_dir_all(bak.join("in the way")).unwrap();
+
+    let ui = TestUi { confirm: true, password: Some("pw"), ..Default::default() };
+    let ui = VaultUi { svc: Mutex::new(svc), session, asked: Mutex::default(), ui };
+    let r = connect(&params(server.port, None), (1024, 768), 100, &ui, no_channels()).await;
+    // The fake server stops after TLS, so the login itself fails.
+    assert!(!matches!(r, Ok(_) | Err(RdpError::CertRejected)));
+    let log = ui.ui.log();
+    assert!(log[0].starts_with("confirm "), "{log:?}");
+    assert_eq!(log[1..], ["trust Some(\"vault.io\")", "password failed=0", "trust Some(\"vault.io\")"]);
+    assert!(server.bytes_after_tls() > 0, "the login started");
 }
 
 #[tokio::test]

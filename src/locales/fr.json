@@ -20,6 +20,8 @@
       "conflict": "Le fichier du coffre a été modifié ailleurs depuis son ouverture.",
       "missing": "Le fichier du coffre est introuvable. Le lecteur a-t-il été retiré ?",
       "backup_not_rotated": "Le mot de passe maître a été changé, mais l’ancien fichier de sauvegarde (.bak) est utilisé et n’a pas pu être remplacé. Il s’ouvre encore avec l’ancien mot de passe ; supprimez-le dès qu’il est libre.",
+      "copy_not_rotated": "Le mot de passe maître a été changé, mais au moins une copie de récupération s’ouvre peut-être encore avec un ancien (un fichier dont le nom contient « -recovery- », à côté du coffre ou dans le dossier de données de RAK). Si elle contient quelque chose dont on a encore besoin, ouvrez-la avec le mot de passe de l’époque et saisissez-le dans le coffre. Supprimez ensuite la copie.",
+      "backup_and_copy_not_rotated": "Le mot de passe maître a été changé, mais d’anciens fichiers s’ouvrent peut-être encore avec un ancien. L’ancien fichier de sauvegarde (.bak) est utilisé et n’a pas pu être remplacé ; supprimez-le dès qu’il est libre. Au moins une copie de récupération est aussi concernée (un fichier dont le nom contient « -recovery- », à côté du coffre ou dans le dossier de données de RAK). Si elle contient quelque chose dont on a encore besoin, ouvrez-la avec le mot de passe de l’époque et saisissez-le dans le coffre. Supprimez ensuite la copie.",
       "io": "Impossible de lire ou d’écrire le fichier. Vérifiez qu’il n’est pas en lecture seule ou utilisé.",
       "serialization": "Le contenu du coffre n’a pas pu être lu.",
       "locked": "Le coffre est verrouillé.",
@@ -75,6 +77,8 @@
       "local_io": "Impossible de lire ou d’écrire le fichier sur cet ordinateur.",
       "remote_io": "Le serveur a signalé une erreur.",
       "both_kept": "Le nouveau fichier n’a pas pu remplacer l’ancien. Les deux sont encore dans le dossier, peut-être sous ces noms (celui de l’ancien contient « .old. ») : {{names}}",
+      "folder_replaced": "Ce dossier sur le serveur, ou un dossier parent, a été déplacé ou remplacé par un lien entre-temps. RAK s’est arrêté, car la suite aurait eu lieu dans un autre dossier. Actualisez le dossier et vérifiez où il mène avant de réessayer.",
+      "access_changed": "Les droits de ce fichier sur le serveur ont été modifiés pendant l’envoi, et le nouveau fichier ne peut plus recevoir les mêmes. L’ancien fichier est resté en place. Envoyez le fichier à nouveau.",
       "unsupported": "Le serveur ne prend pas cela en charge.",
       "not_connected": "Non connecté.",
       "drop_expired": "Les fichiers déposés ne sont plus disponibles. Veuillez les déposer à nouveau.",
@@ -121,7 +125,9 @@
     },
     "credentials": {
       "not_found": "Cet identifiant n'existe plus.",
-      "merge_mismatch": "Les sessions n'ont plus le même nom d'utilisateur et le même mot de passe. Relancez la recherche."
+      "merge_mismatch": "Les sessions n'ont plus le même nom d'utilisateur et le même mot de passe. Relancez la recherche.",
+      "password_control": "Rien n’a été envoyé : le mot de passe enregistré contient un saut de ligne ou un autre caractère de contrôle, l’appareil pourrait donc en exécuter une partie comme commande. Saisissez à nouveau le mot de passe dans la session ou dans ses identifiants, et vérifiez qui l’a modifié en dernier.",
+      "user_control": "Rien n’a été envoyé : le nom d’utilisateur de cette session contient un saut de ligne ou un autre caractère de contrôle, l’appareil pourrait donc en exécuter une partie comme commande. Saisissez à nouveau le nom d’utilisateur dans la session, reconnectez-vous et vérifiez qui l’a modifié en dernier."
     },
     "log": {
       "write_failed": "L'enregistrement n'a pas pu être écrit et a été arrêté (disque plein ou dossier non accessible en écriture ?).",
@@ -185,7 +191,7 @@
     "in_use_by": "Ce coffre est aussi ouvert sur {{host}} (processus {{pid}}). Des modifications simultanées peuvent entrer en conflit.",
     "in_use_since": "Ce coffre est aussi ouvert sur {{host}} (processus {{pid}}) depuis le {{time}}. Des modifications simultanées peuvent entrer en conflit.",
     "last_opened": "Dernière ouverture sur {{host}} le {{time}}.",
-    "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie qui s'ouvre avec le même mot de passe : {{path}}",
+    "recovery": "Les modifications qui n'ont pas pu être enregistrées avant le dernier verrouillage ont été conservées dans une copie : {{path}}. Elle s'ouvre avec le mot de passe maître. S'il a été changé depuis, la copie a peut-être encore l'ancien.",
     "recovery_dismiss": "Masquer",
     "settings_reset_damaged": "Les paramètres de RAK sur ce PC (settings.json) étaient endommagés et ont été réinitialisés.",
     "settings_reset_entries": "Certaines entrées des paramètres de RAK sur ce PC (settings.json) étaient illisibles et ont été supprimées.",
@@ -538,6 +544,7 @@
     "type": "Type",
     "algorithm": "Type de clé",
     "fingerprint": "Empreinte",
+    "invalid_fingerprint": "Non valide : l’entrée ne contient pas d’empreinte",
     "added": "Ajouté",
     "remove": "Supprimer",
     "confirm_remove": "Supprimer la clé enregistrée de {{host}}:{{port}} ? Vous devrez confirmer la clé à la prochaine connexion.",

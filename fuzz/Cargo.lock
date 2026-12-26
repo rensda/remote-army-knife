@@ -4520,7 +4520,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote-manager"
-version = "1.9.6"
+version = "1.9.7"
 dependencies = [
  "aes",
  "arboard",
@@ -4687,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "rm-update"
-version = "1.9.6"
+version = "1.9.7"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -4699,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "rm-vault"
-version = "1.9.6"
+version = "1.9.7"
 dependencies = [
  "argon2",
  "chacha20poly1305",

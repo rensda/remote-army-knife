@@ -89,6 +89,25 @@ impl Access {
         Access { mode, uid: self.uid.filter(|_| owner_too), ..self }
     }
 
+    /// What both this and `other`, a later look at the same place, allow. Never more than this: whoever
+    /// may write in the folder could have put a file there that everybody may read. If the owners differ,
+    /// neither of them gets the new file.
+    pub fn and(self, other: Access) -> Access {
+        let mode = if self.gid == other.gid {
+            self.mode & other.mode
+        } else {
+            self.mode_for_another_group() & other.mode_for_another_group()
+        };
+        Access { mode, uid: self.uid.filter(|_| self.uid == other.uid), gid: self.gid }
+    }
+
+    /// The same if one of the looks may have found nothing to go by (`None`): then a file is as open as
+    /// any other new one.
+    pub fn both(first: Option<Access>, later: Option<Access>) -> Option<Access> {
+        const NEW: Access = Access { mode: 0o644, uid: None, gid: None };
+        later.map_or(first, |later| Some(first.unwrap_or(NEW).and(later)))
+    }
+
     /// What of this a file in place of `old` gets. The mode of a device, pipe or socket is about no
     /// content: everybody may write to /dev/null. If everybody may read there, the new file is like
     /// any other new one (`None`), otherwise it is for its owner only.
@@ -135,6 +154,8 @@ pub enum FsError {
         old: String,
         new: String,
     },
+    /// The folder, or one above it, no longer is where it was: it was replaced by a link.
+    FolderReplaced,
     /// Anything else; the text is for diagnostics only, never shown untranslated.
     Io(String),
 }
@@ -150,6 +171,7 @@ impl FsError {
             FsError::TooMany => "files.too_many",
             FsError::TreeTooLarge => "files.tree_too_large",
             FsError::BothKept { .. } => "files.both_kept",
+            FsError::FolderReplaced => "files.folder_replaced",
             FsError::Io(_) => "files.remote_io",
         }
     }
@@ -210,6 +232,9 @@ pub trait RemoteFile: AsyncWrite + Send + Unpin {
     /// After the last write, before `shutdown()`. Through the open file: its path could lead to
     /// another one by now.
     async fn set_modified(&mut self, unix: i64) -> Result<(), FsError>;
+    /// The same for what [`RemoteFs::open_write`] calls `replaces`, if that has to be less by now. After
+    /// an error the file may allow more than that.
+    async fn set_access(&mut self, replaces: Access) -> Result<(), FsError>;
 }
 
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
@@ -321,12 +346,36 @@ fn remove_dir_at<'a>(
 
 /// Fails if `dir`, a path without links, now leads elsewhere: it or a folder above it was
 /// replaced by a link.
-async fn still_in_place(fs: &dyn RemoteFs, dir: &str) -> Result<(), FsError> {
+pub async fn still_in_place(fs: &dyn RemoteFs, dir: &str) -> Result<(), FsError> {
     // Some servers end the path of a folder with a slash.
-    if fs.canonicalize(dir).await?.trim_end_matches('/') == dir {
+    if fs.canonicalize(dir).await?.trim_end_matches('/') == dir.trim_end_matches('/') {
         Ok(())
     } else {
-        Err(FsError::Io("folder replaced while it was deleted".into()))
+        Err(FsError::FolderReplaced)
+    }
+}
+
+/// Ask the server two things in this order, over SFTP without waiting for the first answer. Over SCP
+/// each question is a session of its own, and some servers allow only one at a time.
+pub async fn ask_both<A, B>(fs: &dyn RemoteFs, a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
+    match fs.mode() {
+        FsMode::Sftp => tokio::join!(a, b),
+        FsMode::Scp => (a.await, b.await),
+    }
+}
+
+/// The path of the folder `path`, which lies right in `dir`, as the server has it. Fails if it is a link
+/// or leads elsewhere; `dir` is a path without links, and so is the answer.
+pub async fn open_folder(fs: &dyn RemoteFs, dir: &str, path: &str) -> Result<String, FsError> {
+    let (real, there) = ask_both(fs, fs.canonicalize(path), fs.lstat(path)).await;
+    let real = real?;
+    // Not just any folder in `dir`: a link may have been there for the first question only.
+    let name = path::file_name(&real);
+    let here = path::may_be_same_name(name, path::file_name(path)) && path::join(dir, name) == real.trim_end_matches('/');
+    if here && there?.kind != EntryKind::Symlink {
+        Ok(real)
+    } else {
+        Err(FsError::FolderReplaced)
     }
 }
 
@@ -349,6 +398,29 @@ mod tests {
         {
             let access = Access { mode, uid: None, gid: None };
             assert_eq!(access.mode_for_another_group(), want, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_later_look_only_takes_away() {
+        let access = |mode, uid, gid| Access { mode, uid: Some(uid), gid: Some(gid) };
+        for (first, later, mode, uid) in [
+            (access(0o644, 1, 1), access(0o600, 1, 1), 0o600, Some(1)),
+            (access(0o600, 1, 1), access(0o666, 1, 1), 0o600, Some(1)),
+            (access(0o640, 1, 1), access(0o604, 1, 1), 0o600, Some(1)),
+            // Another group: its members were "others" before.
+            (access(0o640, 1, 1), access(0o640, 1, 2), 0o600, Some(1)),
+            (access(0o644, 1, 1), access(0o664, 1, 2), 0o644, Some(1)),
+            (access(0o600, 1, 1), access(0o666, 2, 2), 0o600, None),
+            (access(0o640, 1, 1), access(0o640, 2, 1), 0o640, None),
+        ] {
+            assert_eq!(first.and(later), Access { mode, uid, gid: Some(1) }, "{first:?} {later:?}");
+        }
+        let one = access(0o600, 1, 1);
+        assert_eq!((Access::both(None, None), Access::both(Some(one), None)), (None, Some(one)));
+        for (later, mode) in [(0o666, 0o644), (0o600, 0o600)] {
+            let new = Access { mode, uid: None, gid: None };
+            assert_eq!(Access::both(None, Some(access(later, 2, 2))), Some(new), "{later:o}");
         }
     }
 

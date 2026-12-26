@@ -9,6 +9,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use rm_vault::plain_file::{self, Link};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -229,12 +230,19 @@ impl TerminalLogs {
     /// goes on where it is. The folder may be on a slow drive: what is there so far is copied
     /// without the lock, which other recordings and a vault lock ([`Self::note_all`]) need.
     pub fn move_to(&self, tab: &str, from: &Path, dir: &Path) -> io::Result<()> {
+        // Others may write in the folder: what lies there may no longer be the recording.
+        let open = |from: &Path| plain_file::open(from, Link::Refuse)?.ok_or_else(|| io::Error::other("not a plain file"));
+        self.move_with(tab, from, dir, open)
+    }
+
+    /// [`Self::move_to`], with `open` to open what is there so far.
+    fn move_with(&self, tab: &str, from: &Path, dir: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io::Result<()> {
         if !self.records_to(tab, from) || from.parent() == Some(dir) {
             return Ok(());
         }
         let name = from.file_name().unwrap_or_default().to_string_lossy();
         let (mut file, path) = create_file(dir, &name)?;
-        let moved = File::open(from).and_then(|mut old| {
+        let moved = open(from).and_then(|mut old| {
             io::copy(&mut old, &mut file)?;
             let mut map = self.lock();
             // Over meanwhile: it stays where it is, complete.
@@ -644,7 +652,7 @@ mod tests {
         fs::remove_file(&from).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(&from).status().unwrap().success());
         std::thread::scope(|s| {
-            let moving = s.spawn(|| logs.move_to("t1", &from, &to));
+            let moving = s.spawn(|| logs.move_with("t1", &from, &to, |from| File::open(from)));
             while !fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
                 std::thread::yield_now();
             }
@@ -660,6 +668,28 @@ mod tests {
             assert!(noted.is_ok(), "locking the vault waited for the move");
         });
         assert!(!logs.records_to("t1", &from));
+    }
+
+    /// Somebody else can write in the folder of the recording.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_link_in_place_of_a_recording_is_not_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to, private) = (dir.path().join("from"), dir.path().join("to"), dir.path().join("private"));
+        fs::write(&private, "private").unwrap();
+        let logs = std::sync::Arc::new(TerminalLogs::default());
+        for by in ["pipe", "link"] {
+            let path = logs.start("t1", &target(), &from, Vec::new(), AT, "1.1.0").unwrap();
+            fs::remove_file(&path).unwrap();
+            match by {
+                "pipe" => crate::service::test_support::pipe(&path),
+                _ => std::os::unix::fs::symlink(&private, &path).unwrap(),
+            }
+            let (l, p, t) = (logs.clone(), path.clone(), to.clone());
+            assert!(crate::service::test_support::at_once(move || l.move_to("t1", &p, &t)).is_err(), "{by}");
+            assert!(logs.records_to("t1", &path), "{by}");
+            assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "{by}");
+        }
     }
 
     #[test]

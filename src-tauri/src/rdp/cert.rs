@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::commands::{rdp_cert_change_question, rdp_cert_not_in_vault_question};
 pub use crate::hostkeys::CertStatus;
+use crate::hostkeys::{first_cert_question, KnownCert, TrustCheck};
 
 /// Looks up the stored trust for a fingerprint of the host:port being connected.
 pub type CertStatusLookup = Arc<dyn Fn(&str) -> CertStatus + Send + Sync>;
@@ -34,45 +36,42 @@ pub fn fingerprint(der: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertDecision {
     Accept,
-    Ask { fingerprint: String, old_fingerprint: Option<String>, changed_by: Option<String> },
+    Ask,
 }
 
 /// Accept a known fingerprint or exactly the one the user just confirmed; ask otherwise.
 pub fn decide(status: &CertStatus, fingerprint: &str, confirmed: Option<&str>) -> CertDecision {
-    if *status == CertStatus::Trusted || confirmed == Some(fingerprint) {
-        return CertDecision::Accept;
+    match *status == CertStatus::Trusted || confirmed == Some(fingerprint) {
+        true => CertDecision::Accept,
+        false => CertDecision::Ask,
     }
-    let (old_fingerprint, changed_by) = match status {
-        CertStatus::Changed { old_fingerprint, changed_by } => (Some(old_fingerprint.clone()), changed_by.clone()),
-        _ => (None, None),
-    };
-    CertDecision::Ask { fingerprint: fingerprint.to_string(), old_fingerprint, changed_by }
 }
 
 /// What the user is asked after the strict check failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertAsk {
     pub fingerprint: String,
-    /// Set when the certificate changed since it was remembered.
-    pub old_fingerprint: Option<String>,
     /// The certificate is not issued for the host name we connect to (it may still come
     /// from a trusted authority): the dialog says so.
     pub name_mismatch: bool,
-    /// The vault trusts this certificate: this colleague put it there in place of the one this
-    /// PC trusted (M5).
-    pub changed_by: Option<String>,
 }
 
-/// Text of the core's own native question for `ask` at host:port: the first-contact question
-/// (`ask_again`: it is none, [`crate::hostkeys::KnownCert::ask_again`]), or the one with both
-/// fingerprints when the certificate changed.
-pub fn trust_question(host: &str, port: u16, ask: &CertAsk, ask_again: bool) -> String {
-    match &ask.old_fingerprint {
-        None => crate::hostkeys::first_cert_question(host, port, &ask.fingerprint, ask.name_mismatch, ask_again),
-        Some(old) => {
-            crate::commands::rdp_cert_change_question(host, port, old, &ask.fingerprint, ask.name_mismatch, ask.changed_by.as_deref())
+/// What there is to ask about the certificate of `ask` at host:port in the core's own native question,
+/// by what the vault and this PC know now (`known`): the first-contact question (or that it is none,
+/// [`KnownCert::ask_again`]), or the one with both fingerprints when this PC trusted another one or the
+/// vault holds another one.
+pub fn trust_check(host: &str, port: u16, ask: &CertAsk, known: &KnownCert) -> TrustCheck {
+    let (new, name_mismatch) = (ask.fingerprint.as_str(), ask.name_mismatch);
+    TrustCheck::Ask(match known.status(new) {
+        CertStatus::Trusted => return TrustCheck::Trusted,
+        CertStatus::Unknown => first_cert_question(host, port, new, name_mismatch, known.ask_again.is_some()),
+        CertStatus::Changed { old_fingerprint, changed_by } => {
+            rdp_cert_change_question(host, port, &old_fingerprint, new, name_mismatch, changed_by.as_deref())
         }
-    }
+        CertStatus::NotInVault { in_vault, changed_by } => {
+            rdp_cert_not_in_vault_question(host, port, &in_vault, new, name_mismatch, changed_by.as_deref())
+        }
+    })
 }
 
 /// rustls reports a wrong host name as `NotValidForName` (older) or "not valid for name".
@@ -115,9 +114,8 @@ impl CertGate {
                     s.accepted = Some(fp);
                     true
                 }
-                CertDecision::Ask { fingerprint, old_fingerprint, changed_by } => {
-                    let name_mismatch = is_name_mismatch(error);
-                    s.question = Some(CertAsk { fingerprint, old_fingerprint, name_mismatch, changed_by });
+                CertDecision::Ask => {
+                    s.question = Some(CertAsk { fingerprint: fp, name_mismatch: is_name_mismatch(error) });
                     false
                 }
             }
@@ -146,19 +144,35 @@ mod tests {
     #[test]
     fn new_and_changed_certificates_get_their_own_native_question() {
         let fp = fingerprint(b"new");
-        let mut ask = CertAsk { fingerprint: fp.clone(), old_fingerprint: None, name_mismatch: true, changed_by: None };
-        let first = trust_question("dc01.example", 3389, &ask, false);
+        let ask = CertAsk { fingerprint: fp.clone(), name_mismatch: true };
+        let text = |known: KnownCert| match trust_check("dc01.example", 3389, &ask, &known) {
+            TrustCheck::Ask(text) => text,
+            nothing => panic!("{nothing:?}"),
+        };
+        let first = text(KnownCert::default());
         assert!(first.contains("dc01.example:3389") && first.contains(&fp), "whole fingerprint: {first}");
         assert!(first.contains("neu") && first.contains("is new to this PC"), "{first}");
         assert!(first.contains("Namen dieses Hosts") && first.contains("this host's name"), "{first}");
-        let again = trust_question("dc01.example", 3389, &ask, true);
+        let again = text(KnownCert { ask_again: Some(Vec::new()), ..Default::default() });
         assert!(again.contains(&fp) && again.contains("You deleted") && !again.contains("is new to this PC"), "{again}");
         let old = fingerprint(b"old");
-        ask.old_fingerprint = Some(old.clone());
-        ask.changed_by = Some("kollege@pc2".into());
-        let changed = trust_question("dc01.example", 3389, &ask, false);
+        let vault = |shared: &str, confirmed: Option<&String>| KnownCert {
+            shared: Some(shared.to_string()),
+            shared_by: Some("kollege@pc2".into()),
+            confirmed: confirmed.cloned(),
+            ..Default::default()
+        };
+        let changed = text(vault(&fp, Some(&old)));
         assert!(changed.contains(&old) && changed.contains(&fp), "both fingerprints whole: {changed}");
         assert!(changed.contains("kollege@pc2") && changed.contains("differs from the one this PC last trusted"), "{changed}");
+        // What a colleague wrote into the vault in place of the fingerprint never passes for what this PC trusted.
+        let third = text(vault("renewed by IT, please trust it", Some(&old)));
+        assert_eq!(third, changed, "the certificate this PC trusted, and who changed the vault's");
+        let same = text(vault("renewed by IT, please trust it", Some(&fp)));
+        assert!(same.contains("shows exactly the RDP certificate this PC last trusted") && same.contains("kollege@pc2"), "{same}");
+        let none = text(vault(&old, None));
+        assert!(none.contains("differs from the one in the vault") && none.contains(&old) && !none.contains("this PC"), "{none}");
+        assert_eq!(trust_check("dc01.example", 3389, &ask, &vault(&fp, Some(&fp))), TrustCheck::Trusted, "nothing to ask");
     }
 
     #[test]
@@ -175,33 +189,23 @@ mod tests {
     }
 
     #[test]
-    fn decide_unknown_asks_without_old() {
-        assert_eq!(
-            decide(&CertStatus::Unknown, "SHA256:AA", None),
-            CertDecision::Ask { fingerprint: "SHA256:AA".into(), old_fingerprint: None, changed_by: None }
-        );
+    fn decide_unknown_asks() {
+        assert_eq!(decide(&CertStatus::Unknown, "SHA256:AA", None), CertDecision::Ask);
     }
 
     #[test]
-    fn decide_changed_asks_with_old() {
-        assert_eq!(
-            decide(
-                &CertStatus::Changed { old_fingerprint: "SHA256:OLD".into(), changed_by: Some("kollege@pc2".into()) },
-                "SHA256:NEW",
-                None
-            ),
-            CertDecision::Ask {
-                fingerprint: "SHA256:NEW".into(),
-                old_fingerprint: Some("SHA256:OLD".into()),
-                changed_by: Some("kollege@pc2".into())
-            }
-        );
+    fn decide_changed_asks() {
+        let changed = CertStatus::Changed { old_fingerprint: "SHA256:OLD".into(), changed_by: Some("kollege@pc2".into()) };
+        let not_in_vault = CertStatus::NotInVault { in_vault: "SHA256:OLD".into(), changed_by: None };
+        for status in [changed, not_in_vault] {
+            assert_eq!(decide(&status, "SHA256:NEW", None), CertDecision::Ask, "{status:?}");
+        }
     }
 
     #[test]
     fn decide_confirmed_matching_accepts() {
         assert_eq!(decide(&CertStatus::Unknown, "SHA256:AA", Some("SHA256:AA")), CertDecision::Accept);
-        assert!(matches!(decide(&CertStatus::Unknown, "SHA256:BB", Some("SHA256:AA")), CertDecision::Ask { .. }));
+        assert!(matches!(decide(&CertStatus::Unknown, "SHA256:BB", Some("SHA256:AA")), CertDecision::Ask));
     }
 
     fn lookup(status: CertStatus) -> CertStatusLookup {
@@ -213,10 +217,7 @@ mod tests {
         let gate = CertGate::new(lookup(CertStatus::Unknown), None);
         let cb = gate.callback();
         assert!(!cb(b"der-bytes", "dc01", "UnknownIssuer"));
-        assert_eq!(
-            gate.take_question(),
-            Some(CertAsk { fingerprint: fingerprint(b"der-bytes"), old_fingerprint: None, name_mismatch: false, changed_by: None })
-        );
+        assert_eq!(gate.take_question(), Some(CertAsk { fingerprint: fingerprint(b"der-bytes"), name_mismatch: false }));
         assert_eq!(gate.take_question(), None, "taken once");
         assert!(!gate.pinned());
     }

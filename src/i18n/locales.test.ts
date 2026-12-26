@@ -55,6 +55,8 @@ test("every core error code has a translation", () => {
     "vault.conflict",
     "vault.missing",
     "vault.backup_not_rotated",
+    "vault.copy_not_rotated",
+    "vault.backup_and_copy_not_rotated",
     "vault.io",
     "vault.serialization",
     "vault.locked",
@@ -72,6 +74,8 @@ test("every core error code has a translation", () => {
     "credential.changed_elsewhere",
     "ssh.too_many_prompts",
     "files.both_kept",
+    "files.folder_replaced",
+    "files.access_changed",
     "unknown",
   ]) {
     expect(lookup(en, `errors.${c}`), c).toBeTruthy();
