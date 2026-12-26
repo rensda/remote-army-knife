@@ -816,11 +816,13 @@ mod tests {
         assert_eq!(serde_json::to_value(UpdateAction::Link).unwrap(), "link");
     }
 
-    /// Release builds must carry the real public keys, never the all-zero placeholders.
+    /// Release builds must carry the real public keys, also when somebody turned on the feature
+    /// `update-test` of rm-update alone, which leaves out the same test there.
     #[cfg(not(feature = "update-test"))]
     #[test]
-    fn placeholder_keys_fail_outside_test_builds() {
-        assert!(rm_update::keys::embedded().iter().all(|k| k != &[0u8; 32]));
+    fn other_keys_fail_outside_test_builds() {
+        let keys = rm_update::keys::embedded().map(|k| data_encoding::BASE64.encode(&k));
+        assert_eq!(keys, ["ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=", "zSIXf0X/8CXn42JkVfc9Ea7DVdh9w9BivmZIa1QRyOw="]);
     }
 
     #[cfg(feature = "update-test")]

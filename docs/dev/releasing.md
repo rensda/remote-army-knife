@@ -259,7 +259,8 @@ tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2 and cargo-cyclonedx 0.5.
 does not touch the toolchain file or these versions; raising them is a deliberate change.
 
 All three build scripts (`release.ps1`, `release-macos.sh`, `release-linux.sh`) refuse to build with the
-test feature `update-test`.
+test feature `update-test`. It does not compile in a release build either, neither in the app nor in
+`rm-update`, which holds the keys.
 
 ## Emergency: finish on the PC
 
