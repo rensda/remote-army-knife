@@ -634,28 +634,34 @@ mod tunnel {
         assert!(ui.0.lock().unwrap().is_empty());
     }
 
-    /// Far more than one receive window each way at the same time, with new keys every now and then.
+    /// Far more than one receive window each way, with new keys every now and then. One way after the
+    /// other: both at once, two russh ends can each wait for the other to read (see
+    /// `large_paste_with_echo_does_not_deadlock` in ssh.rs), also before 0.67. OpenSSH always reads on.
     #[tokio::test(flavor = "multi_thread")]
-    async fn large_data_passes_the_tunnel_both_ways_across_key_exchanges() {
+    async fn large_data_passes_the_tunnel_each_way_across_key_exchanges() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const LEN: usize = 32 << 20;
         // Not a power of two, so that a lost or doubled piece shows.
         let data = |seed: usize| -> Vec<u8> { (0..LEN).map(|i| ((i + seed) % 251) as u8).collect() };
-        async fn swap<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(stream: S, send: Vec<u8>) -> Vec<u8> {
-            let (mut read, mut write) = tokio::io::split(stream);
-            let mut got = vec![0; LEN];
-            let (sent, received) = tokio::join!(write.write_all(&send), read.read_exact(&mut got));
-            sent.expect("send");
-            received.expect("receive");
-            got
-        }
         let opts = support::ServerOptions { rekey_after: Duration::from_millis(100), ..Default::default() };
         let sshd = support::start(opts).await;
         let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut open = factory(sshd.port, support::PASSWORD, target.local_addr().unwrap().port());
-        let far = tokio::spawn(async move { swap(target.accept().await.unwrap().0, data(7)).await });
-        let (stream, _keep) = open().await.expect("tunnel");
-        let near = tokio::time::timeout(Duration::from_secs(60), swap(stream, data(0))).await.expect("stalled");
+        let far = tokio::spawn(async move {
+            let mut tcp = target.accept().await.unwrap().0;
+            let mut got = vec![0; LEN];
+            tcp.read_exact(&mut got).await.expect("receive");
+            tcp.write_all(&data(7)).await.expect("send");
+            got
+        });
+        let (mut stream, _keep) = open().await.expect("tunnel");
+        let near = async {
+            stream.write_all(&data(0)).await.expect("send");
+            let mut got = vec![0; LEN];
+            stream.read_exact(&mut got).await.expect("receive");
+            got
+        };
+        let near = tokio::time::timeout(Duration::from_secs(60), near).await.expect("stalled");
         assert!(near == data(7), "what came through the tunnel differs");
         assert!(far.await.unwrap() == data(0), "what went through the tunnel differs");
     }
