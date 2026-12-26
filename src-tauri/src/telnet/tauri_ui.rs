@@ -33,6 +33,8 @@ impl TermUi for TauriTermUi {
         let (reason, exit_status, message) = match reason {
             DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
             DisconnectReason::Network(m) => ("network", None, Some(m)),
+            // Not here: only SSH has host keys.
+            DisconnectReason::HostKeyChanged { .. } => ("network", None, None),
             DisconnectReason::UserClosed => ("user", None, None),
         };
         self.send(SshEvent::Closed { reason, exit_status, message });

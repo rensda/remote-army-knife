@@ -6,8 +6,13 @@
 //! `release-signing`, with an encrypted copy on the maintainer's computer for
 //! emergencies; the reserve key lives encrypted offline with its own password
 //! and never on GitHub. A manifest is accepted if either key signed it. The
-//! `update-test` feature swaps in the throw-away test keys below; release
-//! scripts refuse that feature.
+//! `update-test` feature swaps in the throw-away test keys below. Only debug
+//! builds may have it, whoever turns it on; release scripts refuse it as well.
+
+// The app has the same check for its own feature `update-test`, but this one can also be turned on
+// alone, by the line in src-tauri/Cargo.toml that names this crate.
+#[cfg(all(feature = "update-test", not(debug_assertions)))]
+compile_error!("update-test builds must be debug builds; release builds never include the test keys");
 
 /// Primary release signing key (public half).
 /// Base64: `ARG2Dgj6gHFBZZth3iI5TUC9UXMqYDpBayiF3hCqvAU=`

@@ -4,9 +4,9 @@
 //! RAK therefore ends the connection from below: once the tab has let go of its [`Hold`], the
 //! session has [`END_GRACE`] to end by itself, then every read and write fails.
 //!
-//! The session also waits while a channel is full of data that nobody reads. So whoever holds a
-//! channel must let go of it by then as well, even if the server lets it send nothing more:
-//! see [`Link::channel`] and [`Released::over`].
+//! The session also waits while a channel is full of messages that nobody reads (data in a row
+//! counts as one). So whoever holds a channel must let go of it by then as well, even if the server
+//! lets it send nothing more: see [`Link::channel`] and [`Released::over`].
 
 use std::future::Future;
 use std::io;

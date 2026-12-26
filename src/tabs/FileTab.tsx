@@ -147,6 +147,8 @@ export default function FileTab({ tab }: { tab: Tab }) {
           prompts.push(tab.id, e);
           break;
         case "hostKeyChanged":
+          // It can come while a transfer asks something, which nobody needs to answer any more.
+          prompts.clearTab(tab.id);
           prompts.push(tab.id, e);
           update(tab.id, { state: "disconnected" });
           setFailure("ssh.host_key_changed");

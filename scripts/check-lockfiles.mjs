@@ -150,6 +150,8 @@ export function checkLockfile(lock, project) {
   }
   const problems = [];
   const needed = neededEntries(lock.packages, project, (path) => isForCi(lock.packages[path]));
+  // `npm audit --omit=dev` believes the mark `dev`, so a wrong one would hide a package RAK ships
+  const shipped = neededEntries(lock.packages, { ...project, devDependencies: {} }, () => true);
   let checked = 0;
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (path === "") continue; // the project itself
@@ -175,6 +177,7 @@ export function checkLockfile(lock, project) {
       problems.push(`${path}: no sha512 integrity`);
     }
     for (const field of Object.keys(entry)) if (!FIELDS.has(field)) problems.push(`${path}: unknown field ${JSON.stringify(field)}`);
+    if (entry.dev && shipped.has(path)) problems.push(`${path}: marked as dev, but the app needs it`);
     if (!needed.has(path))
       problems.push(`${path}: not needed by package.json or by a package that CI installs (optional peers do not count)`);
     if (entry.bin !== undefined && !isWrittenByNpm(entry.bin)) {
@@ -248,12 +251,15 @@ export function checkInstalled(lock, project, dir) {
   return { compared: compared.size, problems };
 }
 
-/** Files next to the lock file that make npm ignore it or fetch from another registry. */
+/**
+ * Files next to the lock file that make npm ignore it or fetch from somewhere else. Many keys of an
+ * .npmrc do that (registry, proxy, https-proxy, cafile ...), and npm also reads them quoted and
+ * escaped. The project needs no .npmrc, so there may be none.
+ */
 export function checkFolder(dir) {
   const problems = [];
   if (existsSync(join(dir, "npm-shrinkwrap.json"))) problems.push("npm-shrinkwrap.json would be used instead");
-  const npmrc = join(dir, ".npmrc");
-  if (existsSync(npmrc) && /registry/i.test(readFileSync(npmrc, "utf8"))) problems.push(".npmrc sets a registry");
+  if (existsSync(join(dir, ".npmrc"))) problems.push(".npmrc could make npm fetch from somewhere else");
   return problems;
 }
 

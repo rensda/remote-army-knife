@@ -34,7 +34,7 @@ use crate::serial::client::connect as serial_connect_raw;
 use crate::serial::SerialTab;
 use crate::service::{KnownHostQuestion, VaultService};
 use crate::settings::Settings;
-use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, SshError, SshUi};
+use crate::ssh::client::{connect, establish, ClientHandler, DisconnectReason, Ended, SshError, SshUi};
 use crate::ssh::manager::{Closeable, ConnManager, Reservation, SshManager};
 use crate::ssh::tauri_ui::{SshEvent, TauriSshUi};
 use crate::telnet::client::{connect as telnet_connect_raw, TelnetError};

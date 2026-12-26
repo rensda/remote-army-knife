@@ -3,11 +3,11 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use russh::client::{self, ChannelOpenHandle, Handle, Msg, Session};
+use russh::client::{self, ChannelOpenHandle, Handle, Msg, RekeyServerKey, Session};
 use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect};
 use tokio::net::TcpStream;
@@ -59,6 +59,9 @@ pub struct ConnectParams {
 /// acknowledged by the terminal; resume below the low-water mark.
 pub const FLOW_HIGH_WATER: usize = 1024 * 1024;
 pub const FLOW_LOW_WATER: usize = 256 * 1024;
+/// Output for the terminal in one message, in bytes: as much as a packet of the server holds. russh
+/// joins what waits, up to 2 MB, and the marks above would only be looked at after all of it.
+const OUTPUT_PIECE: usize = 32 * 1024;
 
 /// Input that may wait for a server that does not read it, in bytes. The terminal answers a
 /// server's queries on its own, so without a limit a server could fill the memory. More ends the
@@ -113,8 +116,15 @@ pub struct CredentialReply {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DisconnectReason {
-    ServerClosed { exit_status: Option<u32> },
+    ServerClosed {
+        exit_status: Option<u32>,
+    },
     Network(String),
+    /// SSH: the server came with another host key (`new`) in a later key exchange.
+    HostKeyChanged {
+        old: String,
+        new: String,
+    },
     UserClosed,
 }
 
@@ -249,8 +259,7 @@ pub struct ClientHandler {
     ui: Arc<dyn SshUi>,
     /// Why the host key was refused, if it was.
     refusal: Arc<Mutex<Option<SshError>>>,
-    /// Last transport error, for the disconnect reason ([`reason_text`]).
-    net_error: Arc<Mutex<Option<String>>>,
+    ended: Ended,
     /// Set while the user is looking at the host-key question (pauses the timeout).
     asking: Arc<AtomicBool>,
     /// The tab was closed or the attempt given up; russh finishes a key exchange regardless.
@@ -259,9 +268,38 @@ pub struct ClientHandler {
     refused: u32,
 }
 
+/// Why a connection ended, once it has: what the tab says then.
+#[derive(Clone, Default)]
+pub struct Ended(Arc<Mutex<Option<DisconnectReason>>>);
+
+impl Ended {
+    fn lock(&self) -> MutexGuard<'_, Option<DisconnectReason>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first reason counts: russh gives one more after a refused host key.
+    fn set(&self, reason: DisconnectReason) {
+        self.lock().get_or_insert(reason);
+    }
+
+    pub fn take(&self) -> Option<DisconnectReason> {
+        self.lock().take()
+    }
+
+    /// The error if the server came with another host key. Whatever failed then failed because of it.
+    pub fn changed_key(&self) -> Option<SshError> {
+        match &*self.lock() {
+            Some(DisconnectReason::HostKeyChanged { old, new }) => {
+                Some(SshError::HostKeyChanged { old: old.clone(), new: new.clone(), changed_by: None })
+            }
+            _ => None,
+        }
+    }
+}
+
 impl ClientHandler {
     /// RAK asks no server for port, agent or X11 forwarding, so no server has a reason to open a
-    /// channel. russh would accept every one.
+    /// channel. russh would refuse them as well, but as many as the server likes.
     async fn refuse(&mut self, reply: ChannelOpenHandle) -> Result<(), russh::Error> {
         reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
         self.refused += 1;
@@ -323,8 +361,23 @@ impl client::Handler for ClientHandler {
         }
     }
 
+    /// A later key exchange: the server has to show the key it started with. Any other one ends the
+    /// session, without a question and also if the vault knows it.
+    async fn check_server_key_rekey(&mut self, key: RekeyServerKey<'_>) -> Result<bool, Self::Error> {
+        if key.presented == key.previous {
+            return Ok(true);
+        }
+        // RAK offers no certificates, so both are keys.
+        if let (PublicKeyOrCertificate::PublicKey { key: old, .. }, PublicKeyOrCertificate::PublicKey { key: new, .. }) =
+            (key.previous, key.presented)
+        {
+            self.ended.set(DisconnectReason::HostKeyChanged { old: hostkeys::fingerprint(old), new: hostkeys::fingerprint(new) });
+        }
+        Ok(false)
+    }
+
     async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
-        *self.net_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason_text(reason));
+        self.ended.set(DisconnectReason::Network(reason_text(reason)));
         Ok(())
     }
 
@@ -416,6 +469,15 @@ fn reason_text(reason: client::DisconnectReason<russh::Error>) -> String {
     dialog_text(&single_spaced(&dialog_text(&spaces, usize::MAX)), REASON_MAX)
 }
 
+/// Where to cut off the next [`OUTPUT_PIECE`]. Not inside a character: xterm.js loses some of those.
+fn piece_end(output: &[u8]) -> usize {
+    if output.len() <= OUTPUT_PIECE {
+        return output.len();
+    }
+    let starts = |at: &usize| output[*at] & 0xc0 != 0x80;
+    (OUTPUT_PIECE - 3..=OUTPUT_PIECE).rev().find(starts).unwrap_or(OUTPUT_PIECE)
+}
+
 fn map_connect_error(e: russh::Error) -> SshError {
     match e {
         russh::Error::IO(io) => SshError::Unreachable(io.kind().to_string()),
@@ -457,8 +519,7 @@ pub struct Established {
     /// Dropped first: the session ends in an orderly way only if it knows that it was let go.
     pub hold: Hold,
     pub handle: Arc<Handle<ClientHandler>>,
-    /// Last transport error, for the disconnect reason.
-    pub net_error: Arc<Mutex<Option<String>>>,
+    pub ended: Ended,
 }
 
 impl fmt::Debug for Established {
@@ -470,7 +531,7 @@ impl fmt::Debug for Established {
 /// Connect, verify the host key and authenticate. Shared by terminal and file tabs.
 pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<Established, SshError> {
     let refusal = Arc::new(Mutex::new(None));
-    let net_error = Arc::new(Mutex::new(None));
+    let ended = Ended::default();
     let asking = Arc::new(AtomicBool::new(false));
     // Ask the server for the key types we already know for this host first, so a
     // legitimate server presents the stored key (like OpenSSH).
@@ -491,7 +552,7 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         ask_again: p.ask_again.clone(),
         ui: ui.clone(),
         refusal: refusal.clone(),
-        net_error: net_error.clone(),
+        ended: ended.clone(),
         asking: asking.clone(),
         released: released.clone(),
         refused: 0,
@@ -506,17 +567,18 @@ pub async fn establish(p: &ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn Ssh
         Some(Ok(h)) => h,
     };
 
-    auth::authenticate(&mut handle, p, ui.as_ref()).await?;
-    Ok(Established { hold, handle: Arc::new(handle), net_error })
+    auth::authenticate(&mut handle, p, ui.as_ref()).await.map_err(|e| ended.changed_key().unwrap_or(e))?;
+    Ok(Established { hold, handle: Arc::new(handle), ended })
 }
 
 /// Connect, verify the host key, authenticate and start a PTY shell.
 pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>) -> Result<SshConnection, SshError> {
-    let Established { hold, handle, net_error } = establish(&p, known, ui.clone()).await?;
+    let Established { hold, handle, ended } = establish(&p, known, ui.clone()).await?;
 
-    let channel = handle.channel_open_session().await.map_err(proto)?;
-    channel.request_pty(false, "xterm-256color", u32::from(p.cols), u32::from(p.rows), 0, 0, &[]).await.map_err(proto)?;
-    channel.request_shell(true).await.map_err(proto)?;
+    let failed = |e| ended.changed_key().unwrap_or_else(|| proto(e));
+    let channel = handle.channel_open_session().await.map_err(failed)?;
+    channel.request_pty(false, "xterm-256color", u32::from(p.cols), u32::from(p.rows), 0, 0, &[]).await.map_err(failed)?;
+    channel.request_shell(true).await.map_err(failed)?;
     // Reported here, before the task that reports the end exists: a shell may end at once.
     let info = ConnectionInfo { legacy: p.legacy };
     ui.connected(info);
@@ -570,6 +632,8 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
         // Output handed to the UI but not yet rendered by the terminal.
         let mut unacked = Unacked::default();
         let mut paused = false;
+        // Taken from russh, but not yet handed to the UI. Empty unless paused.
+        let mut waiting = Default::default();
         let reason = loop {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
@@ -578,7 +642,7 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                             break DisconnectReason::Network(NOT_READING.into());
                         }
                         if write_failed.load(Ordering::SeqCst) {
-                            break DisconnectReason::Network(net_error.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default());
+                            break ended.take().unwrap_or(DisconnectReason::Network(String::new()));
                         }
                     }
                     Some(Cmd::Resize(c, r)) => {
@@ -600,25 +664,22 @@ pub async fn connect(p: ConnectParams, known: Vec<KnownHost>, ui: Arc<dyn SshUi>
                 // While paused we stop reading; russh then stops widening the window
                 // and the server waits.
                 msg = read.wait(), if !paused => match msg {
-                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        let out = decoder.decode(&data);
-                        // Empty data costs the server no window, so nothing would stop it.
-                        if !out.is_empty() {
-                            unacked.sent(out.len());
-                            ui.output(out);
-                            paused = unacked.full(FLOW_HIGH_WATER);
-                        }
-                    }
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => waiting = data,
                     Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
                     Some(_) => {}
                     None => {
-                        let err = net_error.lock().unwrap_or_else(|e| e.into_inner()).take();
-                        break match err {
-                            Some(m) if exit_status.is_none() => DisconnectReason::Network(m),
+                        break match ended.take() {
+                            Some(r) if exit_status.is_none() || matches!(r, DisconnectReason::HostKeyChanged { .. }) => r,
                             _ => DisconnectReason::ServerClosed { exit_status },
                         };
                     }
                 },
+            }
+            while !paused && !waiting.is_empty() {
+                let out = decoder.decode(&waiting.split_to(piece_end(&waiting)));
+                unacked.sent(out.len());
+                ui.output(out);
+                paused = unacked.full(FLOW_HIGH_WATER);
             }
         };
         let by_user = reason == DisconnectReason::UserClosed;
@@ -655,6 +716,22 @@ mod tests {
 
     fn error(message: &'static str) -> client::DisconnectReason<russh::Error> {
         client::DisconnectReason::Error(std::io::Error::other(message).into())
+    }
+
+    #[test]
+    fn output_is_cut_between_characters() {
+        for len in [0, 1, OUTPUT_PIECE] {
+            assert_eq!(piece_end(&vec![0xb1; len]), len);
+        }
+        for c in ["a", "é", "–", "😀"] {
+            for before in 0..4 {
+                let text = "x".repeat(before) + &c.repeat(OUTPUT_PIECE);
+                let end = piece_end(text.as_bytes());
+                assert!(text.is_char_boundary(end) && (OUTPUT_PIECE - 3..=OUTPUT_PIECE).contains(&end), "{c} {before}: {end}");
+            }
+        }
+        // No text at all: cut somewhere.
+        assert_eq!(piece_end(&vec![0xb1; OUTPUT_PIECE + 1]), OUTPUT_PIECE);
     }
 
     #[test]

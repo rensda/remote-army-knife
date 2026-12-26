@@ -52,16 +52,19 @@ The workflows (in `.github/workflows/`):
   (`# v7.0.1`), not a moving `v7`.
 - `scripts/check-lockfiles.mjs` runs before every `npm ci` in the workflows and the release scripts:
   every package comes from the npm registry under its own name, `package.json` leads to it (not only
-  through an optional peer dependency), its entry has only known fields (`hasShrinkwrap`, for example,
-  makes npm install what a file inside the package names, from any address, and is refused), and it
-  brings only the commands listed for it in the script. `npm run` looks for commands in
-  `node_modules/.bin` first, so a package with a command `node` or `vite` could take their place. When
-  an update brings a new command, the check fails until somebody adds it to `COMMANDS` there. With
-  `--installed` it runs again right after `npm ci`, compares version, dependencies and commands of each
-  installed package with the lock file and refuses folders that the lock file does not name; packages
-  for another system are compared in the job on that system. Both are started with `node`, because `npm
-  run` would take a `node` that a package installed. Install scripts of packages do not run (`npm ci
-  --ignore-scripts`); no package needs one.
+  through an optional peer dependency), its entry has only known fields (`hasShrinkwrap`, for
+  example, makes npm install what a file inside the package names, from any address, and is
+  refused), and it brings only the commands listed for it in the script. An `.npmrc` beside a lock
+  file is refused, because many of its keys can make npm fetch from somewhere else, and so is the
+  mark `dev` on a package that ships with the app, because `npm audit --omit=dev` would leave that
+  one out. `npm run` looks for commands in `node_modules/.bin` first, so a package with a command
+  `node` or `vite` could take their place. When an update brings a new command, the check fails
+  until somebody adds it to `COMMANDS` there. With `--installed` it runs again right after `npm ci`,
+  compares version, dependencies and commands of each installed package with the lock file and
+  refuses folders that the lock file does not name; packages for another system are compared in the
+  job on that system. Both are started with `node`, because `npm run` would take a `node` that a
+  package installed. Install scripts of packages do not run (`npm ci --ignore-scripts`); no package
+  needs one.
 
 **What CI does not cover on ARM64:** a real RDP, SSH, serial or Hyper-V session and the UI. The unit
 tests of `npm run check` do run natively on ARM64 (`check-windows-arm64`).
@@ -256,7 +259,8 @@ tauri-cli 2.13.0, cargo-audit 0.23.0, cargo-deny 0.22.2 and cargo-cyclonedx 0.5.
 does not touch the toolchain file or these versions; raising them is a deliberate change.
 
 All three build scripts (`release.ps1`, `release-macos.sh`, `release-linux.sh`) refuse to build with the
-test feature `update-test`.
+test feature `update-test`. It does not compile in a release build either, neither in the app nor in
+`rm-update`, which holds the keys.
 
 ## Emergency: finish on the PC
 

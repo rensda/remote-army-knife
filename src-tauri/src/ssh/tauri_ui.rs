@@ -98,6 +98,21 @@ pub fn send_end(data: &Channel<InvokeResponseBody>) {
     let _ = data.send(InvokeResponseBody::Raw(Vec::new()));
 }
 
+/// What the tab hears when the connection to `at` has ended.
+fn end_event(reason: DisconnectReason, at: &AddressDto) -> SshEvent {
+    let (reason, exit_status, message) = match reason {
+        DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
+        DisconnectReason::Network(m) => ("network", None, Some(m)),
+        // The same as if the key had changed before the login.
+        DisconnectReason::HostKeyChanged { old: old_fingerprint, new: new_fingerprint } => {
+            let (host, port) = (at.host.clone(), at.port);
+            return SshEvent::HostKeyChanged { host, port, old_fingerprint, new_fingerprint, changed_by: None };
+        }
+        DisconnectReason::UserClosed => ("user", None, None),
+    };
+    SshEvent::Closed { reason, exit_status, message }
+}
+
 /// The error code for the UI; a cancel caused by an unanswered question says so.
 pub fn error_code(e: &SshError, timed_out: bool) -> &'static str {
     match e {
@@ -199,12 +214,7 @@ impl SshUi for TauriSshUi {
         if let Some(d) = &self.data {
             send_end(d);
         }
-        let (reason, exit_status, message) = match reason {
-            DisconnectReason::ServerClosed { exit_status } => ("server", exit_status, None),
-            DisconnectReason::Network(m) => ("network", None, Some(m)),
-            DisconnectReason::UserClosed => ("user", None, None),
-        };
-        self.send(SshEvent::Closed { reason, exit_status, message });
+        self.send(end_event(reason, &self.address));
     }
 
     fn host_key_trusted(&self, host: &str, port: u16, algorithm: &str, fingerprint: &str) {
@@ -249,6 +259,16 @@ mod event_tests {
         })
         .unwrap();
         assert_eq!(j["address"], web01);
+        // A session that ends because of another host key says so, not only that it is over.
+        let at = AddressDto::new("web01", 22, Some("admin"));
+        let changed = DisconnectReason::HostKeyChanged { old: "SHA256:a".into(), new: "SHA256:b".into() };
+        assert_eq!(
+            serde_json::to_value(end_event(changed, &at)).unwrap(),
+            serde_json::json!({
+                "type": "hostKeyChanged", "host": "web01", "port": 22,
+                "oldFingerprint": "SHA256:a", "newFingerprint": "SHA256:b", "changedBy": null,
+            })
+        );
         // Telnet logs nobody in, a serial port has no network port.
         let j = serde_json::to_value(SshEvent::Connecting { address: AddressDto::new("COM3", 0, None) }).unwrap();
         assert_eq!(j["address"], serde_json::json!({ "host": "COM3", "port": 0 }));

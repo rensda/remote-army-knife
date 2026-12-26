@@ -3,7 +3,8 @@
 - The vault is the only place where secrets are stored, always encrypted. A test checks that no
   password reaches the disk in clear text.
 - New or changed SSH host keys and RDP certificates are shown to you before anything is sent.
-  A changed SSH key is refused.
+  A changed SSH key is refused. An SSH connection makes new encryption keys from time to time: if
+  the server then shows another key than at the start, the session ends without a question.
 - Known host keys and certificates are shared in the vault, but each PC also remembers the one it
   last trusted at each host and port, whether the session has a stored password or not. If you accept
   a new one in one session, it replaces the old one for every session at that host and port. If this

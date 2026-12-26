@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod fake_kdc;
+pub mod raw_ssh;
 pub mod rdp_server;
 pub mod rdp_session;
 pub mod relay;
@@ -480,18 +481,17 @@ pub async fn start(opts: ServerOptions) -> TestServer {
         Methods::KeyboardInteractive => MethodSet::from(&[MethodKind::KeyboardInteractive][..]),
         Methods::PublicKey => MethodSet::from(&[MethodKind::PublicKey][..]),
     };
-    let config = Arc::new(russh::server::Config {
-        keys: vec![host],
-        preferred,
-        methods,
-        auth_rejection_time: std::time::Duration::from_millis(10),
-        auth_rejection_time_initial: Some(std::time::Duration::from_millis(0)),
-        max_auth_attempts: opts.max_auth_attempts,
-        inactivity_timeout: Some(std::time::Duration::from_secs(60)),
-        window_size: opts.window,
-        limits: russh::Limits { rekey_time_limit: opts.rekey_after, ..Default::default() },
-        ..Default::default()
-    });
+    let mut config = russh::server::Config::default();
+    config.keys = vec![host];
+    config.preferred = preferred;
+    config.methods = methods;
+    config.auth_rejection_time = std::time::Duration::from_millis(10);
+    config.auth_rejection_time_initial = Some(std::time::Duration::from_millis(0));
+    config.max_auth_attempts = opts.max_auth_attempts;
+    config.inactivity_timeout = Some(std::time::Duration::from_secs(60));
+    config.window_size = opts.window;
+    config.limits.rekey_time_limit = opts.rekey_after;
+    let config = Arc::new(config);
     let shared = Arc::new(Shared::default());
     let mut handler = Handler {
         opts,
