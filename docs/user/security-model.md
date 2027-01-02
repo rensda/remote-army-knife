@@ -392,7 +392,7 @@
   its ACL as well, on Linux with the same consequences as on the server. On Windows a downloaded file
   gets the permissions of its folder.
 - RAK keeps the permissions of a vault file only if it saves the file itself on macOS or Linux, from
-  version 1.9.8 on. An older version and RAK on Windows, for example over a share, give the file the
+  version 1.9.9 on. An older version and RAK on Windows, for example over a share, give the file the
   default permissions of that place. On macOS an ACL set on the vault file is lost with each save; one
   that the folder passes on to new files is set again. On a network share, the server decides which of
   these permissions count.
