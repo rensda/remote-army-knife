@@ -177,6 +177,13 @@
   of a file. RAK reads and overwrites only plain files there and waits for nothing else, so a named pipe
   (macOS and Linux) in place of a lock file, a backup or last week's export keeps neither RAK busy nor
   the vault from locking. The same goes for a private key or a session list that you load from a file.
+  An export is refused if a link lies in place of the file, so nobody can lead it to another file of
+  yours that way. Links in the folders above are followed. See "Known limits".
+- On macOS and Linux, each save keeps the permissions (mode) and the group of the vault file, and the
+  `.bak` file gets the same: a vault that only you may read stays like that. If the group cannot stay,
+  the new file's group may only do what both the old group and everybody else could: 0640 becomes 0600,
+  and colleagues lose access until somebody sets the permissions again. A new vault gets the default
+  permissions. For access control lists see "Known limits".
 - Changing the master password also changes it for the `.bak` file and for the recovery copies in
   RAK's data folder on this PC that have the vault's password. RAK keeps such a copy when it could not
   save a change before the vault locked; one that it cannot re-encrypt it deletes. One that RAK made
@@ -378,6 +385,13 @@
   an ACL that the folder passes on to new files can allow more. A file that is overwritten here loses
   its ACL as well, on Linux with the same consequences as on the server. On Windows a downloaded file
   gets the permissions of its folder.
+- The same goes for the vault file and its `.bak` on macOS and Linux: each save makes a new file, so
+  an ACL set on the old one is lost. If several accounts use one vault, give the rights to a group or
+  set them on the folder, not on the file, and check them after the first save.
+- Whoever can write in the folder above the one you export to can still put another folder, or a link to
+  one, in its place. RAK also writes to a file that has a second name somewhere else (a hard link).
+  Most Linux systems let nobody make one of a file that they may not write to. Export to a folder
+  where only you can write if this matters.
 - A server can send more of a file than the size it shows. Files grow, and some sizes are only
   estimates, so RAK, like other programs, saves what comes until the server says that the file ends.
   An endless file would therefore fill the disk; RAK deletes the unfinished file when the disk is

@@ -275,19 +275,45 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 /// that a virus scanner or sync client blocks for a moment is tried again (see
 /// [`crate::transient`]).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with(path, bytes, || Ok(()))
+    write_atomic_with(path, None, bytes, || Ok(()))
 }
 
-/// [`write_atomic`], asking `ready` right before each attempt to rename: an error there
-/// leaves `path` untouched as well. Asked again before every retry, so a file that changed
-/// while a scanner held it is noticed then.
-fn write_atomic_with<E: From<io::Error>>(path: &Path, bytes: &[u8], mut ready: impl FnMut() -> Result<(), E>) -> Result<(), E> {
+/// Create the temp file `tmp`. With `like` (macOS and Linux) it gets the permissions of that file
+/// instead of the default ones, so a vault that only its owner could read stays like that. Nobody
+/// else may do more with it meanwhile. If the group cannot stay, the new one may only do what both the
+/// old group and everybody else could.
+fn create_tmp(tmp: &Path, like: Option<&Path>) -> io::Result<File> {
+    #[cfg(unix)]
+    if let Some(old) = like.and_then(|p| fs::metadata(p).ok()) {
+        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
+        let mode = old.mode() & 0o777;
+        let other_group = (mode & 0o707) | (mode & (mode << 3) & 0o070);
+        let f = fs::OpenOptions::new().write(true).create_new(true).mode(other_group).open(tmp)?;
+        let same_group = f.metadata()?.gid() == old.gid() || fchown(&f, None, Some(old.gid())).is_ok();
+        // A file system without permissions of its own may refuse this; the file is not more open then.
+        let _ = f.set_permissions(fs::Permissions::from_mode(if same_group { mode } else { other_group }));
+        return Ok(f);
+    }
+    #[cfg(not(unix))]
+    let _ = like;
+    File::create_new(tmp)
+}
+
+/// [`write_atomic`] with the permissions of the file `like` ([`create_tmp`]), asking `ready`
+/// right before each attempt to rename: an error there leaves `path` untouched as well. Asked
+/// again before every retry, so a file that changed while a scanner held it is noticed then.
+fn write_atomic_with<E: From<io::Error>>(
+    path: &Path,
+    like: Option<&Path>,
+    bytes: &[u8],
+    mut ready: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(io::Error::other)?;
     let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
     let tmp = with_suffix(path, &format!(".tmp-{hex}"));
     let result = (|| -> Result<(), E> {
-        let mut f = File::create_new(&tmp)?;
+        let mut f = create_tmp(&tmp, like)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -383,7 +409,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
             _ => Err(VaultError::Io(io::Error::from(io::ErrorKind::AlreadyExists))),
         }
     };
-    let result = write_atomic_with(path, bytes, reserved);
+    let result = write_atomic_with(path, None, bytes, reserved);
     if result.is_err() && reserved().is_ok() {
         let _ = fs::remove_file(path);
     }
@@ -809,8 +835,8 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(revision)?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic(&bak_path(&self.file), &previous)?;
-        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &previous))?;
+        write_atomic_with(&bak_path(&self.file), Some(&self.file), &previous, || Ok::<_, io::Error>(()))?;
+        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(outcome)
@@ -941,7 +967,7 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(floor.revision.max(theirs.revision))?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &previous))?;
+        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(SaveOutcome::default())
@@ -1001,7 +1027,7 @@ impl UnlockedVault {
         let mut header = fresh.for_data(&data)?;
         header.revision = next_revision(self.header.revision)?;
         let bytes = encode(&header, &dek, &data)?;
-        write_atomic_with(&self.file, &bytes, || still_ours(&self.file, &lock, &on_disk))?;
+        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
         self.dek = dek;
         self.data = data;
@@ -1009,7 +1035,7 @@ impl UnlockedVault {
 
         let bak_file = bak_path(&self.file);
         let bak = encode(&self.header, &self.dek, &self.data)?;
-        if write_atomic(&bak_file, &bak).is_err() {
+        if write_atomic_with(&bak_file, Some(&self.file), &bak, || Ok::<_, io::Error>(())).is_err() {
             match fs::remove_file(&bak_file) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1029,7 +1055,7 @@ impl UnlockedVault {
         let mut header = fresh.for_data(&v.data)?;
         header.revision = next_revision(v.copy_revision())?;
         let bytes = encode(&header, &dek, &v.data)?;
-        write_atomic(&v.file, &bytes)?;
+        write_atomic_with(&v.file, Some(&v.file), &bytes, || Ok::<_, io::Error>(()))?;
         Ok(())
     }
 
