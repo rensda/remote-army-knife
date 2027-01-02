@@ -102,8 +102,8 @@ async fn sleep_inhibitor(manager: &ManagerProxy<'_>) -> Option<OwnedFd> {
     manager.inhibit("sleep", "RAK", "Lock the vault before the system sleeps", "delay").await.ok()
 }
 
-/// Watch one connection until its streams end or a call fails. `session_id` is the
-/// `XDG_SESSION_ID` fallback (tests pass their own).
+/// Watch one connection until it ends or a call fails. `session_id` is the `XDG_SESSION_ID`
+/// fallback (tests pass their own).
 pub async fn watch(conn: &zbus::Connection, tx: &Sender<PlatformEvent>, session_id: Option<String>) -> zbus::Result<()> {
     let manager = ManagerProxy::new(conn).await?;
     let path = find_session(&manager, session_id).await?;
@@ -122,6 +122,8 @@ pub async fn watch(conn: &zbus::Connection, tx: &Sender<PlatformEvent>, session_
     };
     loop {
         tokio::select! {
+            // In this order, so that what came in before the connection ended still counts.
+            biased;
             Some(signal) = sleep.next() => {
                 let start = signal.args()?.start;
                 send(event_for_sleep(start));
@@ -146,7 +148,8 @@ pub async fn watch(conn: &zbus::Connection, tx: &Sender<PlatformEvent>, session_
                     active_now = Some(now);
                 }
             }
-            else => return Err(zbus::Error::Failure("logind signal streams ended".into())),
+            // The streams of the two properties do not end with the connection.
+            () = conn.closed() => return Err(zbus::Error::Failure("the connection to the system bus ended".into())),
         }
     }
 }
@@ -770,7 +773,7 @@ mod tests {
     struct PrivateBus {
         child: std::process::Child,
         address: String,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
     }
 
     impl PrivateBus {
@@ -785,7 +788,7 @@ mod tests {
                 .ok()?;
             let mut line = String::new();
             std::io::BufReader::new(child.stdout.take()?).read_line(&mut line).ok()?;
-            Some(PrivateBus { child, address: line.trim().to_string(), _dir: dir })
+            Some(PrivateBus { child, address: line.trim().to_string(), dir })
         }
     }
 
@@ -851,14 +854,17 @@ mod tests {
         None
     }
 
-    /// The whole watcher against a fake logind on a private bus: lock signal, lock screen
-    /// (`LockedHint`), user switch (`Active`), sleep. Skipped without `dbus-daemon`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn watcher_reports_lock_switch_and_sleep_from_logind() {
-        let Some(bus) = PrivateBus::start() else {
-            println!("skipped: no dbus-daemon on this machine");
-            return;
-        };
+    /// A fake logind on `bus` and a watcher that has subscribed to it.
+    struct Watched {
+        server: zbus::Connection,
+        /// The bus name of the watcher's connection.
+        client: String,
+        inhibits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        rx: std::sync::mpsc::Receiver<PlatformEvent>,
+        task: tokio::task::JoinHandle<zbus::Result<()>>,
+    }
+
+    async fn start_watcher(bus: &PrivateBus) -> Watched {
         let manager = FakeManager::default();
         let inhibits = manager.inhibits.clone();
         let server = zbus::connection::Builder::address(bus.address.as_str())
@@ -874,7 +880,8 @@ mod tests {
             .unwrap();
         let client = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let watcher = tokio::spawn(async move { watch(&client, &tx, None).await });
+        let name = client.unique_name().unwrap().to_string();
+        let task = tokio::spawn(async move { watch(&client, &tx, None).await });
         // The inhibitor is taken after every subscription is in place.
         for _ in 0..500 {
             if inhibits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -883,6 +890,18 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(inhibits.load(std::sync::atomic::Ordering::SeqCst), 1, "a sleep delay inhibitor is taken");
+        Watched { server, client: name, inhibits, rx, task }
+    }
+
+    /// The whole watcher against a fake logind on a private bus: lock signal, lock screen
+    /// (`LockedHint`), user switch (`Active`), sleep. Skipped without `dbus-daemon`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn watcher_reports_lock_switch_and_sleep_from_logind() {
+        let Some(bus) = PrivateBus::start() else {
+            println!("skipped: no dbus-daemon on this machine");
+            return;
+        };
+        let Watched { server, inhibits, rx, task, .. } = start_watcher(&bus).await;
 
         let objects = server.object_server();
         let session = objects.interface::<_, FakeSession>(SESSION_PATH).await.unwrap();
@@ -911,7 +930,71 @@ mod tests {
         }
         assert_eq!(inhibits.load(std::sync::atomic::Ordering::SeqCst), 2, "a new inhibitor after waking up");
         assert_eq!(rx.try_recv().ok(), None, "waking up locks nothing");
-        watcher.abort();
+        task.abort();
+    }
+
+    /// Any program on the bus may send RAK a message with a header flag that no version of
+    /// D-Bus defines, and dbus-daemon passes it on. zbus 5.19.0 stopped reading at it, so a
+    /// screen lock after that did not lock the vault (RUSTSEC-2026-0724).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_strange_message_from_another_program_does_not_end_the_watch() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::{fs::MetadataExt, net::UnixStream};
+        let Some(bus) = PrivateBus::start() else {
+            println!("skipped: no dbus-daemon on this machine");
+            return;
+        };
+        let Watched { server, client, rx, task, .. } = start_watcher(&bus).await;
+
+        // zbus cannot send such a message, so this program speaks to the bus by itself.
+        let to_bus = |method: &str| {
+            let call = zbus::Message::method_call("/org/freedesktop/DBus", method).unwrap();
+            let call = call.destination("org.freedesktop.DBus").unwrap().interface("org.freedesktop.DBus").unwrap();
+            call.build(&()).unwrap().data().bytes().to_vec()
+        };
+        let signal = zbus::Message::signal("/strange", "strange.Program", "Hello").unwrap();
+        let mut strange = signal.destination(client.as_str()).unwrap().build(&()).unwrap().data().bytes().to_vec();
+        strange[2] |= 0x80; // the flags are the third byte of the header
+        let uid: String = std::fs::metadata(bus.dir.path()).unwrap().uid().to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        let mut stream = UnixStream::connect(bus.dir.path().join("bus")).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut answers = BufReader::new(stream.try_clone().unwrap());
+        write!(stream, "\0AUTH EXTERNAL {uid}\r\n").unwrap();
+        let mut line = String::new();
+        answers.read_line(&mut line).unwrap();
+        assert!(line.starts_with("OK "), "the bus accepts the login: {line}");
+        stream.write_all(b"BEGIN\r\n").unwrap();
+        // The bus answers in order: once it refuses the last call, it has passed the message on.
+        stream.write_all(&[to_bus("Hello"), strange, to_bus("NoSuchMethod")].concat()).unwrap();
+        let mut seen = Vec::new();
+        let last = b"Error.UnknownMethod";
+        while !seen.windows(last.len()).any(|w| w == last) {
+            let part = answers.fill_buf().unwrap();
+            assert!(!part.is_empty(), "the bus closed the connection");
+            let n = part.len();
+            seen.extend_from_slice(part);
+            answers.consume(n);
+        }
+
+        let session = server.object_server().interface::<_, FakeSession>(SESSION_PATH).await.unwrap();
+        FakeSession::lock(session.signal_emitter()).await.unwrap();
+        assert_eq!(next_event(&rx).await, Some(PlatformEvent::SessionLocked), "Lock signal after the strange message");
+        assert!(!task.is_finished());
+        task.abort();
+    }
+
+    /// Without an end, RAK would never connect again and the vault no longer lock with the screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_watch_ends_with_its_connection() {
+        let Some(bus) = PrivateBus::start() else {
+            println!("skipped: no dbus-daemon on this machine");
+            return;
+        };
+        let Watched { server: _server, task, .. } = start_watcher(&bus).await;
+        assert!(!task.is_finished());
+        drop(bus);
+        let end = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the watch ends");
+        assert!(end.unwrap().is_err());
     }
 
     #[test]
