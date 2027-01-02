@@ -199,6 +199,33 @@ fn save_failure_keeps_original_unix() {
     assert!(!files_in(dir.path()).iter().any(|f| f.contains(".tmp-")), "{:?}", files_in(dir.path()));
 }
 
+/// Every write puts a new file in the vault's place: it keeps what the user set, and the `.bak`
+/// holds the same secrets.
+#[cfg(unix)]
+#[test]
+fn the_vault_and_its_bak_keep_the_permissions_of_the_vault() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = vault_path(dir.path());
+    let bak = dir.path().join("test.rmvault.bak");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let mut v = UnlockedVault::create(&p, "alt", kdf()).unwrap();
+    for set in [0o600, 0o660, 0o644] {
+        fs::set_permissions(&p, fs::Permissions::from_mode(set)).unwrap();
+        v.data.sessions.push(session("a"));
+        v.save().unwrap();
+        assert_eq!((mode(&p), mode(&bak)), (set, set), "save, {set:o}");
+        v.change_password("neu", kdf()).unwrap();
+        assert_eq!((mode(&p), mode(&bak)), (set, set), "new password, {set:o}");
+        UnlockedVault::rekey_file(&bak, "neu", "alt", kdf()).unwrap();
+        assert_eq!(mode(&bak), set, "copy, {set:o}");
+    }
+    let recovery = dir.path().join("recovery.rmvault");
+    v.save_recovery_copy(&recovery).unwrap();
+    assert_eq!(mode(&recovery), 0o600);
+    UnlockedVault::open(&recovery, "neu").unwrap();
+}
+
 #[test]
 fn change_password_with_readonly_bak_never_leaves_old_password_usable() {
     let dir = tempfile::tempdir().unwrap();

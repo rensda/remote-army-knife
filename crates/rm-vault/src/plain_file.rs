@@ -45,17 +45,25 @@ pub fn read_start(path: &Path, link: Link, max: u64) -> io::Result<Option<Vec<u8
     })
 }
 
-/// [`fs::write`], but only to a new or a plain file (a link is followed): anything else is an error.
+/// [`fs::write`], but only to a new or a plain file: anything else is an error. So is a link, also one
+/// that leads nowhere yet: whoever can write in the folder could have RAK overwrite or create any file
+/// of the user. Links in the folders above are followed.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    let file = transient::retry(Op::Read, || open_with(&mut options, path, Link::Follow))?;
+    let file = transient::retry(Op::Read, || open_with(&mut options, path, Link::Refuse))?;
     file.ok_or_else(|| io::Error::other("not a plain file"))?.write_all(bytes)
 }
 
 fn open_with(options: &mut OpenOptions, path: &Path, link: Link) -> io::Result<Option<File>> {
     // Windows does not open a folder at all.
-    let there = if link == Link::Refuse { Some(fs::symlink_metadata(path)?) } else { fs::metadata(path).ok() };
+    let there = match link {
+        Link::Follow => fs::metadata(path).ok(),
+        Link::Refuse => match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            m => Some(m?),
+        },
+    };
     if there.is_some_and(|m| !m.is_file()) {
         return Ok(None);
     }
@@ -117,15 +125,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_is_followed_only_where_the_user_named_the_path() {
+    fn a_link_is_followed_only_for_reading_where_the_user_named_the_path() {
         let dir = tempfile::tempdir().unwrap();
         let (p, link) = (dir.path().join("file"), dir.path().join("link"));
         fs::write(&p, "content").unwrap();
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert_eq!(read_start(&link, Link::Follow, 99).unwrap().unwrap(), b"content");
         assert!(open(&link, Link::Refuse).unwrap().is_none());
-        write(&link, b"new").unwrap();
-        assert_eq!(fs::read(&p).unwrap(), b"new");
+        // Never for writing: somebody else may have put the link there.
+        assert!(write(&link, b"new").is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"content");
+        fs::remove_file(&p).unwrap();
+        assert!(write(&link, b"new").is_err());
+        assert!(!p.exists(), "nothing is created through a link that leads nowhere");
+        // A link to the folder is the user's way of keeping it elsewhere.
+        let (folder, short) = (dir.path().join("folder"), dir.path().join("short"));
+        fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &short).unwrap();
+        write(&short.join("file"), b"new").unwrap();
+        assert_eq!(fs::read(folder.join("file")).unwrap(), b"new");
     }
 
     /// `f` on another thread, so a wait fails the test instead of hanging it.

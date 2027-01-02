@@ -177,6 +177,19 @@
   of a file. RAK reads and overwrites only plain files there and waits for nothing else, so a named pipe
   (macOS and Linux) in place of a lock file, a backup or last week's export keeps neither RAK busy nor
   the vault from locking. The same goes for a private key or a session list that you load from a file.
+  An export is refused if a link lies in place of the file. Links in the folders above are followed.
+  See "Known limits".
+- On macOS and Linux, each save keeps the permissions (mode) and the group of the vault file, on Linux
+  also its access control list (ACL), and the `.bak` file gets the same: a vault that only you may read
+  stays like that. Whoever saves becomes the owner of both files (only root leaves the owner as it is).
+  Without an ACL, if the group cannot stay, the new file's group and everybody else may only do what both
+  could do before: 0640 becomes 0600. A new vault gets the default permissions, and a recovery copy that
+  RAK makes is for your account only (0600).
+- If the vault has an ACL (Linux), the earlier owner gets an entry in it and keeps access, and so does
+  the group if it cannot stay. To take access from somebody, also remove their entries from both files:
+  `setfacl -x u:<name>,g:<name> <file> <file>.bak` (without `g:<name>` if they have no group of their
+  own; `getfacl <file>` shows all entries). If they saved last, first give both files another owner and
+  group: `chown <other>:<group> <file> <file>.bak`.
 - Changing the master password also changes it for the `.bak` file and for the recovery copies in
   RAK's data folder on this PC that have the vault's password. RAK keeps such a copy when it could not
   save a change before the vault locked; one that it cannot re-encrypt it deletes. One that RAK made
@@ -378,6 +391,16 @@
   an ACL that the folder passes on to new files can allow more. A file that is overwritten here loses
   its ACL as well, on Linux with the same consequences as on the server. On Windows a downloaded file
   gets the permissions of its folder.
+- RAK keeps the permissions of a vault file only if it saves the file itself on macOS or Linux, from
+  version 1.9.8 on. An older version and RAK on Windows, for example over a share, give the file the
+  default permissions of that place. On macOS an ACL set on the vault file is lost with each save; one
+  that the folder passes on to new files is set again. On a network share, the server decides which of
+  these permissions count.
+- Whoever can write in a folder above the one you export to can still put another folder, or a link to
+  one, in its place. RAK also writes to a file that has a second name somewhere else (a hard link). Most
+  Linux systems let nobody make one of a file that they may not write to. On Windows, RAK looks for a
+  link right before it writes, so one put there in just that moment is followed. Export to a folder
+  where only you can write if this matters.
 - A server can send more of a file than the size it shows. Files grow, and some sizes are only
   estimates, so RAK, like other programs, saves what comes until the server says that the file ends.
   An endless file would therefore fill the disk; RAK deletes the unfinished file when the disk is
