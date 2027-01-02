@@ -125,7 +125,7 @@ webview2-com = "0.39.1"
 windows-core = "0.62"
 # Windows Hello (spec 21): KeyCredentialManager (WinRT). The version line of windows-core
 # above (webview2-com pins it); only the namespaces used.
-windows = { version = "0.62", default-features = false, features = [
+windows = { version = "0.101", default-features = false, features = [
   "std",
   "Foundation",
   "Security_Credentials",
