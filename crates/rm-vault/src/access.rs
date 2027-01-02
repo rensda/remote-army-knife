@@ -74,7 +74,7 @@ impl Access {
             if let Some(acl) = &self.acl {
                 let mut acl = acl.clone();
                 if !same_group {
-                    acl.change_group();
+                    acl.change_group(self.group);
                 }
                 if !same_owner {
                     acl.keep_user(self.owner);
@@ -98,13 +98,13 @@ impl Access {
     }
 
     /// The mode if the new file's group is another one: this group and everybody else may only do what
-    /// both could before.
+    /// both could before. With an ACL only what everybody in it may do, because the new file starts
+    /// without it.
     #[cfg(unix)]
     fn mode_for_another_group(&self) -> u32 {
-        let group = self.mode >> 3;
+        let both = (self.mode >> 3) & self.mode & 0o7;
         #[cfg(target_os = "linux")]
-        let group = self.acl.as_ref().map_or(group, |a| a.group());
-        let both = group & self.mode & 0o7;
+        let both = self.acl.as_ref().map_or(both, |acl| both & acl.least());
         (self.mode & 0o700) | (both << 3) | both
     }
 }
@@ -124,12 +124,12 @@ mod acl {
     const MAX_BYTES: usize = 64 * 1024;
     const VERSION: usize = 4;
     const ENTRY: usize = 8;
-    /// The kinds of entries that count here: the file's owner, another user, the file's group, the most
-    /// that `USER` and `GROUP` (and other groups) may do, and everybody else. In the ACL they lie in this
-    /// order.
+    /// The kinds of entries: the file's owner, another user, the file's group, another group, the most
+    /// that these three may do, and everybody else. In the ACL they lie in this order.
     const OWNER: u8 = 0x01;
     const USER: u8 = 0x02;
     const GROUP: u8 = 0x04;
+    const OTHER_GROUP: u8 = 0x08;
     const MASK: u8 = 0x10;
     const OTHER: u8 = 0x20;
 
@@ -164,37 +164,46 @@ mod acl {
             entries.as_chunks_mut::<ENTRY>().0.iter_mut().find(|e| e[0] == kind).map(|e| &mut e[2])
         }
 
-        /// What the file's group may do.
-        pub(super) fn group(&self) -> u32 {
-            let mut acl = self.clone();
-            let mask = acl.entry(MASK).map_or(0o7, |p| *p);
-            acl.entry(GROUP).map_or(0, |p| u32::from(*p & mask))
+        /// What everybody but the owner may do for sure.
+        pub(super) fn least(&self) -> u32 {
+            let entries = self.0.get(VERSION..).unwrap_or_default().as_chunks::<ENTRY>().0;
+            entries.iter().filter(|e| e[0] != OWNER).fold(0o7, |all, e| all & u32::from(e[2]))
         }
 
-        /// For a file with another group ([`super::Access::mode_for_another_group`]). Users and groups with
-        /// an entry of their own keep what they may do.
-        pub(super) fn change_group(&mut self) {
+        /// For a file that no longer belongs to `group`: this one gets an entry for what it may do, unless
+        /// everybody else may do the same. The new group may only do what both could.
+        pub(super) fn change_group(&mut self, group: u32) {
             let other = self.entry(OTHER).map_or(0, |p| *p);
-            let both = other & self.group() as u8;
-            for kind in [GROUP, OTHER] {
-                if let Some(p) = self.entry(kind) {
-                    *p = both;
-                }
+            let mask = self.entry(MASK).map_or(0o7, |p| *p);
+            let Some(mut may) = self.entry(GROUP).map(|p| std::mem::replace(p, *p & other)) else { return };
+            // If a group has two entries, its members may do what either of them says.
+            let id = group.to_le_bytes();
+            let entries = self.0[VERSION..].as_chunks::<ENTRY>().0;
+            may = entries.iter().filter(|e| e[0] == OTHER_GROUP && e[4..] == id).fold(may, |may, e| may | e[2]);
+            if may & mask != other {
+                self.add(GROUP, OTHER_GROUP, may, group);
             }
         }
 
-        /// For a file that `user` no longer owns: what the owner may do, this user may go on doing, within
-        /// the limits for everybody with an entry. An entry they already have did not count for them.
+        /// For a file that `user` no longer owns: what the owner may do, this user may go on doing, as far as
+        /// `MASK` lets them. An entry they already have did not count for them.
         pub(super) fn keep_user(&mut self, user: u32) {
-            let Some(may) = self.entry(OWNER).map(|p| *p) else { return };
-            let mut entry = [USER, 0, may, 0, 0, 0, 0, 0];
-            entry[4..].copy_from_slice(&user.to_le_bytes());
+            if let Some(may) = self.entry(OWNER).map(|p| *p) {
+                self.add(OWNER, USER, may, user);
+            }
+        }
+
+        /// Add an entry of this `kind` for the user or group `id` behind the one of the kind `behind`, in
+        /// place of one they already have.
+        fn add(&mut self, behind: u8, kind: u8, may: u8, id: u32) {
+            let id = id.to_le_bytes();
             let entries = self.0.split_off(VERSION);
-            let (owner, rest) = entries.split_at(ENTRY);
-            self.0.extend_from_slice(owner);
-            self.0.extend_from_slice(&entry);
-            for e in rest.chunks(ENTRY).filter(|e| e[0] != USER || e[4..] != entry[4..]) {
+            for e in entries.as_chunks::<ENTRY>().0.iter().filter(|e| e[0] != kind || e[4..] != id) {
                 self.0.extend_from_slice(e);
+                if e[0] == behind {
+                    self.0.extend_from_slice(&[kind, 0, may, 0]);
+                    self.0.extend_from_slice(&id);
+                }
             }
         }
     }
@@ -259,10 +268,12 @@ mod tests {
     mod with_acl {
         use super::*;
 
+        const NOBODY: u32 = u32::MAX;
+        const OWNER: (u8, u8, u32) = (0x01, 6, NOBODY);
         const COLLEAGUE: (u8, u8, u32) = (0x02, 6, 4711);
 
         fn acl(group: u8, other: u8) -> acl::Acl {
-            acl::Acl::new(&[(0x01, 6, u32::MAX), COLLEAGUE, (0x04, group, u32::MAX), (0x10, 6, u32::MAX), (0x20, other, u32::MAX)])
+            acl::Acl::new(&[OWNER, COLLEAGUE, (0x04, group, NOBODY), (0x10, 6, NOBODY), (0x20, other, NOBODY)])
         }
 
         #[test]
@@ -290,29 +301,67 @@ mod tests {
             assert_eq!((new.mode, new.acl), (0o640, None));
         }
 
+        /// The file exists before it gets its ACL: until then nobody may do what the ACL denies them.
         #[test]
-        fn another_group_gets_only_what_both_could_do() {
-            for (group, other, both) in [(0, 0, 0), (6, 0, 0), (0, 4, 0), (6, 4, 4), (4, 6, 4), (7, 7, 6)] {
-                let mut changed = acl(group, other);
-                changed.change_group();
-                assert_eq!(changed, acl(both, both), "{group} {other}");
+        fn a_new_file_starts_with_what_everybody_may_do() {
+            for (group, other, mode) in [(0, 0, 0o600), (6, 0, 0o600), (0, 4, 0o600), (6, 4, 0o644), (4, 6, 0o644)] {
+                let access = Access { mode: 0o660 | u32::from(other), acl: Some(acl(group, other)), ..access(0) };
+                assert_eq!(access.mode_for_another_group(), mode, "{group} {other}");
             }
+            let shut_out = acl::Acl::new(&[OWNER, (0x02, 0, 4711), (0x04, 4, NOBODY), (0x10, 4, NOBODY), (0x20, 4, NOBODY)]);
+            assert_eq!(Access { acl: Some(shut_out), ..access(0o644) }.mode_for_another_group(), 0o600);
         }
 
-        /// A colleague who saves becomes the owner, and the earlier one must still get in.
+        /// A colleague who saves becomes the owner, and the file may get the colleague's group. Who got in
+        /// before must still do.
         #[test]
-        fn the_earlier_owner_keeps_access() {
+        fn the_earlier_owner_and_group_keep_access() {
             let dir = tempfile::tempdir().unwrap();
-            let (owner, rest) = ((0x01, 6, u32::MAX), [(0x04, 0, u32::MAX), (0x10, 6, u32::MAX), (0x20, 0, u32::MAX)]);
-            let with = |users: &[(u8, u8, u32)]| acl::Acl::new(&[&[owner], users, &rest].concat());
-            let earlier = (0x02, 6, 12);
-            for (before, after) in
-                [(&[COLLEAGUE][..], &[earlier, COLLEAGUE][..]), (&[COLLEAGUE, (0x02, 4, 12)], &[earlier, COLLEAGUE])]
-            {
-                let mut changed = with(before);
-                changed.keep_user(12);
-                assert_eq!(changed, with(after));
-                changed.set(&File::create(dir.path().join("file")).unwrap()).unwrap();
+            let mask = (0x10, 6, NOBODY);
+            let old = acl::Acl::new(&[
+                OWNER,
+                COLLEAGUE,
+                (0x02, 4, 12),
+                (0x04, 6, NOBODY),
+                (0x08, 4, 34),
+                (0x08, 4, 56),
+                mask,
+                (0x20, 4, NOBODY),
+            ]);
+            let access = Access { owner: 12, group: 34, mode: 0o664, acl: Some(old.clone()) };
+            let set = |name: &str, same_owner, same_group| {
+                let file = File::create_new(dir.path().join(name)).unwrap();
+                access.set_mode(&file, same_owner, same_group);
+                acl::Acl::of(&file)
+            };
+            assert_eq!(set("both", true, true), Some(old));
+            let (owner, group) = ((0x02, 6, 12), (0x08, 6, 34));
+            let new = [OWNER, owner, COLLEAGUE, (0x04, 4, NOBODY), group, (0x08, 4, 56), mask, (0x20, 4, NOBODY)];
+            assert_eq!(set("neither", false, false), Some(acl::Acl::new(&new)));
+        }
+
+        #[test]
+        fn another_group_gets_only_what_both_could_do() {
+            let with = |file, others: &[(u8, u8, u32)], mask, other| {
+                let ends = [(0x10, mask, NOBODY), (0x20, other, NOBODY)];
+                acl::Acl::new(&[&[OWNER, COLLEAGUE, (0x04, file, NOBODY)], others, &ends].concat())
+            };
+            let of = |may| (0x08, may, 34);
+            for (before, after) in [
+                // No entry where it would say the same as the one for everybody else.
+                (with(0, &[], 6, 0), with(0, &[], 6, 0)),
+                (with(4, &[], 6, 4), with(4, &[], 6, 4)),
+                (with(6, &[], 6, 0), with(0, &[of(6)], 6, 0)),
+                (with(6, &[], 6, 4), with(4, &[of(6)], 6, 4)),
+                // The group may do less than everybody else.
+                (with(0, &[], 6, 4), with(0, &[of(0)], 6, 4)),
+                (with(6, &[], 4, 6), with(6, &[of(6)], 4, 6)),
+                // It has an entry already.
+                (with(4, &[of(2)], 6, 0), with(0, &[of(6)], 6, 0)),
+            ] {
+                let mut changed = before.clone();
+                changed.change_group(34);
+                assert_eq!(changed, after, "{before:?}");
             }
         }
     }

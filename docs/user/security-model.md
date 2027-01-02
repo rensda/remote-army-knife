@@ -182,10 +182,12 @@
 - On macOS and Linux, each save keeps the permissions (mode) and the group of the vault file, on Linux
   also its access control list (ACL), and the `.bak` file gets the same: a vault that only you may read
   stays like that. Whoever saves becomes the owner of both files (only root leaves the owner as it is).
-  If the vault has an ACL, the earlier owner gets an entry in it and keeps access. If the group cannot
-  stay, the new file's group and everybody else may only do what both could do before: 0640 becomes
-  0600. A new vault gets the default permissions, and a recovery copy that RAK makes is for your account
-  only (0600).
+  If the vault has an ACL, the earlier owner gets an entry in it and keeps access, and so does the group
+  if it cannot stay. To take access from somebody, also remove that entry from both files
+  (`setfacl -x u:<name> <file> <file>.bak`); if they saved last, give both files another owner first.
+  Without an ACL, if the group cannot stay, the new file's group and everybody else may only do what both
+  could do before: 0640 becomes 0600. A new vault gets the default permissions, and a recovery copy that
+  RAK makes is for your account only (0600).
 - Changing the master password also changes it for the `.bak` file and for the recovery copies in
   RAK's data folder on this PC that have the vault's password. RAK keeps such a copy when it could not
   save a change before the vault locked; one that it cannot re-encrypt it deletes. One that RAK made
