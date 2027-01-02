@@ -4705,6 +4705,7 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
  "rmp-serde",
+ "rustix",
  "serde",
  "sha2",
  "unicode-normalization",

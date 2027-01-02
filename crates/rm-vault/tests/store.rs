@@ -220,6 +220,10 @@ fn the_vault_and_its_bak_keep_the_permissions_of_the_vault() {
         UnlockedVault::rekey_file(&bak, "neu", "alt", kdf()).unwrap();
         assert_eq!(mode(&bak), set, "copy, {set:o}");
     }
+    let recovery = dir.path().join("recovery.rmvault");
+    v.save_recovery_copy(&recovery).unwrap();
+    assert_eq!(mode(&recovery), 0o600);
+    UnlockedVault::open(&recovery, "neu").unwrap();
 }
 
 #[test]

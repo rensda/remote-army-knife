@@ -282,7 +282,7 @@ impl VaultService {
                 let dirs = [self.recovery_dir(), v.path().parent().map(Path::to_path_buf).unwrap_or_default()];
                 let saved = dirs.iter().find_map(|dir| {
                     let dest = Self::recovery_name(dir, &copy_name(v.path()));
-                    (std::fs::create_dir_all(dir).is_ok() && v.save_as_copy(&dest).is_ok()).then_some(dest)
+                    (std::fs::create_dir_all(dir).is_ok() && v.save_recovery_copy(&dest).is_ok()).then_some(dest)
                 });
                 if let Some(dest) = saved {
                     self.settings.pending_recovery = Some(dest);

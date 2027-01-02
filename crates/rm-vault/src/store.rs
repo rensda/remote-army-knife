@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::access::Access;
 use crate::audit::{self, AuditAction, AuditKind, PendingEntry};
 use crate::format::{
     decode, decode_with_dek, decode_with_kek, encode, new_header, next_revision, Header, MAX_FIRST_REVISION, MAX_REVISION_STEP,
@@ -278,33 +279,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, None, bytes, || Ok(()))
 }
 
-/// Create the temp file `tmp`. With `like` (macOS and Linux) it gets the permissions of that file
-/// instead of the default ones, so a vault that only its owner could read stays like that. Nobody
-/// else may do more with it meanwhile. If the group cannot stay, the new one may only do what both the
-/// old group and everybody else could.
-fn create_tmp(tmp: &Path, like: Option<&Path>) -> io::Result<File> {
-    #[cfg(unix)]
-    if let Some(old) = like.and_then(|p| fs::metadata(p).ok()) {
-        use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
-        let mode = old.mode() & 0o777;
-        let other_group = (mode & 0o707) | (mode & (mode << 3) & 0o070);
-        let f = fs::OpenOptions::new().write(true).create_new(true).mode(other_group).open(tmp)?;
-        let same_group = f.metadata()?.gid() == old.gid() || fchown(&f, None, Some(old.gid())).is_ok();
-        // A file system without permissions of its own may refuse this; the file is not more open then.
-        let _ = f.set_permissions(fs::Permissions::from_mode(if same_group { mode } else { other_group }));
-        return Ok(f);
-    }
-    #[cfg(not(unix))]
-    let _ = like;
-    File::create_new(tmp)
-}
-
-/// [`write_atomic`] with the permissions of the file `like` ([`create_tmp`]), asking `ready`
+/// [`write_atomic`] with the permissions `access` instead of the default ones, asking `ready`
 /// right before each attempt to rename: an error there leaves `path` untouched as well. Asked
 /// again before every retry, so a file that changed while a scanner held it is noticed then.
 fn write_atomic_with<E: From<io::Error>>(
     path: &Path,
-    like: Option<&Path>,
+    access: Option<&Access>,
     bytes: &[u8],
     mut ready: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
@@ -313,7 +293,7 @@ fn write_atomic_with<E: From<io::Error>>(
     let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
     let tmp = with_suffix(path, &format!(".tmp-{hex}"));
     let result = (|| -> Result<(), E> {
-        let mut f = create_tmp(&tmp, like)?;
+        let mut f = access.map_or_else(|| File::create_new(&tmp), |a| a.create(&tmp))?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -336,6 +316,11 @@ fn write_atomic_with<E: From<io::Error>>(
 /// The whole file at `path`; `None` if it holds more than `max` bytes (then at most one more
 /// is read, also of a file that grows meanwhile) or is no plain file. A link is followed.
 fn read_at_most(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
+    Ok(open_at_most(path, max)?.map(|(_, bytes)| bytes))
+}
+
+/// [`read_at_most`] and the file that the bytes come from.
+fn open_at_most(path: &Path, max: u64) -> io::Result<Option<(File, Vec<u8>)>> {
     let Some(file) = plain_file::open_once(path, Link::Follow)? else { return Ok(None) };
     let len = file.metadata()?.len();
     if len > max {
@@ -343,8 +328,8 @@ fn read_at_most(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
     }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len as usize)?;
-    file.take(max + 1).read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= max).then_some(bytes))
+    (&file).take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some((file, bytes)))
 }
 
 /// The bytes of the vault file (or a copy or backup of one) at `path`. One larger than
@@ -401,7 +386,22 @@ fn still_ours(path: &Path, lock: &WriteLock, previous: &[u8]) -> Result<(), Vaul
 /// replaced; then the content goes in like any write, a temp file renamed over the empty
 /// reservation. On any error the reservation is removed again, if it is still empty.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
-    drop(File::create_new(path)?);
+    File::create_new(path)?;
+    write_reserved(path, None, bytes)
+}
+
+/// [`write_new`] for a file that is nobody's but the user's (macOS and Linux).
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let access = Access::of(&options.open(path)?)?;
+    write_reserved(path, Some(&access), bytes)
+}
+
+/// The second half of [`write_new`]: `path` is the empty reservation.
+fn write_reserved(path: &Path, access: Option<&Access>, bytes: &[u8]) -> Result<(), VaultError> {
     let reserved = || -> Result<(), VaultError> {
         match fs::metadata(path) {
             Ok(m) if m.len() == 0 => Ok(()),
@@ -409,7 +409,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
             _ => Err(VaultError::Io(io::Error::from(io::ErrorKind::AlreadyExists))),
         }
     };
-    let result = write_atomic_with(path, None, bytes, reserved);
+    let result = write_atomic_with(path, access, bytes, reserved);
     if result.is_err() && reserved().is_ok() {
         let _ = fs::remove_file(path);
     }
@@ -670,18 +670,19 @@ impl UnlockedVault {
         &self.base
     }
 
-    fn read_file(&self) -> Result<Vec<u8>, VaultError> {
-        match read_patiently(&self.file) {
-            Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Err(VaultError::Missing),
-            other => other,
-        }
+    /// The file's bytes and its permissions, which every file written in its place gets.
+    fn read_file(&self) -> Result<(Vec<u8>, Access), VaultError> {
+        let (file, bytes) = transient::retry(Op::Read, || open_at_most(&self.file, MAX_VAULT_BYTES))
+            .map_err(|e| if e.kind() == io::ErrorKind::NotFound { VaultError::Missing } else { e.into() })?
+            .ok_or(VaultError::Corrupt)?;
+        Ok((bytes, Access::of(&file)?))
     }
 
     /// Fails with [`VaultError::Conflict`] if the file changed since we read it, or
     /// [`VaultError::Missing`] if it is gone.
-    fn current_file_unchanged(&self) -> Result<Vec<u8>, VaultError> {
+    fn current_file_unchanged(&self) -> Result<(Vec<u8>, Access), VaultError> {
         let on_disk = self.read_file()?;
-        if sha256(&on_disk) != self.loaded_hash {
+        if sha256(&on_disk.0) != self.loaded_hash {
             return Err(VaultError::Conflict);
         }
         Ok(on_disk)
@@ -799,7 +800,7 @@ impl UnlockedVault {
     /// [`Self::floor`] is neither merged nor overwritten ([`Floor::check`]).
     pub fn save_with(&mut self, picks: &Picks) -> Result<SaveOutcome, VaultError> {
         let lock = self.write_lock()?;
-        let previous = self.read_file()?;
+        let (previous, access) = self.read_file()?;
         self.check_floor(&previous)?;
         merge::stamp_changes(&self.base, &mut self.data, &self.writer);
         let mut outcome = SaveOutcome::default();
@@ -835,8 +836,8 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(revision)?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic_with(&bak_path(&self.file), Some(&self.file), &previous, || Ok::<_, io::Error>(()))?;
-        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &previous))?;
+        write_atomic_with(&bak_path(&self.file), Some(&access), &previous, || Ok::<_, io::Error>(()))?;
+        write_atomic_with(&self.file, Some(&access), &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(outcome)
@@ -951,7 +952,7 @@ impl UnlockedVault {
     /// normal [`Self::save`], merging with their state instead of overwriting it.
     pub fn write_back(&mut self) -> Result<SaveOutcome, VaultError> {
         let lock = self.write_lock()?;
-        let previous = self.read_file()?;
+        let (previous, access) = self.read_file()?;
         let theirs = peek(&previous)?;
         let floor = self.floor();
         if !floor.refuses(&theirs) {
@@ -967,7 +968,7 @@ impl UnlockedVault {
         let mut header = self.header.for_data(&data)?;
         header.revision = next_revision(floor.revision.max(theirs.revision))?;
         let bytes = encode(&header, &self.dek, &data)?;
-        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &previous))?;
+        write_atomic_with(&self.file, Some(&access), &bytes, || still_ours(&self.file, &lock, &previous))?;
         self.data = data;
         self.written(header, &bytes);
         Ok(SaveOutcome::default())
@@ -988,8 +989,18 @@ impl UnlockedVault {
 
     /// Write the current state (encrypted with the same key) to a new file.
     pub fn save_as_copy(&self, dest: &Path) -> Result<(), VaultError> {
+        write_new(dest, &self.encode_copy()?)
+    }
+
+    /// [`Self::save_as_copy`] that only the user may read (macOS and Linux): RAK makes this one
+    /// unasked, and the vault may be private.
+    pub fn save_recovery_copy(&self, dest: &Path) -> Result<(), VaultError> {
+        write_private(dest, &self.encode_copy()?)
+    }
+
+    fn encode_copy(&self) -> Result<Vec<u8>, VaultError> {
         let header = Header { revision: self.copy_revision(), ..self.header.for_data(&self.data)? };
-        write_new(dest, &encode(&header, &self.dek, &self.data)?)
+        encode(&header, &self.dek, &self.data)
     }
 
     /// The revision of a copy in a file of its own: the vault's. Where that is one no vault gets to
@@ -1012,7 +1023,7 @@ impl UnlockedVault {
     /// [`Self::change_password`] with the new key derived ahead ([`NewKey::derive`]).
     pub fn change_password_to(&mut self, key: NewKey) -> Result<(), VaultError> {
         let lock = self.write_lock()?;
-        let on_disk = self.read_file()?;
+        let (on_disk, access) = self.read_file()?;
         self.check_floor(&on_disk)?;
         if sha256(&on_disk) != self.loaded_hash {
             return Err(VaultError::Conflict);
@@ -1027,7 +1038,7 @@ impl UnlockedVault {
         let mut header = fresh.for_data(&data)?;
         header.revision = next_revision(self.header.revision)?;
         let bytes = encode(&header, &dek, &data)?;
-        write_atomic_with(&self.file, Some(&self.file), &bytes, || still_ours(&self.file, &lock, &on_disk))?;
+        write_atomic_with(&self.file, Some(&access), &bytes, || still_ours(&self.file, &lock, &on_disk))?;
         // From here on the file on disk uses the new key: keep memory in step first.
         self.dek = dek;
         self.data = data;
@@ -1035,7 +1046,7 @@ impl UnlockedVault {
 
         let bak_file = bak_path(&self.file);
         let bak = encode(&self.header, &self.dek, &self.data)?;
-        if write_atomic_with(&bak_file, Some(&self.file), &bak, || Ok::<_, io::Error>(())).is_err() {
+        if write_atomic_with(&bak_file, Some(&access), &bak, || Ok::<_, io::Error>(())).is_err() {
             match fs::remove_file(&bak_file) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1051,18 +1062,19 @@ impl UnlockedVault {
     /// new revision is one above [`Self::copy_revision`], so a first contact takes it.
     pub fn rekey_file(path: &Path, old_password: &str, new_password: &str, kdf: KdfParams) -> Result<(), VaultError> {
         let v = UnlockedVault::open_above_by(path, old_password, |file| Some(*file), None)?;
+        let (_, access) = v.current_file_unchanged()?;
         let (fresh, dek) = new_header(new_password, kdf)?;
         let mut header = fresh.for_data(&v.data)?;
         header.revision = next_revision(v.copy_revision())?;
         let bytes = encode(&header, &dek, &v.data)?;
-        write_atomic_with(&v.file, Some(&v.file), &bytes, || Ok::<_, io::Error>(()))?;
+        write_atomic_with(&v.file, Some(&access), &bytes, || Ok::<_, io::Error>(()))?;
         Ok(())
     }
 
     /// Copy the encrypted vault file as it is on disk to `dest` (at another revision only where
     /// [`Self::copy_revision`] says so).
     pub fn export_backup(&self, dest: &Path) -> Result<(), VaultError> {
-        let mut bytes = self.current_file_unchanged()?;
+        let (mut bytes, _) = self.current_file_unchanged()?;
         let revision = self.copy_revision();
         if revision != self.header.revision {
             bytes = encode(&Header { revision, ..self.header.clone() }, &self.dek, &self.base)?;
