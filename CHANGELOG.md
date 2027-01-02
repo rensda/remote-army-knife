@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Linux: another program can no longer keep the vault from locking together with the screen. The system tells RAK over D-Bus that the screen is locked, that another user takes it over or that the computer goes to sleep. Before, a single message from any program, also from one of another user on the same computer, could end this connection, and RAK neither noticed it nor connected again. Until you restarted RAK, only the idle time and your own click locked the vault. RAK now ignores such messages, and it connects again if the connection ends for another reason. This comes with the D-Bus library zbus 5.19.3 (RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0741, RUSTSEC-2026-0752). Windows and macOS do not use it.
+
 ## 1.9.7 – 2026-12-26
 
 ### Security
